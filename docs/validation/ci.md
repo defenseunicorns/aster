@@ -1570,27 +1570,20 @@ administration, non-Linux/cross-class finite-TTL custody, protected provisioning
 zeroization assurance, admitted release cryptography, independent review, or
 physical-network acceptance.
 
-Two explicit `cargo deny` advisory ignores cover one bounded active pilot
-graph. `RUSTSEC-2026-0173` covers unmaintained build-time
-`proc-macro-error2` 2.0.1, and `RUSTSEC-2026-0374` covers unmaintained
-compile-time configuration parser `basic-toml` 0.1.10, both in the
-non-production age-provider pilot. RustSec reports no vulnerability and no
-patched release for either package; current Rust separately emits
-future-incompatibility `E0365` for `proc-macro-error2`. The ignores permit only
-those exact informational findings. They do not suppress other advisories,
-change exact package checksums, permit online execution after the acquisition
-step, or authorize the provider for production. Decision 0018 records the
-upstream `basic-toml` replacement, release gap, and removal gate.
+The age provisioning pilot pins age and age-core to the upstream RustCrypto
+migration. That revision uses x25519-dalek 3 and lets both Cargo lockfiles
+resolve curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620. The Git source
+check allows only the two pinned pilot packages. Replace the Git pins with
+registry versions once a release contains the migration. [Upstream migration](https://github.com/str4d/rage/commit/f7c95f4c067049085944e914ef4e7321fe03e7b9) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+
+The migration removes proc-macro-error2 and its old advisory exception. The
+existing RUSTSEC-2026-0374 exception still covers the pilot's unmaintained
+compile-time configuration parser, basic-toml 0.1.10.
 
 [Decision 0027](../decisions/0027-libp2p-pilot-dependency-policy.md) admits
 `BSD-2-Clause`, `ISC`, and `Zlib` for the reviewed external dependency graph;
 first-party packages and distributed project files remain subject to the
 separate byte-identical Apache-2.0 gate.
-
-The companion scope gate fails if either ignored package's reverse graph
-drifts, if either appears in the separately excluded fuzz graph, or if any
-`paste` version reappears. Any change to a package chain or advisory
-disposition requires a recorded pilot review.
 
 The selected Iroh graph carries five exact-coordinate license exceptions
 recorded by Decision 0028: `webpki-root-certs` and `webpki-roots` 1.0.10 use
@@ -1663,20 +1656,13 @@ replacement is rejected before this comparison, so a local or alternate source
 cannot inherit an admitted coordinate. It does not install or discover an
 ambient age CLI.
 
-Because `deny.toml` expresses an active advisory exception at workspace scope,
-both the primary and dependency-policy gates also run
-`tools/check-dependency-exception-scope.sh`. Its exact reverse-graph assertions
-fail unless `proc-macro-error2` 2.0.1 and `basic-toml` 0.1.10 remain reachable
-only through the isolated age-provider pilot. Each ignored package must occur
-exactly once in the root lock with its reviewed version, crates.io registry
-source, and archive checksum; both must be absent from fuzz. `paste` must remain
-absent from the root lock and resolved workspace/fuzz graphs. The same gate
-proves the vulnerable raw-lock Hickory pair remains inactive while allowing
-Iroh's fixed 0.26.2 package. Adversarial checks force a fuzz graph command
-failure, an active vulnerable Hickory package, reintroduced `paste` versions,
-an expanded `basic-toml` reverse graph, `basic-toml` in fuzz, a second ignored
-package version, an alternate package source, and a changed archive checksum;
-each must fail closed.
+The primary and dependency-policy gates run
+`tools/check-dependency-exception-scope.sh`. It enforces the pinned Git source
+for age and age-core and excludes Git packages from the fuzz lockfile.
+It also checks that basic-toml 0.1.10 has the reviewed crates.io source and
+checksum, stays within the pilot's reverse dependency graph, and is absent
+from fuzz. Changes to the package chain or advisory disposition require a
+recorded pilot review.
 
 ## Security posture
 
