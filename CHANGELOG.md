@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed unused support for the CBOR binary format and all related code.
+
 ### Added
 
 - An adapter-neutral bounded ordered-contact contract with typed
