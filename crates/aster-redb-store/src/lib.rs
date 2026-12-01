@@ -5675,7 +5675,7 @@ fn database_from_store_backing(
     #[cfg(unix)]
     let path = backing.path;
     let process_writer_lock = acquire_process_writer_lock(&backing.file)?;
-    let database = match Database::builder().create_with_backend(FileBackend::new(backing.file)?) {
+    let database = match Database::builder().create_with_backend(FileBackend::new(backing.file)) {
         Ok(database) => database,
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => return Err(StoreError::StoreInUse),
         Err(error) => return Err(error.into()),
@@ -5720,7 +5720,7 @@ fn require_exact_writer_exclusion(
         Ok(()) => Err(StoreError::ProcessExclusiveLockUnavailable),
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    match Database::builder().create_with_backend(FileBackend::new(backing.file)?) {
+    match Database::builder().create_with_backend(FileBackend::new(backing.file)) {
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => Ok(ProcessExclusiveLockProof(())),
         Err(error) => Err(error.into()),
         Ok(second_writer) => {
@@ -6220,7 +6220,7 @@ impl Store {
         // descriptor solely to copy its bytes if the read-only open needs repair;
         // never use the duplicate to open a second database handle.
         let file = backing.file.try_clone().map_err(StoreError::StorePath)?;
-        match redb::Builder::new().open_read_only_with_backend(FileBackend::new(file)?) {
+        match redb::Builder::new().open_read_only_with_backend(FileBackend::new(file)) {
             Ok(database) => check(&database.begin_read()?)?,
             Err(error) => {
                 let error = StoreError::from(error);
@@ -6261,7 +6261,7 @@ impl Store {
                     ));
                 }
                 let database =
-                    redb::Builder::new().create_with_backend(FileBackend::new(temporary.file)?)?;
+                    redb::Builder::new().create_with_backend(FileBackend::new(temporary.file))?;
                 check(&database.begin_read()?)?;
                 drop(database);
                 drop(cleanup);
@@ -6287,7 +6287,7 @@ impl Store {
         let backing = open_read_only_store_backing(&path)?;
         let before = backing.identity;
         let database =
-            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file)?)?;
+            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file))?;
         let after = open_read_only_store_backing(&path)?.identity;
         if before != after {
             return Err(StoreError::StoreBackingInvariant(
@@ -7496,7 +7496,7 @@ impl Store {
                 std::ops::Bound::Included(start.as_slice()),
                 std::ops::Bound::Included(end.as_slice()),
             );
-            let mut rows = pending.range::<&[u8]>(bounds)?;
+            let mut rows = pending.range(bounds)?;
             loop {
                 if pending_rows_scanned == scan_limit || structurally_active == delivery_limit {
                     pending_has_more = rows.next().transpose()?.is_some();
@@ -15504,7 +15504,7 @@ fn ensure_frontier_capacity(
     let frontier = write.open_table(CAUSAL_FRONTIER)?;
     let mut direct_publishers = 0usize;
     let mut incoming_present = false;
-    for row in frontier.range::<&[u8]>((
+    for row in frontier.range((
         std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
     ))? {
@@ -16828,7 +16828,7 @@ fn event_gap_scan_plan_read(
     let mut candidates = Vec::with_capacity(scan_limit);
     let mut has_more = false;
     let mut scanned_through = after_sequence;
-    for (scanned_rows, row) in accepted.range::<&[u8]>(bounds)?.enumerate() {
+    for (scanned_rows, row) in accepted.range(bounds)?.enumerate() {
         let (key, value) = row?;
         let key = key.value();
         if !key.starts_with(&stream) {
