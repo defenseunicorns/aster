@@ -5369,7 +5369,7 @@ struct OpenedStoreBacking {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct ProcessWriterLock {
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -5378,11 +5378,14 @@ struct ProcessWriterLock;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn acquire_process_writer_lock(file: &std::fs::File) -> Result<ProcessWriterLock, StoreError> {
     let retained = file.try_clone().map_err(StoreError::StorePath)?;
-    match rustix::fs::flock(
-        &retained,
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    ) {
-        Ok(()) => Ok(ProcessWriterLock { _file: retained }),
+    lock_process_writer_file(&retained)?;
+    Ok(ProcessWriterLock { file: retained })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn lock_process_writer_file(file: &std::fs::File) -> Result<(), StoreError> {
+    match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(()),
         Err(error) if error == rustix::io::Errno::WOULDBLOCK => Err(StoreError::StoreInUse),
         Err(error) => Err(StoreError::StorePath(error.into())),
     }
@@ -5680,6 +5683,10 @@ fn database_from_store_backing(
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => return Err(StoreError::StoreInUse),
         Err(error) => return Err(error.into()),
     };
+    // Redb 5's Linux compatibility probe can unlock the flock shared by
+    // these descriptors. Restore it while redb's own writer lock is held.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    lock_process_writer_file(&process_writer_lock.file)?;
     #[cfg(unix)]
     {
         if let Err(error) = sync_store_parent(&parent_directory, &path) {
