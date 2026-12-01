@@ -4696,7 +4696,7 @@ fn committed_chunks_for_variant_read(
     let last = chunk_key(variant, u64::MAX);
     let chunks = read.open_table(BLOB_CHUNKS)?;
     let mut output = Vec::new();
-    for row in chunks.range::<&[u8]>((
+    for row in chunks.range((
         std::ops::Bound::<&[u8]>::Included(first.as_slice()),
         std::ops::Bound::<&[u8]>::Included(last.as_slice()),
     ))? {
