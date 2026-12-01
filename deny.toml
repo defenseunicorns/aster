@@ -4,14 +4,9 @@ exclude-dev = false
 
 [advisories]
 ignore = [
-  # Non-production age-provider pilot only. This is an unmaintained build-time
-  # localization proc macro, not a reported vulnerability. ADR 0018 records
-  # the exact graph, future-compiler warning, removal gate, and prohibition on
-  # treating this exception as production admission.
-  "RUSTSEC-2026-0173",
-  # The same pilot's compile-time localization configuration parser is also
+  # The non-production age pilot's compile-time localization parser is
   # unmaintained. The scope checker enforces its exact version, registry source,
-  # checksum, and reverse dependency graph; ADR 0018 records migration and exit.
+  # checksum, and reverse dependency graph.
   "RUSTSEC-2026-0374",
   # chrono is unmaintained; Windows netwatch/wmi dependencies require it.
   # Review by 2026-12-17; remove when netwatch/wmi drops chrono.
@@ -72,4 +67,6 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# The scope checker restricts this source to age and age-core at the pinned revision.
+allow-git = ["https://github.com/str4d/rage"]
+required-git-spec = "rev"
