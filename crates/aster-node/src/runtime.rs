@@ -56461,6 +56461,7 @@ mod tests {
                 iroh_transport_enabled: false,
                 automatic_event_transports: None,
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
