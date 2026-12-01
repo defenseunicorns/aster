@@ -9,8 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Removed the unused CBOR replication codec and its schema, conformance runner,
-  evaluation corpus, oracle, fuzz target, dependencies, and CI tasks.
+- Removed unused support for the CBOR binary format and all related code.
 
 ### Added
 
