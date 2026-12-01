@@ -549,7 +549,7 @@ impl Store {
         let mut candidates = Vec::new();
         let mut exact_sources = BTreeMap::new();
         for row in routes
-            .range::<&[u8]>((lower, std::ops::Bound::Unbounded))?
+            .range((lower, std::ops::Bound::Unbounded))?
             .take(limit)
         {
             let (id, _) = row?;

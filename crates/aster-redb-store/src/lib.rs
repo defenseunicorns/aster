@@ -5369,7 +5369,7 @@ struct OpenedStoreBacking {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct ProcessWriterLock {
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -5378,11 +5378,14 @@ struct ProcessWriterLock;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn acquire_process_writer_lock(file: &std::fs::File) -> Result<ProcessWriterLock, StoreError> {
     let retained = file.try_clone().map_err(StoreError::StorePath)?;
-    match rustix::fs::flock(
-        &retained,
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    ) {
-        Ok(()) => Ok(ProcessWriterLock { _file: retained }),
+    lock_process_writer_file(&retained)?;
+    Ok(ProcessWriterLock { file: retained })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn lock_process_writer_file(file: &std::fs::File) -> Result<(), StoreError> {
+    match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(()),
         Err(error) if error == rustix::io::Errno::WOULDBLOCK => Err(StoreError::StoreInUse),
         Err(error) => Err(StoreError::StorePath(error.into())),
     }
@@ -5675,11 +5678,15 @@ fn database_from_store_backing(
     #[cfg(unix)]
     let path = backing.path;
     let process_writer_lock = acquire_process_writer_lock(&backing.file)?;
-    let database = match Database::builder().create_with_backend(FileBackend::new(backing.file)?) {
+    let database = match Database::builder().create_with_backend(FileBackend::new(backing.file)) {
         Ok(database) => database,
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => return Err(StoreError::StoreInUse),
         Err(error) => return Err(error.into()),
     };
+    // Redb 5's Linux compatibility probe can unlock the flock shared by
+    // these descriptors. Restore it while redb's own writer lock is held.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    lock_process_writer_file(&process_writer_lock.file)?;
     #[cfg(unix)]
     {
         if let Err(error) = sync_store_parent(&parent_directory, &path) {
@@ -5720,7 +5727,7 @@ fn require_exact_writer_exclusion(
         Ok(()) => Err(StoreError::ProcessExclusiveLockUnavailable),
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    match Database::builder().create_with_backend(FileBackend::new(backing.file)?) {
+    match Database::builder().create_with_backend(FileBackend::new(backing.file)) {
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => Ok(ProcessExclusiveLockProof(())),
         Err(error) => Err(error.into()),
         Ok(second_writer) => {
@@ -6207,7 +6214,7 @@ impl Store {
 
     fn require_store_compatible(
         path: impl AsRef<Path>,
-        check: fn(&redb::ReadTransaction) -> Result<(), StoreError>,
+        check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let path = path.as_ref();
         match std::fs::symlink_metadata(path) {
@@ -6220,7 +6227,7 @@ impl Store {
         // descriptor solely to copy its bytes if the read-only open needs repair;
         // never use the duplicate to open a second database handle.
         let file = backing.file.try_clone().map_err(StoreError::StorePath)?;
-        match redb::Builder::new().open_read_only_with_backend(FileBackend::new(file)?) {
+        match redb::Builder::new().open_read_only_with_backend(FileBackend::new(file)) {
             Ok(database) => check(&database.begin_read()?)?,
             Err(error) => {
                 let error = StoreError::from(error);
@@ -6261,7 +6268,7 @@ impl Store {
                     ));
                 }
                 let database =
-                    redb::Builder::new().create_with_backend(FileBackend::new(temporary.file)?)?;
+                    redb::Builder::new().create_with_backend(FileBackend::new(temporary.file))?;
                 check(&database.begin_read()?)?;
                 drop(database);
                 drop(cleanup);
@@ -6287,7 +6294,7 @@ impl Store {
         let backing = open_read_only_store_backing(&path)?;
         let before = backing.identity;
         let database =
-            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file)?)?;
+            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file))?;
         let after = open_read_only_store_backing(&path)?.identity;
         if before != after {
             return Err(StoreError::StoreBackingInvariant(
@@ -6395,7 +6402,21 @@ impl Store {
         numbered_publication_only: bool,
     ) -> Result<Self, StoreError> {
         let path = std::path::absolute(path).map_err(StoreError::StorePath)?;
-        Self::require_store_compatible(&path, reject_legacy_subscriptions_read)?;
+        // Reject a different mission before even a writable redb open can change
+        // allocator metadata. The exact writer still repeats this check below.
+        Self::require_store_compatible(&path, |read| {
+            reject_legacy_subscriptions_read(read)?;
+            if let Some(expected) = expected_mission_authority
+                && let Some(bound) = inspect_mission_binding_read(read)?
+                && bound != expected
+            {
+                return Err(StoreError::MissionAuthorityMismatch {
+                    bound,
+                    received: expected,
+                });
+            }
+            Ok(())
+        })?;
         if path.exists() {
             match reject_terminal_normal_open(&path) {
                 Ok(()) => match inspect_control_state_read_only(&path) {
@@ -7496,7 +7517,7 @@ impl Store {
                 std::ops::Bound::Included(start.as_slice()),
                 std::ops::Bound::Included(end.as_slice()),
             );
-            let mut rows = pending.range::<&[u8]>(bounds)?;
+            let mut rows = pending.range(bounds)?;
             loop {
                 if pending_rows_scanned == scan_limit || structurally_active == delivery_limit {
                     pending_has_more = rows.next().transpose()?.is_some();
@@ -15504,7 +15525,7 @@ fn ensure_frontier_capacity(
     let frontier = write.open_table(CAUSAL_FRONTIER)?;
     let mut direct_publishers = 0usize;
     let mut incoming_present = false;
-    for row in frontier.range::<&[u8]>((
+    for row in frontier.range((
         std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
     ))? {
@@ -16828,7 +16849,7 @@ fn event_gap_scan_plan_read(
     let mut candidates = Vec::with_capacity(scan_limit);
     let mut has_more = false;
     let mut scanned_through = after_sequence;
-    for (scanned_rows, row) in accepted.range::<&[u8]>(bounds)?.enumerate() {
+    for (scanned_rows, row) in accepted.range(bounds)?.enumerate() {
         let (key, value) = row?;
         let key = key.value();
         if !key.starts_with(&stream) {
@@ -17593,7 +17614,12 @@ fn bind_security_profile_policy_write(
 
 fn inspect_mission_binding_read_only(path: &Path) -> Result<Option<NodeId>, StoreError> {
     let database = redb::Builder::new().open_read_only(path)?;
-    let read = database.begin_read()?;
+    inspect_mission_binding_read(&database.begin_read()?)
+}
+
+fn inspect_mission_binding_read(
+    read: &redb::ReadTransaction,
+) -> Result<Option<NodeId>, StoreError> {
     let table_names = read
         .list_tables()?
         .map(|table| table.name().to_owned())
@@ -27333,6 +27359,42 @@ mod tests {
     }
 
     #[test]
+    fn numbered_wrong_mission_reopen_preserves_database_bytes() {
+        let file = TestFile::new("numbered-wrong-mission");
+        let open = |authority| {
+            Store::open_numbered_for_mission(
+                &file.0,
+                StoreLimits::default(),
+                BlobDepotLimits::default(),
+                EventOperationLimits::DEFAULT,
+                authority,
+            )
+        };
+        let authority = [0x31; 32];
+        let retained = item(0x42);
+        let payload = b"retained across rejected numbered open";
+        let store = open(authority).expect("create numbered store");
+        store.apply(retained, payload).expect("retain item");
+        drop(store);
+
+        let before = std::fs::read(&file.0).expect("snapshot store");
+        assert!(matches!(
+            open([0x32; 32]),
+            Err(StoreError::MissionAuthorityMismatch { bound, received })
+                if bound == authority && received == [0x32; 32]
+        ));
+        assert!(
+            std::fs::read(&file.0).expect("read rejected store") == before,
+            "wrong-mission open changed database bytes"
+        );
+        let reopened = open(authority).expect("reopen original mission");
+        assert_eq!(
+            reopened.get(retained).expect("read item"),
+            Some(payload.to_vec())
+        );
+    }
+
+    #[test]
     fn security_profile_policy_binding_is_additive_to_legacy_store_bytes() {
         let file = TestFile::new("security-profile-policy-additive");
         let authority = [0xa1; 32];
@@ -36401,30 +36463,31 @@ mod tests {
         let original = event_services(0xd4);
         let wrong = event_services(0xd5);
         assert_ne!(original.authority, wrong.authority);
+        let before = std::fs::read(&file.0).expect("snapshot unclean store");
         assert!(matches!(
             Store::open_for_mission(&file.0, wrong.authority),
             Err(StoreError::MissionAuthorityMismatch { bound, received })
                 if bound == original.authority && received == wrong.authority
         ));
 
-        let database = redb::Builder::new()
-            .open_read_only(&file.0)
-            .expect("writer recovery completed before mismatch");
-        let read = database.begin_read().expect("read rejected store");
         assert!(
-            read.open_table(METADATA)
-                .expect("metadata remains present")
-                .get(TOTAL_PAYLOAD_BYTES)
-                .expect("read payload accounting")
-                .is_none(),
-            "wrong-authority rejection must not reconstruct missing accounting"
+            std::fs::read(&file.0).expect("read rejected store") == before,
+            "wrong-authority rejection must not repair the original store"
         );
-        drop(read);
-        drop(database);
-        assert_eq!(
-            inspect_mission_binding_read_only(&file.0).expect("original binding"),
-            Some(original.authority)
-        );
+        Store::require_store_compatible(&file.0, |read| {
+            assert!(
+                read.open_table(METADATA)?
+                    .get(TOTAL_PAYLOAD_BYTES)?
+                    .is_none(),
+                "wrong-authority rejection must not reconstruct missing accounting"
+            );
+            assert_eq!(
+                inspect_mission_binding_read(read)?,
+                Some(original.authority)
+            );
+            Ok(())
+        })
+        .expect("inspect recovered disposable copy");
 
         let store = Store::open_for_mission(&file.0, original.authority)
             .expect("correct authority may perform normal reconstruction");

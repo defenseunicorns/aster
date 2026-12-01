@@ -909,7 +909,7 @@ pub(crate) fn capture_ttl_due_end_write(
     let end = ttl_deadline_range_key(generation, sample, kind, [0xff; 32])?;
     let table = write.open_table(BLOB_TTL_DEADLINES)?;
     let row = table
-        .range::<&[u8]>((Included(start.as_slice()), Included(end.as_slice())))?
+        .range((Included(start.as_slice()), Included(end.as_slice())))?
         .next_back()
         .transpose()?;
     row.map(|(key, value)| {
@@ -965,7 +965,7 @@ pub(crate) fn nearest_ttl_deadline_read(
             [0xff; 32],
         )?;
         if let Some((key, value)) = deadlines
-            .range::<&[u8]>((Included(start.as_slice()), Included(end.as_slice())))?
+            .range((Included(start.as_slice()), Included(end.as_slice())))?
             .next()
             .transpose()?
         {
@@ -1016,14 +1016,14 @@ pub(crate) fn next_ttl_due_in_cycle_write(
     let table = write.open_table(BLOB_TTL_DEADLINES)?;
     let row = match cycle.position.as_ref() {
         Some(position) => table
-            .range::<&[u8]>((
+            .range((
                 Excluded(position.as_slice()),
                 Included(cycle.end_key.as_slice()),
             ))?
             .next()
             .transpose()?,
         None => table
-            .range::<&[u8]>((
+            .range((
                 Included(start.as_slice()),
                 Included(cycle.end_key.as_slice()),
             ))?
@@ -3648,7 +3648,7 @@ pub(crate) fn next_retirement_resolver_write(
     let resolvers = write.open_table(BLOB_RETIREMENT_RESOLVERS)?;
     let next = match position {
         Some(position) => resolvers
-            .range::<&[u8]>((Excluded(position), Unbounded))?
+            .range((Excluded(position), Unbounded))?
             .next()
             .transpose()?,
         None => resolvers.iter()?.next().transpose()?,
@@ -3836,7 +3836,7 @@ pub(crate) fn next_retention_deadline_write(
     let deadlines = write.open_table(BLOB_RETENTION_DEADLINES)?;
     let next = match position {
         Some(position) => deadlines
-            .range::<&[u8]>((Excluded(position), Unbounded))?
+            .range((Excluded(position), Unbounded))?
             .next()
             .transpose()?,
         None => deadlines.iter()?.next().transpose()?,
@@ -4291,7 +4291,7 @@ fn inverse_owner_entries(
     let (start, end) = inverse_owner_bounds(owner);
     let rows = write.open_table(table)?;
     let mut keys = Vec::new();
-    for row in rows.range::<&[u8]>((
+    for row in rows.range((
         std::ops::Bound::Included(start.as_slice()),
         std::ops::Bound::Included(end.as_slice()),
     ))? {

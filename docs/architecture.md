@@ -12,10 +12,7 @@ the complete protocol and semantic reference implementation.
 | Blob | Semantic-v7/v8 profile-4 direct range stream; v7 durable-only, v8 authenticated finite custody | Cloneable live Rust handle, exclusive stopped Rust handle, and encrypted local depot |
 
 Read the diagrams from broadest to narrowest: application surfaces, runtime
-ownership, then the publication and contact flows for each mechanism. Exact
-evidence and remaining release gates live in
-[requirements status](validation/requirements-status.md), not in these
-diagrams.
+ownership, then the publication and contact flows for each mechanism.
 
 ## Components and trust boundaries
 
@@ -70,6 +67,16 @@ flowchart LR
     Carrier <--> Peer["Peer aster-node"]
 ```
 
+`aster-profile` supplies the complete reconciliation key and canonical inventory
+ordering; it does not establish source identity or authorization.
+`aster-negentropy` maps those keys to timestamp zero, so set difference does not
+depend on wall clocks or insertion order. Control transfer IDs are SHA-256
+identities of exact sealed control envelopes. Event, State, Record, and Blob
+source transfer IDs likewise identify exact sealed representations, not their
+source-authenticated semantic identities. Reconciliation and Fetch/Offer retain
+these class-specific transfer identities; redb keeps separate semantic indexes
+while sharing publisher-dot and causal-frontier authority across data classes.
+
 `aster-node` is the sole composition root. `aster-iroh` authenticates only the
 carrier endpoint and provides bounded direct exchange or exchange through one
 operator-pinned controlled relay. That relay is connectivity infrastructure,
@@ -119,6 +126,18 @@ admission, rejects queued commands, and joins the worker before the authority
 or key-bearing state is released, so retained clones return sanitized
 `StateUnavailable`. A stopped facade can acquire the writer only after the live
 actor has exited and must close before a new actor starts.
+
+The static Event bridge uses this same redb authority, rather than a separate
+store that could disagree about active routes. It commits authorization
+activation, exact source and wrapper bytes, route dependencies, and the active
+projection atomically under the store's item and byte limits. It retains the
+authorization chain and per-edge generation high-water marks. After reopen,
+the core adapter must verify the complete chain and exact route bytes against
+current policy and those high-water marks before exposing a route as current;
+a valid but stale authorization prefix is insufficient. The receiver commits
+its local outcome before returning a bridge result. See the
+[Event bridge transfer contract](protocol.md#93-selected-semantic-v6-event-bridge-transfer)
+for bounded offers, receiver checks, and payload delivery.
 
 For a semantic-v7 contact, the first protected exchange negotiates a transfer
 profile independently for Event, State, Record, Blob, and EventBridge. Every
@@ -572,5 +591,3 @@ and non-Unix behavior are outside the proof.
 - [Protocol](protocol.md) defines the wire and semantic contract.
 - [Security model](security.md) describes security properties and production
   gates.
-- [Requirements status](validation/requirements-status.md) records retained
-  evidence, credited behavior, and open validation gaps.
