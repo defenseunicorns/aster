@@ -14,7 +14,7 @@ use crate::application::{
 };
 use crate::journal_directory::JournalDirectory;
 use redb::backends::FileBackend;
-use redb::{Database, Durability, ReadableDatabase, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::{error::Error, path::Path};
 
@@ -252,7 +252,7 @@ impl Journal {
         sync_parent: impl FnOnce(&JournalDirectory) -> Result<()>,
     ) -> Result<()> {
         let database = redb::Builder::new()
-            .create_with_backend(FileBackend::new(directory.file(path, true)?)?)?;
+            .create_with_backend(FileBackend::new(directory.file(path, true)?))?;
         let journal = Self {
             poisoned: std::cell::Cell::new(false),
             database,
@@ -282,7 +282,7 @@ impl Journal {
     }
     fn open_in(directory: JournalDirectory, path: &Path, client: &[u8]) -> Result<Self> {
         let database = redb::Builder::new()
-            .create_with_backend(FileBackend::new(directory.file(path, false)?)?)?;
+            .create_with_backend(FileBackend::new(directory.file(path, false)?))?;
         let read = database.begin_read()?;
         let table = read.open_table(CHECKPOINT)?;
         let raw = table.get("state")?.ok_or("journal metadata missing")?;

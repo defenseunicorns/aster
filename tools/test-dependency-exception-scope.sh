@@ -63,23 +63,21 @@ fi
 ASTER_TEST_REAL_CARGO="$real_cargo" ASTER_TEST_SCOPE_MODE=reorder \
   ASTER_TEST_SCOPE_PACKAGE=basic-toml CARGO="$scope_cargo" sh "$checker"
 
-for package in basic-toml proc-macro-error2; do
-  for mode in escape fuzz empty reverse-failure; do
-    expected_status=1
-    if [ "$mode" = reverse-failure ]; then expected_status=97; fi
-    if ASTER_TEST_REAL_CARGO="$real_cargo" ASTER_TEST_SCOPE_MODE="$mode" \
-      ASTER_TEST_SCOPE_PACKAGE="$package" CARGO="$scope_cargo" \
-      sh "$checker" >"$temporary_directory/output" 2>&1; then
-      status=0
-    else
-      status=$?
-    fi
-    if [ "$status" -ne "$expected_status" ]; then
-      printf 'dependency-exception regression failed: %s %s returned %s, expected %s\n' \
-        "$package" "$mode" "$status" "$expected_status" >&2
-      exit 1
-    fi
-  done
+for mode in escape fuzz empty reverse-failure; do
+  expected_status=1
+  if [ "$mode" = reverse-failure ]; then expected_status=97; fi
+  if ASTER_TEST_REAL_CARGO="$real_cargo" ASTER_TEST_SCOPE_MODE="$mode" \
+    ASTER_TEST_SCOPE_PACKAGE=basic-toml CARGO="$scope_cargo" \
+    sh "$checker" >"$temporary_directory/output" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  if [ "$status" -ne "$expected_status" ]; then
+    printf 'dependency-exception regression failed: %s %s returned %s, expected %s\n' \
+      basic-toml "$mode" "$status" "$expected_status" >&2
+    exit 1
+  fi
 done
 
 second_basic_toml_lock="$temporary_directory/second-basic-toml.lock"
@@ -94,16 +92,27 @@ printf '%s\n' \
   >>"$second_basic_toml_lock"
 check_rejected_root_lock 'second locked basic-toml version' "$second_basic_toml_lock"
 
-alternate_proc_macro_source_lock="$temporary_directory/alternate-proc-macro-error2-source.lock"
+alternate_age_source_lock="$temporary_directory/alternate-age-source.lock"
 rewrite_locked_field \
-  proc-macro-error2 \
+  age \
   source \
-  'source = "git+https://example.invalid/proc-macro-error2#0000000000000000000000000000000000000000"' \
+  'source = "git+https://github.com/str4d/rage?rev=0000000000000000000000000000000000000000#0000000000000000000000000000000000000000"' \
   "$repository_root/Cargo.lock" \
-  "$alternate_proc_macro_source_lock"
+  "$alternate_age_source_lock"
 check_rejected_root_lock \
-  'same-version proc-macro-error2 from an alternate source' \
-  "$alternate_proc_macro_source_lock"
+  'same-version age from an alternate revision' \
+  "$alternate_age_source_lock"
+
+extra_age_git_package_lock="$temporary_directory/extra-age-git-package.lock"
+cp "$repository_root/Cargo.lock" "$extra_age_git_package_lock"
+printf '%s\n' \
+  '' \
+  '[[package]]' \
+  'name = "unexpected-age-package"' \
+  'version = "0.12.0"' \
+  'source = "git+https://github.com/str4d/rage?rev=f7c95f4c067049085944e914ef4e7321fe03e7b9#f7c95f4c067049085944e914ef4e7321fe03e7b9"' \
+  >>"$extra_age_git_package_lock"
+check_rejected_root_lock 'third package from the pinned age Git source' "$extra_age_git_package_lock"
 
 changed_basic_toml_checksum_lock="$temporary_directory/changed-basic-toml-checksum.lock"
 rewrite_locked_field \
@@ -116,4 +125,4 @@ check_rejected_root_lock \
   'same-version basic-toml with a changed checksum' \
   "$changed_basic_toml_checksum_lock"
 
-printf '%s\n' 'dependency-exception regression passed: equivalent reverse graphs pass; both advisory boundaries, graph failures, and unreviewed lockfile provenance fail closed'
+printf '%s\n' 'dependency-exception regression passed: equivalent reverse graphs pass; the advisory boundary, graph failures, and unreviewed lockfile provenance fail closed'

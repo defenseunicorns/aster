@@ -1019,13 +1019,13 @@ fn next_reanchor_transfer_write(
     let key = match root {
         PressureReanchorRoot::Publication => write
             .open_table(BLOB_PRESSURE_PUBLICATION_ROOTS)?
-            .range::<&[u8]>((lower, upper))?
+            .range((lower, upper))?
             .next()
             .transpose()?
             .map(|(key, _)| key.value().to_vec()),
         PressureReanchorRoot::Pending => write
             .open_table(BLOB_PRESSURE_PENDING_ROOTS)?
-            .range::<&[u8]>((lower, upper))?
+            .range((lower, upper))?
             .next()
             .transpose()?
             .map(|(key, _)| key.value().to_vec()),
@@ -2251,7 +2251,7 @@ fn select_content_publication_read(
         PressureSelectionEligibility::AllVisible => BLOB_PRESSURE_CONTENT_PUBLICATIONS,
         PressureSelectionEligibility::DurableOnly => BLOB_PRESSURE_DURABLE_CONTENT_PUBLICATIONS,
     })?;
-    for row in table.range::<&[u8]>((
+    for row in table.range((
         std::ops::Bound::Included(prefix.as_slice()),
         std::ops::Bound::Excluded(upper.as_slice()),
     ))? {
@@ -4845,7 +4845,7 @@ fn variant_progress_write(
     };
     let chunks = write.open_table(super::BLOB_CHUNKS)?;
     let mut committed = 0u64;
-    for row in chunks.range::<&[u8]>((
+    for row in chunks.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -5262,7 +5262,7 @@ pub(crate) fn variant_references_write(
     last[..32].copy_from_slice(variant.as_bytes());
     let table = write.open_table(super::lifecycle::BLOB_VARIANT_REFERENCES)?;
     let mut references = Vec::new();
-    for row in table.range::<&[u8]>((
+    for row in table.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -5301,7 +5301,7 @@ pub(crate) fn bounded_variant_references_write(
     let mut last = [0xffu8; 65];
     last[..32].copy_from_slice(variant.as_bytes());
     let table = write.open_table(super::lifecycle::BLOB_VARIANT_REFERENCES)?;
-    let mut range = table.range::<&[u8]>((
+    let mut range = table.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))?;
@@ -5834,7 +5834,7 @@ fn bounded_variant_progress_write(
     let chunks = write.open_table(super::BLOB_CHUNKS)?;
     let mut committed = 0u64;
     let mut chunk_rows = 0u64;
-    for row in chunks.range::<&[u8]>((
+    for row in chunks.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -6662,7 +6662,7 @@ pub(crate) fn remove_drained_variant_write(
     last[..32].copy_from_slice(variant.as_bytes());
     if write
         .open_table(super::lifecycle::BLOB_VARIANT_REFERENCES)?
-        .range::<&[u8]>((
+        .range((
             std::ops::Bound::Included(first.as_slice()),
             std::ops::Bound::Included(last.as_slice()),
         ))?
