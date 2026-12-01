@@ -60,11 +60,24 @@ check_exact_locked_package() {
 }
 
 crates_io_source='registry+https://github.com/rust-lang/crates.io-index'
-check_exact_locked_package \
-  proc-macro-error2 \
-  2.0.1 \
-  "$crates_io_source" \
-  11ec05c52be0a07b08061f7dd003e7d7092e0472bc731b4af7bb1ef876109802
+age_revision=f7c95f4c067049085944e914ef4e7321fe03e7b9
+age_source="git+https://github.com/str4d/rage?rev=$age_revision#$age_revision"
+check_exact_locked_package age 0.12.0 "$age_source" ''
+check_exact_locked_package age-core 0.12.0 "$age_source" ''
+
+# cargo-deny matches Git repositories by host and path. Check the package names
+# and revision in the root lockfile, and keep the fuzz lockfile registry-only.
+git_packages() {
+  awk '/^name = / { name = $3 } /^source = "git\+/ { print name }' "$1"
+}
+root_git_packages=$(git_packages "$root_lockfile")
+fuzz_git_packages=$(git_packages "$repository_root/fuzz/Cargo.lock")
+expected_git_packages=$(printf '%s\n' '"age"' '"age-core"')
+if [ "$root_git_packages" != "$expected_git_packages" ] || [ -n "$fuzz_git_packages" ]; then
+  printf '%s\n' 'dependency-exception scope failed: only the pinned age and age-core workspace packages may use Git' >&2
+  exit 1
+fi
+
 check_exact_locked_package \
   basic-toml \
   0.1.10 \
@@ -105,8 +118,6 @@ check_reverse_boundary() {
   fi
 }
 
-check_reverse_boundary proc-macro-error2@2.0.1 \
-  'proc-macro-error2 i18n-embed-fl age aster-provisioning-age'
 check_reverse_boundary basic-toml@0.1.10 \
   'basic-toml i18n-config i18n-embed-fl i18n-embed-impl i18n-embed age aster-provisioning-age'
 
@@ -120,14 +131,12 @@ fuzz_tree=$(
     --prefix none \
     --format '{p}'
 )
-for package in proc-macro-error2 basic-toml; do
-  if printf '%s\n' "$fuzz_tree" | awk -v package="$package" '
-    $1 == package { found = 1 }
-    END { exit !found }
-  '; then
-    printf 'dependency-exception scope failed: ignored %s is present in the excluded fuzz graph\n' "$package" >&2
-    exit 1
-  fi
-done
+if printf '%s\n' "$fuzz_tree" | awk '
+  $1 == "basic-toml" { found = 1 }
+  END { exit !found }
+'; then
+  printf '%s\n' 'dependency-exception scope failed: basic-toml is present in the excluded fuzz graph' >&2
+  exit 1
+fi
 
-printf '%s\n' 'dependency-exception scope passed: RUSTSEC-2026-0173 and RUSTSEC-2026-0374 retain reviewed lockfile provenance, are confined to the age pilot localization boundary, and are absent from fuzz'
+printf '%s\n' 'dependency-exception scope passed: pinned age sources and the RUSTSEC-2026-0374 scope remain confined to the pilot'
