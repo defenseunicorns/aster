@@ -4452,7 +4452,7 @@ fn first_retirement_reference_write(
     let (lower, upper) = retirement_reference_bounds(kind, target)?;
     let table = write.open_table(CUSTODY_RETIREMENT_REFERENCES)?;
     let row = table
-        .range::<&[u8]>((
+        .range((
             std::ops::Bound::Included(lower.as_slice()),
             std::ops::Bound::Excluded(upper.as_slice()),
         ))?
@@ -6117,7 +6117,7 @@ impl Store {
             .map_or(std::ops::Bound::Unbounded, |encoded| {
                 std::ops::Bound::Excluded(encoded.as_slice())
             });
-        for row in retirements.range::<&[u8]>((lower, std::ops::Bound::Unbounded))? {
+        for row in retirements.range((lower, std::ops::Bound::Unbounded))? {
             let (key, value) = row?;
             let key = CustodyObjectKey::decode(key.value())?;
             let record = decode_retirement(value.value())?;
@@ -6168,7 +6168,7 @@ impl Store {
                 std::ops::Bound::Excluded(encoded.as_slice())
             });
         let mut marked = 0usize;
-        for row in items.range::<&[u8]>((lower, std::ops::Bound::Unbounded))? {
+        for row in items.range((lower, std::ops::Bound::Unbounded))? {
             let (key, value) = row?;
             let key = CustodyObjectKey::decode(key.value())?;
             let record = decode_item(value.value())?;
@@ -7758,7 +7758,7 @@ impl Store {
                     );
                     upper.extend_from_slice(&[u8::MAX; 33]);
                     read.open_table(CUSTODY_EXPIRATIONS)?
-                        .range::<&[u8]>(lower.as_slice()..=upper.as_slice())?
+                        .range(lower.as_slice()..=upper.as_slice())?
                         .next()
                         .transpose()?
                         .is_some()
@@ -7817,7 +7817,7 @@ impl Store {
                 candidates.extend(
                     write
                         .open_table(CUSTODY_EXPIRATIONS)?
-                        .range::<&[u8]>(lower.as_slice()..=upper.as_slice())?
+                        .range(lower.as_slice()..=upper.as_slice())?
                         .take(remaining)
                         .map(|row| row.map(|(key, _)| key.value().to_vec()))
                         .collect::<Result<Vec<_>, redb::StorageError>>()?,
