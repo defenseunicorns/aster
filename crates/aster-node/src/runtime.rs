@@ -45752,20 +45752,25 @@ mod tests {
     #[tokio::test]
     async fn published_event_wakes_coordinated_iroh_before_periodic_tick() {
         let test_root = root("automatic-iroh-event-peer");
-        let local_state = test_root.join("local");
-        let peer_state = test_root.join("peer");
+        let mut local_state = test_root.join("local");
+        let mut peer_state = test_root.join("peer");
         for state in [&local_state, &peer_state] {
             fs::create_dir_all(state).expect("automatic Iroh state");
             #[cfg(unix)]
             fs::set_permissions(state, fs::Permissions::from_mode(0o700))
                 .expect("owner-only automatic Iroh state");
         }
-        let local_carrier = NodeIdentity::load_or_create(&local_state)
+        let mut local_carrier = NodeIdentity::load_or_create(&local_state)
             .expect("automatic Iroh local carrier")
             .id();
-        let peer_carrier = NodeIdentity::load_or_create(&peer_state)
+        let mut peer_carrier = NodeIdentity::load_or_create(&peer_state)
             .expect("automatic Iroh peer carrier")
             .id();
+        // The lower carrier initiates the ordinary startup contact.
+        if peer_carrier < local_carrier {
+            std::mem::swap(&mut local_state, &mut peer_state);
+            std::mem::swap(&mut local_carrier, &mut peer_carrier);
+        }
         let placeholder = SocketAddr::from(([127, 0, 0, 1], 9));
         let mut issued = issue_missions(2);
         let local = issued.remove(0);
@@ -45877,8 +45882,20 @@ mod tests {
         );
         let events = node.selected_events();
         let client = subscription_fixture_client(&events).await;
+        let peer_events = peer_node.selected_events();
+        // Consume the immediate interval tick with admission closed, then let
+        // the ordinary contact triggered by opening admission finish.
+        timeout(Duration::from_secs(2), async {
+            while node.contact_activity_snapshot().transport_blocked == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup interval tick reaches the closed transport gate");
+        assert!(peer_node.open_transport_admission());
         assert!(node.open_transport_admission());
-        tokio::task::yield_now().await;
+        wait_for_authenticated_contacts(&events, 1, "startup Iroh local").await;
+        wait_for_authenticated_contacts(&peer_events, 1, "startup Iroh peer").await;
         assert_eq!(
             node.contact_activity_snapshot()
                 .automatic_event_attempts_parked,
@@ -45915,7 +45932,6 @@ mod tests {
         })
         .await
         .expect("published Event must select Iroh before the 60-second periodic tick");
-        assert!(peer_node.open_transport_admission());
         timeout(Duration::from_secs(5), async {
             while node
                 .contact_activity_snapshot()
@@ -45942,14 +45958,13 @@ mod tests {
         .await
         .expect("automatic Iroh attempt reaches Event admission");
         assert_eq!(
-            peer_node
-                .selected_events()
+            peer_events
                 .status()
                 .await
                 .expect("peer contact status")
                 .authenticated_contacts,
-            0,
-            "an opened automatic Iroh carrier cannot authenticate before shared Event admission"
+            1,
+            "only the startup contact can authenticate before shared Event admission"
         );
 
         drop(held_event_session);
@@ -45958,9 +45973,8 @@ mod tests {
             .try_reserve_native_iroh()
             .expect_err("the queued automatic reservation owns released Event capacity");
         assert_eq!(later.reason(), ContactReason::AdmissionBusy);
-        wait_for_authenticated_contacts(&node.selected_events(), 1, "automatic Iroh local").await;
-        wait_for_authenticated_contacts(&peer_node.selected_events(), 1, "automatic Iroh peer")
-            .await;
+        wait_for_authenticated_contacts(&events, 2, "automatic Iroh local").await;
+        wait_for_authenticated_contacts(&peer_events, 2, "automatic Iroh peer").await;
         assert_eq!(
             node.contact_activity_snapshot()
                 .automatic_event_admission_entries,
