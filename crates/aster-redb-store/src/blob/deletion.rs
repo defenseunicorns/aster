@@ -1338,7 +1338,7 @@ pub(crate) fn plan_variant_admission_write(
     let last = chunk_key(variant, u64::MAX);
     if let Some(row) = write
         .open_table(BLOB_DELETION_CHUNKS)?
-        .range::<&[u8]>((
+        .range((
             std::ops::Bound::Included(first.as_slice()),
             std::ops::Bound::Included(last.as_slice()),
         ))?
@@ -1355,7 +1355,7 @@ pub(crate) fn plan_variant_admission_write(
     }
     let active_chunks = write.open_table(super::BLOB_CHUNKS)?;
     let mut originals = Vec::new();
-    for row in active_chunks.range::<&[u8]>((
+    for row in active_chunks.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -2492,7 +2492,7 @@ fn load_manifest_write(
     let last = chunk_key(variant, u64::MAX);
     let chunks = write.open_table(BLOB_DELETION_CHUNKS)?;
     let mut encoded_chunks = Vec::new();
-    for row in chunks.range::<&[u8]>((
+    for row in chunks.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -2710,7 +2710,7 @@ fn select_physical_work_read_inner(
     let mut bytes_examined = 0u64;
     let mut last_scanned = None;
     let mut exhausted_budget = false;
-    let mut manifest_rows = manifests.range::<&[u8]>((lower, upper))?;
+    let mut manifest_rows = manifests.range((lower, upper))?;
     loop {
         if rows_examined >= rows_budget
             || bytes_examined
@@ -2755,6 +2755,7 @@ fn select_physical_work_read_inner(
         selected = Some((variant, header));
         break;
     }
+    drop(manifest_rows);
     drop(manifests);
     let Some((variant, manifest)) = selected else {
         return if exhausted_budget {
@@ -2806,7 +2807,7 @@ fn select_physical_work_read_inner(
                 };
             let chunks = read.open_table(BLOB_DELETION_CHUNKS)?;
             let mut chunk_rows =
-                chunks.range::<&[u8]>((lower, std::ops::Bound::Included(last.as_slice())))?;
+                chunks.range((lower, std::ops::Bound::Included(last.as_slice())))?;
             loop {
                 if rows_examined >= rows_budget
                     || bytes_examined
@@ -3083,7 +3084,7 @@ pub(crate) fn finalize_manifest_write(
     }
     if write
         .open_table(super::BLOB_CHUNKS)?
-        .range::<&[u8]>((
+        .range((
             std::ops::Bound::Included(chunk_key(manifest.variant_id, 0).as_slice()),
             std::ops::Bound::Included(chunk_key(manifest.variant_id, u64::MAX).as_slice()),
         ))?
@@ -3240,7 +3241,7 @@ pub(crate) fn move_variant_to_manifest_for_test(
     let last = chunk_key(variant, u64::MAX);
     let active_chunks = write.open_table(super::BLOB_CHUNKS)?;
     let mut originals = Vec::new();
-    for row in active_chunks.range::<&[u8]>((
+    for row in active_chunks.range((
         std::ops::Bound::Included(first.as_slice()),
         std::ops::Bound::Included(last.as_slice()),
     ))? {
@@ -4276,7 +4277,7 @@ pub(crate) fn checkpoint_blob_deletion_ages_write(
             .map_or(std::ops::Bound::Unbounded, |variant| {
                 std::ops::Bound::Excluded(variant.as_slice())
             });
-        let mut range = manifests.range::<&[u8]>((lower, std::ops::Bound::Unbounded))?;
+        let mut range = manifests.range((lower, std::ops::Bound::Unbounded))?;
         while rows_examined < rows_budget {
             let Some(row) = range.next() else {
                 range_exhausted = true;

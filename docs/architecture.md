@@ -9,13 +9,10 @@ the complete protocol and semantic reference implementation.
 | Event | Direct Iroh or one operator-pinned controlled Iroh relay | Live Rust handle, stopped Rust handle, and local ConnectRPC agent |
 | State | Class-specific direct-Iroh reconciliation | Cloneable live Rust handle and exclusive stopped Rust facade |
 | Record | Class-specific direct-Iroh reconciliation | Cloneable live Rust handle and exclusive stopped Rust facade |
-| Blob | Semantic-v7/v8 profile-4 direct range stream; v7 durable-only, v8 authenticated finite custody | Cloneable live Rust handle, exclusive stopped Rust handle, and encrypted local depot |
+| Blob | Semantic-v9/profile-5 native-pack streaming with durable checkpoints and authenticated finite custody | Cloneable live Rust handle, exclusive stopped Rust handle, and encrypted local depot |
 
 Read the diagrams from broadest to narrowest: application surfaces, runtime
-ownership, then the publication and contact flows for each mechanism. Exact
-evidence and remaining release gates live in
-[requirements status](validation/requirements-status.md), not in these
-diagrams.
+ownership, then the publication and contact flows for each mechanism.
 
 ## Components and trust boundaries
 
@@ -69,6 +66,16 @@ flowchart LR
     Carrier <--> Peer["Peer aster-node"]
 ```
 
+`aster-profile` supplies the complete reconciliation key and canonical inventory
+ordering; it does not establish source identity or authorization.
+`aster-negentropy` maps those keys to timestamp zero, so set difference does not
+depend on wall clocks or insertion order. Control transfer IDs are SHA-256
+identities of exact sealed control envelopes. Event, State, Record, and Blob
+source transfer IDs likewise identify exact sealed representations, not their
+source-authenticated semantic identities. Reconciliation and Fetch/Offer retain
+these class-specific transfer identities; redb keeps separate semantic indexes
+while sharing publisher-dot and causal-frontier authority across data classes.
+
 `aster-node` is the sole composition root. `aster-iroh` authenticates only the
 carrier endpoint and provides bounded direct exchange or exchange through one
 operator-pinned controlled relay. That relay is connectivity infrastructure,
@@ -119,6 +126,18 @@ or key-bearing state is released, so retained clones return sanitized
 `StateUnavailable`. A stopped facade can acquire the writer only after the live
 actor has exited and must close before a new actor starts.
 
+The static Event bridge uses this same redb authority, rather than a separate
+store that could disagree about active routes. It commits authorization
+activation, exact source and wrapper bytes, route dependencies, and the active
+projection atomically under the store's item and byte limits. It retains the
+authorization chain and per-edge generation high-water marks. After reopen,
+the core adapter must verify the complete chain and exact route bytes against
+current policy and those high-water marks before exposing a route as current;
+a valid but stale authorization prefix is insufficient. The receiver commits
+its local outcome before returning a bridge result. See the
+[Event bridge transfer contract](protocol.md#93-selected-semantic-v6-event-bridge-transfer)
+for bounded offers, receiver checks, and payload delivery.
+
 For a semantic-v9 contact, the first protected exchange negotiates a transfer
 profile independently for Event, State, Record, Blob, and EventBridge. State,
 Record, and EventBridge use `LegacyV6`. Event requires `EventPagesV1` and Blob
@@ -145,7 +164,7 @@ deadlines, and every age/checkpoint/index change commits atomically. This avoids
 both wall-clock reconstruction and an unbounded restart scan. Reaching TTL on
 the conservative lower bound feeds the existing marked-then-retired Event
 lifecycle, including lease drain. Wire claims and durable item encoding do not
-change. On Linux, semantic-v8 Blob uses the same conservative lower-bound
+change. On Linux, semantic-v9 Blob uses the same conservative lower-bound
 lifetime model; Blob route-only custody remains later work.
 
 Each mission-authenticated contact runs class-separated State and Record
@@ -277,11 +296,12 @@ Event, State, and Record. A running node exposes a cloneable
 `SelectedBlobHandle`; the exclusive `SelectedBlobNode` remains available for
 stopped-state streaming after the actor exits. Live publication accepts an
 owned, already-open regular file positioned at byte zero, rejects empty input,
-and is capped at 64 MiB/1,024 canonical 64-KiB chunks. A live read returns one
-freshly authenticated, zeroize-on-drop plaintext page of `1..=64 KiB`; the
-stopped facade retains its synchronous caller-owned streaming interface. The
-runtime separately uses semantic-v7/v8 profile-4 Blob source and range-stream
-frames; v5/v6 carrier attempts fail before IO. `BlobId` commits the exact
+and is capped at 64 MiB through the profile-5 native 1-MiB segment pipeline.
+A live read returns one freshly authenticated, zeroize-on-drop plaintext page
+of at most 512 KiB; an empty Blob has an empty terminal page. The stopped
+facade retains its synchronous caller-owned streaming interface through 8 GiB.
+The runtime uses semantic-v9/profile-5 native-pack streaming; older hybrid
+peers fail negotiation. `BlobId` commits the exact
 plaintext bytes, canonical chunk profile,
 and media/schema identity metadata. It is not a metadata-independent whole-byte
 content identifier.
@@ -435,7 +455,7 @@ exact work as one bounded atomic unit; policy or continuity failures otherwise
 withhold or reject it. Permanent fences remain, and retained retirement records
 expire after 45 days of accumulated conservative lower-bound age. Finite Blob
 TTL and bounded strictly-lower-priority pressure recovery are selected under
-semantic-v8 custody on Linux. The selected Linux local-agent and `asterctl`
+semantic-v9 custody on Linux. The selected Linux local-agent and `asterctl`
 path exposes bounded Blob publish/read operations with durable or finite TTL.
 Route-only custody, public GC controls, Blob subscription/status RPCs and CLI
 commands, and FFI lifecycle controls remain unimplemented.
@@ -562,5 +582,3 @@ and non-Unix behavior are outside the proof.
 - [Protocol](protocol.md) defines the wire and semantic contract.
 - [Security model](security.md) describes security properties and production
   gates.
-- [Requirements status](validation/requirements-status.md) records retained
-  evidence, credited behavior, and open validation gaps.

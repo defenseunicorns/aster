@@ -4993,7 +4993,7 @@ struct OpenedStoreBacking {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 struct ProcessWriterLock {
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -5002,11 +5002,14 @@ struct ProcessWriterLock;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn acquire_process_writer_lock(file: &std::fs::File) -> Result<ProcessWriterLock, StoreError> {
     let retained = file.try_clone().map_err(StoreError::StorePath)?;
-    match rustix::fs::flock(
-        &retained,
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    ) {
-        Ok(()) => Ok(ProcessWriterLock { _file: retained }),
+    lock_process_writer_file(&retained)?;
+    Ok(ProcessWriterLock { file: retained })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn lock_process_writer_file(file: &std::fs::File) -> Result<(), StoreError> {
+    match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(()),
         Err(error) if error == rustix::io::Errno::WOULDBLOCK => Err(StoreError::StoreInUse),
         Err(error) => Err(StoreError::StorePath(error.into())),
     }
@@ -5258,23 +5261,23 @@ fn sync_store_parent(parent: &std::fs::File, path: &Path) -> std::io::Result<()>
 struct LockedStoreBackend(std::sync::Arc<FileBackend>);
 
 impl redb::StorageBackend for LockedStoreBackend {
-    fn len(&self) -> std::io::Result<u64> {
+    fn len(&self) -> Result<u64, redb::BackendError> {
         self.0.len()
     }
 
-    fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
         self.0.read(offset, out)
     }
 
-    fn set_len(&self, len: u64) -> std::io::Result<()> {
+    fn set_len(&self, len: u64) -> Result<(), redb::BackendError> {
         self.0.set_len(len)
     }
 
-    fn sync_data(&self) -> std::io::Result<()> {
+    fn sync_data(&self) -> Result<(), redb::BackendError> {
         self.0.sync_data()
     }
 
-    fn write(&self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), redb::BackendError> {
         self.0.write(offset, data)
     }
 }
@@ -5284,7 +5287,7 @@ fn check_store_backing(
     check: fn(&redb::ReadTransaction) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     let file = backing.file.try_clone().map_err(StoreError::StorePath)?;
-    let database = redb::Builder::new().open_read_only_with_backend(FileBackend::new(file)?)?;
+    let database = redb::Builder::new().open_read_only_with_backend(FileBackend::new(file))?;
     check(&database.begin_read()?)
 }
 
@@ -5295,7 +5298,7 @@ fn database_from_store_backing(
     use std::ops::Bound::Unbounded;
 
     let process_writer_lock = acquire_process_writer_lock(&backing.file)?;
-    let backend = std::sync::Arc::new(FileBackend::new(backing.file)?);
+    let backend = std::sync::Arc::new(FileBackend::new(backing.file));
     if !backend
         .try_lock_range(Unbounded, Unbounded)
         .map_err(redb::StorageError::from)?
@@ -5320,6 +5323,10 @@ fn database_from_store_backing(
         Err(redb::DatabaseError::DatabaseAlreadyOpen) => return Err(StoreError::StoreInUse),
         Err(error) => return Err(error.into()),
     };
+    // Redb 5's Linux compatibility probe can unlock the flock shared by
+    // these descriptors. Restore it while redb's own writer lock is held.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    lock_process_writer_file(&process_writer_lock.file)?;
     #[cfg(unix)]
     {
         if let Err(error) = sync_store_parent(&parent_directory, &path) {
@@ -5887,7 +5894,7 @@ impl Store {
         let backing = open_read_only_store_backing(&path)?;
         let before = backing.identity;
         let database =
-            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file)?)?;
+            redb::Builder::new().open_read_only_with_backend(FileBackend::new(backing.file))?;
         let after = open_read_only_store_backing(&path)?.identity;
         if before != after {
             return Err(StoreError::StoreBackingInvariant(
@@ -6978,7 +6985,7 @@ impl Store {
                 std::ops::Bound::Included(start.as_slice()),
                 std::ops::Bound::Included(end.as_slice()),
             );
-            let mut rows = pending.range::<&[u8]>(bounds)?;
+            let mut rows = pending.range(bounds)?;
             loop {
                 if pending_rows_scanned == scan_limit || structurally_active == delivery_limit {
                     pending_has_more = rows.next().transpose()?.is_some();
@@ -14025,7 +14032,7 @@ fn ensure_frontier_capacity(
     let frontier = write.open_table(CAUSAL_FRONTIER)?;
     let mut direct_publishers = 0usize;
     let mut incoming_present = false;
-    for row in frontier.range::<&[u8]>((
+    for row in frontier.range((
         std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
     ))? {
@@ -15349,7 +15356,7 @@ fn event_gap_scan_plan_read(
     let mut candidates = Vec::with_capacity(scan_limit);
     let mut has_more = false;
     let mut scanned_through = after_sequence;
-    for (scanned_rows, row) in accepted.range::<&[u8]>(bounds)?.enumerate() {
+    for (scanned_rows, row) in accepted.range(bounds)?.enumerate() {
         let (key, value) = row?;
         let key = key.value();
         if !key.starts_with(&stream) {

@@ -3115,7 +3115,7 @@ impl Store {
             let table = write.open_table(definition)?;
             let next = match cursor.position.as_deref() {
                 Some(after) => table
-                    .range::<&[u8]>((Excluded(after), Unbounded))?
+                    .range((Excluded(after), Unbounded))?
                     .next()
                     .transpose()?,
                 None => table.iter()?.next().transpose()?,

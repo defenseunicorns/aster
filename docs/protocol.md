@@ -507,13 +507,12 @@ promotion. The 8-GiB ceiling permits 8,192 native segments. Local upload and
 peer transfer resume from durable pack checkpoints without whole-Blob RAM
 growth.
 
-The selected node's legacy application profile fixes canonical chunks at 64 KiB. A
-stopped `SelectedBlobNode` retains synchronous streaming, while
-`RunningNode::selected_blobs()` returns a cloneable live handle. Live publish
-takes ownership of a nonempty regular file positioned at byte zero and admits
-at most 64 MiB/1,024 chunks; live read returns one freshly authenticated,
-zeroize-on-drop page of `1..=64 KiB`. These application chunk/page bounds are
-separate from the historical semantic-v5 carrier range bound of 16 KiB in §9.2.
+A stopped `SelectedBlobNode` supports synchronous reader publication of nonempty
+input through 8 GiB. The live regular-file publisher accepts a nonempty file
+positioned at byte zero through 64 MiB. Both paths use profile-5 native 1-MiB
+segments. Live reads return authenticated, zeroize-on-drop pages of at most
+512 KiB; an empty Blob has an empty terminal page. These application limits
+are separate from the historical semantic-v5 carrier range bound in §9.2.
 Neither surface treats a redb projection as authorization: it freshly verifies
 the selected source and current policy/lineage and requires the exact
 authenticated `BlobDepotCompletion` capability before opening that depot
@@ -1006,7 +1005,7 @@ input but are not selected.
 Profile 4 is a historical semantic-v7/v8 allocation. Its codecs and original
 vectors remain readable, but it is not a runtime offer or transfer path.
 
-Profile 5 limits: 8,589,934,592 plaintext bytes; 8,192 native segments; 16,777,216 authenticated-source bytes.
+Profile 5 limits: 8,589,934,592 plaintext bytes; 8,192 native segments; 401,902 canonical authenticated SOURCE bytes. The redb source container has a separate 16,777,216-byte ceiling; it does not enlarge the canonical SOURCE or wire limit.
 Profile 5 size classes: 1,048,576 plaintext segment bytes; 1,048,706 encoded ASTRBS02 record bytes; 1,048,710 length-prefixed DATA-body bytes; 134,217,728 checkpoint bytes; 2,097,152 Iroh frame bytes.
 `StreamOpenV1.total_len` is the native pack wire length, not the plaintext
 object length. Its exact maximum for the profile-5 maximum shape is
@@ -1886,8 +1885,13 @@ must not be treated as broadcast validation.
 
 ## 16. Discovery and link profiles
 
-Every IP local-discovery packet is exactly 64 bytes and has mandatory zero
-padding. An advertisement is `type=1 u8 || nonce[16] || proof[16] || zero[31]`.
+`aster-ip` and `aster-relay` no longer ship. The IP discovery, rendezvous, and
+framing descriptions in this section are retained only as historical protocol
+rationale; they are not current implementation or conformance claims.
+
+Every retired IP local-discovery packet was exactly 64 bytes and had mandatory
+zero padding. An advertisement was
+`type=1 u8 || nonce[16] || proof[16] || zero[31]`.
 The nonce is fresh OS cryptographic randomness. The provisioned 128-bit
 discovery token is never transmitted. The proof is the 16-byte output of
 HKDF-SHA-256 with salt `"aster/ip-discovery-proof/v1"`, IKM equal to the
@@ -1941,10 +1945,11 @@ a transport for an item. The reference runtime consumes MTU and retry timing;
 the high-level host currently selects configured carriers round-robin and does
 not yet optimize for cost, bandwidth, emission, or broadcast capability.
 
-The IP adapter prefixes opaque data with `type=0 u8` and accepts UDP datagrams no
-larger than 65,507 bytes only from an explicitly registered endpoint. A DATA
-datagram from any other source is discarded before route construction or core
-delivery. Explicit registration is either direct `register_peer` provisioning or
+The retired IP adapter prefixed opaque data with `type=0 u8` and accepted UDP
+datagrams no larger than 65,507 bytes only from an explicitly registered
+endpoint. A DATA datagram from any other source is discarded before route
+construction or core delivery. Explicit registration is either direct
+`register_peer` provisioning or
 an embedding's `register_endpoint` call after it selects a discovery- or
 rendezvous-produced candidate; discovering an address does not register its DATA
 route automatically. One nonblocking receive poll examines at most 64 UDP
@@ -2180,8 +2185,8 @@ Event operation ledgers without mutation, migration, or maintenance.
 This local API addition allocates no semantic version, source-envelope format,
 reconciliation frame, or stable mesh registry value. Reference window,
 fairness, and session-rotation values are implementation bounds rather than
-protocol data-rate limits or supported-target performance claims. The exact
-reference decision is [Decision 0044](decisions/0044-pipeline-durable-event-publication.md).
+protocol data-rate limits or supported-target performance claims. See the
+[local agent guide](quickstart/connect-agent.md) for publication and recovery.
 
 The reference adapter and authenticated adjacency enforce these work,
 outbound, and replay limits:
@@ -2198,23 +2203,14 @@ outbound, and replay limits:
 | selected mutable class | 4,096 rows and 16 MiB encoded source bytes, independently for State and Record | an otherwise valid new object receives `DeferredCapacity`; no existing mutable row is pruned |
 | mutable fairness cursor | 256 configured mission peers, 4 peer/class/local-mode rows each, 1,024 rows total | startup rejects an overbound configured set and prunes rows for peers no longer configured; ordinary data quota cannot consume the reserve |
 | live application command lane | 32 commands shared by Event, State, Record, and Blob; one queued command for the joined Blob worker | a full Blob worker queue returns explicit `ResourceLimit`; shutdown and zeroization close both admissions and join the worker |
-| live Blob publication | one owned nonempty regular file at byte-zero cursor, at most 64 MiB and 1,024 fixed 64-KiB chunks | invalid shape is rejected; overbound input returns `ResourceLimit`; a source changed across the two passes returns conflict and cannot silently rebind the operation |
+| live Blob publication | one owned nonempty regular file at byte-zero cursor, at most 64 MiB, published through the profile-5 native 1-MiB segment pipeline | invalid shape is rejected; overbound input returns `ResourceLimit`; length changes return conflict, and exact retries verify previously committed source bytes before resuming |
 | streamed Blob publication | zero through 8 GiB and at most 8,192 native 1-MiB `ASTRBS02` segments | one bounded map/reorder/sink pipeline writes the same authenticated pack records later carried by DATA; provisional bytes remain charged until atomic lifecycle promotion; exact operation retry recovers durable local progress |
-| live Blob plaintext page | `1..=64 KiB`, spanning at most two canonical chunks | zero or overbound requests are rejected; the returned allocation zeroizes on drop; durable/cache/depot coherence loss is actor-fatal |
+| live Blob plaintext page | at most 512 KiB; an empty Blob has an empty terminal page | zero or overbound requests are rejected; the returned allocation zeroizes on drop; durable/cache/depot coherence loss is actor-fatal |
 | logical sends per pump | 128 | remaining due work keeps its monotonic deadline |
-| UDP datagrams examined per adapter poll | 64 | yields `None`; a later poll may continue queued input |
 | discardable unauthenticated carrier failures per runtime pump | 64 | yields with the contact intact; subsequent valid input can progress |
 | durable/deferred WANTs | 10,000 objects by default | compact metadata remains retryable without retaining ciphertext or payload |
 | incomplete fragment transfers | 16 transfers, 4 MiB aggregate, 10-minute idle TTL | exact per-transfer routes prevent cross-route assembly; idle/least-recently-active partial route and reassembly state are evicted together |
 | completed transfer records | 1,024 entries | FIFO eviction; conflicting unauthenticated route/transfer-ID reuse is discarded within the per-pump failure budget |
-| discovery recent announcements | 128 entries, 30-second TTL | new announcement returns backpressure until an entry expires |
-| discovery pending confirmations | 256 globally, 8 per canonical source IP, 30-second TTL | exact source-socket/announcement key; excess admission is ignored |
-| discovery emitted responses | 1,024 globally, 32 per canonical source IP, 30-second TTL | exact source-socket/announcement/challenge key; excess admission is ignored |
-| rendezvous client attempts | 128 entries, 120-second TTL | zero tokens reject; responses are one-shot and bound to the attempt's server and selected peer endpoint |
-| rendezvous waiting registrations | 4,096 globally, 64 per canonical source IP, absolute 120-second TTL | at most 64 datagrams are processed per poll; duplicates cannot refresh lifetime; excess admission is ignored |
-| rendezvous global response egress | 4,096-byte burst, 1,024 bytes/second monotonic refill | both replies atomically reserve their exact combined payload bytes; exhaustion retains the first registration |
-| rendezvous per-source response egress | 1,024-byte burst, 256 bytes/second monotonic refill per distinct canonical source; 4,096 entries; 120-second idle TTL | each distinct source is charged the full pair once; IPv4-mapped IPv6 is canonicalized; shared NATs share a budget; source state is created only on successful atomic reservation |
-| relay inbound header/body | 120-second header; body is 30 seconds plus length at 1,024 bps (542 seconds maximum) | deadline closes the client link and releases queued capacity |
 | DATA production per WANT | 16 messages of at most 64 KiB payload each | each backend batch is queued before expanding the next WANT; excess returns backpressure |
 | INTEREST selectors | 256 topics, 256 scopes, 4,096 topic-by-scope work units | rejected before inventory selection |
 | live State/Record inventory | 4,096 items and 16 MiB per class | startup authenticates retained network-profile rows; admission rejects excess |

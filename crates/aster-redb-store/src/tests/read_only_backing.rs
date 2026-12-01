@@ -55,6 +55,9 @@ fn preflight_replacement(unclean: bool) {
 fn readers_preserve_writer_exclusion_and_error_mapping() {
     let file = TestFile::new("read-only-writer-exclusion");
     let writer = Store::open_for_mission(&file.0, [0xa6; 32]).unwrap();
+    writer
+        .require_process_exclusive_lock()
+        .expect("live writer retains its exact backing lock");
     for result in [
         Store::require_numbered_publication_compatible(&file.0),
         Store::inspect_existing(&file.0).map(|_| ()),
@@ -68,7 +71,7 @@ fn readers_preserve_writer_exclusion_and_error_mapping() {
     let before = std::fs::read(&file.0).unwrap();
     let backing = open_read_only_store_backing(&file.0).unwrap();
     let reader = redb::Builder::new()
-        .open_read_only_with_backend(FileBackend::new(backing.file).unwrap())
+        .open_read_only_with_backend(FileBackend::new(backing.file))
         .unwrap();
     Store::inspect_existing(&file.0).expect("independent nested reader");
     Store::require_numbered_publication_compatible(&file.0).expect("nested preflight");
