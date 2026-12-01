@@ -467,8 +467,8 @@ impl PublicationJournal {
         let file = directory
             .file(path, true)
             .map_err(|error| journal_error(path, "create journal", error))?;
-        let database = FileBackend::new(file)
-            .and_then(|backend| redb::Builder::new().create_with_backend(backend))
+        let database = redb::Builder::new()
+            .create_with_backend(FileBackend::new(file))
             .map_err(|error| journal_error(path, "initialize", error))?;
         let state = JournalState {
             reconstructing: reconstruction_session.is_some(),
@@ -516,8 +516,8 @@ impl PublicationJournal {
         // FileBackend keeps the already validated descriptor and redb's writer
         // exclusion. Empty existing files are refused by open_journal_file, so
         // this cannot silently initialize a missing or empty journal.
-        let database = FileBackend::new(file)
-            .and_then(|backend| redb::Builder::new().create_with_backend(backend))
+        let database = redb::Builder::new()
+            .create_with_backend(FileBackend::new(file))
             .map_err(|error| journal_error(&path, "open exclusively", error))?;
         let journal = Self { database, path };
         let state = journal.read_state()?;

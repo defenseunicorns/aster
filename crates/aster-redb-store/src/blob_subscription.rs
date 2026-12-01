@@ -986,7 +986,7 @@ impl Store {
         retirement_end[..32].copy_from_slice(plan.subscription.as_bytes());
         let retirement_order = write.open_table(BLOB_RETIREMENT_DELIVERY_ORDER)?;
         let pending_retirement = {
-            let mut rows = retirement_order.range::<&[u8]>((
+            let mut rows = retirement_order.range((
                 std::ops::Bound::Included(retirement_start.as_slice()),
                 std::ops::Bound::Included(retirement_end.as_slice()),
             ))?;
@@ -1486,7 +1486,7 @@ impl Store {
         let order = read.open_table(BLOB_RETIREMENT_DELIVERY_ORDER)?;
         let primary = read.open_table(BLOB_RETIREMENT_DELIVERIES)?;
         let mut candidates = Vec::new();
-        for row in order.range::<&[u8]>((
+        for row in order.range((
             std::ops::Bound::Included(start.as_slice()),
             std::ops::Bound::Included(end.as_slice()),
         ))? {
@@ -1585,7 +1585,7 @@ impl Store {
         let order = write.open_table(BLOB_RETIREMENT_DELIVERY_ORDER)?;
         let mut observed = Vec::with_capacity(plan.candidates.len().saturating_add(1));
         for row in order
-            .range::<&[u8]>((
+            .range((
                 std::ops::Bound::Included(start.as_slice()),
                 std::ops::Bound::Included(end.as_slice()),
             ))?
@@ -2805,7 +2805,7 @@ pub(crate) fn plan_blob_delivery_retirement_write(
     let pending_rows = write.open_table(BLOB_SUBSCRIPTION_PENDING)?;
     let mut owner_rows = 0u64;
     let mut rows = Vec::new();
-    for row in owners.range::<&[u8]>((
+    for row in owners.range((
         std::ops::Bound::Included(start.as_slice()),
         std::ops::Bound::Included(end.as_slice()),
     ))? {
@@ -2973,13 +2973,10 @@ fn blob_retirement_delivery_expiry_plan_write(
     owner_start[..32].copy_from_slice(transfer.as_bytes());
     let mut owner_end = [0xff; 64];
     owner_end[..32].copy_from_slice(transfer.as_bytes());
-    for row in write
-        .open_table(BLOB_RETIREMENT_DELIVERY_OWNERS)?
-        .range::<&[u8]>((
-            std::ops::Bound::Included(owner_start.as_slice()),
-            std::ops::Bound::Included(owner_end.as_slice()),
-        ))?
-    {
+    for row in write.open_table(BLOB_RETIREMENT_DELIVERY_OWNERS)?.range((
+        std::ops::Bound::Included(owner_start.as_slice()),
+        std::ops::Bound::Included(owner_end.as_slice()),
+    ))? {
         let (owner_key, primary_key) = row?;
         let primary_key: [u8; 72] = primary_key.value().try_into().map_err(|_| {
             StoreError::BlobInvariant("Blob retirement-delivery owner value has invalid length")
