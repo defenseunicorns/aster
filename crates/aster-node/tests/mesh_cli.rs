@@ -2881,17 +2881,23 @@ fn normal_operation_preflight_preserves_incompatible_store_bytes() {
         let database = redb::Database::open(path).expect("open preflight fixture");
         let write = database.begin_write().unwrap();
         let kind = std::env::var(CHILD_KIND).unwrap();
-        let table: redb::TableDefinition<&[u8], &[u8]> =
-            redb::TableDefinition::new(match kind.as_str() {
-                "opaque" => "aster.items.v1",
-                "event" => "aster.event-operation-ledger.v3",
-                _ => "preflight-compatible-fixture",
-            });
-        write
-            .open_table(table)
-            .unwrap()
-            .insert(b"old-key".as_slice(), b"old-value".as_slice())
-            .unwrap();
+        {
+            let mut metadata = write
+                .open_table(redb::TableDefinition::<&str, u64>::new("aster.metadata.v1"))
+                .unwrap();
+            match kind.as_str() {
+                "unversioned" => {
+                    metadata.remove("store_format_version").unwrap();
+                }
+                "unsupported" => {
+                    metadata.insert("store_format_version", u64::MAX).unwrap();
+                }
+                "compatible" => {
+                    metadata.insert("preflight-compatible-fixture", 1).unwrap();
+                }
+                _ => panic!("unknown preflight fixture"),
+            }
+        }
         write.commit().unwrap();
         if std::env::var_os(CHILD_DIRTY).is_some() {
             std::process::exit(86); // Skip redb's clean-close allocator receipt.
@@ -2901,11 +2907,11 @@ fn normal_operation_preflight_preserves_incompatible_store_bytes() {
     let _process_test = serialize_process_test();
     for dirty in [true, false] {
         for (kind, terminal) in [
-            ("opaque", false),
-            ("event", false),
+            ("unversioned", false),
+            ("unsupported", false),
             ("compatible", false),
-            ("opaque", true),
-            ("event", true),
+            ("unversioned", true),
+            ("unsupported", true),
             ("compatible", true),
         ] {
             let root = fresh_root("normal-preflight");
@@ -2990,10 +2996,10 @@ fn normal_operation_preflight_preserves_incompatible_store_bytes() {
                     "rejected {kind} dirty={dirty} store bytes changed"
                 );
                 assert!(
-                    stderr.contains(if terminal {
-                        "terminally%20locked%20out"
-                    } else {
-                        "fresh%20store"
+                    stderr.contains(match kind {
+                        "unversioned" => "existing%20store%20has%20no%20format%20version",
+                        "unsupported" => "unsupported%20store%20format%20version",
+                        _ => "terminally%20locked%20out",
                     }),
                     "{stderr}"
                 );
@@ -3007,7 +3013,7 @@ fn normal_operation_preflight_preserves_incompatible_store_bytes() {
                     assert!(!state.join("identity.key").exists());
                 }
                 assert_eq!(std::fs::read(&mission_path).unwrap(), mission_bytes);
-                if terminal {
+                if terminal && kind == "compatible" {
                     assert!(
                         Store::recover_zeroization_state(&store_path)
                             .unwrap()
@@ -3015,8 +3021,6 @@ fn normal_operation_preflight_preserves_incompatible_store_bytes() {
                             .is_terminal()
                     );
                     drop(Store::open_for_zeroization(&store_path).unwrap());
-                }
-                if terminal && kind == "compatible" {
                     let cleanup = Command::new(env!("CARGO_BIN_EXE_aster"))
                         .args(["zeroize", "--state"])
                         .arg(&state)

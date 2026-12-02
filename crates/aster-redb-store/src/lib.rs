@@ -5158,9 +5158,55 @@ fn require_store_format_read(read: &redb::ReadTransaction) -> Result<(), StoreEr
     }
 }
 
+fn require_current_publication_read(read: &redb::ReadTransaction) -> Result<(), StoreError> {
+    require_store_format_read(read)?;
+    let names = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    if read.list_multimap_tables()?.any(|table| {
+        [
+            EVENT_SUBSCRIPTIONS.name(),
+            EVENT_SUBSCRIPTION_PENDING.name(),
+            EVENT_DELIVERY_ACKNOWLEDGEMENTS.name(),
+        ]
+        .contains(&table.name())
+    }) {
+        return Err(StoreError::SemanticInvariant(
+            "Event subscription schema has the wrong table kind",
+        ));
+    }
+    for definition in [EVENT_SUBSCRIPTION_PENDING, EVENT_DELIVERY_ACKNOWLEDGEMENTS] {
+        if !names.contains(EVENT_SUBSCRIPTIONS.name())
+            && names.contains(definition.name())
+            && read.open_table(definition)?.len()? != 0
+        {
+            return Err(StoreError::SemanticInvariant(
+                "Event delivery state has no owned subscription table",
+            ));
+        }
+    }
+    if names.contains(EVENT_SUBSCRIPTIONS.name()) {
+        let rows = read.open_table(EVENT_SUBSCRIPTIONS)?;
+        if rows.len()? > MAX_EVENT_SUBSCRIPTIONS {
+            return Err(StoreError::SemanticInvariant(
+                "Event subscriptions exceed their safety cap",
+            ));
+        }
+        for row in rows.iter()? {
+            let (_, value) = row?;
+            let record = decode_event_subscription_record(value.value())?;
+            numbered_event_operation::require_owner_registered_read(read, &record.owner)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 thread_local! {
     static READ_ONLY_BACKING_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static WRITER_ADMISSION_TEST_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -5253,8 +5299,8 @@ fn sync_store_parent(parent: &std::fs::File, path: &Path) -> std::io::Result<()>
     parent.sync_all()
 }
 
-// The owner acquires an exclusive whole-storage lock before constructing this
-// view and retains it through both preflight and writer use. Leave redb's lock
+// The owner acquires a whole-storage lock before constructing this view: shared
+// for preflight, exclusive through writer admission and use. Leave redb's lock
 // methods and close at their non-owning defaults: a read-only open must neither
 // downgrade the lock on the shared file description nor release it on close.
 #[derive(Clone, Debug)]
@@ -5282,22 +5328,98 @@ impl redb::StorageBackend for LockedStoreBackend {
     }
 }
 
+struct PublicationPreflightTemporary(Option<PathBuf>);
+
+impl Drop for PublicationPreflightTemporary {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn check_store_backing(
     backing: &OpenedStoreBacking,
     check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
+    use redb::StorageBackend as _;
+    use std::ops::Bound::Unbounded;
+
     let file = backing.file.try_clone().map_err(StoreError::StorePath)?;
-    let database = redb::Builder::new().open_read_only_with_backend(FileBackend::new(file))?;
-    check(&database.begin_read()?)
+    let backend = std::sync::Arc::new(FileBackend::new(file));
+    // Keep readers excluded from writers even if the read-only open fails and
+    // admission must inspect a recovered copy of the validated descriptor.
+    if !backend
+        .try_lock_shared_range(Unbounded, Unbounded)
+        .map_err(redb::StorageError::from)?
+    {
+        return Err(redb::DatabaseError::DatabaseAlreadyOpen.into());
+    }
+    check_locked_store_backing(&LockedStoreBackend(backend), &backing.file, check)
+}
+
+fn check_locked_store_backing(
+    backend: &LockedStoreBackend,
+    source: &std::fs::File,
+    check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    match redb::Builder::new().open_read_only_with_backend(backend.clone()) {
+        Ok(database) => return check(&database.begin_read()?),
+        Err(error) => {
+            let error = StoreError::from(error);
+            if !error.is_read_only_repair_required() {
+                return Err(error);
+            }
+        }
+    }
+    // redb cannot inspect a dirty allocator read-only. Recover an owner-only
+    // disposable copy before allowing any recovery writes to the locked original.
+    let mut nonce = [0_u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| {
+        StoreError::StoreBackingInvariant("publication preflight random source unavailable")
+    })?;
+    let suffix = nonce
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let temporary_path =
+        std::env::temp_dir().join(format!("aster-publication-preflight-{suffix}.redb"));
+    let mut temporary = open_store_backing_file(&temporary_path, true, false)?;
+    let mut cleanup = PublicationPreflightTemporary(Some(temporary_path.clone()));
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&temporary_path).map_err(StoreError::StorePath)?;
+        cleanup.0 = None;
+    }
+    let length = source.metadata().map_err(StoreError::StorePath)?.len();
+    let mut source = source.try_clone().map_err(StoreError::StorePath)?;
+    std::io::Seek::rewind(&mut source).map_err(StoreError::StorePath)?;
+    let copied = std::io::copy(
+        &mut std::io::Read::take(&mut source, length.saturating_add(1)),
+        &mut temporary.file,
+    )
+    .map_err(StoreError::StorePath)?;
+    if copied != length {
+        return Err(StoreError::StoreBackingInvariant(
+            "publication preflight source length changed",
+        ));
+    }
+    let database = redb::Builder::new().create_with_backend(FileBackend::new(temporary.file))?;
+    check(&database.begin_read()?)?;
+    drop(database);
+    drop(cleanup);
+    Ok(())
 }
 
 fn database_from_store_backing(
     backing: OpenedStoreBacking,
+    check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
 ) -> Result<(Database, StoreBackingIdentity, ProcessWriterLock, bool), StoreError> {
     use redb::StorageBackend as _;
     use std::ops::Bound::Unbounded;
 
     let process_writer_lock = acquire_process_writer_lock(&backing.file)?;
+    let source = backing.file.try_clone().map_err(StoreError::StorePath)?;
     let backend = std::sync::Arc::new(FileBackend::new(backing.file));
     if !backend
         .try_lock_range(Unbounded, Unbounded)
@@ -5310,8 +5432,16 @@ fn database_from_store_backing(
     let backend = LockedStoreBackend(backend);
     let newly_created = backing.newly_created;
     if !newly_created {
-        let database = redb::Builder::new().open_read_only_with_backend(backend.clone())?;
-        require_store_format_read(&database.begin_read()?)?;
+        check_locked_store_backing(&backend, &source, |read| {
+            require_store_format_read(read)?;
+            check(read)
+        })?;
+        #[cfg(unix)]
+        if backing.identity != open_read_only_store_backing(&backing.path)?.identity {
+            return Err(StoreError::StoreBackingInvariant(
+                "writer admission backing identity changed",
+            ));
+        }
     }
     let identity = backing.identity;
     #[cfg(unix)]
@@ -5340,13 +5470,14 @@ fn database_from_store_backing(
 fn open_existing_store_database(
     path: &Path,
 ) -> Result<(Database, StoreBackingIdentity, ProcessWriterLock, bool), StoreError> {
-    database_from_store_backing(open_existing_store_backing(path)?)
+    database_from_store_backing(open_existing_store_backing(path)?, |_| Ok(()))
 }
 
 fn open_or_create_store_database(
     path: &Path,
+    check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
 ) -> Result<(Database, StoreBackingIdentity, ProcessWriterLock, bool), StoreError> {
-    database_from_store_backing(open_or_create_store_backing(path)?)
+    database_from_store_backing(open_or_create_store_backing(path)?, check)
 }
 
 fn require_exact_writer_exclusion(
@@ -5367,7 +5498,7 @@ fn require_exact_writer_exclusion(
         Ok(()) => Err(StoreError::ProcessExclusiveLockUnavailable),
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    match database_from_store_backing(backing) {
+    match database_from_store_backing(backing, |_| Ok(())) {
         Err(StoreError::StoreInUse) => Ok(ProcessExclusiveLockProof(())),
         Err(error) => Err(error),
         Ok(second_writer) => {
@@ -5845,15 +5976,15 @@ impl Store {
     pub fn require_numbered_publication_compatible(
         path: impl AsRef<Path>,
     ) -> Result<(), StoreError> {
-        Self::require_store_compatible(path, require_store_format_read)
+        Self::require_store_compatible(path, require_current_publication_read)
     }
 
     /// Rejects unsupported formats and terminal or retired state before writer open.
-    /// Read-only errors, including a required repair, are returned without recovery.
+    /// Required backend recovery runs on a disposable copy, never the original.
     /// Zeroization-only recovery deliberately does not use this admission check.
     pub fn require_normal_operation_compatible(path: impl AsRef<Path>) -> Result<(), StoreError> {
         Self::require_store_compatible(path, |read| {
-            require_store_format_read(read)?;
+            require_current_publication_read(read)?;
             let status = inspect_zeroization_read(read)?;
             if status.state().is_terminal() {
                 return Err(StoreError::StoreZeroized(status.state()));
@@ -6000,9 +6131,9 @@ impl Store {
     ) -> Result<Self, StoreError> {
         let path = std::path::absolute(path).map_err(StoreError::StorePath)?;
         // Reject a different mission before even a writable redb open can change
-        // allocator metadata. The exact writer still repeats this check below.
-        Self::require_store_compatible(&path, |read| {
-            require_store_format_read(read)?;
+        // allocator metadata. Repeat admission under the exact writer lock.
+        let check = |read: &redb::ReadTransaction| {
+            require_current_publication_read(read)?;
             if let Some(expected) = expected_mission_authority
                 && let Some(bound) = inspect_mission_binding_read(read)?
                 && bound != expected
@@ -6013,7 +6144,8 @@ impl Store {
                 });
             }
             Ok(())
-        })?;
+        };
+        Self::require_store_compatible(&path, check)?;
         if path.exists() {
             match reject_terminal_normal_open(&path) {
                 Ok(()) => match inspect_control_state_read_only(&path) {
@@ -6025,8 +6157,12 @@ impl Store {
                 Err(error) => return Err(error),
             }
         }
+        #[cfg(all(test, unix))]
+        if let Some(hook) = WRITER_ADMISSION_TEST_HOOK.take() {
+            hook();
+        }
         let (database, backing_identity, process_writer_lock, newly_created) =
-            open_or_create_store_database(&path)?;
+            open_or_create_store_database(&path, check)?;
 
         let write = database.begin_write()?;
         // Existing stores were admitted from this exact descriptor before redb recovery.
@@ -23093,9 +23229,9 @@ mod tests {
     const ABRUPT_STORE_MODE: &str = "ASTER_REDB_TEST_ABRUPT_STORE_MODE";
 
     #[test]
-    fn numbered_startup_recovers_unclean_stores_but_preserves_unclean_legacy_bytes() {
+    fn numbered_startup_recovers_unclean_stores_but_preserves_unsupported_bytes() {
         const CHILD_PATH: &str = "ASTER_NUMBERED_PREFLIGHT_CHILD_PATH";
-        const CHILD_LEGACY: &str = "ASTER_NUMBERED_PREFLIGHT_CHILD_LEGACY";
+        const CHILD_FORMAT: &str = "ASTER_NUMBERED_PREFLIGHT_CHILD_FORMAT";
         if let Some(path) = std::env::var_os(CHILD_PATH) {
             let store = Store::open_numbered_for_mission(
                 PathBuf::from(path),
@@ -23106,16 +23242,13 @@ mod tests {
             )
             .unwrap();
             let write = store.database.begin_write().unwrap();
-            if let Ok(retired) = std::env::var(CHILD_LEGACY) {
-                write
-                    .open_table(if retired == "opaque" {
-                        ITEMS
-                    } else {
-                        event_operation::EVENT_OPERATION_LEDGER_V3
-                    })
-                    .unwrap()
-                    .insert(b"old-key".as_slice(), b"old-value".as_slice())
-                    .unwrap();
+            if let Ok(format) = std::env::var(CHILD_FORMAT) {
+                let mut metadata = write.open_table(METADATA).unwrap();
+                if format == "missing" {
+                    metadata.remove(STORE_FORMAT_VERSION_KEY).unwrap();
+                } else {
+                    metadata.insert(STORE_FORMAT_VERSION_KEY, u64::MAX).unwrap();
+                }
             } else {
                 write
                     .open_table(METADATA)
@@ -23126,13 +23259,12 @@ mod tests {
             write.commit().unwrap();
             std::process::exit(0); // deliberately skip redb's clean-close allocator receipt
         }
-        for retired in [None, Some("event"), Some("opaque")] {
-            let legacy = retired.is_some();
+        for format in [None, Some("missing"), Some("unsupported")] {
             let file = TestFile::new("unclean-numbered-preflight");
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", "tests::numbered_startup_recovers_unclean_stores_but_preserves_unclean_legacy_bytes", "--nocapture"]).env(CHILD_PATH, &file.0);
-            if legacy {
-                child.env(CHILD_LEGACY, retired.unwrap());
+            child.args(["--exact", "tests::numbered_startup_recovers_unclean_stores_but_preserves_unsupported_bytes", "--nocapture"]).env(CHILD_PATH, &file.0);
+            if let Some(format) = format {
+                child.env(CHILD_FORMAT, format);
             }
             assert!(child.status().unwrap().success());
             let before = std::fs::read(&file.0).unwrap();
@@ -23141,13 +23273,13 @@ mod tests {
                 Err(redb::DatabaseError::RepairAborted)
             ));
             let result = Store::require_numbered_publication_compatible(&file.0);
-            if legacy {
-                assert!(matches!(
-                    result,
-                    Err(StoreError::NumberedEventOperation(
-                        NumberedEventOperationError::LegacyStoreRequiresFreshState
-                    ))
-                ));
+            if let Some(format) = format {
+                assert!(match result {
+                    Err(StoreError::MissingStoreFormatVersion) => format == "missing",
+                    Err(StoreError::UnsupportedStoreFormatVersion { found }) =>
+                        format == "unsupported" && found == u64::MAX,
+                    _ => false,
+                });
             } else {
                 result.unwrap();
             }
@@ -23156,16 +23288,16 @@ mod tests {
                 before,
                 "preflight must never repair the original"
             );
-            if legacy {
-                assert!(matches!(
-                    Store::open(&file.0),
-                    Err(StoreError::NumberedEventOperation(
-                        NumberedEventOperationError::LegacyStoreRequiresFreshState
-                    ))
-                ));
+            if let Some(format) = format {
+                assert!(match Store::open(&file.0) {
+                    Err(StoreError::MissingStoreFormatVersion) => format == "missing",
+                    Err(StoreError::UnsupportedStoreFormatVersion { found }) =>
+                        format == "unsupported" && found == u64::MAX,
+                    _ => false,
+                });
                 assert_eq!(std::fs::read(&file.0).unwrap(), before);
             }
-            if !legacy {
+            if format.is_none() {
                 let store = Store::open_numbered_for_mission(
                     &file.0,
                     StoreLimits::default(),
@@ -23177,6 +23309,19 @@ mod tests {
                 assert_eq!(
                     store.numbered_event_operation_stats().unwrap(),
                     NumberedEventOperationStats::default()
+                );
+                assert_eq!(
+                    store
+                        .database
+                        .begin_read()
+                        .unwrap()
+                        .open_table(METADATA)
+                        .unwrap()
+                        .get("unclean_publication_fixture")
+                        .unwrap()
+                        .unwrap()
+                        .value(),
+                    1
                 );
             }
         }
@@ -33612,6 +33757,18 @@ mod tests {
         }
         match mode.as_str() {
             "live" => {}
+            "missing-format" | "unsupported-format" => {
+                let write = store.database.begin_write().expect("change store format");
+                {
+                    let mut metadata = write.open_table(METADATA).expect("metadata");
+                    if mode == "missing-format" {
+                        metadata.remove(STORE_FORMAT_VERSION_KEY).unwrap();
+                    } else {
+                        metadata.insert(STORE_FORMAT_VERSION_KEY, u64::MAX).unwrap();
+                    }
+                }
+                write.commit().expect("commit unsupported format");
+            }
             "subscription" => {
                 let policy = store
                     .control_policy_snapshot()
@@ -33786,6 +33943,13 @@ mod tests {
         let services = event_services(0xd4);
         let store = Store::open_for_mission(&file.0, services.authority)
             .expect("writer recovery must reach a live normal open");
+        store
+            .require_process_exclusive_lock()
+            .expect("recovered writer exclusion");
+        assert!(matches!(
+            Database::open(&file.0),
+            Err(redb::DatabaseError::DatabaseAlreadyOpen)
+        ));
         assert_eq!(store.event_count().expect("recovered semantic row"), 1);
         drop(store);
         let inspection = Store::inspect_existing(&file.0).expect("clean recovered inspection");
@@ -33815,6 +33979,33 @@ mod tests {
     }
 
     #[test]
+    fn dirty_unsupported_formats_are_rejected_without_repair() {
+        for mode in ["missing-format", "unsupported-format"] {
+            let file = TestFile::new("dirty-unsupported-format");
+            run_abrupt_store_child(&file, mode);
+            assert!(matches!(
+                redb::Builder::new().open_read_only(&file.0),
+                Err(redb::DatabaseError::RepairAborted)
+            ));
+            let before = std::fs::read(&file.0).unwrap();
+            for result in [
+                Store::require_numbered_publication_compatible(&file.0),
+                Store::open(&file.0).map(|_| ()),
+                Store::recover_zeroization_state(&file.0).map(|_| ()),
+                Store::open_for_zeroization(&file.0).map(|_| ()),
+            ] {
+                assert!(match result {
+                    Err(StoreError::MissingStoreFormatVersion) => mode == "missing-format",
+                    Err(StoreError::UnsupportedStoreFormatVersion { found }) =>
+                        mode == "unsupported-format" && found == u64::MAX,
+                    _ => false,
+                });
+                assert_eq!(std::fs::read(&file.0).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
     fn dirty_wrong_mission_is_rejected_without_repair() {
         let file = TestFile::new("zeroization-dirty-wrong-mission");
         run_abrupt_store_child(&file, "live-missing-accounting");
@@ -33827,10 +34018,10 @@ mod tests {
         let wrong = event_services(0xd5);
         assert_ne!(original.authority, wrong.authority);
         let before = std::fs::read(&file.0).expect("snapshot unclean store");
-        // Format admission must not repair the database just to read its mission.
         assert!(matches!(
             Store::open_for_mission(&file.0, wrong.authority),
-            Err(ref error) if error.is_read_only_repair_required()
+            Err(StoreError::MissionAuthorityMismatch { bound, received })
+                if bound == original.authority && received == wrong.authority
         ));
         assert_eq!(
             std::fs::read(&file.0).expect("read rejected store"),
@@ -33898,9 +34089,12 @@ mod tests {
         drop(read);
         drop(database);
 
-        let store = Store::open(&file.0).expect("normal generic open may reconstruct");
-        assert_eq!(store.mission_authority(), None);
-        assert_eq!(store.aggregate_usage().unwrap().items, 0);
+        assert!(matches!(
+            Store::open(&file.0),
+            Err(StoreError::MissingAccountingMetadata {
+                field: SEMANTIC_TOTAL_BYTES
+            })
+        ));
     }
 
     #[test]
@@ -34788,6 +34982,11 @@ mod tests {
         {
             let database = Database::create(&file.0).expect("create wrong-kind store");
             let write = database.begin_write().expect("wrong-kind write");
+            write
+                .open_table(METADATA)
+                .unwrap()
+                .insert(STORE_FORMAT_VERSION_KEY, STORE_FORMAT_VERSION)
+                .unwrap();
             let definition =
                 redb::MultimapTableDefinition::<&str, &[u8]>::new("aster.semantic-domain.v1");
             write
@@ -34815,9 +35014,22 @@ mod tests {
             .expect("read wrong-kind store");
         let read = database.begin_read().expect("read transaction");
         assert_eq!(
-            read.list_tables().expect("regular tables").count(),
-            0,
+            read.list_tables()
+                .expect("regular tables")
+                .map(|table| table.name().to_owned())
+                .collect::<Vec<_>>(),
+            vec![METADATA.name()],
             "recovery-only rejection must not create any Aster application table"
+        );
+        let metadata = read.open_table(METADATA).unwrap();
+        assert_eq!(metadata.len().unwrap(), 1);
+        assert_eq!(
+            metadata
+                .get(STORE_FORMAT_VERSION_KEY)
+                .unwrap()
+                .unwrap()
+                .value(),
+            STORE_FORMAT_VERSION
         );
         assert!(
             read.list_multimap_tables()

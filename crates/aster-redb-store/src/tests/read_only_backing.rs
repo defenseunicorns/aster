@@ -24,6 +24,39 @@ fn unclean_preflight_copies_validated_original_after_path_change() {
     preflight_replacement(true);
 }
 
+#[test]
+fn exact_writer_rejects_dirty_wrong_mission_after_preflight() {
+    let file = TestFile::new("writer-admission-mission-replacement");
+    let expected = [0xa6; 32];
+    drop(Store::open_for_mission(&file.0, expected).unwrap());
+    let replacement = TestFile::new("writer-admission-dirty-replacement");
+    run_abrupt_store_child(&replacement, "live");
+    let bound = event_services(0xd4).authority;
+    assert_ne!(bound, expected);
+    let before = std::fs::read(&replacement.0).unwrap();
+    let retained = TestFile::new("writer-admission-retained-original");
+    let path = file.0.clone();
+    let replacement_path = replacement.0.clone();
+    let retained_path = retained.0.clone();
+    WRITER_ADMISSION_TEST_HOOK.set(Some(Box::new(move || {
+        std::fs::rename(&path, &retained_path).unwrap();
+        std::fs::rename(&replacement_path, &path).unwrap();
+    })));
+    assert!(matches!(
+        Store::open_for_mission(&file.0, expected),
+        Err(StoreError::MissionAuthorityMismatch { bound: actual, received })
+            if actual == bound && received == expected
+    ));
+    assert!(
+        std::fs::read(&file.0).unwrap() == before,
+        "exact-writer mission rejection must not recover the replacement"
+    );
+    assert!(matches!(
+        redb::Builder::new().open_read_only(&file.0),
+        Err(redb::DatabaseError::RepairAborted)
+    ));
+}
+
 fn preflight_replacement(unclean: bool) {
     let file = TestFile::new("read-only-preflight-replacement");
     if unclean {
