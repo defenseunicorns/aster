@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Administer Aster nodes", disable_help_subcommand = true)]
+#[command(about = "Aster administration utility", disable_help_subcommand = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -20,26 +20,32 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum NodeCommand {
-    /// Create a private node directory and print its public key.
+    /// Create the node key, API token, and agent configuration.
     #[command(after_help = INIT_HELP)]
     Init(InitArgs),
 }
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
-    /// Node state directory; its parent must exist.
+    /// Node directory. The parent directory must exist.
     #[arg(long, value_name = "PATH")]
     pub state: PathBuf,
 }
 
-const INIT_HELP: &str = "Create identity.key, api-token and agent.json.
-Existing complete initialization is preserved. Existing success requires the
-same three-file initialization, with no extra files. Symlinks and partial state
-are refused.
+const INIT_HELP: &str = "Example:
+  asteradm node init --state ./node-1
 
-agent.json is preparatory systemd-v1 configuration. Before --config startup,
-supply the mission bundle through the systemd credential provider and replace
-credentials.mission_secret_ref_file and credentials.mission_load_id with its
-reference file and load ID. The all-zero load ID is a placeholder, not a mission.
-The separate development startup accepts --mission-bundle-unprotected-reference;
-it cannot be combined with --config. See aster-agent --help.";
+Files:
+  identity.key  Private node key
+  api-token     API access token
+  agent.json    Initial agent configuration
+
+Only the current user has access to the new directory and files.
+The command shows the public key. It does not show secret values.
+
+An existing directory must contain only these three files, with valid contents
+and private permissions. The command leaves these files unchanged.
+Missing files, extra files, or symbolic links cause an error.
+
+Before agent startup, configure mission credentials in agent.json.
+The initial mission_load_id contains zeros as a placeholder.";
