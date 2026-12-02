@@ -31558,7 +31558,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_applied_and_pending_rekeys_require_authenticated_backfill_before_mutation() {
+    fn legacy_applied_and_pending_rekeys_are_rejected_without_backfill() {
         let file = TestFile::new("control-legacy-rekey-recipient-backfill");
         let mut services = control_services(0xc7);
         let principal = services
@@ -31673,151 +31673,26 @@ mod tests {
         downgrade_scope_rekey_recipient_metadata(&store, dependent_id);
         drop(store);
 
-        assert_eq!(
-            Store::inspect_existing(&file.0)
-                .expect("read-only legacy inspection")
-                .control_stats
-                .scope_rekey_recipient_backfills_required,
-            3
-        );
-        let reopened = Store::open_for_mission(&file.0, services.authority_id)
-            .expect("legacy applied and pending rows reopen for bounded migration");
-        assert_eq!(
-            reopened
-                .control_stats()
-                .expect("legacy control stats")
-                .scope_rekey_recipient_backfills_required,
-            3
-        );
+        let before = std::fs::read(&file.0).expect("database snapshot");
         assert!(matches!(
-            reopened.reserve_control(principal),
-            Err(StoreError::ControlRecipientMetadataMigrationRequired { remaining: 3 })
+            Store::inspect_existing(&file.0),
+            Err(StoreError::ControlInvariant(
+                "unsupported durable control metadata version"
+            ))
         ));
-        let gap_closer = services
-            .authority
-            .seal_chained_revocation_control([0xc7; 32], 1, 2, Some(applied_verified.envelope_id()))
-            .expect("seal migration-gated ingest");
-        let gap_closer_verified = verify_control(&mut services.verifier, &gap_closer);
-        let gated_stats = reopened.control_stats().expect("pre-ingest legacy stats");
+        assert_eq!(std::fs::read(&file.0).expect("after inspection"), before);
         assert!(matches!(
-            reopened.ingest_verified_control(&gap_closer_verified, &gap_closer),
-            Err(StoreError::ControlRecipientMetadataMigrationRequired { remaining: 3 })
+            Store::open_for_mission(&file.0, services.authority_id),
+            Err(StoreError::ControlInvariant(
+                "unsupported durable control metadata version"
+            ))
         ));
-        assert_eq!(
-            reopened.control_stats().expect("gated ingest is atomic"),
-            gated_stats
-        );
-        assert!(matches!(
-            reopened.verify_scope_rekey_publication_request(
-                applied_id,
-                principal,
-                &services.registry,
-                event_scope(),
-                2,
-                &recipients,
-            ),
-            Err(StoreError::ControlRecipientMetadataMigrationRequired { remaining: 3 })
-        ));
-
-        let backfills = reopened
-            .scope_rekey_recipient_backfill_controls()
-            .expect("bounded backfill rows");
-        assert_eq!(
-            backfills
-                .iter()
-                .map(|control| (control.sequence, control.transfer_id))
-                .collect::<Vec<_>>(),
-            vec![(1, applied_id), (3, pending_id), (4, dependent_id)]
-        );
-        assert!(backfills.iter().all(|control| {
-            !control.scope_rekey_recipient_metadata_authenticated
-                && control.scope_rekey_recipients.is_none()
-        }));
-        let verified_backfills = backfills
-            .iter()
-            .map(|stored| {
-                services
-                    .verifier
-                    .verify_control(&stored.sealed)
-                    .expect("freshly authenticate legacy exact bytes")
-            })
-            .collect::<Vec<_>>();
-        reopened
-            .backfill_scope_rekey_recipients(&verified_backfills[0], &backfills[0].sealed)
-            .expect("simulate one committed pre-batch migration row");
-        drop(reopened);
-
-        let reopened = Store::open_for_mission(&file.0, services.authority_id)
-            .expect("reopen interrupted mixed-version migration");
-        assert_eq!(
-            reopened
-                .control_stats()
-                .expect("mixed-version migration stats")
-                .scope_rekey_recipient_backfills_required,
-            2
-        );
-        let authenticated_backfills = verified_backfills
-            .iter()
-            .zip(&backfills)
-            .map(|(verified, stored)| (verified, stored.sealed.as_slice()))
-            .collect::<Vec<_>>();
-        reopened
-            .backfill_scope_rekey_recipients_batch(&authenticated_backfills)
-            .expect("one transaction migrates the remaining mixed-version batch");
-        assert_eq!(
-            reopened
-                .control_stats()
-                .expect("migrated stats")
-                .scope_rekey_recipient_backfills_required,
-            0
-        );
-        reopened
-            .verify_scope_rekey_publication_request(
-                applied_id,
-                principal,
-                &services.registry,
-                event_scope(),
-                2,
-                &recipients,
-            )
-            .expect("historical exact match restored after migration");
-        drop(reopened);
-
-        let reopened =
-            Store::open_for_mission(&file.0, services.authority_id).expect("reopen migrated store");
-        assert_eq!(
-            reopened
-                .control_stats()
-                .expect("reopened migrated stats")
-                .scope_rekey_recipient_backfills_required,
-            0
-        );
-        assert!(
-            reopened
-                .get_control(applied_id)
-                .expect("applied migrated row")
-                .expect("applied control")
-                .scope_rekey_recipient_metadata_authenticated
-        );
-        assert!(
-            reopened
-                .get_control(pending_id)
-                .expect("pending migrated row")
-                .expect("pending control")
-                .scope_rekey_recipient_metadata_authenticated
-        );
-        assert!(
-            reopened
-                .get_control(dependent_id)
-                .expect("dependent pending migrated row")
-                .expect("dependent pending control")
-                .scope_rekey_recipient_metadata_authenticated
-        );
+        assert_eq!(std::fs::read(&file.0).expect("after rejected open"), before);
     }
 
     #[test]
-    fn recipient_backfill_batch_purges_a_revoked_pending_suffix_once() {
-        let file = TestFile::new("control-recipient-backfill-batch-purge");
+    fn recipient_revocation_purges_current_pending_suffix() {
+        let file = TestFile::new("control-recipient-revocation-purge");
         let mut services = control_services(0xc8);
         let revoked_recipient = services.verifier.identity();
         let recipients = vec![
@@ -31875,74 +31750,18 @@ mod tests {
                 .expect("retain dependent rekey"),
             ControlOutcome::Pending { .. }
         ));
-        downgrade_scope_rekey_recipient_metadata(&store, first_pending_id);
-        downgrade_scope_rekey_recipient_metadata(&store, dependent_id);
-
-        // Recreate the only unsafe state an old implementation could leave:
-        // an applied revocation plus metadata-v1 pending package rows whose
-        // recipient identities were not yet available to the store. Sequence
-        // two remains a gap, so old activation does not inspect the suffix.
         let revocation = services
             .authority
             .seal_chained_revocation_control(revoked_recipient, 1, 1, None)
             .expect("recipient revocation");
         let revocation_verified = verify_control(&mut services.verifier, &revocation);
-        let revocation_id = ControlTransferId::new(revocation_verified.envelope_id());
-        {
-            let prepared =
-                PreparedControl::from_verified(&revocation_verified, &revocation).expect("prepare");
-            let write = store
-                .database
-                .begin_write()
-                .expect("legacy activation write");
-            assert_eq!(
-                insert_control(&write, &prepared, store.limits(), 0)
-                    .expect("insert legacy revocation"),
-                ControlInsert::Inserted
-            );
-            let activation =
-                activate_control_chain(&write, services.authority_id).expect("activate revocation");
-            assert_eq!(
-                activation
-                    .activated
-                    .iter()
-                    .map(|control| control.transfer_id)
-                    .collect::<Vec<_>>(),
-                vec![revocation_id]
-            );
-            assert!(activation.rejected.is_empty());
-            audit_control_tables(&write).expect("legacy snapshot remains structurally bounded");
-            write.commit().expect("commit legacy unsafe fixture");
-        }
-        drop(store);
-
-        let store = Store::open_for_mission(&file.0, services.authority_id)
-            .expect("metadata-v1 rows remain migratable after revocation");
-        let before = store.control_stats().expect("pre-batch stats");
-        assert_eq!(before.applied, 1);
-        assert_eq!(before.pending, 2);
-        assert_eq!(before.scope_rekey_recipient_backfills_required, 2);
-        let backfills = store
-            .scope_rekey_recipient_backfill_controls()
-            .expect("one-pass backfill source");
-        let verified = backfills
-            .iter()
-            .map(|stored| {
-                services
-                    .verifier
-                    .verify_control(&stored.sealed)
-                    .expect("authenticate legacy pending row")
-            })
-            .collect::<Vec<_>>();
-        let batch = verified
-            .iter()
-            .zip(&backfills)
-            .map(|(verified, stored)| (verified, stored.sealed.as_slice()))
-            .collect::<Vec<_>>();
-        store
-            .backfill_scope_rekey_recipients_batch(&batch)
-            .expect("first revoked recipient purges the complete supplied suffix");
-        let after = store.control_stats().expect("post-batch stats");
+        assert!(matches!(
+            store
+                .ingest_verified_control(&revocation_verified, &revocation)
+                .expect("apply recipient revocation"),
+            ControlOutcome::Applied { .. }
+        ));
+        let after = store.control_stats().expect("post-revocation stats");
         assert_eq!(after.controls, 1);
         assert_eq!(after.applied, 1);
         assert_eq!(after.pending, 0);
@@ -31960,7 +31779,7 @@ mod tests {
                 .is_none()
         );
         drop(store);
-        let inspection = Store::inspect_existing(&file.0).expect("reopen purged batch");
+        let inspection = Store::inspect_existing(&file.0).expect("inspect purged suffix");
         assert_eq!(inspection.control_stats.controls, 1);
         assert_eq!(
             inspection.control_stats.total_sealed_bytes,

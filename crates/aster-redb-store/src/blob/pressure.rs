@@ -4375,57 +4375,6 @@ pub(crate) fn audit_or_migrate_pressure_after_lifecycle_write(
     write: &redb::WriteTransaction,
     lifecycle_was_predecessor: bool,
 ) -> Result<(), StoreError> {
-    #[cfg(test)]
-    if super::lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_DISABLED.get() {
-        // The legacy lifecycle fixture hook deliberately leaves lifecycle
-        // initialization disabled while constructing a predecessor database.
-        // Its caller pairs the generations before any reopen assertion. Keep
-        // this escape hatch test-only so production opens always enforce the
-        // exact lifecycle/pressure generation matrix below.
-        let state = pressure_schema_state(write)?;
-        if !matches!(
-            state,
-            PressureSchemaState::Predecessor | PressureSchemaState::V4
-        ) {
-            return Err(pressure_corruption(
-                "Blob lifecycle and pressure schema generations are mixed",
-            ));
-        }
-        let publication_generation = super::lifecycle::publication_encoding_migration_write(write)?;
-        let pending_generation =
-            super::pending_blob_encoding_for_publication_encoding(publication_generation);
-        let next = match state {
-            PressureSchemaState::Predecessor => {
-                migrate_pending_acceptance_orders(write, pending_generation)?
-            }
-            PressureSchemaState::V4 => write
-                .open_table(BLOB_PRESSURE_METADATA)?
-                .get(NEXT_PENDING_ACCEPTANCE_ORDER)?
-                .map(|value| value.value())
-                .ok_or_else(|| {
-                    pressure_corruption("next pending Blob acceptance order is missing")
-                })?,
-            PressureSchemaState::OldV5 | PressureSchemaState::Current => unreachable!(),
-        };
-        let image = build_pressure_image(
-            &write.open_table(super::BLOB_PUBLICATIONS)?,
-            &write.open_table(super::BLOB_ACCEPTANCE_MARKERS)?,
-            &write.open_table(super::BLOB_PENDING_SOURCES)?,
-            &write.open_table(super::BLOB_CARRIER_PREFIXES)?,
-            &write.open_table(super::BLOB_IMPORTS)?,
-            &write.open_table(super::pack_lifecycle::BLOB_PROFILE5_PACKS)?,
-            &write.open_table(super::BLOB_CHUNKS)?,
-            next,
-            publication_generation,
-            PressurePendingRootEncodingGeneration::PressureV4,
-            PressureImageEncodingGeneration::LegacyV4,
-        )?;
-        return match state {
-            PressureSchemaState::Predecessor => apply_v4_image(write, &image),
-            PressureSchemaState::V4 => audit_image_write(write, &image),
-            PressureSchemaState::OldV5 | PressureSchemaState::Current => unreachable!(),
-        };
-    }
     audit_or_migrate_pressure_write_inner(write, Some(lifecycle_was_predecessor))
 }
 

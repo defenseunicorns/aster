@@ -175,8 +175,6 @@ pub(super) fn pack_has_pending_upload_write(
 }
 
 const UPLOAD_MAGIC: &[u8; 8] = b"ASTRUP01";
-#[cfg(test)]
-const LEGACY_UPLOAD_VERSION: u8 = 1;
 const UPLOAD_VERSION: u8 = 2;
 const PROFILE5_UPLOAD_VERSION: u8 = 5;
 const UPLOAD_ID_DOMAIN: &[u8] = b"aster/blob-upload-id/v1\0";
@@ -6018,98 +6016,6 @@ mod tests {
             reservation.staging_charge_bytes(),
             pack_bytes + digest_bytes,
             "every durable sidecar byte must be reserved before creation"
-        );
-    }
-
-    #[test]
-    fn legacy_upload_capacity_upgrade_is_atomic_under_pressure_and_reopen() {
-        let mut fixture = fixture("legacy-digest-capacity", 0x2f, BlobDepotLimits::DEFAULT);
-        let total_len = u64::from(aster_mesh::SELECTED_BLOB_CHUNK_SIZE) * 2 + 1;
-        let request = request(&fixture, b"legacy-digest-capacity", total_len);
-        let policy = fixture.store.control_policy_snapshot().expect("policy");
-        fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect("seed current upload");
-        let owner_key = blob_operation_owner_key(&request.owner).expect("owner key");
-        let write = fixture.store.database.begin_write().expect("write");
-        let encoded = {
-            let uploads = write
-                .open_table(super::super::BLOB_UPLOADS)
-                .expect("uploads");
-            uploads
-                .get(owner_key.as_slice())
-                .expect("read upload")
-                .expect("upload row")
-                .value()
-                .to_vec()
-        };
-        let mut upload = DurableBlobUpload::decode(
-            Arc::clone(&fixture.store.blob_completion_authority),
-            &encoded,
-        )
-        .expect("decode upload");
-        upload.format_version = LEGACY_UPLOAD_VERSION;
-        upload.reservation.staging_charge_bytes =
-            super::super::depot::legacy_blob_upload_staging_charge(total_len)
-                .expect("legacy staging");
-        upload.reservation.total_capacity =
-            super::super::depot::legacy_blob_upload_capacity(total_len).expect("legacy capacity");
-        write
-            .open_table(super::super::BLOB_UPLOADS)
-            .expect("uploads")
-            .insert(
-                owner_key.as_slice(),
-                upload.encode().expect("encode legacy").as_slice(),
-            )
-            .expect("downgrade upload");
-        write.commit().expect("commit legacy row");
-
-        let authority = fixture.publisher.mission_authority_id();
-        let legacy_bytes = upload.reservation.total_capacity.bytes;
-        let current_bytes = super::super::depot::blob_upload_capacity(total_len)
-            .expect("current capacity")
-            .bytes;
-        drop(fixture.store);
-        fixture.store = Store::open_with_limits_and_blob_depot_limits_for_mission(
-            fixture.root.database(),
-            StoreLimits::default(),
-            BlobDepotLimits::new(legacy_bytes, 16, 2).expect("legacy exact limit"),
-            authority,
-        )
-        .expect("reopen legacy upload");
-        let database_before = fs::read(fixture.root.database()).expect("database snapshot");
-        let artifacts_before = upload_pack_tree_snapshot(&fixture.root);
-        let error = fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect_err("upgrade must fail under exact legacy pressure");
-        assert!(matches!(
-            error,
-            StoreError::Blob(BlobStoreError::DepotByteLimitExceeded { .. })
-        ));
-        assert_eq!(
-            fs::read(fixture.root.database()).expect("database after pressure"),
-            database_before
-        );
-        assert_eq!(upload_pack_tree_snapshot(&fixture.root), artifacts_before);
-
-        drop(fixture.store);
-        fixture.store = Store::open_with_limits_and_blob_depot_limits_for_mission(
-            fixture.root.database(),
-            StoreLimits::default(),
-            BlobDepotLimits::new(current_bytes, 16, 2).expect("upgraded exact limit"),
-            authority,
-        )
-        .expect("reopen for upgrade");
-        let (upgraded, _) = fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect("atomically upgrade legacy row");
-        assert_eq!(upgraded.reserved_bytes(), current_bytes);
-        assert_eq!(
-            upgraded.staging_charge_bytes(),
-            super::super::depot::blob_upload_staging_charge(total_len).expect("current staging")
         );
     }
 
