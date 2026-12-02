@@ -70,6 +70,34 @@ fn repeat_preserves_every_byte_and_public_key() {
 }
 
 #[test]
+fn repeat_preserves_extra_files_and_directories() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    let first = init(&state);
+    success(&first);
+    let before = snapshot(&state);
+    fs::create_dir(state.join("backups")).unwrap();
+    fs::create_dir(state.join("empty")).unwrap();
+    let extras = [
+        ("store.redb", b"database stand-in\0\xff".as_slice()),
+        ("mission.bundle", b"bundle stand-in".as_slice()),
+        ("backups/notes", b"keep these notes\n".as_slice()),
+    ];
+    for (name, bytes) in extras {
+        fs::write(state.join(name), bytes).unwrap();
+    }
+    let second = init(&state);
+    success(&second);
+    assert_eq!(first.stdout, second.stdout);
+    assert!(before == snapshot(&state), "rerun changed owned files");
+    for (name, bytes) in extras {
+        assert!(fs::read(state.join(name)).unwrap() == bytes);
+    }
+    assert!(state.join("empty").is_dir());
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 7);
+}
+
+#[test]
 fn rejects_partial_corrupt_zeroized_and_unsafe_state_without_repair() {
     for (name, replacement) in [
         ("identity.key", vec![]),
@@ -85,9 +113,11 @@ fn rejects_partial_corrupt_zeroized_and_unsafe_state_without_repair() {
         let state = fixture.state();
         success(&init(&state));
         fs::write(state.join(name), replacement).unwrap();
+        fs::write(state.join("store.redb"), b"database stand-in").unwrap();
         let before = snapshot(&state);
         failure(&init(&state));
         assert!(before == snapshot(&state), "rejection changed files");
+        assert!(fs::read(state.join("store.redb")).unwrap() == b"database stand-in");
     }
     for name in ["identity.key", "api-token", "agent.json"] {
         let fixture = Fixture::new();
@@ -100,7 +130,7 @@ fn rejects_partial_corrupt_zeroized_and_unsafe_state_without_repair() {
 }
 
 #[test]
-fn rejects_links_permissions_empty_and_used_directories() {
+fn rejects_links_permissions_and_empty_directories() {
     use std::os::unix::fs::symlink;
     for name in ["identity.key", "api-token", "agent.json"] {
         for kind in ["symlink", "hardlink", "directory", "permissions"] {
@@ -140,12 +170,6 @@ fn rejects_links_permissions_empty_and_used_directories() {
     assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
     fs::remove_dir(&state).unwrap();
     success(&init(&state));
-    let before = snapshot(&state);
-    fs::write(state.join("store.redb"), b"terminal-state-canary").unwrap();
-    failure(&init(&state));
-    assert!(snapshot(&state) == before);
-    assert!(fs::read(state.join("store.redb")).unwrap() == b"terminal-state-canary");
-    fs::remove_file(state.join("store.redb")).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
     failure(&init(&state));
     assert_eq!(

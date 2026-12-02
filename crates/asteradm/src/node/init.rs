@@ -73,17 +73,9 @@ pub(super) fn init(path: &Path) -> Result<EndpointId, Error> {
 }
 
 fn validate_existing(directory: &File, path: &Path) -> Result<EndpointId, Error> {
-    // Init only recognizes its own three-file state. Refuse used/terminal node
-    // stores rather than opening a database that could recover or mutate them.
-    for entry in rustix::fs::Dir::read_from(directory)? {
-        let entry = entry?;
-        if !matches!(
-            entry.file_name().to_bytes(),
-            b"." | b".." | b"identity.key" | b"api-token" | b"agent.json"
-        ) {
-            return Err("state contains files beyond initialization; refusing to modify it".into());
-        }
-    }
+    // Validate only init's files. Never open the database or repair node state.
+    // Completed zeroization truncates identity.key; interrupted zeroization
+    // can leave an intact key with a terminal record only in the database.
     let key = read_private(directory, "identity.key", 32)?;
     if key.len() != 32 || key.iter().all(|byte| *byte == 0) {
         return Err("identity.key is corrupt or zeroized".into());

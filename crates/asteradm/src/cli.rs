@@ -43,9 +43,10 @@ Files:
 Only the current user has access to the new directory and files.
 The command shows the public key. It does not show secret values.
 
-An existing directory must contain only these three files, with valid contents
-and private permissions. The command leaves these files unchanged.
-Missing files, extra files, or symbolic links cause an error.
+An existing directory must contain these three files, with valid contents
+and private permissions. The command leaves all files unchanged.
+Missing or invalid required files cause an error. Required paths cannot be symbolic links.
+Other files and directories are allowed. The command does not check database state.
 
 Before agent startup, configure mission credentials in agent.json.
 The initial mission_load_id contains zeros as a placeholder.";
