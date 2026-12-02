@@ -40,13 +40,9 @@ Files:
   api-token     API access token
   agent.json    Initial agent configuration
 
-Only the current user has access to the new directory and files.
-The command shows the public key. It does not show secret values.
-
-An existing directory must contain these three files, with valid contents
-and private permissions. The command leaves all files unchanged.
-Missing or invalid required files cause an error. Required paths cannot be symbolic links.
-Other files and directories are allowed. The command does not check database state.
+The command shows the public key and keeps secret values in private files.
+If the initial check finds any of these names, the command stops without writing files.
+Other files and directories remain unchanged. A later write error can leave partial output.
 
 Before agent startup, configure mission credentials in agent.json.
 The initial mission_load_id contains zeros as a placeholder.";

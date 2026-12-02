@@ -50,6 +50,15 @@ fn snapshot(state: &Path) -> Vec<Vec<u8>> {
         .map(|name| fs::read(state.join(name)).unwrap())
         .collect()
 }
+fn conflict(output: &Output, name: &str) {
+    failure(output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(name) && stderr.contains("already exists"),
+        "{stderr}"
+    );
+}
+
 fn failure(output: &Output) {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -57,25 +66,36 @@ fn failure(output: &Output) {
 }
 
 #[test]
-fn repeat_preserves_every_byte_and_public_key() {
+fn repeat_conflicts_without_changing_files() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let first = init(&state);
     success(&first);
     let before = snapshot(&state);
     let second = init(&state);
-    success(&second);
+    conflict(&second, "identity.key");
     assert!(before == snapshot(&state), "rerun changed files");
-    assert_eq!(first.stdout, second.stdout);
 }
 
 #[test]
-fn repeat_preserves_extra_files_and_directories() {
+fn existing_empty_directory_allows_generation() {
     let fixture = Fixture::new();
     let state = fixture.state();
-    let first = init(&state);
-    success(&first);
-    let before = snapshot(&state);
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+    success(&init(&state));
+    assert_eq!(snapshot(&state).len(), 3);
+    assert_eq!(
+        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
+#[test]
+fn existing_populated_directory_preserves_unrelated_files() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    fs::create_dir(&state).unwrap();
     fs::create_dir(state.join("backups")).unwrap();
     fs::create_dir(state.join("empty")).unwrap();
     let extras = [
@@ -86,10 +106,10 @@ fn repeat_preserves_extra_files_and_directories() {
     for (name, bytes) in extras {
         fs::write(state.join(name), bytes).unwrap();
     }
-    let second = init(&state);
-    success(&second);
-    assert_eq!(first.stdout, second.stdout);
-    assert!(before == snapshot(&state), "rerun changed owned files");
+    success(&init(&state));
+    let before = snapshot(&state);
+    conflict(&init(&state), "identity.key");
+    assert!(before == snapshot(&state));
     for (name, bytes) in extras {
         assert!(fs::read(state.join(name)).unwrap() == bytes);
     }
@@ -98,102 +118,66 @@ fn repeat_preserves_extra_files_and_directories() {
 }
 
 #[test]
-fn rejects_partial_corrupt_zeroized_and_unsafe_state_without_repair() {
-    for (name, replacement) in [
-        ("identity.key", vec![]),
-        ("identity.key", vec![0; 32]),
-        ("identity.key", vec![1; 31]),
-        ("api-token", vec![]),
-        ("api-token", vec![b'0'; 64]),
-        ("api-token", b"invalid token".to_vec()),
-        ("agent.json", b"{}".to_vec()),
-        ("agent.json", b"not json".to_vec()),
-    ] {
-        let fixture = Fixture::new();
-        let state = fixture.state();
-        success(&init(&state));
-        fs::write(state.join(name), replacement).unwrap();
-        fs::write(state.join("store.redb"), b"database stand-in").unwrap();
-        let before = snapshot(&state);
-        failure(&init(&state));
-        assert!(before == snapshot(&state), "rejection changed files");
-        assert!(fs::read(state.join("store.redb")).unwrap() == b"database stand-in");
-    }
+fn each_named_collision_prevents_all_creation() {
     for name in ["identity.key", "api-token", "agent.json"] {
-        let fixture = Fixture::new();
-        let state = fixture.state();
-        success(&init(&state));
-        fs::remove_file(state.join(name)).unwrap();
-        failure(&init(&state));
-        assert!(!state.join(name).exists());
+        for bytes in [b"".as_slice(), b"existing bytes\0\xff".as_slice()] {
+            let fixture = Fixture::new();
+            let state = fixture.state();
+            fs::create_dir(&state).unwrap();
+            fs::write(state.join(name), bytes).unwrap();
+            fs::write(state.join("notes"), b"keep").unwrap();
+            conflict(&init(&state), name);
+            assert!(fs::read(state.join(name)).unwrap() == bytes);
+            assert!(fs::read(state.join("notes")).unwrap() == b"keep");
+            assert_eq!(fs::read_dir(&state).unwrap().count(), 2);
+        }
     }
 }
 
 #[test]
-fn rejects_links_permissions_and_empty_directories() {
+fn named_links_and_directories_conflict_without_creating_files() {
     use std::os::unix::fs::symlink;
     for name in ["identity.key", "api-token", "agent.json"] {
-        for kind in ["symlink", "hardlink", "directory", "permissions"] {
+        for kind in ["symlink", "dangling", "hardlink", "directory"] {
             let fixture = Fixture::new();
             let state = fixture.state();
-            success(&init(&state));
+            fs::create_dir(&state).unwrap();
+            let sentinel = fixture.0.join("sentinel");
+            fs::write(&sentinel, b"keep").unwrap();
             let target = state.join(name);
-            let original = fs::read(&target).unwrap();
-            let sibling = fixture.0.join("sentinel");
-            fs::write(&sibling, b"keep").unwrap();
+            let missing = fixture.0.join("missing");
             match kind {
-                "symlink" => {
-                    fs::remove_file(&target).unwrap();
-                    symlink(&sibling, &target).unwrap();
-                }
-                "hardlink" => {
-                    fs::hard_link(&target, fixture.0.join("linked")).unwrap();
-                }
-                "directory" => {
-                    fs::remove_file(&target).unwrap();
-                    fs::create_dir(&target).unwrap();
-                }
-                _ => fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap(),
+                "symlink" => symlink(&sentinel, &target).unwrap(),
+                "dangling" => symlink(&missing, &target).unwrap(),
+                "hardlink" => fs::hard_link(&sentinel, &target).unwrap(),
+                _ => fs::create_dir(&target).unwrap(),
             }
-            failure(&init(&state));
-            assert!(fs::read(&sibling).unwrap() == b"keep");
-            if kind == "hardlink" || kind == "permissions" {
-                assert!(fs::read(&target).unwrap() == original);
+            conflict(&init(&state), name);
+            assert!(fs::read(&sentinel).unwrap() == b"keep");
+            assert!(!missing.exists());
+            assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
+            match kind {
+                "symlink" => assert_eq!(fs::read_link(&target).unwrap(), sentinel),
+                "dangling" => assert_eq!(fs::read_link(&target).unwrap(), missing),
+                "hardlink" => assert!(fs::read(&target).unwrap() == b"keep"),
+                _ => assert!(target.is_dir()),
             }
         }
     }
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    fs::create_dir(&state).unwrap();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-    failure(&init(&state));
-    assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
-    fs::remove_dir(&state).unwrap();
-    success(&init(&state));
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
-    failure(&init(&state));
-    assert_eq!(
-        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
-    let alias = fixture.0.join("alias");
-    symlink(&state, &alias).unwrap();
-    failure(&init(&alias));
-    failure(&init(&alias.join("child")));
-    assert!(!state.join("child").exists());
 }
 
 #[test]
-fn rejects_lexical_traversal_before_creating_anything() {
+fn symlink_directories_and_ancestors_allow_generation() {
+    use std::os::unix::fs::symlink;
     let fixture = Fixture::new();
-    for path in [
-        fixture.state().join("."),
-        fixture.0.join("./node"),
-        fixture.0.join("../escape"),
-    ] {
-        failure(&init(&path));
-    }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+    let state = fixture.state();
+    fs::create_dir(&state).unwrap();
+    let alias = fixture.0.join("alias");
+    symlink(&state, &alias).unwrap();
+    success(&init(&alias));
+    assert_eq!(snapshot(&state).len(), 3);
+    success(&init(&alias.join("child")));
+    assert_eq!(snapshot(&state.join("child")).len(), 3);
 }
 
 #[test]
@@ -230,7 +214,7 @@ fn write_failure_leaves_private_partial_state_and_never_repairs_it() {
 }
 
 #[test]
-fn accepts_relative_paths_and_preserves_valid_config_edits() {
+fn accepts_relative_paths() {
     let fixture = Fixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
         .current_dir(&fixture.0)
@@ -238,31 +222,9 @@ fn accepts_relative_paths_and_preserves_valid_config_edits() {
         .output()
         .unwrap();
     success(&output);
-    let state = fixture.state();
-    let config_path = state.join("agent.json");
-    let mut config: serde_json::Value =
-        serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-    config["application"]["listen"] = "127.0.0.1:9999".into();
-    fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
-    let before = snapshot(&state);
-    success(&init(&state));
-    assert!(before == snapshot(&state));
-    for (section, field, value) in [
-        ("state", "directory", serde_json::json!(fixture.0)),
-        (
-            "credentials",
-            "client_token_file",
-            serde_json::json!(fixture.0.join("other")),
-        ),
-        ("application", "listen", serde_json::json!("0.0.0.0:8181")),
-    ] {
-        let mut changed = config.clone();
-        changed[section][field] = value;
-        fs::write(&config_path, serde_json::to_vec(&changed).unwrap()).unwrap();
-        let before = snapshot(&state);
-        failure(&init(&state));
-        assert!(before == snapshot(&state));
-    }
+    let config =
+        aster_agent::config::load_and_validate_config(&fixture.state().join("agent.json")).unwrap();
+    assert_eq!(config.state(), fixture.state());
 }
 
 #[test]
