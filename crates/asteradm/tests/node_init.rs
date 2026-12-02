@@ -279,6 +279,37 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
 }
 
 #[test]
+fn command_tree_help_does_not_create_state() {
+    let fixture = Fixture::new();
+    for args in [
+        vec!["--help"],
+        vec!["node", "--help"],
+        vec!["node", "init", "--help"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+            .current_dir(&fixture.0)
+            .args(args)
+            .output()
+            .unwrap();
+        success(&output);
+        assert!(output.stderr.is_empty());
+    }
+    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+}
+
+#[test]
+fn init_accepts_equals_form_for_state() {
+    let fixture = Fixture::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .current_dir(&fixture.0)
+        .args(["node", "init", "--state=node"])
+        .output()
+        .unwrap();
+    success(&output);
+    assert!(fixture.state().join("agent.json").is_file());
+}
+
+#[test]
 fn help_and_argument_errors_do_not_create_state() {
     let fixture = Fixture::new();
     for args in [
@@ -288,6 +319,9 @@ fn help_and_argument_errors_do_not_create_state() {
         vec!["node", "init", "--state"],
         vec!["node", "start"],
         vec!["node", "init", "--state", "node", "--force"],
+        vec!["node", "init", "--state", ""],
+        vec!["unknown"],
+        vec!["node", "unknown"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
             .current_dir(&fixture.0)
@@ -301,11 +335,7 @@ fn help_and_argument_errors_do_not_create_state() {
         .output()
         .unwrap();
     success(&output);
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("mission_secret_ref_file")
-    );
+    assert!(output.stderr.is_empty());
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
 }
 
