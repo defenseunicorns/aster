@@ -542,8 +542,13 @@ struct RawLimits {
 
 pub fn load_and_validate_config(path: &Path) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
     let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    validate_config_bytes(&bytes)
+}
+
+/// Validates systemd-v1 configuration without opening paths or credentials.
+pub fn validate_config_bytes(bytes: &[u8]) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
     let raw: RawAgentConfig<RawSystemdCredentials> =
-        serde_json::from_slice(&bytes).map_err(classify_json_error)?;
+        serde_json::from_slice(bytes).map_err(classify_json_error)?;
     validate_systemd(raw)
 }
 
