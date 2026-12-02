@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed unused support for the CBOR binary format and all related code.
+
 ### Added
 
 - An adapter-neutral bounded ordered-contact contract with typed
@@ -89,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed unintended database file changes when opening with provisioning for a
+  different mission was rejected.
 - Fixed Store inspection, Event-operation audits, and compatibility checks to
   read validated file descriptors instead of reopening paths.
 - Fixed redb 4.5 compatibility in Store and publication journals.

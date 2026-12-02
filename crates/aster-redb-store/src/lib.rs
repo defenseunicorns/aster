@@ -5284,7 +5284,7 @@ impl redb::StorageBackend for LockedStoreBackend {
 
 fn check_store_backing(
     backing: &OpenedStoreBacking,
-    check: fn(&redb::ReadTransaction) -> Result<(), StoreError>,
+    check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     let file = backing.file.try_clone().map_err(StoreError::StorePath)?;
     let database = redb::Builder::new().open_read_only_with_backend(FileBackend::new(file))?;
@@ -5864,7 +5864,7 @@ impl Store {
 
     fn require_store_compatible(
         path: impl AsRef<Path>,
-        check: fn(&redb::ReadTransaction) -> Result<(), StoreError>,
+        check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let path = path.as_ref();
         match std::fs::symlink_metadata(path) {
@@ -5999,7 +5999,21 @@ impl Store {
         expected_security_profile_policy: Option<SecurityProfilePolicyExpectation>,
     ) -> Result<Self, StoreError> {
         let path = std::path::absolute(path).map_err(StoreError::StorePath)?;
-        Self::require_store_compatible(&path, require_store_format_read)?;
+        // Reject a different mission before even a writable redb open can change
+        // allocator metadata. The exact writer still repeats this check below.
+        Self::require_store_compatible(&path, |read| {
+            require_store_format_read(read)?;
+            if let Some(expected) = expected_mission_authority
+                && let Some(bound) = inspect_mission_binding_read(read)?
+                && bound != expected
+            {
+                return Err(StoreError::MissionAuthorityMismatch {
+                    bound,
+                    received: expected,
+                });
+            }
+            Ok(())
+        })?;
         if path.exists() {
             match reject_terminal_normal_open(&path) {
                 Ok(()) => match inspect_control_state_read_only(&path) {
@@ -16125,6 +16139,12 @@ fn inspect_mission_binding_read_only(path: &Path) -> Result<Option<NodeId>, Stor
     let database = redb::Builder::new().open_read_only(path)?;
     let read = database.begin_read()?;
     require_store_format_read(&read)?;
+    inspect_mission_binding_read(&read)
+}
+
+fn inspect_mission_binding_read(
+    read: &redb::ReadTransaction,
+) -> Result<Option<NodeId>, StoreError> {
     let table_names = read
         .list_tables()?
         .map(|table| table.name().to_owned())
@@ -24832,6 +24852,46 @@ mod tests {
         assert_eq!(
             std::fs::read(&file.0).expect("read after rejected reopen"),
             bytes_before
+        );
+    }
+
+    #[test]
+    fn numbered_wrong_mission_reopen_preserves_database_bytes() {
+        let file = TestFile::new("numbered-wrong-mission");
+        let open = |authority| {
+            Store::open_numbered_for_mission(
+                &file.0,
+                StoreLimits::default(),
+                BlobDepotLimits::default(),
+                EventOperationLimits::DEFAULT,
+                authority,
+            )
+        };
+        let mut services = event_services(0x31);
+        let authority = services.authority;
+        let wrong_authority = event_services(0x32).authority;
+        assert_ne!(authority, wrong_authority);
+        let payload = b"retained across rejected numbered open";
+        let store = open(authority).expect("create numbered store");
+        let retained = accept_fixture_event(&store, &mut services, payload);
+        drop(store);
+
+        let before = std::fs::read(&file.0).expect("snapshot store");
+        assert!(matches!(
+            open(wrong_authority),
+            Err(StoreError::MissionAuthorityMismatch { bound, received })
+                if bound == authority && received == wrong_authority
+        ));
+        assert!(
+            std::fs::read(&file.0).expect("read rejected store") == before,
+            "wrong-mission open changed database bytes"
+        );
+        let reopened = open(authority).expect("reopen original mission");
+        assert_eq!(
+            reopened
+                .get_event(retained.transfer_id)
+                .expect("read Event"),
+            Some(retained)
         );
     }
 
@@ -33936,7 +33996,7 @@ mod tests {
     }
 
     #[test]
-    fn dirty_wrong_mission_rejects_before_reconstructing_application_metadata() {
+    fn dirty_wrong_mission_is_rejected_without_repair() {
         let file = TestFile::new("zeroization-dirty-wrong-mission");
         run_abrupt_store_child(&file, "live-missing-accounting");
         assert!(matches!(
@@ -33947,33 +34007,17 @@ mod tests {
         let original = event_services(0xd4);
         let wrong = event_services(0xd5);
         assert_ne!(original.authority, wrong.authority);
+        let before = std::fs::read(&file.0).expect("snapshot unclean store");
+        // Format admission must not repair the database just to read its mission.
         assert!(matches!(
             Store::open_for_mission(&file.0, wrong.authority),
-            Err(StoreError::MissionAuthorityMismatch { bound, received })
-                if bound == original.authority && received == wrong.authority
+            Err(ref error) if error.is_read_only_repair_required()
         ));
-
-        let database = redb::Builder::new()
-            .open_read_only(&file.0)
-            .expect("writer recovery completed before mismatch");
-        let read = database.begin_read().expect("read rejected store");
-        assert!(
-            read.open_table(METADATA)
-                .expect("metadata remains present")
-                .get(SEMANTIC_TOTAL_BYTES)
-                .expect("read payload accounting")
-                .is_none(),
-            "wrong-authority rejection must not reconstruct missing accounting"
-        );
-        drop(read);
-        drop(database);
         assert_eq!(
-            inspect_mission_binding_read_only(&file.0).expect("original binding"),
-            Some(original.authority)
+            std::fs::read(&file.0).expect("read rejected store"),
+            before,
+            "wrong-authority rejection must not repair the original store"
         );
-
-        let store = Store::open_for_mission(&file.0, original.authority).unwrap();
-        assert_eq!(store.event_count().unwrap(), 1);
     }
 
     #[test]
