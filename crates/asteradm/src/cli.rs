@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(about = "Administer Aster nodes")]
+#[command(about = "Administer Aster nodes", disable_help_subcommand = true)]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -11,6 +11,7 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Manage local node state.
+    #[command(disable_help_subcommand = true)]
     Node {
         #[command(subcommand)]
         command: NodeCommand,
