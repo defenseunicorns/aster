@@ -37,8 +37,3 @@ The global `--json` option shows the result as JSON:
 ```sh
 ./target/debug/asteradm --json node init --state ./node-2
 ```
-
-## Command reference
-
-See [asteradm(1)](man/asteradm.1) for global options and
-[asteradm-node(1)](man/asteradm-node.1) for node commands.
