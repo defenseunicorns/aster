@@ -1051,6 +1051,18 @@ impl BlobPackRoot {
         self.open_upload_digests(false)
     }
 
+    fn remove_upload_digests(&self) -> Result<(), BlobPackError> {
+        match self {
+            Self::Pinned(root, _) => root.remove_if_exists(UPLOAD_DIGEST_FILE, false)?,
+            Self::Path(root) => match fs::remove_file(root.join(UPLOAD_DIGEST_FILE)) {
+                Ok(()) => File::open(root)?.sync_all()?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            },
+        }
+        Ok(())
+    }
+
     fn open_data(&self, create_new: bool) -> Result<File, BlobPackError> {
         match self {
             Self::Path(root) => Ok(OpenOptions::new()
@@ -1728,6 +1740,12 @@ impl BlobUploadDigestWriter {
         let mut data = match pack_root.open_existing_upload_digests()? {
             Some(mut data) => match validate_upload_digest_header(&mut data, identity) {
                 Ok(()) => data,
+                Err(_) if projected.is_none() => {
+                    // No committed checkpoint depends on this artifact yet.
+                    drop(data);
+                    pack_root.remove_upload_digests()?;
+                    pack_root.install_upload_digests_atomic(&header)?
+                }
                 Err(error) => return Err(error),
             },
             None if projected.is_none() => pack_root.install_upload_digests_atomic(&header)?,
@@ -3027,22 +3045,45 @@ mod tests {
         let digest_path = root.0.join(UPLOAD_DIGEST_FILE);
         let mut bytes = fs::read(&digest_path).expect("read digest artifact");
         *bytes.last_mut().expect("nonempty artifact") ^= 0x40;
-        fs::write(&digest_path, &bytes).expect("corrupt digest artifact");
-        let before = fs::read(&digest_path).expect("corrupt artifact snapshot");
-        let error = match BlobUploadDigestWriter::open_pack_root(
-            BlobPackRoot::Path(root.0.clone()),
-            identity,
-            Some(&projected),
-        ) {
-            Ok(_) => panic!("corrupt artifact resumed"),
-            Err(error) => error,
-        };
-        assert!(matches!(error, BlobPackError::Invalid(_)));
-        assert_eq!(
-            fs::read(&digest_path).expect("artifact after failure"),
-            before,
-            "validation failure must precede truncation"
-        );
+        for (corrupt, truncated) in [
+            (bytes, false),
+            (vec![0; UPLOAD_DIGEST_HEADER_LEN as usize], false),
+            (b"ASTR".to_vec(), true),
+        ] {
+            fs::write(&digest_path, &corrupt).expect("corrupt digest artifact");
+            let error = match BlobUploadDigestWriter::open_pack_root(
+                BlobPackRoot::Path(root.0.clone()),
+                identity,
+                Some(&projected),
+            ) {
+                Ok(_) => panic!("corrupt artifact resumed"),
+                Err(error) => error,
+            };
+            if truncated {
+                assert!(matches!(error, BlobPackError::Io(error)
+                    if error.kind() == std::io::ErrorKind::UnexpectedEof));
+            } else {
+                assert!(matches!(error, BlobPackError::Invalid(_)));
+            }
+            assert_eq!(
+                fs::read(&digest_path).expect("artifact after failure"),
+                corrupt,
+                "projected artifacts must never be recreated or truncated"
+            );
+        }
+
+        fs::remove_file(&digest_path).expect("remove projected artifact");
+        assert!(matches!(
+            BlobUploadDigestWriter::open_pack_root(
+                BlobPackRoot::Path(root.0.clone()),
+                identity,
+                Some(&projected),
+            ),
+            Err(BlobPackError::Invalid(
+                "projected upload digest artifact is missing"
+            ))
+        ));
+        assert!(!digest_path.exists());
     }
 
     #[test]
