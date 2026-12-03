@@ -27,13 +27,16 @@ specifies the node directory to create or use. Its parent directory must exist.
 replaces the private key, public key and API token.
 Without this option, init fails if any of these files exists.
 .IP
-The command creates
-.I PATH/identity.key
-(private node key),
-.I PATH/identity.key.pub
-(public node key), and
-.I PATH/api-token
-(API access token).
+The command creates:
+.TS
+ tab(|);
+lb lb
+l l.
+File|Description
+PATH/identity.key|Private node key
+PATH/identity.key.pub|Public node key
+PATH/api-token|API access token
+.TE
 .SH OPTIONS
 See
 .BR asteradm (1)
