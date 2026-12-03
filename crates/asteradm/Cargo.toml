@@ -8,16 +8,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
-clap = { version = "=4.6.6", features = ["derive"] }
-
-[target.'cfg(unix)'.dependencies]
 aster-iroh = { path = "../aster-iroh" }
+clap = { version = "=4.6.6", features = ["derive"] }
 getrandom.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true
 
-[target.'cfg(unix)'.dev-dependencies]
+[dev-dependencies]
 aster-agent = { path = "../aster-agent", default-features = false }
 aster-node = { path = "../aster-node" }
 
