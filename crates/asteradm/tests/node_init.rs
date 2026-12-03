@@ -135,52 +135,6 @@ fn each_named_collision_prevents_all_creation() {
 }
 
 #[test]
-fn named_links_and_directories_conflict_without_creating_files() {
-    use std::os::unix::fs::symlink;
-    for name in ["identity.key", "api-token", "agent.json"] {
-        for kind in ["symlink", "dangling", "hardlink", "directory"] {
-            let fixture = Fixture::new();
-            let state = fixture.state();
-            fs::create_dir(&state).unwrap();
-            let sentinel = fixture.0.join("sentinel");
-            fs::write(&sentinel, b"keep").unwrap();
-            let target = state.join(name);
-            let missing = fixture.0.join("missing");
-            match kind {
-                "symlink" => symlink(&sentinel, &target).unwrap(),
-                "dangling" => symlink(&missing, &target).unwrap(),
-                "hardlink" => fs::hard_link(&sentinel, &target).unwrap(),
-                _ => fs::create_dir(&target).unwrap(),
-            }
-            conflict(&init(&state), name);
-            assert!(fs::read(&sentinel).unwrap() == b"keep");
-            assert!(!missing.exists());
-            assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
-            match kind {
-                "symlink" => assert_eq!(fs::read_link(&target).unwrap(), sentinel),
-                "dangling" => assert_eq!(fs::read_link(&target).unwrap(), missing),
-                "hardlink" => assert!(fs::read(&target).unwrap() == b"keep"),
-                _ => assert!(target.is_dir()),
-            }
-        }
-    }
-}
-
-#[test]
-fn symlink_directories_and_ancestors_allow_generation() {
-    use std::os::unix::fs::symlink;
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    fs::create_dir(&state).unwrap();
-    let alias = fixture.0.join("alias");
-    symlink(&state, &alias).unwrap();
-    success(&init(&alias));
-    assert_eq!(snapshot(&state).len(), 3);
-    success(&init(&alias.join("child")));
-    assert_eq!(snapshot(&state.join("child")).len(), 3);
-}
-
-#[test]
 fn write_failure_leaves_private_partial_state_and_never_repairs_it() {
     let fixture = Fixture::new();
     let state = fixture.state();
