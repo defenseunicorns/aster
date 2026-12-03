@@ -12,90 +12,40 @@ asteradm-node \- manage local node state
 .SH DESCRIPTION
 .B asteradm node
 manages local node state.
-Global options, including
-.BR \-\-json ,
-can appear before or after the subcommands.
-See
-.BR asteradm (1).
 .SH COMMANDS
-.SS init
-.B asteradm node init
-.BI \-\-state " PATH"
-.RB [ \-\-force ]
-.PP
+.TP 4
+.BI "init \-\-state " PATH " \fR[\fB\-\-force\fR]"
 Create the node keys and API token in the specified directory.
 Use
 .B \-\-force
 to replace existing key and token files.
-This command requires Unix and does not require a running node.
-.PP
-.B Options
-.TP
+.SH OPTIONS
+.TP 4
 .BI \-\-state " PATH"
-Required. The node directory to create or use.
-Its parent directory must exist.
-.TP
+Required for init. The node directory to create or use. Its parent directory must exist.
+.TP 4
 .B \-\-force
-Replace existing
-.BR identity.key ,
-.BR identity.key.pub ,
-and
-.B api-token
-files with new keys and a new token.
-Other files and directories remain unchanged.
-.PP
-Without
-.BR \-\-force ,
-if any of these three names exists, the command stops without writing files.
-A write error can leave partial output.
-.PP
-.B Files
-.PP
-The command creates these files in the node directory:
-.TP
-.B identity.key
+Replace the private key, public key and API token. Without this option, init fails if any of these files exists.
+.TP 4
+.BR \-h ", " \-\-help
+Show help and exit. See
+.BR asteradm (1)
+for the global
+.B \-\-json
+option.
+.SH FILES
+.TP 4
+.I PATH/identity.key
 Private node key.
-.TP
-.B identity.key.pub
+.TP 4
+.I PATH/identity.key.pub
 Public node key.
-.TP
-.B api-token
+.TP 4
+.I PATH/api-token
 API access token.
-.PP
-.B Output
-.PP
-Results contain file paths, not key or token values.
-With
-.BR \-\-json ,
-the result contains
-.B state
-(the absolute node directory path),
-.B public_key_file
-(the public key file path), and
-.B files
-(an object that maps each of the three file names to
-.B created
-or
-.BR replaced ).
-.PP
-.B Examples
-.PP
-Create keys and a token in a new or existing directory:
-.PP
+.SH EXAMPLE
 .nf
 asteradm node init \-\-state ./node-1
-.fi
-.PP
-Replace the keys and token, and show the result as JSON:
-.PP
-.nf
-asteradm \-\-json node init \-\-state ./node-1 \-\-force
-.fi
-.PP
-Show help for this command:
-.PP
-.nf
-asteradm node init \-\-help
 .fi
 .SH SEE ALSO
 .BR asteradm (1)

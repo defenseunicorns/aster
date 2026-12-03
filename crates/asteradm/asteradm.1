@@ -12,32 +12,19 @@ asteradm \- administer Aster nodes
 .SH DESCRIPTION
 .B asteradm
 is the Aster administration utility.
-.SH GLOBAL OPTIONS
-.TP
+.SH COMMANDS
+.TP 4
+.B node
+Manage local node state. See
+.BR asteradm-node (1).
+.SH OPTIONS
+.TP 4
 .B \-\-json
-Show the result as JSON.
-This option can appear before or after the subcommands.
-.TP
+Show the result as JSON. This option can appear before or after the subcommands.
+.TP 4
 .BR \-h ", " \-\-help
 Show help for the selected command and exit.
-.SH COMMANDS
-.SS node
-Manage local node state.
-See
-.BR asteradm-node (1).
-.SH OUTPUT
-Results go to standard output.
-Errors go to standard error as text, including with
-.BR \-\-json .
 .SH EXIT STATUS
-.TP
-.B 0
-Command succeeded or help was shown.
-.TP
-.B 1
-Command failed.
-.TP
-.B 2
-Invalid or missing command-line arguments.
+0 on success or help, 1 on command failure, 2 for invalid or missing arguments.
 .SH SEE ALSO
 .BR asteradm-node (1)
