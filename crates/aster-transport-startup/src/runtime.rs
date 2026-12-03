@@ -31,6 +31,7 @@ struct StartupCancellationInner {
 impl StartupCancellation {
     // Construction is explicit at agent startup; exposing `Default` would
     // recreate part of the generic public surface this integration avoids.
+    #[cfg(any(test, feature = "agent-startup-internal"))]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let (changed, _) = tokio::sync::watch::channel(false);
@@ -42,6 +43,7 @@ impl StartupCancellation {
         }
     }
 
+    #[cfg(any(test, feature = "agent-startup-internal"))]
     pub fn cancel(&self) {
         let mut cancelled = self
             .inner
@@ -54,6 +56,7 @@ impl StartupCancellation {
         }
     }
 
+    #[cfg(feature = "agent-startup-internal")]
     pub fn is_cancelled(&self) -> bool {
         *self
             .inner
@@ -96,6 +99,7 @@ impl StartupCancellation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Retirement {
     Confirmed,
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     Unconfirmed,
     Quarantined,
 }
@@ -348,24 +352,9 @@ impl RuntimePayload {
 
     #[cfg(test)]
     pub(crate) fn for_test(cleanup: CleanupGate) -> Self {
-        Self {
-            node: None,
-            pending_node: None,
-            iroh_owner: None,
-            iroh_port: None,
-            iroh_route: None,
-            #[cfg(target_os = "linux")]
-            btle: None,
-            #[cfg(target_os = "linux")]
-            btle_credential_authority: None,
-            cleanup_error: None,
-            cleanup,
-            resources: Vec::new(),
-            injected_software_fault: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            injected_unconfirmed_retirement: std::sync::Arc::new(
-                std::sync::atomic::AtomicBool::new(false),
-            ),
-        }
+        let mut payload = Self::empty();
+        payload.cleanup = cleanup;
+        payload
     }
 
     #[cfg(test)]
@@ -573,6 +562,7 @@ impl StartingAsterRuntime {
         }
     }
 
+    #[cfg(test)]
     fn install_node(&mut self, node: RunningNode) {
         self.payload
             .as_mut()

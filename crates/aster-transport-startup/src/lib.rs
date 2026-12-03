@@ -2,10 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-#[allow(dead_code)]
 mod cleanup;
 mod iroh;
-#[allow(dead_code)]
 mod runtime;
 
 pub use iroh::{IrohStartup, IrohStartupError};

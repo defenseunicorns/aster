@@ -53,7 +53,7 @@ pub enum EventCarrierConstraint {
 }
 
 /// One immutable Event route requested for a node startup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct AuthorizedEventRoute {
     /// Exact mission peer selected by node-owned startup authority.
     pub peer: NodeId,
@@ -63,6 +63,16 @@ pub struct AuthorizedEventRoute {
     pub carrier: EventCarrierConstraint,
     /// Emission policy bound to this peer's semantic admission.
     pub emission: crate::EventEmissionPolicy,
+}
+
+impl fmt::Debug for AuthorizedEventRoute {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedEventRoute")
+            .field("transport", &self.transport)
+            .field("emission", &self.emission)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validation failure for an immutable Event startup roster.
@@ -99,9 +109,18 @@ impl fmt::Display for AuthorizedEventRosterError {
 impl std::error::Error for AuthorizedEventRosterError {}
 
 /// Bounded, validated Event routes for one immutable node startup generation.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct AuthorizedEventRoster {
     routes: Vec<AuthorizedEventRoute>,
+}
+
+impl fmt::Debug for AuthorizedEventRoster {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedEventRoster")
+            .field("route_count", &self.routes.len())
+            .finish()
+    }
 }
 
 impl AuthorizedEventRoster {
@@ -841,7 +860,7 @@ impl AutomaticEventTransportHandle {
         )
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn request_attempt_admission<F, Fut>(
         &self,
         mission: NodeId,
@@ -882,7 +901,7 @@ impl AutomaticEventTransportHandle {
         .0
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn request_observed_attempt<F, Fut>(
         &self,
         mission: NodeId,
@@ -1816,6 +1835,27 @@ mod tests {
             carrier,
             emission,
         }
+    }
+
+    #[test]
+    fn authorized_event_route_debug_redacts_peer_and_carrier_identity() {
+        let route = authorized_route(
+            [0xa5; 32],
+            EventTransportKind::IROH_QUIC_V1,
+            EventCarrierConstraint::Authenticated(StableCarrierId::new([0x5a; 32])),
+            crate::EventEmissionPolicy::Normal,
+        );
+        let route_debug = format!("{route:?}");
+        let roster_debug = format!(
+            "{:?}",
+            AuthorizedEventRoster::try_new([route]).expect("valid authorized route")
+        );
+
+        assert_eq!(
+            route_debug,
+            "AuthorizedEventRoute { transport: EventTransportKind(1), emission: Normal, .. }"
+        );
+        assert_eq!(roster_debug, "AuthorizedEventRoster { route_count: 1 }");
     }
 
     #[test]

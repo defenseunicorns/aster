@@ -3480,10 +3480,12 @@ mod tests {
 
         assert!(!resolver.task.as_ref().unwrap().is_finished());
         assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(Duration::from_millis(249)).await;
+        let minimum_retry = INITIAL_RESOLVER_RETRY / 2;
+        tokio::time::advance(minimum_retry - Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::time::advance(INITIAL_RESOLVER_RETRY - minimum_retry + Duration::from_millis(1))
+            .await;
         activator.wait_for_activations(2).await;
 
         stop(resolver).await;

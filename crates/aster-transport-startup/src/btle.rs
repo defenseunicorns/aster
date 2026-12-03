@@ -376,49 +376,102 @@ async fn run_attempt_schedule(
     cancellation: watch::Receiver<bool>,
 ) -> Result<(), LinuxBtleStartupError> {
     let peer = route.mission_peer_expectation().mission_id();
+    run_attempt_schedule_with(peer, schedule, cancellation, move || {
+        let route = Arc::clone(&route);
+        async move { classify_attempt_outcome(route.run_scheduled_attempt().await) }
+    })
+    .await
+}
+
+async fn run_attempt_schedule_with<F, Fut>(
+    peer: [u8; 32],
+    schedule: BtleAttemptSchedule,
+    cancellation: watch::Receiver<bool>,
+    mut run_attempt: F,
+) -> Result<(), LinuxBtleStartupError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = AttemptScheduleResult>,
+{
     let mut failures = 0_u32;
     loop {
         let outcome = tokio::select! {
             biased;
             () = wait_for_cancellation(cancellation.clone()) => return Ok(()),
-            outcome = route.run_scheduled_attempt() => outcome,
+            outcome = run_attempt() => outcome,
         };
-        let delay = match outcome {
-            AutomaticEventAttemptOutcome::Completed(Ok(())) => {
-                failures = 0;
-                Some(schedule.cadence())
+        let action = match outcome {
+            AttemptScheduleResult::Completed(result) => {
+                next_attempt_action(peer, &mut failures, schedule.cadence(), result)
             }
-            AutomaticEventAttemptOutcome::Completed(Err(outcome)) => match outcome.disposition() {
-                ContactDisposition::RetryLater => {
-                    failures = failures.saturating_add(1);
-                    Some(retry_delay(peer, failures))
-                }
-                ContactDisposition::Reselect => None,
-                ContactDisposition::Suppress
-                | ContactDisposition::Terminal
-                | ContactDisposition::Cancelled => {
-                    wait_for_cancellation(cancellation).await;
-                    return Ok(());
-                }
-            },
-            AutomaticEventAttemptOutcome::AdmissionClosed => {
-                return Err(LinuxBtleStartupError::Authority);
-            }
-            AutomaticEventAttemptOutcome::PeerUnavailable
-            | AutomaticEventAttemptOutcome::SecureRosterRequired => {
+            AttemptScheduleResult::AuthorityClosed => {
                 return Err(LinuxBtleStartupError::Authority);
             }
         };
-        match delay {
-            Some(delay) => {
+        match action {
+            AttemptScheduleAction::After(delay) => {
                 tokio::select! {
                     biased;
                     () = wait_for_cancellation(cancellation.clone()) => return Ok(()),
                     () = tokio::time::sleep(delay) => {}
                 }
             }
-            None => tokio::task::yield_now().await,
+            AttemptScheduleAction::Reselect => tokio::task::yield_now().await,
+            AttemptScheduleAction::Park => {
+                wait_for_cancellation(cancellation).await;
+                return Ok(());
+            }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AttemptScheduleResult {
+    Completed(Result<(), ContactDisposition>),
+    AuthorityClosed,
+}
+
+fn classify_attempt_outcome(outcome: AutomaticEventAttemptOutcome) -> AttemptScheduleResult {
+    match outcome {
+        AutomaticEventAttemptOutcome::Completed(result) => {
+            AttemptScheduleResult::Completed(result.map_err(|outcome| outcome.disposition()))
+        }
+        AutomaticEventAttemptOutcome::AdmissionClosed
+        | AutomaticEventAttemptOutcome::PeerUnavailable
+        | AutomaticEventAttemptOutcome::SecureRosterRequired => {
+            AttemptScheduleResult::AuthorityClosed
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AttemptScheduleAction {
+    After(Duration),
+    Reselect,
+    Park,
+}
+
+fn next_attempt_action(
+    peer: [u8; 32],
+    failures: &mut u32,
+    cadence: Duration,
+    result: Result<(), ContactDisposition>,
+) -> AttemptScheduleAction {
+    match result {
+        Ok(()) => {
+            *failures = 0;
+            AttemptScheduleAction::After(cadence)
+        }
+        Err(ContactDisposition::RetryLater) => {
+            *failures = failures.saturating_add(1);
+            AttemptScheduleAction::After(retry_delay(peer, *failures))
+        }
+        Err(ContactDisposition::Reselect) => AttemptScheduleAction::Reselect,
+        Err(
+            ContactDisposition::Suppress
+            | ContactDisposition::Terminal
+            | ContactDisposition::Cancelled,
+        ) => AttemptScheduleAction::Park,
     }
 }
 
@@ -437,6 +490,188 @@ fn retry_delay(peer: [u8; 32], failures: u32) -> Duration {
     let base_millis = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
     let jitter_window = base_millis / 4;
     Duration::from_millis(base_millis.saturating_add(seed % (jitter_window + 1)))
+}
+
+#[cfg(test)]
+mod attempt_schedule_tests {
+    use super::*;
+    use tokio::sync::{mpsc, oneshot};
+
+    const PEER: [u8; 32] = [0x22; 32];
+
+    struct ControlledAttempt {
+        result: oneshot::Sender<AttemptScheduleResult>,
+        observed: oneshot::Receiver<()>,
+    }
+
+    impl ControlledAttempt {
+        async fn finish(self, result: AttemptScheduleResult) {
+            self.result.send(result).expect("live schedule attempt");
+            self.observed.await.expect("schedule observed completion");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn controlled_schedule(
+        cadence: Duration,
+    ) -> (
+        watch::Sender<bool>,
+        JoinHandle<Result<(), LinuxBtleStartupError>>,
+        mpsc::UnboundedReceiver<ControlledAttempt>,
+    ) {
+        let (cancellation, requested) = watch::channel(false);
+        let (attempts, receiver) = mpsc::unbounded_channel();
+        let schedule = BtleAttemptSchedule::new(cadence).expect("valid test cadence");
+        let task = tokio::spawn(run_attempt_schedule_with(
+            PEER,
+            schedule,
+            requested,
+            move || {
+                let attempts = attempts.clone();
+                async move {
+                    let (result, result_receiver) = oneshot::channel();
+                    let (observed, observed_receiver) = oneshot::channel();
+                    attempts
+                        .send(ControlledAttempt {
+                            result,
+                            observed: observed_receiver,
+                        })
+                        .expect("controlled attempt receiver");
+                    let result = result_receiver.await.expect("controlled attempt result");
+                    let _ = observed.send(());
+                    result
+                }
+            },
+        ));
+        (cancellation, task, receiver)
+    }
+
+    async fn stop_schedule(
+        cancellation: watch::Sender<bool>,
+        task: JoinHandle<Result<(), LinuxBtleStartupError>>,
+    ) {
+        cancellation.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("schedule cancellation deadline")
+            .expect("schedule task")
+            .expect("clean schedule cancellation");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn success_rearms_at_the_cadence_after_completion() {
+        let cadence = Duration::from_secs(60);
+        let (cancellation, task, mut attempts) = controlled_schedule(cadence);
+        let first = attempts.recv().await.expect("first attempt");
+        tokio::time::advance(Duration::from_secs(17)).await;
+        let completed = tokio::time::Instant::now();
+        first.finish(AttemptScheduleResult::Completed(Ok(()))).await;
+
+        tokio::time::advance(cadence - Duration::from_millis(1)).await;
+        assert!(attempts.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let _second = attempts.recv().await.expect("post-success attempt");
+        assert_eq!(
+            tokio::time::Instant::now() - completed,
+            cadence,
+            "cadence must start after completion"
+        );
+        stop_schedule(cancellation, task).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_later_waits_for_the_bounded_deterministic_delay() {
+        let expected = retry_delay(PEER, 1);
+        assert!(expected >= Duration::from_secs(5));
+        assert!(expected <= Duration::from_millis(6_250));
+        assert_eq!(expected, retry_delay(PEER, 1));
+
+        let (cancellation, task, mut attempts) = controlled_schedule(Duration::from_secs(60));
+        let first = attempts.recv().await.expect("first attempt");
+        let completed = tokio::time::Instant::now();
+        first
+            .finish(AttemptScheduleResult::Completed(Err(
+                ContactDisposition::RetryLater,
+            )))
+            .await;
+        tokio::time::advance(expected - Duration::from_millis(1)).await;
+        assert!(attempts.try_recv().is_err());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let _retry = attempts.recv().await.expect("retry attempt");
+        assert_eq!(tokio::time::Instant::now() - completed, expected);
+        stop_schedule(cancellation, task).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reselect_submits_one_immediate_attempt() {
+        let (cancellation, task, mut attempts) = controlled_schedule(Duration::from_secs(60));
+        let first = attempts.recv().await.expect("first attempt");
+        let completed = tokio::time::Instant::now();
+        first
+            .finish(AttemptScheduleResult::Completed(Err(
+                ContactDisposition::Reselect,
+            )))
+            .await;
+        let _replacement = attempts.recv().await.expect("immediate replacement");
+        assert_eq!(
+            tokio::time::Instant::now() - completed,
+            Duration::ZERO,
+            "reselection must not use a timer"
+        );
+        assert!(attempts.try_recv().is_err());
+        stop_schedule(cancellation, task).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parked_outcomes_wait_for_owner_cancellation() {
+        for disposition in [
+            ContactDisposition::Suppress,
+            ContactDisposition::Terminal,
+            ContactDisposition::Cancelled,
+        ] {
+            let (cancellation, task, mut attempts) = controlled_schedule(Duration::from_secs(60));
+            attempts
+                .recv()
+                .await
+                .expect("first attempt")
+                .finish(AttemptScheduleResult::Completed(Err(disposition)))
+                .await;
+            tokio::time::advance(Duration::from_secs(3_600)).await;
+            assert!(attempts.try_recv().is_err());
+            assert!(!task.is_finished());
+            stop_schedule(cancellation, task).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_authority_outcomes_stop_the_schedule() {
+        for outcome in [
+            AutomaticEventAttemptOutcome::AdmissionClosed,
+            AutomaticEventAttemptOutcome::PeerUnavailable,
+            AutomaticEventAttemptOutcome::SecureRosterRequired,
+        ] {
+            assert_eq!(
+                classify_attempt_outcome(outcome),
+                AttemptScheduleResult::AuthorityClosed
+            );
+        }
+
+        let (_cancellation, task, mut attempts) = controlled_schedule(Duration::from_secs(60));
+        attempts
+            .recv()
+            .await
+            .expect("first attempt")
+            .finish(AttemptScheduleResult::AuthorityClosed)
+            .await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .expect("authority failure deadline")
+                .expect("schedule task"),
+            Err(LinuxBtleStartupError::Authority)
+        );
+        assert!(attempts.try_recv().is_err());
+    }
 }
 
 /// Node-facing bridge for fixed and rostered evaluation contacts.

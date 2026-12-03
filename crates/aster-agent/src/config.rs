@@ -280,7 +280,7 @@ impl ValidatedRuntimeConfig {
     }
 }
 
-/// Exact restart-only Linux rostered-BTLE startup policy.
+/// Exact Linux rostered-BTLE startup policy for one runtime generation.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ValidatedBtlePolicy {
     peer: NodeId,
@@ -314,11 +314,6 @@ impl ValidatedBtlePolicy {
 
     pub const fn credential_name(&self) -> &'static str {
         BTLE_ROSTER_CREDENTIAL_NAME
-    }
-
-    /// Discovery credential renewal is applied only by controlled restart.
-    pub const fn renewal_requires_restart(&self) -> bool {
-        true
     }
 }
 
@@ -1115,7 +1110,6 @@ mod tests {
         assert_eq!(policy.emission_policy(), EventEmissionPolicy::Normal);
         assert_eq!(policy.configured_priority(), 100);
         assert_eq!(policy.credential_name(), "aster-btle-roster");
-        assert!(policy.renewal_requires_restart());
         assert_eq!(format!("{policy:?}"), "ValidatedBtlePolicy([REDACTED])");
 
         let mut with_controller = valid_btle_policy();
@@ -1159,12 +1153,17 @@ mod tests {
     }
 
     #[test]
-    fn node_and_btle_routes_cannot_have_conflicting_emission_policy() {
-        let mut config: serde_json::Value =
-            serde_json::from_str(&config_with_btle_and_iroh_peer("aa")).unwrap();
-        config["btle"]["emission_policy"] = serde_json::json!("receive_only");
+    fn node_and_btle_routes_require_matching_emission_policy() {
+        // Break caught: accepting either direction of a node/BTLE mismatch
+        // would give one transport different origination authority.
+        for (node_policy, btle_policy) in [("normal", "receive_only"), ("receive_only", "normal")] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_with_btle_and_iroh_peer("aa")).unwrap();
+            config["mesh"]["emission_policy"] = serde_json::json!(node_policy);
+            config["btle"]["emission_policy"] = serde_json::json!(btle_policy);
 
-        assert_reason(config.to_string(), ConfigReason::BtleEmissionPolicyConflict);
+            assert_reason(config.to_string(), ConfigReason::BtleEmissionPolicyConflict);
+        }
     }
 
     #[test]
@@ -1216,10 +1215,10 @@ mod tests {
         // authority admitted through the shared runtime roster.
         let mut policy = valid_btle_policy();
         policy["emission_policy"] = serde_json::json!("receive_only");
-        assert_reason(
-            config_with_iroh_peers(256, Some(policy)),
-            ConfigReason::TooManyPeers,
-        );
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_iroh_peers(256, Some(policy))).unwrap();
+        config["mesh"]["emission_policy"] = serde_json::json!("receive_only");
+        assert_reason(config.to_string(), ConfigReason::TooManyPeers);
     }
 
     #[test]
@@ -1280,24 +1279,6 @@ mod tests {
             policy[field] = value;
             assert_reason(config_with_btle(policy), ConfigReason::InvalidBtlePolicy);
         }
-    }
-
-    #[test]
-    fn btle_emission_policy_cannot_weaken_node_receive_only_policy() {
-        // Break caught: a transport-local normal policy must not originate
-        // traffic after the node-wide configuration selected receive-only.
-        let mut receive_only_node: serde_json::Value =
-            serde_json::from_str(&config_with_btle(valid_btle_policy())).unwrap();
-        receive_only_node["mesh"]["emission_policy"] = serde_json::json!("receive_only");
-        assert_reason(
-            receive_only_node.to_string(),
-            ConfigReason::BtleEmissionPolicyConflict,
-        );
-
-        let mut local_receive_only = valid_btle_policy();
-        local_receive_only["emission_policy"] = serde_json::json!("receive_only");
-        validate_json(config_with_btle(local_receive_only))
-            .expect("node normal with stricter BTLE receive-only policy");
     }
 
     #[test]

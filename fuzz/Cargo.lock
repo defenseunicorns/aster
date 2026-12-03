@@ -140,15 +140,11 @@ dependencies = [
  "aster-ble-l2cap",
  "aster-contact",
  "aster-core",
- "aster-host",
- "aster-node",
  "bluer",
  "futures",
  "getrandom 0.4.3",
  "rustix",
- "sha2",
  "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -215,6 +211,7 @@ dependencies = [
  "futures",
  "iroh",
  "rustls",
+ "sha2",
  "tokio",
 ]
 

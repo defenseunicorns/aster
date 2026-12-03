@@ -781,6 +781,7 @@ fn map_contact_error(error: aster_contact::ContactError) -> ValidatorError {
 fn map_node_error(error: NodeError) -> ValidatorError {
     let category = match error {
         NodeError::Configuration(_) => ValidatorErrorCategory::Configuration,
+        NodeError::IrohBindPolicyMismatch { .. } => ValidatorErrorCategory::Internal,
         NodeError::Mission(_) | NodeError::Revoked(_) | NodeError::SourceEnvelope(_) => {
             ValidatorErrorCategory::Authentication
         }
@@ -834,10 +835,12 @@ mod tests {
     use super::*;
     use crate::{ValidatorConfig, ValidatorError, ValidatorErrorCategory};
     use aster_contact::ContactError;
+    use aster_iroh::{EndpointConfig, IrohEndpointStartupConfig};
     use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
     use aster_node::{application::EventQuery, mission::UnprotectedReferenceMission};
     use std::{
         io::Read,
+        net::SocketAddr,
         os::fd::OwnedFd,
         os::unix::net::UnixStream,
         path::PathBuf,
@@ -853,6 +856,29 @@ mod tests {
         let error = map_node_error(NodeError::EmissionPolicyRestartRequired);
 
         assert_eq!(error.category(), ValidatorErrorCategory::Protocol);
+        assert_eq!(
+            error.to_string(),
+            "validator protected Event session failed"
+        );
+    }
+
+    #[test]
+    fn iroh_bind_policy_mismatch_is_internal_and_redacted() {
+        let policy = |port| {
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], port))),
+                pinned_relay: None,
+                relay_only: false,
+            }
+            .bind_policy()
+            .expect("direct Iroh policy")
+        };
+        let error = map_node_error(NodeError::IrohBindPolicyMismatch {
+            expected: policy(9001),
+            actual: policy(9002),
+        });
+
+        assert_eq!(error.category(), ValidatorErrorCategory::Internal);
         assert_eq!(
             error.to_string(),
             "validator protected Event session failed"

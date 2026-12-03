@@ -3946,7 +3946,7 @@ pub enum EventRouteAuthorizationError {
     TransportMismatch,
     /// The authorized adapter kind could not acquire its single registration lease.
     AdapterRegistrationRejected,
-    /// Legacy native or ordered-contact ingress is still live.
+    /// Legacy native Event ingress is configured for this node.
     LegacyIngressActive,
     /// The bounded automatic selector rejected the validated route roster.
     EligibilityRejected,
@@ -3977,9 +3977,7 @@ impl fmt::Display for EventRouteAuthorizationError {
             Self::AdapterRegistrationRejected => {
                 "authorized Event adapter registration was rejected"
             }
-            Self::LegacyIngressActive => {
-                "legacy Event contact ingress must drain before route authorization"
-            }
+            Self::LegacyIngressActive => "legacy native Event ingress blocks route authorization",
             Self::EligibilityRejected => "authorized Event route eligibility was rejected",
             Self::RuntimeUnavailable => "Event route runtime authority is unavailable",
         })
@@ -4953,27 +4951,6 @@ struct OrderedEventContactCommand {
     peer: MissionPeerExpectation,
     response: oneshot::Sender<Result<PeerReceipt, ContactOutcome>>,
     _session_permit: OwnedSemaphorePermit,
-    _legacy_lease: Option<LegacyOrderedEventContactLease>,
-}
-
-struct LegacyOrderedEventContactLease {
-    active: Arc<AtomicUsize>,
-}
-
-impl LegacyOrderedEventContactLease {
-    fn acquire(active: &Arc<AtomicUsize>) -> Self {
-        active.fetch_add(1, Ordering::AcqRel);
-        Self {
-            active: Arc::clone(active),
-        }
-    }
-}
-
-impl Drop for LegacyOrderedEventContactLease {
-    fn drop(&mut self) {
-        let previous = self.active.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous > 0, "legacy Event-contact lease underflow");
-    }
 }
 
 type OrderedEventContactTaskOutput = (
@@ -5324,7 +5301,6 @@ pub struct OrderedEventContactHandle {
     lifecycle: Arc<StdMutex<()>>,
     route_authority: Arc<NodeEventRouteAuthority>,
     session_permit: Arc<Semaphore>,
-    legacy_leases: Arc<AtomicUsize>,
 }
 
 impl OrderedEventContactHandle {
@@ -5432,8 +5408,6 @@ impl OrderedEventContactHandle {
                 self.route_authority.startup_generation,
             ));
         }
-        let legacy_lease = require_legacy_mode
-            .then(|| LegacyOrderedEventContactLease::acquire(&self.legacy_leases));
         let (response, completed) = oneshot::channel();
         self.sender
             .try_send(OrderedEventContactCommand {
@@ -5442,7 +5416,6 @@ impl OrderedEventContactHandle {
                 peer,
                 response,
                 _session_permit: session_permit,
-                _legacy_lease: legacy_lease,
             })
             .map_err(|_| ContactOutcome::actor_unavailable())?;
         drop(lifecycle);
@@ -5820,13 +5793,7 @@ impl RunningNode {
         if *routes_authorized {
             return Err(EventRouteAuthorizationError::RoutesAlreadyAuthorized);
         }
-        if self.legacy_native_event_ingress
-            || self
-                .ordered_event_contacts
-                .legacy_leases
-                .load(Ordering::Acquire)
-                != 0
-        {
+        if self.legacy_native_event_ingress {
             return Err(EventRouteAuthorizationError::LegacyIngressActive);
         }
         if self
@@ -19049,7 +19016,6 @@ fn spawn_node_with_shutdown_ownership(
         lifecycle: Arc::clone(&transport_lifecycle),
         route_authority: Arc::clone(&event_route_authority),
         session_permit: Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
-        legacy_leases: Arc::new(AtomicUsize::new(0)),
     };
     let emission_policy = Arc::new(LiveEmissionPolicy::new(forwarding.emission_policy()));
     let automatic_event_transports = RunningAutomaticEventTransportHandle::new(
@@ -21178,7 +21144,6 @@ async fn run_node_actor_inner(
                                 peer,
                                 response,
                                 _session_permit,
-                                _legacy_lease,
                             } = command;
                             let _close = OrderedEventContactCloseGuard(Some(contact.clone()));
                             let contact = SelectedContact::from_ordered(contact);
@@ -37662,7 +37627,6 @@ mod tests {
             lifecycle: Arc::new(StdMutex::new(())),
             route_authority: Arc::new(NodeEventRouteAuthority::new(1)),
             session_permit,
-            legacy_leases: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -47743,186 +47707,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorized_event_transport_rejects_queued_legacy_contact_until_it_drains() {
-        let test_root = root("authorized-event-route-queued-legacy-contact");
-        fs::create_dir_all(&test_root).expect("queued legacy-contact state");
-        #[cfg(unix)]
-        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
-            .expect("owner-only queued legacy-contact state");
-        let local = issue_missions(1).remove(0);
-        let node = start_supervised_node_with_forwarding_and_output_policy(
-            TransportNeutralNodeConfig {
-                state: test_root.clone(),
-                mission: local.credentials,
-                mutable_interests: MutableSourceInterests::default(),
-                sync_interval: Duration::from_secs(60),
-                run_for: None,
-                application: NodeApplication::Relay,
-            }
-            .into_node_config(),
-            SelectedForwardingConfig::default(),
-            NodeOperatorOutputPolicy::CustomerSafe,
-        )
-        .await
-        .expect("start queued legacy-contact node");
-        assert!(node.open_transport_admission());
-        let ordered = node.ordered_event_contacts();
-        let contact = Arc::new(StalledOrderedContact::default());
-        let mut queued = Box::pin(ordered.run(
-            OrderedEventContactRole::Responder,
-            contact.clone(),
-            MissionPeerExpectation::new(contact.peer_evidence(), [0x81; 32]),
-        ));
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(
-            std::future::Future::poll(queued.as_mut(), &mut context).is_pending(),
-            "legacy contact is queued before the actor can admit it"
-        );
-        let roster = || {
-            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
-                peer: [0x82; 32],
-                transport: EventTransportKind::BLE_L2CAP_V1,
-                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
-                emission: EventEmissionPolicy::Normal,
-            }])
-            .expect("queued legacy-contact roster")
-        };
-
-        assert!(matches!(
-            node.authorize_event_routes(roster()),
-            Err(EventRouteAuthorizationError::LegacyIngressActive)
-        ));
-        assert_eq!(
-            node.automatic_event_transports()
-                .run_peer_attempt([0x83; 32])
-                .await,
-            AutomaticEventAttemptOutcome::PeerUnavailable,
-            "rejected transition must leave legacy mode active"
-        );
-        drop(queued);
-        timeout(Duration::from_secs(1), async {
-            while contact.closes() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("cancelled queued contact closes");
-        let capabilities = timeout(Duration::from_secs(1), async {
-            loop {
-                match node.authorize_event_routes(roster()) {
-                    Err(EventRouteAuthorizationError::LegacyIngressActive) => {
-                        tokio::task::yield_now().await;
-                    }
-                    result => break result,
-                }
-            }
-        })
-        .await
-        .expect("queued legacy lease drain deadline")
-        .expect("secure transition after queued contact drains");
-        assert_eq!(capabilities.len(), 1);
-
-        node.shutdown()
-            .await
-            .expect("queued legacy-contact shutdown");
-        fs::remove_dir_all(test_root).expect("queued legacy-contact cleanup");
-    }
-
-    #[tokio::test]
-    async fn authorized_event_transport_rejects_running_legacy_contact_until_it_drains() {
-        let test_root = root("authorized-event-route-running-legacy-contact");
-        fs::create_dir_all(&test_root).expect("running legacy-contact state");
-        #[cfg(unix)]
-        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
-            .expect("owner-only running legacy-contact state");
-        let local = issue_missions(1).remove(0);
-        let node = start_supervised_node_with_forwarding_and_output_policy(
-            TransportNeutralNodeConfig {
-                state: test_root.clone(),
-                mission: local.credentials,
-                mutable_interests: MutableSourceInterests::default(),
-                sync_interval: Duration::from_secs(60),
-                run_for: None,
-                application: NodeApplication::Relay,
-            }
-            .into_node_config(),
-            SelectedForwardingConfig::default(),
-            NodeOperatorOutputPolicy::CustomerSafe,
-        )
-        .await
-        .expect("start running legacy-contact node");
-        assert!(node.open_transport_admission());
-        let ordered = node.ordered_event_contacts();
-        let contact = Arc::new(StalledOrderedContact::default());
-        let running_contact = contact.clone();
-        let running = tokio::spawn(async move {
-            ordered
-                .run(
-                    OrderedEventContactRole::Responder,
-                    running_contact.clone(),
-                    MissionPeerExpectation::new(running_contact.peer_evidence(), [0x84; 32]),
-                )
-                .await
-        });
-        timeout(Duration::from_secs(1), async {
-            while contact.operations() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("legacy contact reaches actor execution");
-        let roster = || {
-            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
-                peer: [0x85; 32],
-                transport: EventTransportKind::BLE_L2CAP_V1,
-                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
-                emission: EventEmissionPolicy::Normal,
-            }])
-            .expect("running legacy-contact roster")
-        };
-
-        assert!(matches!(
-            node.authorize_event_routes(roster()),
-            Err(EventRouteAuthorizationError::LegacyIngressActive)
-        ));
-        assert_eq!(
-            node.automatic_event_transports()
-                .run_peer_attempt([0x86; 32])
-                .await,
-            AutomaticEventAttemptOutcome::PeerUnavailable,
-            "rejected transition must leave legacy mode active"
-        );
-        running.abort();
-        let _ = running.await;
-        timeout(Duration::from_secs(1), async {
-            while contact.closes() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("cancelled running contact closes");
-        let capabilities = timeout(Duration::from_secs(1), async {
-            loop {
-                match node.authorize_event_routes(roster()) {
-                    Err(EventRouteAuthorizationError::LegacyIngressActive) => {
-                        tokio::task::yield_now().await;
-                    }
-                    result => break result,
-                }
-            }
-        })
-        .await
-        .expect("running legacy lease drain deadline")
-        .expect("secure transition after running contact drains");
-        assert_eq!(capabilities.len(), 1);
-
-        node.shutdown()
-            .await
-            .expect("running legacy-contact shutdown");
-        fs::remove_dir_all(test_root).expect("running legacy-contact cleanup");
-    }
-
-    #[tokio::test]
     async fn authorized_event_transport_port_controls_registration_and_real_contact_execution() {
         let test_root = root("authorized-event-route-operational-port");
         fs::create_dir_all(&test_root).expect("operational-port state");
@@ -49304,7 +49088,6 @@ mod tests {
                     .clone()
                     .try_acquire_owned()
                     .expect("reserve the sole ordered contact session"),
-                _legacy_lease: None,
             })
             .expect("queue ordered contact before shutdown");
         node.shutdown
@@ -56682,7 +56465,7 @@ mod tests {
             topic: topic.clone(),
             scope: scope.clone(),
         };
-        timeout(Duration::from_secs(30), async {
+        timeout(Duration::from_secs(5), async {
             loop {
                 let event_ready = receiver_events
                     .poll(EventPollRequest {
@@ -59744,9 +59527,13 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: false,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 embedded_zeroization: None,
                 automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),

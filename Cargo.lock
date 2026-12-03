@@ -320,6 +320,7 @@ dependencies = [
  "aster-ble-l2cap",
  "aster-contact",
  "aster-core",
+ "aster-iroh",
  "aster-node",
  "jni 0.22.4",
  "serde",

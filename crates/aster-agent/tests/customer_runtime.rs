@@ -53,6 +53,82 @@ async fn startup_validates_credentials_before_binding_any_listener() {
     std::net::TcpListener::bind(fixture.health()).expect("health remains unbound");
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enabled_btle_requires_the_systemd_roster_credential_before_startup() {
+    const CHILD_ENVIRONMENT: &str = "ASTER_TEST_MISSING_BTLE_ROSTER_SOURCE";
+    if std::env::var_os(CHILD_ENVIRONMENT).is_none() {
+        let mut child = std::process::Command::new(
+            std::env::current_exe().expect("current customer runtime test binary"),
+        )
+        .args([
+            "--exact",
+            "enabled_btle_requires_the_systemd_roster_credential_before_startup",
+            "--nocapture",
+        ])
+        .env(CHILD_ENVIRONMENT, "1")
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run isolated BTLE roster source test");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while child
+            .try_wait()
+            .expect("poll isolated BTLE roster source test")
+            .is_none()
+        {
+            if std::time::Instant::now() >= deadline {
+                child
+                    .kill()
+                    .expect("stop timed-out BTLE roster source test");
+                let output = child
+                    .wait_with_output()
+                    .expect("collect timed-out BTLE roster source test");
+                panic!(
+                    "isolated BTLE roster source test timed out:\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let output = child
+            .wait_with_output()
+            .expect("collect isolated BTLE roster source test");
+        assert!(
+            output.status.success(),
+            "isolated BTLE roster source test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    assert!(
+        std::env::var_os("CREDENTIALS_DIRECTORY").is_none(),
+        "child test must not inherit a systemd credential directory"
+    );
+    let fixture = CustomerFixture::new();
+    fixture.enable_btle_policy();
+    let config = load_and_validate_config(fixture.config_path()).expect("validated BTLE config");
+    let (_signals, receiver) = tokio::sync::mpsc::channel(4);
+
+    assert_eq!(
+        run_customer_agent(config, || Ok(RecordingLoader::default()), receiver).await,
+        Err(AgentRuntimeError::Credential(CredentialReason::FileAccess))
+    );
+    std::net::TcpListener::bind(fixture.application()).expect("application remains unbound");
+    std::net::TcpListener::bind(fixture.health()).expect("health remains unbound");
+    assert!(
+        fs::read_dir(fixture.root.join("state"))
+            .expect("inspect state directory")
+            .next()
+            .is_none(),
+        "missing BTLE roster credential must not create state"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn protected_bootstrap_finishes_before_binding_any_listener() {
     let fixture = CustomerFixture::new();

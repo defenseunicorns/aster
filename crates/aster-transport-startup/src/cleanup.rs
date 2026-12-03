@@ -253,7 +253,8 @@ impl CleanupQuarantine {
         }
     }
 
-    pub(crate) fn wait_until_vacant(&self) {
+    #[cfg(test)]
+    fn wait_until_vacant(&self) {
         let mut slots = self.inner.slots.lock().expect("cleanup slots lock");
         while slots
             .iter()

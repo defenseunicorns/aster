@@ -52,7 +52,8 @@ const RECONSTRUCTION_RETRY_MAXIMUM: Duration = Duration::from_secs(30);
 #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
 const BTLE_EVENT_CONTACT_CADENCE: Duration = Duration::from_secs(60);
 
-/// Keeps this process runtime alive until all retained cleanup work finishes.
+/// Keeps this process runtime alive until retained cleanup no longer needs it.
+/// Terminal custody can remain after this function returns.
 pub fn wait_for_retained_runtime_cleanup() {
     aster_transport_startup::wait_for_retained_cleanup();
 }
@@ -1361,9 +1362,11 @@ async fn wait_for_reconstruction_retry(
     jitter_seed: u64,
 ) -> bool {
     let delay = reconstruction_retry_delay(attempt, jitter_seed);
+    let retry = tokio::time::sleep(delay);
+    tokio::pin!(retry);
     loop {
         tokio::select! {
-            () = tokio::time::sleep(delay) => return false,
+            () = &mut retry => return false,
             signal = signals.recv() => match signal {
                 Some(AgentSignal::Terminate) | None => return true,
                 Some(AgentSignal::Hangup) => {}
@@ -1545,5 +1548,30 @@ mod tests {
         assert_ne!(capped_low, capped_high, "capped retries retain jitter");
         assert!(capped_low > Duration::ZERO);
         assert!(capped_high <= RECONSTRUCTION_RETRY_MAXIMUM);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hangup_does_not_extend_reconstruction_retry_deadline() {
+        let (signal_tx, mut signal_rx) = mpsc::channel(1);
+        let original_delay = Duration::from_millis(250);
+        let retry =
+            tokio::spawn(async move { wait_for_reconstruction_retry(&mut signal_rx, 0, 0).await });
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(original_delay - Duration::from_millis(1)).await;
+        signal_tx
+            .send(AgentSignal::Hangup)
+            .await
+            .expect("retry signal receiver remains open");
+        tokio::task::yield_now().await;
+        assert!(!retry.is_finished(), "retry ended before its deadline");
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            retry.is_finished(),
+            "hangup moved the original retry deadline"
+        );
+        assert!(!retry.await.expect("retry task joins"));
     }
 }
