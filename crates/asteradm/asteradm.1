@@ -1,0 +1,120 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm \- administer Aster nodes
+.SH SYNOPSIS
+.SY asteradm
+.RB [ \-\-json ]
+.B node init
+.BI \-\-state " PATH"
+.RB [ \-\-force ]
+.YS
+.SY asteradm
+.RB [ node
+.RB [ init ]]
+.B \-\-help
+.YS
+.SH DESCRIPTION
+.B asteradm
+is the Aster administration utility.
+The
+.B node
+command group manages local node state.
+.SH COMMANDS
+.TP
+.B node init
+Create the node keys and API token in the specified directory.
+This command requires Unix and does not require a running node.
+.SH INIT OPTIONS
+.TP
+.BI \-\-state " PATH"
+Required. The node directory to create or use.
+Its parent directory must exist.
+.TP
+.B \-\-force
+Replace existing
+.BR identity.key ,
+.BR identity.key.pub ,
+and
+.B api-token
+files with new keys and a new token.
+Other files and directories remain unchanged.
+.PP
+Without
+.BR \-\-force ,
+if any of these three names exists, the command stops without writing files.
+A write error can leave partial output.
+.SH GLOBAL OPTIONS
+.TP
+.B \-\-json
+Show the result as JSON.
+This option can appear before or after the subcommands.
+.TP
+.BR \-h ", " \-\-help
+Show help for the selected command and exit.
+.SH FILES
+The command creates these files in the node directory:
+.TP
+.B identity.key
+Private node key.
+.TP
+.B identity.key.pub
+Public node key.
+.TP
+.B api-token
+API access token.
+.SH OUTPUT
+Results go to standard output and contain file paths, not key or token values.
+With
+.BR \-\-json ,
+the result contains
+.B state
+(the absolute node directory path),
+.B public_key_file
+(the public key file path), and
+.B files
+(an object that maps each of the three file names to
+.B created
+or
+.BR replaced ).
+.PP
+Errors go to standard error as text, including with
+.BR \-\-json .
+.SH EXIT STATUS
+.TP
+.B 0
+Command succeeded or help was shown.
+.TP
+.B 1
+Command failed.
+.TP
+.B 2
+Invalid or missing command-line arguments.
+.SH EXAMPLES
+Create keys and a token in a new or existing directory:
+.PP
+.nf
+.RS
+asteradm node init \-\-state ./node-1
+.RE
+.fi
+.PP
+Replace the keys and token, and show the result as JSON:
+.PP
+.nf
+.RS
+asteradm \-\-json node init \-\-state ./node-1 \-\-force
+.RE
+.fi
+.PP
+Show command help:
+.PP
+.nf
+.RS
+asteradm \-\-help
+asteradm node \-\-help
+asteradm node init \-\-help
+.RE
+.fi

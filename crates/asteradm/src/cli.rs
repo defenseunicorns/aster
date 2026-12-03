@@ -46,6 +46,5 @@ Files:
   identity.key.pub  Public node key
   api-token         API access token
 
-The command shows file paths and keeps key and token values in private files.
-Without --force, if any of these names exists, the command stops without writing files.
-Other files and directories remain unchanged. A later write error can leave partial output.";
+Create the node keys and API token in the specified directory.
+Use --force to replace existing key and token files.";
