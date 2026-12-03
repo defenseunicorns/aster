@@ -26,8 +26,8 @@ pub(crate) fn run(command: NodeCommand, json: bool) -> Result<String, Error> {
                     result.state.display()
                 );
                 for (name, label) in [
-                    ("identity.key", "node key"),
-                    ("identity.key.pub", "public key file"),
+                    ("identity.key", "node private key"),
+                    ("identity.key.pub", "node public key"),
                     ("api-token", "API token"),
                     ("agent.json", "agent configuration"),
                 ] {
