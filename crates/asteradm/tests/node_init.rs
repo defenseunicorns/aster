@@ -24,6 +24,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
@@ -77,6 +78,36 @@ fn existing_empty_directory_allows_generation() {
     assert_eq!(
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o755
+    );
+}
+
+#[test]
+fn existing_directory_under_execute_only_parent_allows_generation() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o111)).unwrap();
+    match fs::read_dir(&fixture.0) {
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
+        Ok(_) => {
+            eprintln!("skipping permission check: process can read execute-only directories");
+            return;
+        }
+    }
+    fs::write(state.join("notes"), b"keep").unwrap();
+
+    success(&init(&state));
+
+    assert_eq!(snapshot(&state).len(), 3);
+    assert!(fs::read(state.join("notes")).unwrap() == b"keep");
+    assert_eq!(
+        fs::metadata(&fixture.0).unwrap().permissions().mode() & 0o777,
+        0o111
+    );
+    assert_eq!(
+        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+        0o700
     );
 }
 
@@ -301,11 +332,30 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
 #[test]
 fn accepts_non_utf8_state_path() {
     use std::os::unix::ffi::OsStringExt;
-    let fixture = Fixture::new();
-    let path = fixture.0.join(std::ffi::OsString::from_vec(vec![0xff]));
-    let output = init(&path);
-    success(&output);
-    assert_eq!(snapshot(&path).len(), 3);
+    for json in [false, true] {
+        let fixture = Fixture::new();
+        let path = fixture.0.join(std::ffi::OsString::from_vec(vec![0xff]));
+        let output = if json {
+            Command::new(env!("CARGO_BIN_EXE_asteradm"))
+                .args(["node", "init", "--json", "--state"])
+                .arg(&path)
+                .output()
+                .unwrap()
+        } else {
+            init(&path)
+        };
+        success(&output);
+        assert_eq!(snapshot(&path).len(), 3);
+        if json {
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let display_path = format!("{}/\u{fffd}", fixture.0.display());
+            assert_eq!(result["state"], display_path);
+            assert_eq!(
+                result["public_key_file"],
+                format!("{display_path}/identity.key.pub")
+            );
+        }
+    }
 }
 
 #[test]

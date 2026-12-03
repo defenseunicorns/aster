@@ -8,8 +8,8 @@ pub(crate) fn run(command: NodeCommand, json: bool) -> Result<String, Error> {
             let result = init::init(&args.state, args.force)?;
             if json {
                 return Ok(serde_json::to_string_pretty(&serde_json::json!({
-                    "state": result.state,
-                    "public_key_file": result.state.join("identity.key.pub"),
+                    "state": result.state.to_string_lossy(),
+                    "public_key_file": result.state.join("identity.key.pub").to_string_lossy(),
                     "files": result.files,
                 }))? + "\n");
             }

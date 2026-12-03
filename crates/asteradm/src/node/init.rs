@@ -26,17 +26,24 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
         std::env::current_dir()?.join(path)
     };
     let name = path.file_name().ok_or("state must name a node directory")?;
-    let parent = open(
-        path.parent().ok_or("state parent missing")?,
-        DIRECTORY,
-        Mode::empty(),
-    )?;
-    let directory_created = match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
-        Ok(()) => true,
-        Err(rustix::io::Errno::EXIST) => false,
+    let (directory, directory_created, parent) = match open(&path, DIRECTORY, Mode::empty()) {
+        Ok(directory) => (File::from(directory), false, None),
+        Err(rustix::io::Errno::NOENT) => {
+            let parent = open(
+                path.parent().ok_or("state parent missing")?,
+                DIRECTORY,
+                Mode::empty(),
+            )?;
+            let directory_created = match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+                Ok(()) => true,
+                Err(rustix::io::Errno::EXIST) => false,
+                Err(error) => return Err(error.into()),
+            };
+            let directory = File::from(openat(&parent, name, DIRECTORY, Mode::empty())?);
+            (directory, directory_created, Some(File::from(parent)))
+        }
         Err(error) => return Err(error.into()),
     };
-    let directory: File = openat(&parent, name, DIRECTORY, Mode::empty())?.into();
     // Check all names before generating secrets or writing any file. Do not
     // follow links: a dangling link is also an existing directory entry.
     if !force {
@@ -83,7 +90,9 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
         create(&directory, "api-token", token.as_bytes(), force)?,
     );
     directory.sync_all()?;
-    File::from(parent).sync_all()?;
+    if let Some(parent) = parent {
+        parent.sync_all()?;
+    }
     Ok(InitResult {
         state: path,
         directory_created,
