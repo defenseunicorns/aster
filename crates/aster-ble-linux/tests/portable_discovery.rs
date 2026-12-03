@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use aster_ble_linux::{
     AsterRosterBeaconV1, CanonicalLocator, DiscoveryAdmission, DiscoveryCredential,
     DiscoveryGeneration, DiscoverySecret, LeasedDiscoveryCredentialSet, ObservationOutcome,
