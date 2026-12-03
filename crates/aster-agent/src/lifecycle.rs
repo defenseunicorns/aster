@@ -49,8 +49,8 @@ impl LifecycleState {
     const fn permits(self, next: Self) -> bool {
         matches!(
             (self, next),
-            (Self::Starting, Self::Ready | Self::Failed)
-                | (Self::Ready, Self::Draining | Self::Failed)
+            (Self::Starting, Self::Ready | Self::Draining | Self::Failed)
+                | (Self::Ready, Self::Starting | Self::Draining | Self::Failed)
                 | (Self::Draining, Self::Stopped | Self::Failed)
                 | (Self::Stopped, Self::Stopped)
                 | (Self::Failed, Self::Failed)
@@ -280,7 +280,10 @@ mod tests {
     fn lifecycle_allows_only_approved_transitions() {
         let status = ServiceStatus::starting();
         assert_eq!(status.state(), LifecycleState::Starting);
-        assert!(status.transition(LifecycleState::Draining).is_err());
+        let retry = ServiceStatus::starting();
+        retry
+            .transition(LifecycleState::Draining)
+            .expect("termination can cancel reconstruction startup");
         status
             .transition(LifecycleState::Ready)
             .expect("starting becomes ready");
@@ -293,6 +296,31 @@ mod tests {
             .expect("draining becomes stopped");
         assert_eq!(status.health(HealthEndpoint::Live), HealthDecision::Absent);
         assert!(status.transition(LifecycleState::Ready).is_err());
+    }
+
+    #[test]
+    fn reconstruction_reuses_starting_without_losing_live_health() {
+        // Break caught: treating Ready -> Starting as terminal failure would
+        // stop the health contract before a safe in-process replacement.
+        let status = ServiceStatus::starting();
+        status
+            .transition(LifecycleState::Ready)
+            .expect("initial generation ready");
+        status
+            .transition(LifecycleState::Starting)
+            .expect("reconstruction starts");
+        assert_eq!(status.health(HealthEndpoint::Live), HealthDecision::Healthy);
+        assert_eq!(
+            status.health(HealthEndpoint::Ready),
+            HealthDecision::Unhealthy
+        );
+        status
+            .transition(LifecycleState::Ready)
+            .expect("replacement generation ready");
+        assert_eq!(
+            status.health(HealthEndpoint::Ready),
+            HealthDecision::Healthy
+        );
     }
 
     #[test]
@@ -321,10 +349,12 @@ mod tests {
                     (current, next),
                     (
                         LifecycleState::Starting,
-                        LifecycleState::Ready | LifecycleState::Failed
+                        LifecycleState::Ready | LifecycleState::Draining | LifecycleState::Failed
                     ) | (
                         LifecycleState::Ready,
-                        LifecycleState::Draining | LifecycleState::Failed
+                        LifecycleState::Starting
+                            | LifecycleState::Draining
+                            | LifecycleState::Failed
                     ) | (
                         LifecycleState::Draining,
                         LifecycleState::Stopped | LifecycleState::Failed

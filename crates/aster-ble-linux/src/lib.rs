@@ -1,8 +1,10 @@
-//! Linux BlueZ LE L2CAP evaluation driver.
+//! Linux BlueZ LE L2CAP transport implementation.
 
 #![forbid(unsafe_code)]
 #![cfg(target_os = "linux")]
 
+mod automatic_carrier;
+mod carrier_contact;
 mod config;
 mod controller;
 mod controller_fingerprint;
@@ -10,7 +12,6 @@ mod controller_probe;
 mod controller_resolver;
 mod controller_selection;
 mod discovery;
-mod discovery_record;
 mod lifecycle;
 mod peer;
 mod platform;
@@ -18,14 +19,26 @@ mod policy;
 mod rostered_lifecycle;
 mod stream;
 
+pub use aster_ble::{
+    ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, AsterRosterBeaconV1,
+    DiscoveryCredential, DiscoveryCredentialError, DiscoveryGeneration, DiscoveryRecordError,
+    DiscoverySecret, LeasedDiscoveryCredentialSet,
+};
+pub use automatic_carrier::{
+    AutomaticBtleCarrier, AutomaticBtleCarrierInbound, AutomaticBtleCarrierOutbound,
+    AutomaticBtleCarrierPort, AutomaticBtleCarrierReadiness, AutomaticBtleCarrierReadinessMonitor,
+};
+pub use carrier_contact::{
+    LinuxBtleCarrierContact, LinuxBtleCarrierContactFuture, LinuxBtleCarrierContactOperation,
+};
 pub use config::{
-    AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH, AutomaticRosteredSupervisorConfig,
-    BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, ContactLimits, ControllerConfig, DriverConfig,
-    FixedRole, LinkConfig, OpenRequest, RING1_MAXIMUM_DEADLINE, RING1_MAXIMUM_EXCHANGE_BYTES,
-    RING1_MAXIMUM_FRAME_BYTES, RosteredAdapterConfig, RosteredDiscoveryConfig,
-    RosteredSupervisorConfig, SupervisorConfig, ValidatedAutomaticRosteredSupervisorConfig,
-    ValidatedConfig, ValidatedContactLimits, ValidatedControllerConfig, ValidatedLinkConfig,
-    ValidatedRosteredDiscoveryConfig, ValidatedRosteredSupervisorConfig, ValidatedSupervisorConfig,
+    AutomaticRosteredSupervisorConfig, BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, ContactLimits,
+    ControllerConfig, DriverConfig, FixedRole, LinkConfig, OpenRequest, RING1_MAXIMUM_DEADLINE,
+    RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, RosteredAdapterConfig,
+    RosteredDiscoveryConfig, RosteredSupervisorConfig, SupervisorConfig,
+    ValidatedAutomaticRosteredSupervisorConfig, ValidatedConfig, ValidatedContactLimits,
+    ValidatedControllerConfig, ValidatedLinkConfig, ValidatedRosteredDiscoveryConfig,
+    ValidatedRosteredSupervisorConfig, ValidatedSupervisorConfig,
 };
 pub use controller::{
     AvailabilityReason, BTLE_OPERATOR_OUTPUT_CAPACITY, BtleAvailability, BtleCurrentStatus,
@@ -41,26 +54,33 @@ pub use controller_selection::{
 };
 pub use discovery::{
     AttemptKind, CanonicalLocator, CanonicalLocatorError, DiscoveryAdmission, DiscoveryCandidate,
-    ObservationOutcome, ObservationRejection, ScanStartOutcome, ScanState, ScanStopReason,
-    ScanWindowCounters,
+    ObservationOutcome, ObservationRejection, ScanSchedule, ScanStartOutcome, ScanState,
+    ScanStopReason, ScanWindowCounters,
 };
-pub use discovery_record::{
-    ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, AsterRosterBeaconV1,
-    DiscoveryCredential, DiscoveryCredentialError, DiscoveryGeneration, DiscoveryRecordError,
-    DiscoverySecret, LeasedDiscoveryCredentialSet,
+pub use lifecycle::{
+    LinuxBtleCarrierSupervisor, SupervisorError, spawn_linux_btle_carrier_supervisor,
 };
-pub use lifecycle::{LinuxBtleEventSupervisor, SupervisorError, spawn_linux_btle_event_supervisor};
 pub use platform::{
     BluezSocketFactory, OpenFuture, OpenedContact, SocketFactory, open_contact,
     open_contact_with_factory,
 };
 pub(crate) use policy::LifecycleCancellation;
 pub use rostered_lifecycle::{
-    AutomaticBtleRegistrationError, LinuxRosteredBtleEventSupervisor,
-    spawn_linux_rostered_btle_event_supervisor,
-    spawn_resolving_linux_rostered_btle_event_supervisor,
+    LinuxRosteredBtleSupervisor, spawn_linux_rostered_btle_carrier_supervisor,
+    spawn_resolving_linux_rostered_btle_carrier_supervisor,
 };
 pub use stream::{NegotiatedMtu, SocketOpen};
+
+/// Deterministic production-boundary drivers for SDK integration tests.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::automatic_carrier::{
+        AutomaticBtleCarrierTestDriver, AutomaticBtleCarrierTestRequest,
+        automatic_carrier_test_channel,
+    };
+    pub use crate::rostered_lifecycle::{LinuxSupervisorTestTerminal, controlled_linux_supervisor};
+}
 
 use std::{
     error::Error,
@@ -97,12 +117,25 @@ pub enum DriverErrorKind {
 pub struct DriverError {
     kind: DriverErrorKind,
     detail: &'static str,
+    reselection_authority: bool,
 }
 
 impl DriverError {
     /// Creates an error from a closed category and non-sensitive static detail.
     pub const fn new(kind: DriverErrorKind, detail: &'static str) -> Self {
-        Self { kind, detail }
+        Self {
+            kind,
+            detail,
+            reselection_authority: false,
+        }
+    }
+
+    pub(crate) const fn owner_unavailable(detail: &'static str) -> Self {
+        Self {
+            kind: DriverErrorKind::Unavailable,
+            detail,
+            reselection_authority: true,
+        }
     }
 
     /// Closed error category.
@@ -113,6 +146,12 @@ impl DriverError {
     /// Sanitized diagnostic without controller or peer locators.
     pub const fn detail(&self) -> &'static str {
         self.detail
+    }
+
+    /// Whether the carrier owner proved adapter/epoch absence and therefore
+    /// authorizes Event to reselect another adapter.
+    pub const fn authorizes_reselection(&self) -> bool {
+        self.reselection_authority
     }
 }
 

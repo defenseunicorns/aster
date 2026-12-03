@@ -271,15 +271,12 @@ impl ValidatedRuntimeConfig {
     }
 
     pub(crate) fn automatic_iroh_event_peer(&self) -> Option<NodeId> {
-        self.btle
-            .as_ref()
-            .filter(|policy| policy.emission_policy() == EventEmissionPolicy::Normal)
-            .and_then(|policy| {
-                self.peers
-                    .iter()
-                    .any(|peer| peer.mission == policy.peer())
-                    .then_some(policy.peer())
-            })
+        self.btle.as_ref().and_then(|policy| {
+            self.peers
+                .iter()
+                .any(|peer| peer.mission == policy.peer())
+                .then_some(policy.peer())
+        })
     }
 }
 
@@ -635,6 +632,12 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     let mutable_interests = MutableSourceInterests::default().with_blob(blob_interests);
     let emission_policy = raw.mesh.emission_policy.into();
     let btle = validate_btle_policy(raw.btle, emission_policy)?;
+    if btle
+        .as_ref()
+        .is_some_and(|policy| policy.emission_policy() != emission_policy)
+    {
+        return Err(ConfigError::new(ConfigReason::BtleEmissionPolicyConflict));
+    }
     let btle_adds_peer = btle
         .as_ref()
         .is_some_and(|policy| peers.iter().all(|peer| peer.mission != policy.peer()));
@@ -1136,22 +1139,32 @@ mod tests {
     }
 
     #[test]
-    fn receive_only_btle_does_not_replace_iroh_outbound_scheduling() {
+    fn receive_only_overlap_selects_the_btle_peer_for_iroh_ingress() {
+        // Break caught: filtering overlap by origination capability can leave
+        // one receive-only peer admitted through both legacy Iroh and BTLE.
+        let first_carrier = aster_iroh::SecretKey::from_bytes(&[0x31; 32]).public();
+        let overlap_carrier = aster_iroh::SecretKey::from_bytes(&[0x32; 32]).public();
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_btle(valid_btle_policy())).unwrap();
+        config["mesh"]["emission_policy"] = serde_json::json!("receive_only");
+        config["mesh"]["peers"] = serde_json::json!([
+            format!("{first_carrier}@127.0.0.1:9001={}", "bb".repeat(32)),
+            format!("{overlap_carrier}@127.0.0.1:9002={}", "aa".repeat(32)),
+        ]);
+        config["btle"]["emission_policy"] = serde_json::json!("receive_only");
+
+        let validated = validate_json(config.to_string()).expect("receive-only overlap");
+
+        assert_eq!(validated.automatic_iroh_event_peer(), Some([0xaa; 32]));
+    }
+
+    #[test]
+    fn node_and_btle_routes_cannot_have_conflicting_emission_policy() {
         let mut config: serde_json::Value =
             serde_json::from_str(&config_with_btle_and_iroh_peer("aa")).unwrap();
         config["btle"]["emission_policy"] = serde_json::json!("receive_only");
 
-        let config = validate_json(config.to_string())
-            .expect("receive-only BTLE may share an Iroh mission peer");
-
-        assert_eq!(config.automatic_iroh_event_peer(), None);
-        assert_eq!(
-            config
-                .btle_policy()
-                .expect("enabled BTLE policy")
-                .emission_policy(),
-            EventEmissionPolicy::ReceiveOnly
-        );
+        assert_reason(config.to_string(), ConfigReason::BtleEmissionPolicyConflict);
     }
 
     #[test]

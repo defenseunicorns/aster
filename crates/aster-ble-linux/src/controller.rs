@@ -1,6 +1,6 @@
 use crate::{
     DriverError, FixedRole, OpenRequest, ValidatedLinkConfig,
-    policy::{CappedBackoff, LifecycleCancellation},
+    policy::{CappedBackoff, LifecycleCancellation, RetryJitter},
 };
 use bluer::{AdapterEvent, AdapterProperty, Address, AddressType, SessionEvent};
 use futures::{Stream, StreamExt, stream};
@@ -35,12 +35,12 @@ pub enum BtleSupport {
     Unqualified,
 }
 
-/// Authoritative current status for the automatic Linux BTLE Event adapter.
+/// Authoritative current status for the automatic Linux BTLE carrier owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BtleCurrentStatus {
-    /// The adapter is operational for its configured Event role.
+    /// The carrier owner is operational for its configured direction.
     Available { support: BtleSupport },
-    /// The adapter cannot currently accept selected Event work.
+    /// The carrier owner cannot currently provide a selected contact.
     Unavailable {
         reason: AvailabilityReason,
         support: BtleSupport,
@@ -95,9 +95,9 @@ pub enum AvailabilityReason {
 /// Closed, sanitized events emitted by Linux BTLE lifecycle owners.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BtleOperatorEvent {
-    /// The BTLE adapter can accept selected Event work.
+    /// The BTLE carrier owner can open contacts.
     AdapterAvailable,
-    /// The BTLE adapter is unavailable for one coarse reason.
+    /// The BTLE carrier owner cannot open contacts for one coarse reason.
     AdapterUnavailable(AvailabilityReason),
     /// The lifecycle owner stopped after joining its work.
     Stopped,
@@ -320,6 +320,7 @@ pub(crate) trait AvailabilityMonitor: Send + Sync {
 pub(crate) struct BluezAvailabilityMonitor {
     backend: Arc<dyn BluezBackend>,
     output: BtleOperatorOutput,
+    retry_jitter: Option<RetryJitter>,
 }
 
 impl BluezAvailabilityMonitor {
@@ -327,6 +328,7 @@ impl BluezAvailabilityMonitor {
         Self {
             backend: Arc::new(ProductionBluez),
             output: BtleOperatorOutput::discard(),
+            retry_jitter: Some(RetryJitter::random()),
         }
     }
 
@@ -335,12 +337,17 @@ impl BluezAvailabilityMonitor {
         Self {
             backend,
             output: BtleOperatorOutput::discard(),
+            retry_jitter: None,
         }
     }
 
     #[cfg(test)]
     fn with_backend_and_output(backend: Arc<dyn BluezBackend>, output: BtleOperatorOutput) -> Self {
-        Self { backend, output }
+        Self {
+            backend,
+            output,
+            retry_jitter: None,
+        }
     }
 
     async fn retry_session(
@@ -348,10 +355,15 @@ impl BluezAvailabilityMonitor {
         updates: &watch::Sender<BtleAvailability>,
         cancellation: &LifecycleCancellation,
         backoff: &mut CappedBackoff,
+        retry_jitter: &mut Option<RetryJitter>,
         failure: BluezFailure,
     ) -> bool {
         publish(updates, &self.output, failure.availability());
-        wait_delay(cancellation, backoff.next_delay()).await
+        let delay = backoff.next_delay();
+        let delay = retry_jitter
+            .as_mut()
+            .map_or(delay, |jitter| jitter.apply(delay));
+        wait_delay(cancellation, delay).await
     }
 
     async fn run_monitor(
@@ -362,6 +374,7 @@ impl BluezAvailabilityMonitor {
     ) -> Result<(), DriverError> {
         let configured = ConfiguredController::from_link(link);
         let mut backoff = CappedBackoff::new(INITIAL_SESSION_RETRY, MAXIMUM_SESSION_RETRY);
+        let mut retry_jitter = self.retry_jitter;
         self.output.emit(BtleOperatorEvent::AdapterUnavailable(
             AvailabilityReason::BluezUnavailable,
         ));
@@ -375,7 +388,13 @@ impl BluezAvailabilityMonitor {
                 WaitResult::Value(Ok(session)) => session,
                 WaitResult::Value(Err(failure)) => {
                     if self
-                        .retry_session(&updates, &cancellation, &mut backoff, failure)
+                        .retry_session(
+                            &updates,
+                            &cancellation,
+                            &mut backoff,
+                            &mut retry_jitter,
+                            failure,
+                        )
                         .await
                     {
                         return Ok(());
@@ -388,7 +407,13 @@ impl BluezAvailabilityMonitor {
                 WaitResult::Value(Ok(events)) => events,
                 WaitResult::Value(Err(failure)) => {
                     if self
-                        .retry_session(&updates, &cancellation, &mut backoff, failure)
+                        .retry_session(
+                            &updates,
+                            &cancellation,
+                            &mut backoff,
+                            &mut retry_jitter,
+                            failure,
+                        )
                         .await
                     {
                         return Ok(());
@@ -401,7 +426,13 @@ impl BluezAvailabilityMonitor {
                 WaitResult::Value(Ok(names)) => names,
                 WaitResult::Value(Err(failure)) => {
                     if self
-                        .retry_session(&updates, &cancellation, &mut backoff, failure)
+                        .retry_session(
+                            &updates,
+                            &cancellation,
+                            &mut backoff,
+                            &mut retry_jitter,
+                            failure,
+                        )
                         .await
                     {
                         return Ok(());
@@ -427,7 +458,13 @@ impl BluezAvailabilityMonitor {
                 SessionOutcome::Cancelled => return Ok(()),
                 SessionOutcome::Lost(failure) => {
                     if self
-                        .retry_session(&updates, &cancellation, &mut backoff, failure)
+                        .retry_session(
+                            &updates,
+                            &cancellation,
+                            &mut backoff,
+                            &mut retry_jitter,
+                            failure,
+                        )
                         .await
                     {
                         return Ok(());

@@ -11,7 +11,7 @@ use crate::{
     },
     controller_probe::{BluezControllerProbeBackend, probe_controller},
     controller_selection::{MAX_CONTROLLER_CANDIDATES, normalize_controller_inventory},
-    policy::{CappedBackoff, LifecycleCancellationObserver},
+    policy::{CappedBackoff, LifecycleCancellationObserver, RetryJitter},
 };
 use bluer::{Address, AddressType};
 use futures::{FutureExt, Stream, StreamExt, stream::SelectAll};
@@ -562,6 +562,7 @@ struct ResolverActor {
     refresh_not_before: Option<Instant>,
     backoff: CappedBackoff,
     operational_backoff: CappedBackoff,
+    retry_jitter: RetryJitter,
 }
 
 enum SessionAction {
@@ -1308,12 +1309,14 @@ impl ResolverActor {
     }
 
     async fn wait_operational_retry(&mut self, session: &mut dyn ResolverSession) -> SessionAction {
-        let delay = self.operational_backoff.next_delay();
+        let delay = self
+            .retry_jitter
+            .apply(self.operational_backoff.next_delay());
         self.wait_retry(session, delay).await
     }
 
     async fn wait_passive_retry(&mut self, session: &mut dyn ResolverSession) -> SessionAction {
-        let delay = self.backoff.next_delay();
+        let delay = self.retry_jitter.apply(self.backoff.next_delay());
         self.wait_retry(session, delay).await
     }
 
@@ -1458,6 +1461,7 @@ fn spawn_resolver(
         refresh_not_before: None,
         backoff: CappedBackoff::new(INITIAL_RESOLVER_RETRY, MAXIMUM_RESOLVER_RETRY),
         operational_backoff: CappedBackoff::new(INITIAL_RESOLVER_RETRY, MAXIMUM_RESOLVER_RETRY),
+        retry_jitter: RetryJitter::random(),
     };
     let task = tokio::spawn(actor.run());
     LinuxControllerResolver {
@@ -2828,6 +2832,7 @@ mod tests {
             refresh_not_before: None,
             backoff: CappedBackoff::new(INITIAL_RESOLVER_RETRY, MAXIMUM_RESOLVER_RETRY),
             operational_backoff: CappedBackoff::new(INITIAL_RESOLVER_RETRY, MAXIMUM_RESOLVER_RETRY),
+            retry_jitter: RetryJitter::from_seed(1),
         }
     }
 
@@ -3083,28 +3088,38 @@ mod tests {
         harness.event(ResolverEvent::InventoryChanged { removed: None });
         tokio::task::yield_now().await;
         assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(INITIAL_RESOLVER_RETRY - Duration::from_millis(101)).await;
+        tokio::time::advance(INITIAL_RESOLVER_RETRY / 2 - Duration::from_millis(101)).await;
         tokio::task::yield_now().await;
         assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(Duration::from_millis(1)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(Duration::from_millis(99)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(activator.activation_count(), 1);
-        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::time::advance(INITIAL_RESOLVER_RETRY / 2 + Duration::from_millis(1)).await;
         activator.wait_for_activations(2).await;
 
         activator.latest_state(OperationalEpochState::Unavailable);
         wait_for_events(&activator, 6).await;
-        tokio::time::advance(INITIAL_RESOLVER_RETRY * 2 - Duration::from_millis(1)).await;
+        tokio::time::advance(INITIAL_RESOLVER_RETRY - Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(activator.activation_count(), 2);
-        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::time::advance(INITIAL_RESOLVER_RETRY + Duration::from_millis(1)).await;
         activator.wait_for_activations(3).await;
 
         assert_eq!(probe.calls(), ["hci0", "hci0", "hci0"]);
         stop(resolver).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn operational_retry_applies_jitter_before_the_capped_deadline() {
+        let cancellation = LifecycleCancellation::new();
+        let mut actor = test_actor(cancellation);
+        let (_harness, mut session) = Harness::session(Vec::new());
+        let retry = actor.wait_operational_retry(session.as_mut());
+        tokio::pin!(retry);
+
+        assert!(futures::poll!(retry.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(208)).await;
+        assert!(matches!(
+            futures::poll!(retry.as_mut()),
+            std::task::Poll::Ready(SessionAction::Sweep)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
