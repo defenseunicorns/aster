@@ -40,5 +40,5 @@ The global `--json` option shows the result as JSON:
 
 ## Command reference
 
-See [asteradm(1)](asteradm.1) for global options and
-[asteradm-node(1)](asteradm-node.1) for node commands.
+See [asteradm(1)](man/asteradm.1) for global options and
+[asteradm-node(1)](man/asteradm-node.1) for node commands.
