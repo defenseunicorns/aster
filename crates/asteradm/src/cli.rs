@@ -30,6 +30,9 @@ pub(crate) struct InitArgs {
     /// Node directory. The parent directory must exist.
     #[arg(long, value_name = "PATH")]
     pub state: PathBuf,
+    /// Replace existing node files. This changes the node key and API token.
+    #[arg(long)]
+    pub force: bool,
 }
 
 const INIT_HELP: &str = "Example:
@@ -41,7 +44,7 @@ Files:
   agent.json    Initial agent configuration
 
 The command shows the public key and keeps secret values in private files.
-If the initial check finds any of these names, the command stops without writing files.
+Without --force, if any of these names exists, the command stops without writing files.
 Other files and directories remain unchanged. A later write error can leave partial output.
 
 Before agent startup, configure mission credentials in agent.json.

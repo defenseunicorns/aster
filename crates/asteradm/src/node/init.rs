@@ -1,6 +1,6 @@
 use super::Error;
 use aster_iroh::{EndpointId, SecretKey};
-use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat};
+use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use std::{fs::File, io::Write, path::Path};
 use zeroize::Zeroizing;
 
@@ -8,7 +8,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
-pub(super) fn init(path: &Path) -> Result<EndpointId, Error> {
+pub(super) fn init(path: &Path, force: bool) -> Result<EndpointId, Error> {
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -29,11 +29,13 @@ pub(super) fn init(path: &Path) -> Result<EndpointId, Error> {
     let directory: File = openat(&parent, name, DIRECTORY, Mode::empty())?.into();
     // Check all names before generating secrets or writing any file. Do not
     // follow links: a dangling link is also an existing directory entry.
-    for name in ["identity.key", "api-token", "agent.json"] {
-        match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Err(format!("{name} already exists").into()),
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
+    if !force {
+        for name in ["identity.key", "api-token", "agent.json"] {
+            match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => return Err(format!("{name} already exists").into()),
+                Err(rustix::io::Errno::NOENT) => (),
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     let config = initial_config(&path)?;
@@ -44,6 +46,7 @@ pub(super) fn init(path: &Path) -> Result<EndpointId, Error> {
         &directory,
         "identity.key",
         &Zeroizing::new(identity.to_bytes())[..],
+        force,
     )?;
     let mut entropy = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *entropy)?;
@@ -53,14 +56,21 @@ pub(super) fn init(path: &Path) -> Result<EndpointId, Error> {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
     );
-    create(&directory, "api-token", token.as_bytes())?;
-    create(&directory, "agent.json", &config)?;
+    create(&directory, "api-token", token.as_bytes(), force)?;
+    create(&directory, "agent.json", &config, force)?;
     directory.sync_all()?;
     File::from(parent).sync_all()?;
     Ok(identity.public())
 }
 
-fn create(directory: &File, name: &str, bytes: &[u8]) -> Result<(), Error> {
+fn create(directory: &File, name: &str, bytes: &[u8], force: bool) -> Result<(), Error> {
+    if force {
+        // Replace the entry, never truncate a symlink or hardlink target.
+        match unlinkat(directory, name, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
     let mut file = File::from(openat(
         directory,
         name,

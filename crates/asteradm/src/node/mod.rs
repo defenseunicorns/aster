@@ -8,7 +8,7 @@ pub(crate) fn run(command: NodeCommand) -> Result<(), Error> {
         NodeCommand::Init(args) => {
             #[cfg(unix)]
             {
-                println!("{}", init::init(&args.state)?);
+                println!("{}", init::init(&args.state, args.force)?);
                 Ok(())
             }
             #[cfg(not(unix))]

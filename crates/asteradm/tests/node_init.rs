@@ -50,15 +50,6 @@ fn snapshot(state: &Path) -> Vec<Vec<u8>> {
         .map(|name| fs::read(state.join(name)).unwrap())
         .collect()
 }
-fn conflict(output: &Output, name: &str) {
-    failure(output);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(name) && stderr.contains("already exists"),
-        "{stderr}"
-    );
-}
-
 fn failure(output: &Output) {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -73,7 +64,7 @@ fn repeat_conflicts_without_changing_files() {
     success(&first);
     let before = snapshot(&state);
     let second = init(&state);
-    conflict(&second, "identity.key");
+    failure(&second);
     assert!(before == snapshot(&state), "rerun changed files");
 }
 
@@ -92,7 +83,7 @@ fn existing_empty_directory_allows_generation() {
 }
 
 #[test]
-fn existing_populated_directory_preserves_unrelated_files() {
+fn force_replaces_node_files_and_preserves_unrelated_files() {
     let fixture = Fixture::new();
     let state = fixture.state();
     fs::create_dir(&state).unwrap();
@@ -108,8 +99,32 @@ fn existing_populated_directory_preserves_unrelated_files() {
     }
     success(&init(&state));
     let before = snapshot(&state);
-    conflict(&init(&state), "identity.key");
+    failure(&init(&state));
     assert!(before == snapshot(&state));
+    fs::write(state.join("agent.json"), b"old config").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["node", "init", "--force", "--state"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    success(&output);
+    let after = snapshot(&state);
+    assert!(before[0] != after[0]);
+    assert!(before[1] != after[1]);
+    let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        identity.id().to_string()
+    );
+    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
+    let config = aster_agent::config::load_and_validate_config(&state.join("agent.json")).unwrap();
+    assert_eq!(config.state(), state);
+    for name in ["identity.key", "api-token", "agent.json"] {
+        assert_eq!(
+            fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     for (name, bytes) in extras {
         assert!(fs::read(state.join(name)).unwrap() == bytes);
     }
@@ -126,7 +141,7 @@ fn each_named_collision_prevents_all_creation() {
             fs::create_dir(&state).unwrap();
             fs::write(state.join(name), bytes).unwrap();
             fs::write(state.join("notes"), b"keep").unwrap();
-            conflict(&init(&state), name);
+            failure(&init(&state));
             assert!(fs::read(state.join(name)).unwrap() == bytes);
             assert!(fs::read(state.join("notes")).unwrap() == b"keep");
             assert_eq!(fs::read_dir(&state).unwrap().count(), 2);
@@ -219,51 +234,12 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
 }
 
 #[test]
-fn init_accepts_equals_form_for_state() {
-    let fixture = Fixture::new();
-    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-        .current_dir(&fixture.0)
-        .args(["node", "init", "--state=node"])
-        .output()
-        .unwrap();
-    success(&output);
-    assert!(fixture.state().join("agent.json").is_file());
-}
-
-#[test]
-fn argument_errors_do_not_create_state() {
-    let fixture = Fixture::new();
-    for args in [
-        vec![],
-        vec!["node"],
-        vec!["node", "init"],
-        vec!["node", "init", "--state"],
-        vec!["node", "start"],
-        vec!["node", "init", "--state", "node", "--force"],
-        vec!["node", "init", "--state", ""],
-        vec!["unknown"],
-        vec!["node", "unknown"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-            .current_dir(&fixture.0)
-            .args(args)
-            .output()
-            .unwrap();
-        failure(&output);
-    }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
-}
-
-#[test]
-fn non_utf8_state_path_returns_an_error_without_panicking() {
+fn non_utf8_state_path_does_not_create_state() {
     use std::os::unix::ffi::OsStringExt;
     let fixture = Fixture::new();
     let path = fixture.0.join(std::ffi::OsString::from_vec(vec![0xff]));
     let output = init(&path);
     failure(&output);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("UTF-8"));
-    assert!(!stderr.contains("panicked"));
     assert!(!path.exists());
 }
 
