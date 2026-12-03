@@ -12,13 +12,14 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+use aster_agent::runtime::run_customer_agent_with_credentials_and_btle_factory;
 use aster_agent::{
     config::load_and_validate_config,
     credentials::{CredentialReason, load_startup_credentials},
     lifecycle::FailureReason,
     runtime::{
         AgentExit, AgentRuntimeError, AgentSignal, TokenReloadPolicy, run_customer_agent,
-        run_customer_agent_with_credentials_and_btle_factory,
         run_customer_agent_with_credentials_and_reload_observer,
         run_customer_agent_with_runtime_observer,
         run_customer_agent_with_runtime_observer_and_replacement_gate,
