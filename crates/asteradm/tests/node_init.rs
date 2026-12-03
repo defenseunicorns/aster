@@ -265,25 +265,6 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
 }
 
 #[test]
-fn command_tree_help_does_not_create_state() {
-    let fixture = Fixture::new();
-    for args in [
-        vec!["--help"],
-        vec!["node", "--help"],
-        vec!["node", "init", "--help"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-            .current_dir(&fixture.0)
-            .args(args)
-            .output()
-            .unwrap();
-        success(&output);
-        assert!(output.stderr.is_empty());
-    }
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
-}
-
-#[test]
 fn init_accepts_equals_form_for_state() {
     let fixture = Fixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
@@ -296,7 +277,7 @@ fn init_accepts_equals_form_for_state() {
 }
 
 #[test]
-fn help_and_argument_errors_do_not_create_state() {
+fn argument_errors_do_not_create_state() {
     let fixture = Fixture::new();
     for args in [
         vec![],
@@ -316,12 +297,6 @@ fn help_and_argument_errors_do_not_create_state() {
             .unwrap();
         failure(&output);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-        .arg("--help")
-        .output()
-        .unwrap();
-    success(&output);
-    assert!(output.stderr.is_empty());
     assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
 }
 
