@@ -45,10 +45,15 @@ fn success(output: &Output) {
 }
 
 fn snapshot(state: &Path) -> Vec<Vec<u8>> {
-    ["identity.key", "api-token", "agent.json"]
-        .iter()
-        .map(|name| fs::read(state.join(name)).unwrap())
-        .collect()
+    [
+        "identity.key",
+        "api-token",
+        "agent.json",
+        "identity.key.pub",
+    ]
+    .iter()
+    .map(|name| fs::read(state.join(name)).unwrap())
+    .collect()
 }
 fn failure(output: &Output) {
     assert!(!output.status.success());
@@ -75,7 +80,7 @@ fn existing_empty_directory_allows_generation() {
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
     success(&init(&state));
-    assert_eq!(snapshot(&state).len(), 3);
+    assert_eq!(snapshot(&state).len(), 4);
     assert_eq!(
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o755
@@ -113,13 +118,28 @@ fn force_replaces_node_files_and_preserves_unrelated_files() {
     assert!(before[1] != after[1]);
     let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap().trim(),
-        identity.id().to_string()
+        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
+        format!("{}\n", identity.id())
     );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains(&identity.id().to_string()));
+    for name in [
+        "identity.key",
+        "identity.key.pub",
+        "api-token",
+        "agent.json",
+    ] {
+        assert!(text.contains(state.join(name).to_str().unwrap()));
+    }
     aster_agent::ClientToken::load(state.join("api-token")).unwrap();
     let config = aster_agent::config::load_and_validate_config(&state.join("agent.json")).unwrap();
     assert_eq!(config.state(), state);
-    for name in ["identity.key", "api-token", "agent.json"] {
+    for name in [
+        "identity.key",
+        "api-token",
+        "agent.json",
+        "identity.key.pub",
+    ] {
         assert_eq!(
             fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
             0o600
@@ -129,12 +149,80 @@ fn force_replaces_node_files_and_preserves_unrelated_files() {
         assert!(fs::read(state.join(name)).unwrap() == bytes);
     }
     assert!(state.join("empty").is_dir());
-    assert_eq!(fs::read_dir(&state).unwrap().count(), 7);
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 8);
+}
+
+#[test]
+fn json_reports_paths_and_actual_file_actions() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_asteradm"))
+            .current_dir(&fixture.0)
+            .args(args)
+            .args(["--state", "node"])
+            .output()
+            .unwrap()
+    };
+    let first = run(&["--json", "node", "init"]);
+    success(&first);
+    assert!(first.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "state": state,
+            "public_key_file": state.join("identity.key.pub"),
+            "files": {
+                "identity.key": "created", "identity.key.pub": "created",
+                "api-token": "created", "agent.json": "created"
+            }
+        })
+    );
+    let public_key = fs::read_to_string(state.join("identity.key.pub")).unwrap();
+    assert!(
+        !String::from_utf8(first.stdout)
+            .unwrap()
+            .contains(public_key.trim())
+    );
+    let before = snapshot(&state);
+    failure(&run(&["node", "init", "--json"]));
+    assert!(before == snapshot(&state));
+
+    fs::remove_file(state.join("api-token")).unwrap();
+    fs::remove_file(state.join("identity.key.pub")).unwrap();
+    let forced = run(&["node", "init", "--json", "--force"]);
+    success(&forced);
+    assert!(forced.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
+    assert_eq!(
+        result["files"],
+        serde_json::json!({
+            "identity.key": "replaced", "identity.key.pub": "created",
+            "api-token": "created", "agent.json": "replaced"
+        })
+    );
+    let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
+        format!("{}\n", identity.id())
+    );
+    assert!(
+        !String::from_utf8(forced.stdout)
+            .unwrap()
+            .contains(&identity.id().to_string())
+    );
+    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
 }
 
 #[test]
 fn each_named_collision_prevents_all_creation() {
-    for name in ["identity.key", "api-token", "agent.json"] {
+    for name in [
+        "identity.key",
+        "api-token",
+        "agent.json",
+        "identity.key.pub",
+    ] {
         for bytes in [b"".as_slice(), b"existing bytes\0\xff".as_slice()] {
             let fixture = Fixture::new();
             let state = fixture.state();
@@ -150,7 +238,7 @@ fn each_named_collision_prevents_all_creation() {
 }
 
 #[test]
-fn write_failure_leaves_private_partial_state_and_never_repairs_it() {
+fn write_failure_leaves_private_partial_state_and_refuses_retry_without_force() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let output = Command::new("sh")
@@ -216,7 +304,12 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    for name in ["identity.key", "api-token", "agent.json"] {
+    for name in [
+        "identity.key",
+        "api-token",
+        "agent.json",
+        "identity.key.pub",
+    ] {
         assert_eq!(
             fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
             0o600
@@ -244,7 +337,7 @@ fn non_utf8_state_path_does_not_create_state() {
 }
 
 #[test]
-fn creates_private_compatible_state_and_prints_only_public_identity() {
+fn creates_private_compatible_state_and_reports_file_paths() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let output = init(&state);
@@ -253,7 +346,12 @@ fn creates_private_compatible_state_and_prints_only_public_identity() {
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    for name in ["identity.key", "api-token", "agent.json"] {
+    for name in [
+        "identity.key",
+        "api-token",
+        "agent.json",
+        "identity.key.pub",
+    ] {
         assert_eq!(
             fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
             0o600
@@ -261,9 +359,19 @@ fn creates_private_compatible_state_and_prints_only_public_identity() {
     }
     let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap().trim(),
-        identity.id().to_string()
+        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
+        format!("{}\n", identity.id())
     );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains(&identity.id().to_string()));
+    for name in [
+        "identity.key",
+        "identity.key.pub",
+        "api-token",
+        "agent.json",
+    ] {
+        assert!(text.contains(state.join(name).to_str().unwrap()));
+    }
     aster_agent::ClientToken::load(state.join("api-token")).unwrap();
     let config = aster_agent::config::load_and_validate_config(&state.join("agent.json")).unwrap();
     assert_eq!(config.state(), state);

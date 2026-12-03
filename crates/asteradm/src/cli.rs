@@ -4,6 +4,9 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(about = "Aster administration utility", disable_help_subcommand = true)]
 pub(crate) struct Cli {
+    /// Show the result as JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -39,11 +42,12 @@ const INIT_HELP: &str = "Example:
   asteradm node init --state ./node-1
 
 Files:
-  identity.key  Private node key
-  api-token     API access token
-  agent.json    Initial agent configuration
+  identity.key      Private node key
+  identity.key.pub  Public node key
+  api-token         API access token
+  agent.json        Initial agent configuration
 
-The command shows the public key and keeps secret values in private files.
+The command shows file paths and keeps key and token values in private files.
 Without --force, if any of these names exists, the command stops without writing files.
 Other files and directories remain unchanged. A later write error can leave partial output.
 

@@ -1,14 +1,25 @@
 use super::Error;
-use aster_iroh::{EndpointId, SecretKey};
+use aster_iroh::SecretKey;
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
-use std::{fs::File, io::Write, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
 use zeroize::Zeroizing;
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
-pub(super) fn init(path: &Path, force: bool) -> Result<EndpointId, Error> {
+pub(super) struct InitResult {
+    pub state: PathBuf,
+    pub directory_created: bool,
+    pub files: BTreeMap<&'static str, &'static str>,
+}
+
+pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -22,15 +33,21 @@ pub(super) fn init(path: &Path, force: bool) -> Result<EndpointId, Error> {
     )?;
     path.to_str()
         .ok_or("state path must be UTF-8 for agent JSON configuration")?;
-    match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+    let directory_created = match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::EXIST) => false,
         Err(error) => return Err(error.into()),
-    }
+    };
     let directory: File = openat(&parent, name, DIRECTORY, Mode::empty())?.into();
     // Check all names before generating secrets or writing any file. Do not
     // follow links: a dangling link is also an existing directory entry.
     if !force {
-        for name in ["identity.key", "api-token", "agent.json"] {
+        for name in [
+            "identity.key",
+            "identity.key.pub",
+            "api-token",
+            "agent.json",
+        ] {
             match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(_) => return Err(format!("{name} already exists").into()),
                 Err(rustix::io::Errno::NOENT) => (),
@@ -42,12 +59,25 @@ pub(super) fn init(path: &Path, force: bool) -> Result<EndpointId, Error> {
     let identity = SecretKey::generate();
     // Write through the retained directory, rather than resolving a pathname
     // again inside NodeIdentity::load_or_create. Its on-disk format is 32 bytes.
-    create(
-        &directory,
+    let mut files = BTreeMap::new();
+    files.insert(
         "identity.key",
-        &Zeroizing::new(identity.to_bytes())[..],
-        force,
-    )?;
+        create(
+            &directory,
+            "identity.key",
+            &Zeroizing::new(identity.to_bytes())[..],
+            force,
+        )?,
+    );
+    files.insert(
+        "identity.key.pub",
+        create(
+            &directory,
+            "identity.key.pub",
+            format!("{}\n", identity.public()).as_bytes(),
+            force,
+        )?,
+    );
     let mut entropy = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *entropy)?;
     let token = Zeroizing::new(
@@ -56,18 +86,30 @@ pub(super) fn init(path: &Path, force: bool) -> Result<EndpointId, Error> {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
     );
-    create(&directory, "api-token", token.as_bytes(), force)?;
-    create(&directory, "agent.json", &config, force)?;
+    files.insert(
+        "api-token",
+        create(&directory, "api-token", token.as_bytes(), force)?,
+    );
+    files.insert(
+        "agent.json",
+        create(&directory, "agent.json", &config, force)?,
+    );
     directory.sync_all()?;
     File::from(parent).sync_all()?;
-    Ok(identity.public())
+    Ok(InitResult {
+        state: path,
+        directory_created,
+        files,
+    })
 }
 
-fn create(directory: &File, name: &str, bytes: &[u8], force: bool) -> Result<(), Error> {
+fn create(directory: &File, name: &str, bytes: &[u8], force: bool) -> Result<&'static str, Error> {
+    let mut action = "created";
     if force {
         // Replace the entry, never truncate a symlink or hardlink target.
         match unlinkat(directory, name, AtFlags::empty()) {
-            Ok(()) | Err(rustix::io::Errno::NOENT) => (),
+            Ok(()) => action = "replaced",
+            Err(rustix::io::Errno::NOENT) => (),
             Err(error) => return Err(error.into()),
         }
     }
@@ -79,7 +121,7 @@ fn create(directory: &File, name: &str, bytes: &[u8], force: bool) -> Result<(),
     )?);
     file.write_all(bytes)?;
     file.sync_all()?;
-    Ok(())
+    Ok(action)
 }
 
 fn initial_config(path: &Path) -> Result<Vec<u8>, Error> {
