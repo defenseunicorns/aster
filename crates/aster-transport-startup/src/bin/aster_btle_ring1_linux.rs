@@ -10,7 +10,8 @@ use aster_mesh::{
     transfer_profile_digest,
 };
 use aster_node::{
-    MissionPeerExpectation, MutableSourceInterests, NodeApplication, OrderedEventContactRole,
+    AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventEmissionPolicy,
+    EventTransportKind, MutableSourceInterests, NodeApplication, OrderedEventContactRole,
     PeerReceipt, RunningNode, TransportNeutralNodeConfig,
     application::{
         EventClientContext, EventClientDisposition, EventClientId, EventItem, EventQuery,
@@ -19,6 +20,7 @@ use aster_node::{
     mission::UnprotectedReferenceMission,
     parse_node_id, start_transport_neutral_node,
 };
+use aster_transport_startup::btle::attach_linux_btle_event_route;
 use bluer::{Address, AddressType};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -237,6 +239,26 @@ async fn run(config: HarnessConfig) -> Result<(), String> {
     })
     .await
     .map_err(|_| "failed to start the transport-neutral node".to_owned())?;
+    let capability = node
+        .authorize_event_routes(
+            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                peer: config.mission_peer,
+                transport: EventTransportKind::BLE_L2CAP_V1,
+                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                emission: EventEmissionPolicy::Normal,
+            }])
+            .map_err(|_| "invalid Linux BTLE Event route".to_owned())?,
+        )
+        .map_err(|_| "failed to authorize Linux BTLE Event route".to_owned())?
+        .pop()
+        .ok_or_else(|| "Linux BTLE Event route authority was not issued".to_owned())?;
+    let route = attach_linux_btle_event_route(
+        &node,
+        capability,
+        aster_contact::TransientLocator::new(b"linux-btle-ring1".to_vec())
+            .map_err(|_| "invalid Linux BTLE route locator".to_owned())?,
+    )
+    .map_err(|_| "failed to attach Linux BTLE Event route".to_owned())?;
     if let Err(error) = ensure_text_event_subscription(&node).await {
         let _ = node.shutdown().await;
         return Err(error);
@@ -272,10 +294,6 @@ async fn run(config: HarnessConfig) -> Result<(), String> {
         "BTLE_RING1 status=carrier-connected role={role:?} maximum_exchange_bytes={} claim=none",
         opened.maximum_exchange_bytes()
     );
-    let expectation = MissionPeerExpectation::new(
-        OrderedContact::peer_evidence(opened.contact().as_ref()),
-        config.mission_peer,
-    );
     let event_role = match role {
         FixedRole::Initiator => OrderedEventContactRole::Initiator,
         FixedRole::Listener => OrderedEventContactRole::Responder,
@@ -285,8 +303,7 @@ async fn run(config: HarnessConfig) -> Result<(), String> {
         inner: opened.contact().clone(),
         evidence: evidence.clone(),
     });
-    let contacts = node.ordered_event_contacts();
-    let session = contacts.run(event_role, contact, expectation);
+    let session = route.run_contact(event_role, contact);
     tokio::pin!(session);
     let session_result = tokio::select! {
         result = &mut session => result.map_err(|_| "protected Event contact failed".to_owned()),

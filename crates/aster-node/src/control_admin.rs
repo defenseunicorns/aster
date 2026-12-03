@@ -112,7 +112,9 @@ pub(crate) fn admin_error(operation: &'static str, error: NodeError) -> ControlA
         NodeError::Configuration(message) if message == CONTROL_AUTHORITY_REQUIRED => {
             ControlAdminErrorKind::UnauthorizedOrRevoked
         }
-        NodeError::Configuration(_) => ControlAdminErrorKind::InvalidRequest,
+        NodeError::Configuration(_) | NodeError::IrohBindPolicyMismatch { .. } => {
+            ControlAdminErrorKind::InvalidRequest
+        }
         NodeError::MissionProvisioning(_) => ControlAdminErrorKind::Provisioning,
         NodeError::Revoked(_) => ControlAdminErrorKind::UnauthorizedOrRevoked,
         NodeError::Protocol(message) if message == CONTROL_PUBLICATION_CONFLICT => {

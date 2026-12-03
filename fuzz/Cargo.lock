@@ -114,6 +114,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
+name = "aster-ble"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aster-contact",
+ "aster-core",
+ "aster-crypto",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "aster-ble-l2cap"
 version = "0.1.0-alpha.1"
 dependencies = [
@@ -125,19 +136,15 @@ dependencies = [
 name = "aster-ble-linux"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aster-ble",
  "aster-ble-l2cap",
  "aster-contact",
  "aster-core",
- "aster-host",
- "aster-node",
  "bluer",
  "futures",
  "getrandom 0.4.3",
  "rustix",
- "sha2",
- "subtle",
  "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -155,6 +162,15 @@ dependencies = [
  "ml-kem",
  "p256",
  "rand_core",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "aster-crypto"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "hybrid-array",
  "sha2",
  "zeroize",
 ]
@@ -180,6 +196,7 @@ dependencies = [
 name = "aster-host"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aster-crypto",
  "libc",
  "rustix",
  "sha2",
@@ -194,6 +211,7 @@ dependencies = [
  "futures",
  "iroh",
  "rustls",
+ "sha2",
  "tokio",
 ]
 
