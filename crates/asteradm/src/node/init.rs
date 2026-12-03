@@ -31,8 +31,6 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
         DIRECTORY,
         Mode::empty(),
     )?;
-    path.to_str()
-        .ok_or("state path must be UTF-8 for agent JSON configuration")?;
     let directory_created = match mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
         Ok(()) => true,
         Err(rustix::io::Errno::EXIST) => false,
@@ -42,12 +40,7 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
     // Check all names before generating secrets or writing any file. Do not
     // follow links: a dangling link is also an existing directory entry.
     if !force {
-        for name in [
-            "identity.key",
-            "identity.key.pub",
-            "api-token",
-            "agent.json",
-        ] {
+        for name in ["identity.key", "identity.key.pub", "api-token"] {
             match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(_) => return Err(format!("{name} already exists").into()),
                 Err(rustix::io::Errno::NOENT) => (),
@@ -55,7 +48,6 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
             }
         }
     }
-    let config = initial_config(&path)?;
     let identity = SecretKey::generate();
     // Write through the retained directory, rather than resolving a pathname
     // again inside NodeIdentity::load_or_create. Its on-disk format is 32 bytes.
@@ -90,10 +82,6 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
         "api-token",
         create(&directory, "api-token", token.as_bytes(), force)?,
     );
-    files.insert(
-        "agent.json",
-        create(&directory, "agent.json", &config, force)?,
-    );
     directory.sync_all()?;
     File::from(parent).sync_all()?;
     Ok(InitResult {
@@ -122,26 +110,4 @@ fn create(directory: &File, name: &str, bytes: &[u8], force: bool) -> Result<&'s
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(action)
-}
-
-fn initial_config(path: &Path) -> Result<Vec<u8>, Error> {
-    let config = serde_json::json!({
-        "schema_version": 1,
-        "state": { "directory": path },
-        "application": { "listen": "127.0.0.1:8181" },
-        "health": { "listen": "127.0.0.1:8182" },
-        "mesh": { "bind": "127.0.0.1:8183", "sync_interval_ms": 500, "emission_policy": "normal", "peers": [] },
-        "credentials": {
-            "client_token_file": path.join("api-token"),
-            "mission_secret_ref_file": path.join("mission-ref"),
-            "mission_load_id": "00".repeat(32)
-        },
-        "storage": { "max_items": 10000, "max_payload_bytes": 67108864,
-            "operations": { "max_records": 1000000, "max_logical_bytes": 201326592, "emergency_reserve": 10000 }
-        }
-    });
-    let mut bytes = serde_json::to_vec_pretty(&config)?;
-    bytes.push(b'\n');
-    aster_agent::config::validate_config_bytes(&bytes)?;
-    Ok(bytes)
 }

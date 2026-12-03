@@ -23,7 +23,7 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum NodeCommand {
-    /// Create the node key, API token, and agent configuration.
+    /// Create the node keys and API token.
     #[command(after_help = INIT_HELP)]
     Init(InitArgs),
 }
@@ -45,11 +45,7 @@ Files:
   identity.key      Private node key
   identity.key.pub  Public node key
   api-token         API access token
-  agent.json        Initial agent configuration
 
 The command shows file paths and keeps key and token values in private files.
 Without --force, if any of these names exists, the command stops without writing files.
-Other files and directories remain unchanged. A later write error can leave partial output.
-
-Before agent startup, configure mission credentials in agent.json.
-The initial mission_load_id contains zeros as a placeholder.";
+Other files and directories remain unchanged. A later write error can leave partial output.";

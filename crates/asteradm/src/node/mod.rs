@@ -29,7 +29,6 @@ pub(crate) fn run(command: NodeCommand, json: bool) -> Result<String, Error> {
                     ("identity.key", "node private key"),
                     ("identity.key.pub", "node public key"),
                     ("api-token", "API token"),
-                    ("agent.json", "agent configuration"),
                 ] {
                     let action = if result.files[name] == "replaced" {
                         "Replaced"
