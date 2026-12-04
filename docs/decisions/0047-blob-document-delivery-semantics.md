@@ -64,6 +64,7 @@ sequenceDiagram
     PN->>RN: Transfer authorized content
     RN->>RN: Authenticate and commit complete content
     Note right of RN: Available
+    RA->>RN: Poll subscription
     RN->>RN: Durably record delivery attempt
     Note right of RN: Delivered
     RN-->>RA: Return at-least-once notification
@@ -78,6 +79,7 @@ workflow events. They are not delivery acknowledgements.
 Each fact is bound to the exact source-authenticated publication, not only its
 Blob content identity. Availability can later end through expiry or retirement;
 that does not rewrite prior delivery or acknowledgement history.
+Those records remain available for their retention period and may be removed by later cleanup.
 
 ### Visibility
 
