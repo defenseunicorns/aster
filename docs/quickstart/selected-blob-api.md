@@ -387,7 +387,7 @@ closed. Reads and expired unacknowledged content tokens return
 retention expires, the retired publication and retirement token return
 `NotFound`.
 `unsubscribe` removes the selector and its delivery ledger without changing
-durable Blob receive interests.
+configured Blob network interests.
 
 Cancellation before enqueue cannot mutate the ledger. After enqueue, the
 worker may have committed: retry `subscribe` with the exact operation key to
@@ -486,30 +486,15 @@ assert_eq!(read.id, published.id);
 
 ## Opt in to Blob transfer
 
-Read or replace the complete receive policy through the selected Blob handle:
+The runtime does not infer Blob receive intent from State/Record interests. Add
+an exact Blob selector to `NodeConfig::mutable_interests`; descendant scope is
+rejected for Blob because one selector must bind one current content epoch:
 
 ```rust
-use aster_node::application::BlobReceiveInterest;
-
-let blobs = running.selected_blobs();
-let previous = blobs.blob_receive_interests().await?;
-blobs.replace_blob_receive_interests(vec![
-    BlobReceiveInterest::new(blob_topic, blob_scope),
-]).await?;
-// Stop receiving Blobs without removing stored content or stopping serving.
-blobs.replace_blob_receive_interests(Vec::new()).await?;
+let mutable_interests = MutableSourceInterests::new(state, record).with_blob(vec![
+    SourceInterestSelector::new(blob_topic, blob_scope, false),
+]);
 ```
-
-The stopped `SelectedBlobNode` exposes the same read and replacement operations
-synchronously. The complete snapshot is stored in the mission database and
-loaded before mesh startup. Empty means receive none; at most 256 unique exact
-topic/scope pairs are accepted. Success includes durable save, live policy
-application, and quiescence of cancelled receives and storage workers. Retrying
-an identical list is safe; dropping an admitted request's waiter does not undo
-it. Unmatched pending progress is retained for a later re-addition.
-
-Blob receive policy is independent of State/Record startup interests and all
-application subscriptions. It does not add mission route/content authority.
 
 This composes with peerless live publication rather than changing its success
 condition. A source may publish through `selected_blobs()` with no peers, shut

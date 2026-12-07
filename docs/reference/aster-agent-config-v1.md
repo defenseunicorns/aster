@@ -40,6 +40,7 @@ credential or provisioning reference.
     "bind": "0.0.0.0:8183",
     "emission_policy": "normal",
     "sync_interval_ms": 500,
+    "blob_interests": [],
     "peers": []
   },
   "credentials": {
@@ -83,31 +84,43 @@ advance the approved evaluation workload boundary or constitute scale/rate
 qualification. Include this separate logical allocation plus backend overhead
 in deployment state sizing.
 
-Blob receive interests are a durable mission-local policy, loaded before mesh
-startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
-to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
-topic/scope pairs; descendant scopes are not implicit.
+The example's empty `blob_interests` receives no Blob work from the mesh. Its
+explicit `blob_depot` still bounds local Blob publication. Omitting both new
+fields also receives no Blob work and retains the compiled depot defaults; it
+is the compatibility behavior for an older configuration.
 
-A successful replacement means the list is durably saved, active in the running
-node, and removed receives have stopped, including their storage workers.
-Unrelated transfers, serving, and stored data remain available. A dropped client
-waiter does not undo an admitted update; read the list or retry the complete
-replacement to resolve an uncertain result. The list survives restart.
+To receive one exact Blob source lane, replace the empty array with a canonical
+`TOPIC@SCOPE` selector and keep explicit nonzero depot limits. For example, the
+following complete `mesh` and `storage` objects are valid JSON and select only
+`imagery.maps` in exactly `mission/team/alpha`:
 
-These interests do not grant mission authorization or create application
-subscriptions. State/Record startup interests and application subscriptions are
-unchanged. `storage.blob_depot` remains optional with its existing defaults;
-changing depot limits still requires restart. `mesh.blob_interests` and the
-startup `--blob-interest` flag have been removed, with no migration or fallback.
-
-```sh
-asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests list
-asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests set imagery.maps@mission/team/alpha
-asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests clear
+```json
+{
+  "mesh": {
+    "bind": "0.0.0.0:8183",
+    "emission_policy": "normal",
+    "sync_interval_ms": 500,
+    "blob_interests": [
+      "imagery.maps@mission/team/alpha"
+    ],
+    "peers": []
+  },
+  "storage": {
+    "max_items": 10000,
+    "max_payload_bytes": 67108864,
+    "blob_depot": {
+      "max_bytes": 67108864,
+      "max_chunks": 4096,
+      "max_variants": 64
+    },
+    "operations": {
+      "max_records": 1000000,
+      "max_logical_bytes": 201326592,
+      "emergency_reserve": 10000
+    }
+  }
+}
 ```
-
-`set` requires at least one selector and replaces the entire list. Use `clear`
-for an empty policy. Apply the command on each receiving node.
 
 ## Field reference
 
@@ -123,6 +136,7 @@ Unsigned integer fields use their JSON integer representation.
 | `mesh.bind` | socket address | none | Valid IP socket address for the selected mesh carrier. It is not an application listener. |
 | `mesh.emission_policy` | string enum | none | `normal` or `receive_only`. The selection is applied at startup and changes require restart. Receive-only accepts authenticated inbound work but initiates no contacts and discloses no local Event/control inventory or objects; it is not physical radio silence. |
 | `mesh.sync_interval_ms` | integer | none | `1..=60000`. |
+| `mesh.blob_interests` | array of strings | `[]` | `0..=256` unique canonical exact selectors, each encoded as one `TOPIC@SCOPE`. Topic and scope use the normal canonical Aster name rules. Empty or omitted means receive no Blob network work. Descendant-scope and wildcard intent are not supported. Changing this restart-only field requires process restart. |
 | `mesh.peers` | array of strings | none | Exact manual Iroh peers. At most 256 distinct mission identities may appear across this array and an active `btle.peer`; the array may contain 256 entries when BTLE names one of them, otherwise an additional BTLE identity limits it to 255. Each peer is `CARRIER_ID@IP:PORT=MISSION_NODE_ID_HEX64`. Carrier identities must be unique and mission identities within this array must be unique; distinct peers may share a socket address. |
 | `mesh.relay` | object or `null` | omitted/`null` | At most one controlled relay. See Relay below. |
 | `btle.enabled` | boolean | `true` within object | An absent object grants no BTLE authority. `{ "enabled": false }` is the only disabled form; no other BTLE field may accompany it. |
@@ -137,7 +151,7 @@ Unsigned integer fields use their JSON integer representation.
 | `credentials.mission_load_id` | string | none | Exactly 64 hexadecimal characters (case-insensitive), decoded as the provider load-operation ID. |
 | `storage.max_items` | integer | none | Aggregate logical store limit, `4161..=18446744073709551615`. |
 | `storage.max_payload_bytes` | integer | none | Aggregate logical retained-byte limit, `17891328..=18446744073709551615`. |
-| `storage.blob_depot` | object | compiled depot limits | Optional physical storage limits. When supplied, all three nonzero `u64` dimensions below are required. |
+| `storage.blob_depot` | object | compiled depot limits | Optional only while `mesh.blob_interests` is empty. A nonempty interest list requires this object with exactly the three nonzero `u64` limits below. It may also be supplied with empty interests to bound local Blob publication. |
 | `storage.blob_depot.max_bytes` | integer | none within object | Nonzero aggregate bytes reserved by active plus deletion-owned expected Blob chunk records, including each fixed file header. |
 | `storage.blob_depot.max_chunks` | integer | none within object | Nonzero aggregate active plus deletion-owned durable chunk-row limit, including unfinished staging. |
 | `storage.blob_depot.max_variants` | integer | none within object | Nonzero aggregate active plus deletion-owned epoch-specific variant limit, including public and unpublished variants. |
@@ -190,14 +204,14 @@ at most 30 seconds of additional grace before closure. HTTP/2 keepalive runs
 every 30 seconds with a 20-second acknowledgement timeout. These compiled
 connection limits cannot be relaxed through version-one configuration.
 
-The durable Blob interest list is receive policy, not authorization. Every Blob send and
+`mesh.blob_interests` is receive policy, not authorization. Every Blob send and
 read remains subject to current mission route/content authority, epoch, and
 revocation checks. During an eligible contact the selector is protected by the
 authenticated carrier, but authenticated peers can observe the exact configured
 topic/scope interest metadata under the current policy. Do not treat interest
 metadata as secret from authenticated peers under this policy.
-When `mesh.emission_policy` is `receive_only`, the durable selectors remain
-stored for later normal operation, but the running node advertises,
+When `mesh.emission_policy` is `receive_only`, the validated selectors remain
+configured for a later normal-mode restart, but the running node advertises,
 requests, stages, promotes, and counts zero Blob network work.
 
 These interests are also independent of application access. The public agent
@@ -358,7 +372,7 @@ deployment owner must provide the directory ownership and isolation boundary.
 
 `SIGHUP` rereads only `client_token_file`. A completely validated replacement
 atomically becomes active; a failed reload retains the previous token and
-readiness. Emission policy, mission reference, load ID, peers,
+readiness. Emission policy, mission reference, load ID, peers, Blob interests,
 relay, storage, and limits change only through restart.
 
 ## Validation and diagnostics
@@ -381,7 +395,9 @@ Success is silent with exit code `0`. Failure is nonzero and contains only one
 of these fixed configuration reasons (the stock CLI prefixes it with `ERROR`):
 
 - `configuration path must be absolute`
+- `configuration Blob interests require explicit depot limits`
 - `configuration contains a duplicate field`
+- `configuration contains a duplicate Blob interest`
 - `configuration listeners must be distinct`
 - `configuration contains a duplicate peer carrier`
 - `configuration contains a duplicate peer mission`
@@ -389,6 +405,7 @@ of these fixed configuration reasons (the stock CLI prefixes it with `ERROR`):
 - `configuration file cannot be read`
 - `configuration emission policy is invalid`
 - `configuration Blob depot limits are invalid`
+- `configuration Blob interest is invalid`
 - `configuration mission load id is invalid`
 - `configuration peer is invalid`
 - `configuration relay is invalid`
@@ -401,6 +418,7 @@ of these fixed configuration reasons (the stock CLI prefixes it with `ERROR`):
 - `configuration synchronization interval is out of range`
 - `configuration syntax is invalid`
 - `configuration has too many peers`
+- `configuration has too many Blob interests`
 - `configuration contains an unknown field`
 - `configuration schema version is unsupported`
 
@@ -408,9 +426,10 @@ Diagnostics do not echo field values, paths, credentials, peer coordinates,
 provider text, or raw lower-level errors. Treat the reason as a rule category;
 inspect the configuration locally without copying sensitive values into logs.
 
-The schema rejects unknown fields, including the removed `mesh.blob_interests`.
-Set receive policy through the library or RPC after removing that field from
-configuration. No configuration migration or startup override is performed.
+The schema is strict rather than forward-compatible: an older agent rejects
+`mesh.blob_interests` and `storage.blob_depot` as unknown fields. Rolling back
+the executable therefore also requires restoring a configuration without those
+fields; changing only the binary fails closed at configuration validation.
 
 ## Supported boundary
 

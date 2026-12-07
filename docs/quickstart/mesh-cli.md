@@ -261,14 +261,16 @@ target/debug/aster node --state ./aster-state --bind 0.0.0.0:49100 \
   --peer "$SYSTEM_A_ID@$SYSTEM_A_IP:49100=$SYSTEM_A_MISSION_ID" \
   --state-interest sensors@mission/alpha \
   --record-interest reports@mission/alpha \
+  --blob-interest blobs@mission/alpha \
   --sync-ms 500 --application pong-responder
 ```
 
-`--state-interest TOPIC@SCOPE` and `--record-interest TOPIC@SCOPE` remain
-repeatable State/Record receive interests. Blob receive interests are stored in
-the mission database and changed through the selected Blob API or the agent's
-`asterctl blob interests` commands. Empty means receive none. Blob selectors
-are exact topic/scope pairs. These selectors do not grant route or content access;
+`--state-interest TOPIC@SCOPE`, `--record-interest TOPIC@SCOPE`, and
+`--blob-interest TOPIC@SCOPE` are repeatable, class-separated receive interests
+for already durable source objects. Blob is opt-in only for semantic v7/v8
+profile 4 and its
+selector is an exact topic/scope pair, not a descendant or wildcard match.
+Empty means receive-none. These selectors do not grant route or content access;
 the mission bundle must independently authorize the exact source, topic,
 scope, and current epoch. Eligible semantic-v7/v8 profile-4 direct-Iroh contacts
 automatically reconcile Blob sources and peer-neutral contiguous carrier ranges
