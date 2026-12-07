@@ -1,0 +1,39 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room — Privileged
+.TH ASTERCTL-BLOB-INTERESTS 1 "2026-12-07" "Aster" "User Commands"
+.SH NAME
+asterctl-blob-interests \- read or replace durable Blob receive interests
+.SH SYNOPSIS
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests list
+.br
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests set
+.I TOPIC@SCOPE ...
+.br
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests clear
+.SH DESCRIPTION
+The policy is the complete list of exact topic/scope pairs the node receives.
+An empty list receives no Blobs. The list survives restart and is loaded before
+mesh startup. Set requires between 1 and 256 unique selectors; clear stores an
+empty list. Set replaces the entire list atomically.
+.PP
+Success follows durable save, live policy application, and quiescence of removed
+receives, including storage workers. Unrelated transfers, serving, and stored
+data are preserved. A dropped client waiter does not undo an admitted update.
+Read the list or retry the complete replacement after an uncertain result.
+.PP
+Receive interests do not grant authorization or create application subscriptions.
+.SH OPTIONS
+.B --json
+prints the complete interest list as JSON. Global connection, authentication,
+and deadline options are documented in asterctl(1).
+.SH SEE ALSO
+.BR asterctl (1),
+.BR asterctl-blob-publish (1),
+.BR asterctl-blob-read (1)

@@ -80,7 +80,7 @@ async fn stream_receiver_lifetime_loss_between_ranges(discontinuity: bool) {
         },
     );
     let interests = || {
-        MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+        MutableSourceInterests::default().with_test_blob_policy(vec![SourceInterestSelector::new(
             services.topic.clone(),
             services.scope.clone(),
             false,
@@ -233,7 +233,7 @@ async fn blob_ranges_stream_sender_stops_service_after_mid_schedule_lifetime_los
             source_sample,
         );
         let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+            MutableSourceInterests::default().with_test_blob_policy(vec![SourceInterestSelector::new(
                 services.topic.clone(),
                 services.scope.clone(),
                 false,
@@ -358,7 +358,7 @@ async fn stream_live_boundary(sender_revocation: bool, boundary: StreamBoundary)
     let topic = services.topic.clone();
     let scope = services.scope.clone();
     let interests = || {
-        MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+        MutableSourceInterests::default().with_test_blob_policy(vec![SourceInterestSelector::new(
             topic.clone(),
             scope.clone(),
             false,

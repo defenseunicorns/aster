@@ -310,11 +310,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .map(|value| parse_source_interest(value, "Record"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let blob_interests = arguments
-                .repeated("--blob-interest")?
-                .iter()
-                .map(|value| parse_source_interest(value, "Blob"))
-                .collect::<Result<Vec<_>, _>>()?;
             let run_for = arguments
                 .optional("--run-for")?
                 .map(|seconds| seconds.parse::<u64>())
@@ -370,8 +365,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 bind,
                 mission,
                 peers,
-                mutable_interests: MutableSourceInterests::new(state_interests, record_interests)
-                    .with_blob(blob_interests),
+                mutable_interests: MutableSourceInterests::new(state_interests, record_interests),
                 sync_interval: interval,
                 run_for,
                 application,
@@ -810,7 +804,6 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
              [--nearby-peer CARRIER_ID=MISSION_NODE_ID_HEX64 ...] \\
              [--discover-lan] [--nearby-window SECONDS] \\
              [--state-interest TOPIC@SCOPE ...] [--record-interest TOPIC@SCOPE ...] \\
-             [--blob-interest TOPIC@SCOPE ...] \\
              [--controlled-relay-url HTTPS_URL \\
               --controlled-relay-trust webpki|der-roots \\
               [--controlled-relay-ca-der FILE ...] [--controlled-relay-only]] \\
@@ -841,7 +834,7 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
          reserve/seal/verify/commit controls idempotently before provider activation. Node/demo\n\
          contacts reconcile those mission-wide Flash controls in a distinct lane before carrying\n\
          exact source-sealed Aster objects. Events follow durable application Consume/Carry\n\
-         selectors. Repeatable --state-interest, --record-interest, and --blob-interest values opt\n\
+         selectors. Repeatable --state-interest and --record-interest values opt\n\
          the receiver into exact topic/scope source lanes; an empty class interest means\n\
          receive-none. Blob source and resumable carrier phases require selected semantic\n\
          v7/v8 profile 4: v7 is durable-only and v8 adds authenticated finite custody.\n\

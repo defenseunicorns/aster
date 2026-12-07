@@ -434,6 +434,53 @@ fn blob_client(
     )
 }
 
+pub async fn blob_interests(
+    address: SocketAddr,
+    token: &Token,
+    timeout: Duration,
+    action: crate::blob_interests::Action,
+) -> Result<Vec<api::BlobReceiveInterest>, String> {
+    let client = api::AsterApplicationServiceClient::new(
+        HttpClient::plaintext(),
+        config(address, token, timeout),
+    );
+    match action {
+        crate::blob_interests::Action::List => {
+            let response = tokio::time::timeout(
+                timeout,
+                client.get_blob_interests(api::GetBlobInterestsRequest::default()),
+            )
+            .await
+            .map_err(|_| {
+                describe_rpc_error("GetBlobInterests", connectrpc::ErrorCode::DeadlineExceeded)
+            })?
+            .map_err(|error| describe_rpc_error("GetBlobInterests", error.code))?;
+            let interests = response.into_owned().interests;
+            crate::blob_interests::validate_response(&interests)?;
+            Ok(interests)
+        }
+        crate::blob_interests::Action::Set(interests) => {
+            let interests = interests
+                .into_iter()
+                .map(|(topic, scope)| api::BlobReceiveInterest {
+                    topic,
+                    scope,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            tokio::time::timeout(timeout, client.set_blob_interests(api::SetBlobInterestsRequest { interests: interests.clone(), ..Default::default() })).await
+                .map_err(|_| "SetBlobInterests outcome unknown: deadline_exceeded; list or retry the complete replacement".to_owned())?
+                .map_err(|error| {
+                    let message = describe_rpc_error("SetBlobInterests", error.code);
+                    if matches!(error.code, connectrpc::ErrorCode::DeadlineExceeded | connectrpc::ErrorCode::Canceled | connectrpc::ErrorCode::Unknown | connectrpc::ErrorCode::Unavailable) {
+                        format!("{message}; outcome unknown: list or retry the complete replacement")
+                    } else { message }
+                })?;
+            Ok(interests)
+        }
+    }
+}
+
 pub async fn status(
     address: SocketAddr,
     token: &Token,

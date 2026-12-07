@@ -25,35 +25,27 @@ The top-level object rejects unknown fields and contains:
 | `state.directory` | Fixed deployment value `/var/lib/aster` in the Compose profile. |
 | `application.listen` | Loopback application endpoint; the example uses `127.0.0.1:8181`. |
 | `health.listen` | Separate loopback lifecycle endpoint; the example uses `127.0.0.1:8182`. |
-| `mesh` | Mesh bind address, bounded synchronization interval, emission policy, optional exact `blob_interests`, and explicit peers. |
+| `mesh` | Mesh bind address, bounded synchronization interval, emission policy, and explicit peers. |
 | `credentials.client_token_file` | Exactly `/run/secrets/aster-client-token`. |
 | `credentials.mission_activation_file` | Exactly `/run/secrets/aster-mission-activation`. |
 | `storage` | Bounded item, payload, operation-record, logical-byte, reserve, and optional Blob-depot limits. |
 
-Schema v2 uses the same Blob receive and depot rules as
-[schema v1](aster-agent-config-v1.md): absent or empty
-`mesh.blob_interests` receives no Blob network work; a nonempty list accepts at
-most 256 unique canonical exact `TOPIC@SCOPE` selectors and requires explicit
-nonzero `storage.blob_depot.max_bytes`, `max_chunks`, and `max_variants`.
-Malformed, descendant/wildcard, duplicate canonical, and oversized selector
-sets fail validation. Supplying depot limits with empty interests is valid and
-bounds local Blob publication.
+Blob receive interests are a durable mission-local policy, loaded before mesh
+startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
+to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
+topic/scope pairs; descendant scopes are not implicit.
 
-Selectors are restart-only receive policy, not mission authority or application
-subscriptions. Mission route/content authorization remains authoritative, and
-authenticated peers can observe the exact configured topic/scope interest
-metadata under the current policy. `receive_only` retains the validated
-configuration for a later normal-mode restart but performs zero Blob network
-work. Public Blob API access, mesh receive interests, and the separate Rust
-application-subscription surface are independent.
+A successful replacement means the list is durably saved, active in the running
+node, and removed receives have stopped, including their storage workers.
+Unrelated transfers, serving, and stored data remain available. A dropped client
+waiter does not undo an admitted update; read the list or retry the complete
+replacement to resolve an uncertain result. The list survives restart.
 
-The canonical example deliberately uses an empty interest list and explicit
-depot limits. To opt in, replace that array with values such as
-`"imagery.maps@mission/team/alpha"` only after reviewing mission authorization
-and metadata exposure. Older Compose agents reject both new fields as unknown;
-rollback must restore the prior configuration bytes and update the reviewed
-`ASTER_AGENT_CONFIG_SHA256` together with the executable rollback.
-
+These interests do not grant mission authorization or create application
+subscriptions. State/Record startup interests and application subscriptions are
+unchanged. `storage.blob_depot` remains optional with its existing defaults;
+changing depot limits still requires restart. `mesh.blob_interests` and the
+startup `--blob-interest` flag have been removed, with no migration or fallback.
 The provisioning envelope path is fixed by the Compose provider at
 `/run/secrets/aster-provisioning-bundle`; it is not configurable. All three
 files must belong to one generated credential generation. The token,

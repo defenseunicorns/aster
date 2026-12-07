@@ -22,7 +22,7 @@ use aster_iroh::{EndpointId, ExpectedPeer};
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
 use aster_node::{
     MissionExpectedPeer, MutableSourceInterests, NodeApplication, NodeConfig, NodeIdentity,
-    NodeReceipt, SourceInterestSelector,
+    NodeReceipt,
     application::{
         ApplicationError, ApplicationErrorKind, BlobId, BlobPublishRequest, BlobPublishResult,
         BlobReadPageRequest, BlobReadRequest, MAX_SELECTED_BLOB_PAGE_BYTES, Priority, Scope,
@@ -320,11 +320,10 @@ async fn run() -> Result<(), DynError> {
     )?;
     drop((publisher_socket, replica_socket, receiver_socket));
 
-    let interests = MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+    let interests = vec![aster_node::application::BlobReceiveInterest::new(
         topic.clone(),
         scope.clone(),
-        false,
-    )]);
+    )];
 
     let (seed_publisher_running, seed_replica_running) = start_connected_pair(
         &publisher,
@@ -752,7 +751,6 @@ fn connected_config(
     bind: SocketAddr,
     remote: &Participant,
     remote_address: SocketAddr,
-    mutable_interests: MutableSourceInterests,
     sync_interval: Duration,
 ) -> NodeConfig {
     NodeConfig {
@@ -766,7 +764,7 @@ fn connected_config(
             },
             mission: remote.mission_id,
         }],
-        mutable_interests,
+        mutable_interests: MutableSourceInterests::default(),
         sync_interval,
         run_for: None,
         application: NodeApplication::Relay,
@@ -778,32 +776,36 @@ async fn start_connected_pair(
     local_address: SocketAddr,
     remote: &Participant,
     remote_address: SocketAddr,
-    mutable_interests: MutableSourceInterests,
+    mutable_interests: Vec<aster_node::application::BlobReceiveInterest>,
     sync_interval: Duration,
 ) -> Result<(aster_node::RunningNode, aster_node::RunningNode), DynError> {
-    let local_config = connected_config(
-        local,
-        local_address,
-        remote,
-        remote_address,
-        mutable_interests.clone(),
-        sync_interval,
-    );
-    let remote_config = connected_config(
-        remote,
-        remote_address,
-        local,
-        local_address,
-        mutable_interests,
-        sync_interval,
-    );
+    let local_config =
+        connected_config(local, local_address, remote, remote_address, sync_interval);
+    let remote_config =
+        connected_config(remote, remote_address, local, local_address, sync_interval);
     if local.carrier_id > remote.carrier_id {
         let local_running = start_node(local_config).await?;
         let remote_running = start_node(remote_config).await?;
+        local_running
+            .selected_blobs()
+            .replace_blob_receive_interests(mutable_interests.clone())
+            .await?;
+        remote_running
+            .selected_blobs()
+            .replace_blob_receive_interests(mutable_interests)
+            .await?;
         Ok((local_running, remote_running))
     } else {
         let remote_running = start_node(remote_config).await?;
         let local_running = start_node(local_config).await?;
+        local_running
+            .selected_blobs()
+            .replace_blob_receive_interests(mutable_interests.clone())
+            .await?;
+        remote_running
+            .selected_blobs()
+            .replace_blob_receive_interests(mutable_interests)
+            .await?;
         Ok((local_running, remote_running))
     }
 }

@@ -10,7 +10,7 @@ fn map_carrier_error(error: CarrierError) -> ContactError {
         CarrierError::Configuration(_) => ContactErrorKind::Configuration,
         CarrierError::Invariant(_) => ContactErrorKind::Invariant,
         CarrierError::Protocol(_) => ContactErrorKind::Protocol,
-        CarrierError::Transport(_) => ContactErrorKind::Transport,
+        CarrierError::TransferCancelled | CarrierError::Transport(_) => ContactErrorKind::Transport,
         CarrierError::Timeout(_) => ContactErrorKind::Timeout,
         CarrierError::UnauthorizedPeer(_) => ContactErrorKind::Unauthorized,
         CarrierError::FrameTooLarge { .. } | CarrierError::TurnTooLarge { .. } => {

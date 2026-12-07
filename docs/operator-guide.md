@@ -154,7 +154,6 @@ Write `/etc/aster/agent.json` and replace the load-operation placeholder:
     "bind": "0.0.0.0:8183",
     "emission_policy": "normal",
     "sync_interval_ms": 500,
-    "blob_interests": [],
     "peers": []
   },
   "credentials": {
@@ -217,18 +216,19 @@ Node B uses Node A's values. Replace the documentation IP with a reachable site
 address and permit UDP 8183 through the site firewall. Keep application and
 health ports on loopback.
 
-To receive a Blob lane, add the exact authorized selector on the receiving
-node:
-
-```json
-"blob_interests": [
-  "imagery.maps@mission/team/alpha"
-]
+```sh
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests list
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests set imagery.maps@mission/team/alpha
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests clear
 ```
 
-The selector requests data; it does not grant authorization. Empty interests
-mean no Blob network receipt. Peer, interest, emission-policy, depot, and
-mission changes require a restart.
+`set` requires at least one selector and replaces the entire list. Use `clear`
+for an empty policy. Apply the command on each receiving node.
+
+Interest changes apply immediately and survive restart. Empty means receive
+none. Removing an interest cancels unmatched receives while preserving stored
+data and serving. Peer, emission-policy, depot, and mission changes require a
+restart. Mission authorization remains authoritative.
 
 With semantic v9 selected, the exact interest drives the bounded profile-5
 streaming lane. The sync scheduler transfers when the configured destination is
@@ -531,7 +531,7 @@ export ASTER_AGENT_CONFIG_SHA256='<reviewed-64-lowercase-hex>'
 ```
 
 Keep the container state and credential paths from the template unchanged.
-Add only reviewed peers, Blob interests, and capacity values. Then run:
+Add reviewed peers and capacity values. Set Blob interests through `asterctl`. Then run:
 
 ```sh
 docker compose -f "$ASTER_COMPOSE_FILE" config --format json \
@@ -635,8 +635,7 @@ Docker node's `agent.json`:
 ```json
 "peers": [
   "<DEVICE_CARRIER_ID>@<DEVICE_ZEROTIER_IPV4>:8183=<DEVICE_MISSION_ID>"
-],
-"blob_interests": ["imagery.maps@mission/team/alpha"]
+]
 ```
 
 On the packaged test device:
@@ -644,11 +643,11 @@ On the packaged test device:
 ```json
 "peers": [
   "<DOCKER_CARRIER_ID>@<THIS_HOST_ZEROTIER_IPV4>:8183=<DOCKER_MISSION_ID>"
-],
-"blob_interests": ["imagery.maps@mission/team/alpha"]
+]
 ```
 
-Restart the packaged device after its configuration change and permit UDP 8183
+Set `blob interests` through `asterctl` on each receiver as shown in Step 5.
+Restart the packaged device after its peer configuration change and permit UDP 8183
 in applicable host policy.
 
 Review the final Docker configuration, then refresh its digest. Do not reuse

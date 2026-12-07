@@ -29,7 +29,7 @@ async fn stream_prefix_conflict_cleanup(corrupt_source: bool) {
         &[0x36; 96 * 1024],
     );
     let plan = completed_test_blob_plan(&a_store, &mut open_test_sealer(&a), source);
-    let interests = MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+    let interests = MutableSourceInterests::default().with_test_blob_policy(vec![SourceInterestSelector::new(
         services.topic,
         services.scope,
         false,
@@ -140,6 +140,8 @@ async fn stream_prefix_conflict_contact(
     client_mission: UnprotectedReferenceMission,
     interests: MutableSourceInterests,
 ) -> Result<CompletedPeerContact, NodeError> {
+    interests.seed_blob_fixture(&server_store, None);
+    interests.seed_blob_fixture(&client_store, None);
     let server_cache = test_event_route_cache(&server_store, &server_mission);
     let client_cache = test_event_route_cache(&client_store, &client_mission);
     let server = Endpoint::bind(
@@ -221,7 +223,7 @@ async fn blob_ranges_stream_publication_capacity_rotates_two_installed_sources()
     let topic = Topic::new("opaque").unwrap();
     let scope = Scope::new("test/runtime-contact").unwrap();
     let interests = || {
-        MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+        MutableSourceInterests::default().with_test_blob_policy(vec![SourceInterestSelector::new(
             topic.clone(),
             scope.clone(),
             false,

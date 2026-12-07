@@ -32,6 +32,12 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// AsterApplicationServiceGetBlobInterestsProcedure is the fully-qualified name of the
+	// AsterApplicationService's GetBlobInterests RPC.
+	AsterApplicationServiceGetBlobInterestsProcedure = "/aster.application.v1alpha1.AsterApplicationService/GetBlobInterests"
+	// AsterApplicationServiceSetBlobInterestsProcedure is the fully-qualified name of the
+	// AsterApplicationService's SetBlobInterests RPC.
+	AsterApplicationServiceSetBlobInterestsProcedure = "/aster.application.v1alpha1.AsterApplicationService/SetBlobInterests"
 	// AsterApplicationServiceGetStatusProcedure is the fully-qualified name of the
 	// AsterApplicationService's GetStatus RPC.
 	AsterApplicationServiceGetStatusProcedure = "/aster.application.v1alpha1.AsterApplicationService/GetStatus"
@@ -94,6 +100,11 @@ const (
 // AsterApplicationServiceClient is a client for the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceClient interface {
+	// GetBlobInterests reads the complete durable local receive policy.
+	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
+	// SetBlobInterests replaces the complete policy; empty disables receiving.
+	// Success follows durable save, live application, and cancellation quiescence.
+	SetBlobInterests(context.Context, *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error)
 	// GetStatus returns a bounded local synchronization snapshot.
 	GetStatus(context.Context, *connect.Request[GetStatusRequest]) (*connect.Response[GetStatusResponse], error)
 	// InspectBlobPublication returns Store-authoritative durable publication progress.
@@ -147,6 +158,18 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 	baseURL = strings.TrimRight(baseURL, "/")
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
 	return &asterApplicationServiceClient{
+		getBlobInterests: connect.NewClient[GetBlobInterestsRequest, GetBlobInterestsResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceGetBlobInterestsProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("GetBlobInterests")),
+			connect.WithClientOptions(opts...),
+		),
+		setBlobInterests: connect.NewClient[SetBlobInterestsRequest, SetBlobInterestsResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceSetBlobInterestsProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("SetBlobInterests")),
+			connect.WithClientOptions(opts...),
+		),
 		getStatus: connect.NewClient[GetStatusRequest, GetStatusResponse](
 			httpClient,
 			baseURL+AsterApplicationServiceGetStatusProcedure,
@@ -266,6 +289,8 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 
 // asterApplicationServiceClient implements AsterApplicationServiceClient.
 type asterApplicationServiceClient struct {
+	getBlobInterests                  *connect.Client[GetBlobInterestsRequest, GetBlobInterestsResponse]
+	setBlobInterests                  *connect.Client[SetBlobInterestsRequest, SetBlobInterestsResponse]
 	getStatus                         *connect.Client[GetStatusRequest, GetStatusResponse]
 	inspectBlobPublication            *connect.Client[InspectBlobPublicationRequest, InspectBlobPublicationResponse]
 	beginEventPublicationSession      *connect.Client[BeginEventPublicationSessionRequest, BeginEventPublicationSessionResponse]
@@ -285,6 +310,16 @@ type asterApplicationServiceClient struct {
 	queryEventGaps                    *connect.Client[QueryEventGapsRequest, QueryEventGapsResponse]
 	publishBlob                       *connect.Client[PublishBlobRequest, PublishBlobResponse]
 	readBlob                          *connect.Client[ReadBlobRequest, ReadBlobResponse]
+}
+
+// GetBlobInterests calls aster.application.v1alpha1.AsterApplicationService.GetBlobInterests.
+func (c *asterApplicationServiceClient) GetBlobInterests(ctx context.Context, req *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error) {
+	return c.getBlobInterests.CallUnary(ctx, req)
+}
+
+// SetBlobInterests calls aster.application.v1alpha1.AsterApplicationService.SetBlobInterests.
+func (c *asterApplicationServiceClient) SetBlobInterests(ctx context.Context, req *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error) {
+	return c.setBlobInterests.CallUnary(ctx, req)
 }
 
 // GetStatus calls aster.application.v1alpha1.AsterApplicationService.GetStatus.
@@ -396,6 +431,11 @@ func (c *asterApplicationServiceClient) ReadBlob(ctx context.Context, req *conne
 // AsterApplicationServiceHandler is an implementation of the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceHandler interface {
+	// GetBlobInterests reads the complete durable local receive policy.
+	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
+	// SetBlobInterests replaces the complete policy; empty disables receiving.
+	// Success follows durable save, live application, and cancellation quiescence.
+	SetBlobInterests(context.Context, *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error)
 	// GetStatus returns a bounded local synchronization snapshot.
 	GetStatus(context.Context, *connect.Request[GetStatusRequest]) (*connect.Response[GetStatusResponse], error)
 	// InspectBlobPublication returns Store-authoritative durable publication progress.
@@ -444,6 +484,18 @@ type AsterApplicationServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
+	asterApplicationServiceGetBlobInterestsHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceGetBlobInterestsProcedure,
+		svc.GetBlobInterests,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("GetBlobInterests")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServiceSetBlobInterestsHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceSetBlobInterestsProcedure,
+		svc.SetBlobInterests,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("SetBlobInterests")),
+		connect.WithHandlerOptions(opts...),
+	)
 	asterApplicationServiceGetStatusHandler := connect.NewUnaryHandler(
 		AsterApplicationServiceGetStatusProcedure,
 		svc.GetStatus,
@@ -560,6 +612,10 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 	)
 	return "/aster.application.v1alpha1.AsterApplicationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case AsterApplicationServiceGetBlobInterestsProcedure:
+			asterApplicationServiceGetBlobInterestsHandler.ServeHTTP(w, r)
+		case AsterApplicationServiceSetBlobInterestsProcedure:
+			asterApplicationServiceSetBlobInterestsHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceGetStatusProcedure:
 			asterApplicationServiceGetStatusHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceInspectBlobPublicationProcedure:
@@ -606,6 +662,14 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 
 // UnimplementedAsterApplicationServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAsterApplicationServiceHandler struct{}
+
+func (UnimplementedAsterApplicationServiceHandler) GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.GetBlobInterests is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) SetBlobInterests(context.Context, *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.SetBlobInterests is not implemented"))
+}
 
 func (UnimplementedAsterApplicationServiceHandler) GetStatus(context.Context, *connect.Request[GetStatusRequest]) (*connect.Response[GetStatusResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.GetStatus is not implemented"))

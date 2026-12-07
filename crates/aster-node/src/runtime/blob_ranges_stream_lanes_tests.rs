@@ -19,7 +19,7 @@ async fn blob_ranges_stream_saturated_six_mutable_directions() {
         .collect();
     let interests = || {
         let selector = || SourceInterestSelector::new(topic.clone(), scope.clone(), false);
-        MutableSourceInterests::new(vec![selector()], vec![selector()]).with_blob(vec![selector()])
+        MutableSourceInterests::new(vec![selector()], vec![selector()]).with_test_blob_policy(vec![selector()])
     };
     let mut states = Vec::new();
     let mut records = Vec::new();

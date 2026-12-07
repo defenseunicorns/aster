@@ -29,6 +29,8 @@ pub enum PublicOperation {
     QueryEventGaps,
     PublishBlob,
     InspectBlobPublication,
+    GetBlobInterests,
+    SetBlobInterests,
     ReadBlob,
 }
 
@@ -56,6 +58,8 @@ impl PublicOperation {
             Self::PublishBlob => "publish_blob",
             Self::InspectBlobPublication => "inspect_blob_publication",
             Self::ReadBlob => "read_blob",
+            Self::GetBlobInterests => "get_blob_interests",
+            Self::SetBlobInterests => "set_blob_interests",
         }
     }
 

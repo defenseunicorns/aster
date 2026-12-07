@@ -48,13 +48,12 @@ use aster_mesh::{
     ProvisioningLoadId, ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
     ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
-use aster_node::application::{Scope, Topic};
+use aster_node::MutableSourceInterests;
 #[cfg(feature = "sdk-test-support")]
 use aster_node::{
     EventAdapterControl, EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver,
     EventPeerEligibility, EventTransportKind, RunningAutomaticEventTransportHandle,
 };
-use aster_node::{MutableSourceInterests, SourceInterestSelector};
 use buffa::Message as _;
 #[cfg(feature = "sdk-test-support")]
 use futures::future::BoxFuture;
@@ -1870,33 +1869,10 @@ fn config_check_is_pure_and_bootstrap_uses_exact_reference() {
 }
 
 #[test]
-fn blob_receive_selectors_reach_the_opened_node_config() {
-    // Break caught: configuration validation succeeds but protected bootstrap
-    // opens a node with the default empty Blob receive interests.
+fn startup_blob_interests_are_rejected() {
     let fixture = CustomerFixture::new();
-    fixture.set_blob_receive(&["imagery@alpha/team", "maps@bravo"], 33_554_432, 4_096, 64);
-    let config = load_and_validate_config(fixture.config_path()).expect("validated config");
-    let credentials =
-        load_startup_credentials(config.credential_paths()).expect("startup credentials");
-    let mut loader = RecordingLoader::new();
-    let node = open_node_config(config.runtime(), &credentials, &mut loader)
-        .expect("protected node config");
-
-    assert_eq!(
-        node.mutable_interests,
-        MutableSourceInterests::default().with_blob(vec![
-            SourceInterestSelector::new(
-                Topic::new("imagery").expect("literal topic"),
-                Scope::new("alpha/team").expect("literal scope"),
-                false,
-            ),
-            SourceInterestSelector::new(
-                Topic::new("maps").expect("literal topic"),
-                Scope::new("bravo").expect("literal scope"),
-                false,
-            ),
-        ])
-    );
+    fixture.set_blob_receive(&["imagery@alpha/team"], 33_554_432, 4_096, 64);
+    assert!(load_and_validate_config(fixture.config_path()).is_err());
 }
 
 #[test]

@@ -335,6 +335,16 @@ pub(super) async fn receive(
         cursor.map(|cursor| cursor.source()),
         blob_contact_mode,
     )?;
+    let cache = contact_mutable_route_cache(verifier)?;
+    let mut receive = work.as_ref().and_then(|work| {
+        cache
+            .blob_receive_policy
+            .register(work.blob.topic(), work.blob.scope())
+    });
+    if receive.is_none() {
+        work = None;
+    }
+    let mut cancelled = receive.as_ref().map(|receive| receive.cancellation());
     let mut ranges = Vec::new();
     if let Some(work) = work.as_mut() {
         let retained = blob_source_projection_for_contact(
@@ -383,17 +393,27 @@ pub(super) async fn receive(
         direction,
         &schedule,
     )?;
-    let (response, ()) = connection
-        .request_with_total_limit_checked(
-            &protected,
-            event_turn_wire_budget(receipt, context.reserve)?,
-            || {
-                context.check()?;
-                require_contact_frame_initiation()?;
-                Ok::<(), NodeError>(())
-            },
-        )
-        .await?;
+    let request = connection.request_with_total_limit_checked(
+        &protected,
+        event_turn_wire_budget(receipt, context.reserve)?,
+        || {
+            context.check()?;
+            require_contact_frame_initiation()?;
+            Ok::<(), NodeError>(())
+        },
+    );
+    tokio::pin!(request);
+    let response = tokio::select! {
+        biased;
+        _ = async { match cancelled.as_mut() { Some(cancelled) => { let _ = cancelled.wait_for(|value| *value).await; }, None => std::future::pending().await } } => {
+            // The schedule exchange can settle without holding storage authority.
+            // Never block the setter on a peer that has not returned its ACK.
+            drop(receive.take());
+            request.await
+        }
+        result = &mut request => result,
+    };
+    let (response, ()) = response?;
     let accepted = mission.open_profiled_application_frame(
         context.digest,
         LaneId::Blob,
@@ -405,238 +425,310 @@ pub(super) async fn receive(
         return Err(invalid("schedule acceptance mismatch"));
     }
     account(receipt, protected.len(), response.len())?;
-    let mut turn = connection
-        .accept_uni(deadline, event_turn_wire_budget(receipt, context.reserve)?)
-        .await?;
-    // Once a requested prefix cannot advance, consume/authenticate the bounded
-    // remainder but do not append across the gap. No storage receipt is emitted.
-    let mut discard_remaining = false;
-    let mut terminal_range_cursor_eligible = !ranges.is_empty();
-    let mut terminal_source_rotation = false;
-    for (index, candidate) in ranges.iter().enumerate() {
-        let bytes = context
-            .read(&mut turn, mission, MAX_DATA_BYTES, receipt)
-            .await?;
-        let payload = check_envelope(&bytes, DATA_PREFIX, digest, index)?;
-        let (disposition, bytes) =
-            decode_range_response(payload, direction, candidate, context.semantic_version)?;
-        if disposition == BlobRangeDisposition::Unavailable {
-            discard_remaining = true;
-            terminal_range_cursor_eligible = false;
-            terminal_source_rotation = false;
-        }
-        if discard_remaining {
-            continue;
-        }
-        let work = work
-            .as_mut()
-            .ok_or_else(|| invalid("missing selected work"))?;
-        context.check()?;
-        ensure_mutable_active(
-            store,
-            work.blob.publisher(),
-            work.blob.scope(),
-            work.blob.key_epoch(),
-        )?;
-        verifier.verify_current_blob_lineage(&work.blob)?;
-        #[cfg(test)]
-        interrupt_receiver(store, connection, index, true).await?;
-        #[cfg(test)]
-        if fire_test_blob_contact_fault(TestBlobContactFault::AppendCoherence) {
-            return Err(NodeError::FatalBlobCoherence(
-                "injected Blob carrier append coherence failure".into(),
-            ));
-        }
-        let append = || {
-            append_blob_carrier_prefix_for_contact(
-                store,
-                guard.policy(),
-                candidate.source,
-                candidate.object,
-                candidate.total_len,
-                candidate.offset,
-                &bytes,
-                context.blob_contact_mode,
-            )
-        };
-        #[cfg(test)]
-        {
-            let cache = contact_mutable_route_cache(verifier)?;
-            cache.record_blob_carrier_append_attempt();
-            cache.record_blob_admission_trace(TestBlobAdmissionTrace::Append {
-                source: candidate.source,
-                object: candidate.object,
-                total_len: candidate.total_len,
-                offset: candidate.offset,
-                bytes_sha256: Sha256::digest(&bytes).into(),
-            });
-        }
-        #[cfg(test)]
-        let append_result = blob_ranges_stream_test::append_boundary(store, index, bytes.len())
-            .and_then(|()| append());
-        #[cfg(not(test))]
-        let append_result = append();
-        let appended = match append_result {
-            Ok(outcome) => outcome,
-            Err(error) if blob_apply_capacity_error(&error) => {
-                receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                discard_remaining = true;
-                terminal_range_cursor_eligible = false;
-                terminal_source_rotation = true;
-                continue;
-            }
-            Err(error) if blob_lifetime_unavailable_error(&error) => {
-                let transition = settle_pending_blob_lifetime_unavailability_for_contact(
-                    store,
-                    verifier,
-                    work.source,
-                    context.blob_contact_mode,
-                )?;
-                if transition == PendingBlobLifetimeTransition::Missing {
-                    return Err(error.into());
-                }
+    let never_cancelled = tokio::sync::watch::channel(false);
+    let cancellation = cancelled.clone().unwrap_or(never_cancelled.1);
+    let mut turn = match connection
+        .accept_uni_cancellable(
+            deadline,
+            event_turn_wire_budget(receipt, context.reserve)?,
+            cancellation,
+        )
+        .await
+    {
+        Ok(turn) => turn,
+        Err(CarrierError::TransferCancelled) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let data_phase = async {
+        // Once a requested prefix cannot advance, consume/authenticate the bounded
+        // remainder but do not append across the gap. No storage receipt is emitted.
+        let mut discard_remaining = false;
+        let mut terminal_range_cursor_eligible = !ranges.is_empty();
+        let mut terminal_source_rotation = false;
+        for (index, candidate) in ranges.iter().enumerate() {
+            let bytes = context
+                .read(&mut turn, mission, MAX_DATA_BYTES, receipt)
+                .await?;
+            let payload = check_envelope(&bytes, DATA_PREFIX, digest, index)?;
+            let (disposition, bytes) =
+                decode_range_response(payload, direction, candidate, context.semantic_version)?;
+            if disposition == BlobRangeDisposition::Unavailable {
                 discard_remaining = true;
                 terminal_range_cursor_eligible = false;
                 terminal_source_rotation = false;
+            }
+            if discard_remaining {
                 continue;
             }
-            Err(error) if blob_contact_policy_transition_error(&error) => {
-                return Err(error.into());
-            }
-            Err(error @ StoreError::Blob(BlobStoreError::PendingSourceMissing)) => {
-                return Err(error.into());
-            }
-            Err(error @ StoreError::Blob(BlobStoreError::CarrierPrefixConflict)) => {
-                store
-                    .abort_blob_carrier_prefix(candidate.source, candidate.object)
-                    .map_err(|abort| {
-                        fatal_blob_coherence(
-                            "conflicting Blob carrier prefix cleanup",
-                            abort.into(),
-                        )
-                    })?;
-                return Err(error.into());
-            }
-            Err(error) => {
-                return Err(fatal_blob_coherence(
-                    "authenticated streamed Blob prefix append",
-                    error.into(),
+            let work = work
+                .as_mut()
+                .ok_or_else(|| invalid("missing selected work"))?;
+            context.check()?;
+            ensure_mutable_active(
+                store,
+                work.blob.publisher(),
+                work.blob.scope(),
+                work.blob.key_epoch(),
+            )?;
+            verifier.verify_current_blob_lineage(&work.blob)?;
+            #[cfg(test)]
+            interrupt_receiver(store, connection, index, true).await?;
+            #[cfg(test)]
+            if fire_test_blob_contact_fault(TestBlobContactFault::AppendCoherence) {
+                return Err(NodeError::FatalBlobCoherence(
+                    "injected Blob carrier append coherence failure".into(),
                 ));
             }
-        };
-        #[cfg(test)]
-        interrupt_receiver(store, connection, index, false).await?;
-        let status = match appended {
-            BlobCarrierAppendOutcome::Duplicate(status) => {
-                receipt.duplicates = receipt.duplicates.saturating_add(1);
-                status
+            if receive
+                .as_ref()
+                .is_some_and(|receive| receive.is_cancelled())
+            {
+                return Ok(());
             }
-            BlobCarrierAppendOutcome::Appended(status) => {
-                receipt.blob_bytes_fetched += bytes.len();
-                status
-            }
-        };
-        #[cfg(test)]
-        blob_progress_test::record(verifier.identity(), &work.blob, status);
-        receipt.blob_ranges_fetched += 1;
-        let retained = work
-            .carriers
-            .iter_mut()
-            .find(|status| status.object() == candidate.object)
-            .ok_or_else(|| invalid("carrier left selected work"))?;
-        *retained = status;
-    }
-    #[cfg(test)]
-    if let Some(fault) = blob_ranges_stream_test::get(store)
-        && fault.boundary == blob_ranges_stream_test::Boundary::LostTerminal
-        && !ranges.is_empty()
-    {
-        fault.receiver_paused.notify_one();
-        fault.release_receiver.notified().await;
-        connection.close();
-        return Err(invalid("injected lost terminal after complete prefix"));
-    }
-    let terminal = context
-        .read(&mut turn, mission, ENVELOPE_BYTES, receipt)
-        .await?;
-    if !check_envelope(&terminal, END_PREFIX, digest, ranges.len())?.is_empty() {
-        return Err(invalid("terminal contains trailing bytes"));
-    }
-    if turn.read_frame().await?.is_some() {
-        return Err(invalid("trailing frame after terminal"));
-    }
-
-    // Commit complete prefixes and promote only after the schedule-bound
-    // terminal is authenticated. The recovery helper receives no scheduler
-    // authority: this function performs the turn's sole cursor decision below.
-    if !discard_remaining && let Some(work) = work.as_mut() {
-        match recover_and_finalize_pending_blob(
-            store,
-            guard,
-            verifier,
-            work.source,
-            &work.blob,
-            &work.manifest_bytes,
-            &work.plan,
-            &mut work.carriers,
-            context.blob_contact_mode,
-        ) {
-            Ok(Some(
-                PendingBlobRecoveryDisposition::DeferredLease
-                | PendingBlobRecoveryDisposition::Apply(MutableApplyDisposition::DeferredCapacity),
-            )) => {
-                receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                terminal_range_cursor_eligible = false;
-                terminal_source_rotation = true;
-            }
-            Ok(Some(PendingBlobRecoveryDisposition::Apply(_))) if ranges.is_empty() => {
-                // A reconnect can authenticate an empty schedule for prefixes
-                // that were already complete before this turn.
-                terminal_range_cursor_eligible = false;
-                terminal_source_rotation = true;
-            }
-            Ok(_) => {}
-            Err(error) if node_blob_lifetime_unavailable_error(&error) => {
-                let transition = settle_pending_blob_lifetime_unavailability_for_contact(
+            let append = || {
+                append_blob_carrier_prefix_for_contact(
                     store,
-                    verifier,
-                    work.source,
+                    guard.policy(),
+                    candidate.source,
+                    candidate.object,
+                    candidate.total_len,
+                    candidate.offset,
+                    &bytes,
                     context.blob_contact_mode,
-                )?;
-                if transition == PendingBlobLifetimeTransition::Missing {
-                    return Err(error);
-                }
-                terminal_range_cursor_eligible = false;
-                terminal_source_rotation = false;
+                )
+            };
+            #[cfg(test)]
+            {
+                let cache = contact_mutable_route_cache(verifier)?;
+                cache.record_blob_carrier_append_attempt();
+                cache.record_blob_admission_trace(TestBlobAdmissionTrace::Append {
+                    source: candidate.source,
+                    object: candidate.object,
+                    total_len: candidate.total_len,
+                    offset: candidate.offset,
+                    bytes_sha256: Sha256::digest(&bytes).into(),
+                });
             }
-            Err(error) => return Err(error),
+            #[cfg(test)]
+            let append_result = blob_ranges_stream_test::append_boundary(store, index, bytes.len())
+                .and_then(|()| append());
+            #[cfg(not(test))]
+            let append_result = append();
+            let appended = match append_result {
+                Ok(outcome) => outcome,
+                Err(error) if blob_apply_capacity_error(&error) => {
+                    receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
+                    discard_remaining = true;
+                    terminal_range_cursor_eligible = false;
+                    terminal_source_rotation = true;
+                    continue;
+                }
+                Err(error) if blob_lifetime_unavailable_error(&error) => {
+                    let transition = settle_pending_blob_lifetime_unavailability_for_contact(
+                        store,
+                        verifier,
+                        work.source,
+                        context.blob_contact_mode,
+                    )?;
+                    if transition == PendingBlobLifetimeTransition::Missing {
+                        return Err(error.into());
+                    }
+                    discard_remaining = true;
+                    terminal_range_cursor_eligible = false;
+                    terminal_source_rotation = false;
+                    continue;
+                }
+                Err(error) if blob_contact_policy_transition_error(&error) => {
+                    return Err(error.into());
+                }
+                Err(error @ StoreError::Blob(BlobStoreError::PendingSourceMissing)) => {
+                    return Err(error.into());
+                }
+                Err(error @ StoreError::Blob(BlobStoreError::CarrierPrefixConflict)) => {
+                    store
+                        .abort_blob_carrier_prefix(candidate.source, candidate.object)
+                        .map_err(|abort| {
+                            fatal_blob_coherence(
+                                "conflicting Blob carrier prefix cleanup",
+                                abort.into(),
+                            )
+                        })?;
+                    return Err(error.into());
+                }
+                Err(error) => {
+                    return Err(fatal_blob_coherence(
+                        "authenticated streamed Blob prefix append",
+                        error.into(),
+                    ));
+                }
+            };
+            #[cfg(test)]
+            interrupt_receiver(store, connection, index, false).await?;
+            let status = match appended {
+                BlobCarrierAppendOutcome::Duplicate(status) => {
+                    receipt.duplicates = receipt.duplicates.saturating_add(1);
+                    status
+                }
+                BlobCarrierAppendOutcome::Appended(status) => {
+                    receipt.blob_bytes_fetched += bytes.len();
+                    status
+                }
+            };
+            #[cfg(test)]
+            blob_progress_test::record(verifier.identity(), &work.blob, status);
+            receipt.blob_ranges_fetched += 1;
+            let retained = work
+                .carriers
+                .iter_mut()
+                .find(|status| status.object() == candidate.object)
+                .ok_or_else(|| invalid("carrier left selected work"))?;
+            *retained = status;
         }
-    }
+        #[cfg(test)]
+        if let Some(fault) = blob_ranges_stream_test::get(store)
+            && fault.boundary == blob_ranges_stream_test::Boundary::LostTerminal
+            && !ranges.is_empty()
+        {
+            fault.receiver_paused.notify_one();
+            fault.release_receiver.notified().await;
+            connection.close();
+            return Err(invalid("injected lost terminal after complete prefix"));
+        }
+        #[cfg(test)]
+        if let Some(fault) = blob_ranges_stream_test::get(store)
+            && fault.boundary == blob_ranges_stream_test::Boundary::ReceiveTerminal
+            && fault.sender_store != store as *const Store as usize
+            && !ranges.is_empty()
+        {
+            fault.receiver_paused.notify_one();
+            fault.release_receiver.notified().await;
+        }
+        let terminal = context
+            .read(&mut turn, mission, ENVELOPE_BYTES, receipt)
+            .await?;
+        if !check_envelope(&terminal, END_PREFIX, digest, ranges.len())?.is_empty() {
+            return Err(invalid("terminal contains trailing bytes"));
+        }
+        if turn.read_frame().await?.is_some() {
+            return Err(invalid("trailing frame after terminal"));
+        }
 
-    if terminal_source_rotation {
-        if let Some(work) = work.as_ref() {
-            advance_terminal_blob_source_cursor(
+        if receive
+            .as_ref()
+            .is_some_and(|receive| receive.is_cancelled())
+        {
+            return Ok(());
+        }
+
+        // Commit complete prefixes and promote only after the schedule-bound
+        // terminal is authenticated. The recovery helper receives no scheduler
+        // authority: this function performs the turn's sole cursor decision below.
+        if !discard_remaining && let Some(work) = work.as_mut() {
+            match recover_and_finalize_pending_blob(
                 store,
-                &work.plan,
+                guard,
+                verifier,
                 work.source,
-                Some((peer, cursor)),
+                &work.blob,
+                &work.manifest_bytes,
+                &work.plan,
+                &mut work.carriers,
+                context.blob_contact_mode,
+            ) {
+                Ok(Some(
+                    PendingBlobRecoveryDisposition::DeferredLease
+                    | PendingBlobRecoveryDisposition::Apply(
+                        MutableApplyDisposition::DeferredCapacity,
+                    ),
+                )) => {
+                    receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
+                    terminal_range_cursor_eligible = false;
+                    terminal_source_rotation = true;
+                }
+                Ok(Some(PendingBlobRecoveryDisposition::Apply(_))) if ranges.is_empty() => {
+                    // A reconnect can authenticate an empty schedule for prefixes
+                    // that were already complete before this turn.
+                    terminal_range_cursor_eligible = false;
+                    terminal_source_rotation = true;
+                }
+                Ok(_) => {}
+                Err(error) if node_blob_lifetime_unavailable_error(&error) => {
+                    let transition = settle_pending_blob_lifetime_unavailability_for_contact(
+                        store,
+                        verifier,
+                        work.source,
+                        context.blob_contact_mode,
+                    )?;
+                    if transition == PendingBlobLifetimeTransition::Missing {
+                        return Err(error);
+                    }
+                    terminal_range_cursor_eligible = false;
+                    terminal_source_rotation = false;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        if terminal_source_rotation {
+            if let Some(work) = work.as_ref() {
+                advance_terminal_blob_source_cursor(
+                    store,
+                    &work.plan,
+                    work.source,
+                    Some((peer, cursor)),
+                )?;
+            }
+        } else if terminal_range_cursor_eligible && let Some(last) = ranges.last() {
+            store.compare_and_advance_blob_carrier_fetch_cursor(
+                peer,
+                cursor,
+                BlobCarrierFetchCursor::new(last.source, last.object),
             )?;
         }
-    } else if terminal_range_cursor_eligible && let Some(last) = ranges.last() {
-        store.compare_and_advance_blob_carrier_fetch_cursor(
-            peer,
-            cursor,
-            BlobCarrierFetchCursor::new(last.source, last.object),
-        )?;
+        let remaining = blob_carrier_remaining(store, guard, context.blob_contact_mode)?;
+        receipt.blob_remaining += remaining;
+        add_unscheduled_mutable(receipt, remaining)?;
+        Ok(())
+    };
+    tokio::select! {
+        biased;
+        _ = async { match cancelled.as_mut() { Some(cancelled) => { let _ = cancelled.wait_for(|value| *value).await; }, None => std::future::pending().await } } => Ok(()),
+        result = data_phase => result,
     }
-    let remaining = blob_carrier_remaining(store, guard, context.blob_contact_mode)?;
-    receipt.blob_remaining += remaining;
-    add_unscheduled_mutable(receipt, remaining)?;
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send(
+    store: &Store,
+    connection: &aster_iroh::Connection,
+    mission: &mut HybridMissionSession,
+    verifier: &mut ReferenceEnvelopeSealer,
+    guard: &EventLaneGuard,
+    blob_contact_mode: BlobContactMode,
+    direction: EventDirection,
+    interest: &BlobInterest,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    match send_inner(
+        store,
+        connection,
+        mission,
+        verifier,
+        guard,
+        blob_contact_mode,
+        direction,
+        interest,
+        receipt,
+    )
+    .await
+    {
+        Err(NodeError::Carrier(CarrierError::TransferCancelled)) => Ok(()),
+        result => result,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_inner(
     store: &Store,
     connection: &aster_iroh::Connection,
     mission: &mut HybridMissionSession,
@@ -762,6 +854,8 @@ pub(super) async fn send(
             .await?;
         #[cfg(test)]
         if let Some(fault) = blob_ranges_stream_test::get(store)
+            && fault.sender_store == store as *const Store as usize
+            && fault.boundary != blob_ranges_stream_test::Boundary::ReceiveTerminal
             && if matches!(
                 fault.boundary,
                 blob_ranges_stream_test::Boundary::LostTerminal
@@ -814,8 +908,13 @@ async fn interrupt_receiver(
 ) -> Result<(), NodeError> {
     if index == 0
         && let Some(fault) = blob_ranges_stream_test::get(store)
+        && fault.sender_store != store as *const Store as usize
         && fault.before_append == before_append
-        && fault.boundary != blob_ranges_stream_test::Boundary::LostTerminal
+        && !matches!(
+            fault.boundary,
+            blob_ranges_stream_test::Boundary::LostTerminal
+                | blob_ranges_stream_test::Boundary::ReceiveTerminal
+        )
     {
         fault.receiver_paused.notify_one();
         fault.release_receiver.notified().await;

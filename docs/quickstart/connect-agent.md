@@ -54,64 +54,33 @@ rule category. Validation reads the configuration, optional relay roots, and
 both credential files, but does not create/open state, bind sockets, or invoke
 a protected provider.
 
-## Configure optional Blob mesh receipt
+## Configure Blob receipt
 
-Blob application access and Blob network receipt are separate. The public agent
-API can publish and read locally authorized Blobs without a mesh receive
-interest. To receive matching Blob work from peers after restart, configure
-`mesh.blob_interests` with unique exact `TOPIC@SCOPE` values and configure all
-three nonzero `storage.blob_depot` limits. The version-one reference contains a
-complete copyable file; these are its relevant valid JSON objects:
+Blob receive interests are a durable mission-local policy, loaded before mesh
+startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
+to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
+topic/scope pairs; descendant scopes are not implicit.
 
-```json
-{
-  "mesh": {
-    "bind": "0.0.0.0:8183",
-    "emission_policy": "normal",
-    "sync_interval_ms": 500,
-    "blob_interests": [
-      "imagery.maps@mission/team/alpha"
-    ],
-    "peers": []
-  },
-  "storage": {
-    "max_items": 10000,
-    "max_payload_bytes": 67108864,
-    "blob_depot": {
-      "max_bytes": 67108864,
-      "max_chunks": 4096,
-      "max_variants": 64
-    },
-    "operations": {
-      "max_records": 1000000,
-      "max_logical_bytes": 201326592,
-      "emergency_reserve": 10000
-    }
-  }
-}
+A successful replacement means the list is durably saved, active in the running
+node, and removed receives have stopped, including their storage workers.
+Unrelated transfers, serving, and stored data remain available. A dropped client
+waiter does not undo an admitted update; read the list or retry the complete
+replacement to resolve an uncertain result. The list survives restart.
+
+These interests do not grant mission authorization or create application
+subscriptions. State/Record startup interests and application subscriptions are
+unchanged. `storage.blob_depot` remains optional with its existing defaults;
+changing depot limits still requires restart. `mesh.blob_interests` and the
+startup `--blob-interest` flag have been removed, with no migration or fallback.
+
+```sh
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests list
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests set imagery.maps@mission/team/alpha
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests clear
 ```
 
-Absent or empty interests mean receive none. At most 256 are accepted;
-malformed selectors, descendant/wildcard intent, a repeated canonical pair, or
-a 257th selector fails validation without echoing its value. A nonempty list
-without explicit depot limits also fails. Depot limits may be configured with
-an empty list to bound local publication; their byte, chunk-row, and
-epoch-specific variant accounting is aggregate across active, unfinished, and
-deletion-owned depot work as described in the
-[configuration reference](../reference/aster-agent-config-v1.md#storage-reserve-calculation).
-
-The selector is receive policy, not authorization. Current mission
-route/content authorization, epoch, and revocation checks remain authoritative.
-The interest travels inside the authenticated contact, but authenticated peers
-can observe the exact configured topic/scope interest metadata under the current
-policy. Review that metadata exposure before enabling an interest.
-
-Changing Blob interests or depot limits requires restart. Older agents reject
-the new fields as unknown, so a binary rollback must also restore a
-configuration without them. Receiving network content still does not create an
-application Blob subscription: public Blob API access, static mesh receive
-interests, and the Rust-only application subscription surface are three
-independent controls.
+`set` requires at least one selector and replaces the entire list. Use `clear`
+for an empty policy. Apply the command on each receiving node.
 
 For the provider-composed artifact, the supported start interface is:
 
@@ -385,7 +354,6 @@ cargo run --locked -p aster-agent -- \
   --state "$ASTER_AGENT_ROOT/state" \
   --mesh-bind 127.0.0.1:0 \
   --listen 127.0.0.1:8181 \
-  --blob-interest imagery.maps@mission/team/alpha \
   --mission-bundle-unprotected-reference \
     "$ASTER_AGENT_ROOT/mission.unprotected-reference.bundle" \
   --client-token-file "$ASTER_AGENT_ROOT/client.token"
@@ -412,10 +380,7 @@ application's progress, use `asterctl publication-ack --journal PATH --client-id
 connect-quickstart/v1 --sequence N` with the token option to compact a result.
 Delivery acknowledgement and publication-result acknowledgement are separate.
 
-`--blob-interest` is repeatable and uses the same exact `TOPIC@SCOPE`, duplicate,
-and 256-selector rules, but it belongs only to this legacy development path.
-It is not the customer configuration interface and does not grant application
-API access or create an application subscription.
+Use `asterctl blob interests` after startup to select received Blob topics.
 
 ## Authenticate application calls
 

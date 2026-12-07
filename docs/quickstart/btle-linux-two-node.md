@@ -404,7 +404,6 @@ address, address type, or PSM in production configuration.
     "bind": "127.0.0.1:0",
     "emission_policy": "normal",
     "sync_interval_ms": 500,
-    "blob_interests": [],
     "peers": []
   },
   "btle": {

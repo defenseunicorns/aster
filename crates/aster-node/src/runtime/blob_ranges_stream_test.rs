@@ -15,9 +15,14 @@ pub(super) enum Boundary {
     UnavailableGap,
     SenderLifecycle,
     BadTerminalAad,
+    NativeReceivePolicy,
+    NativeCheckpoint,
+    NativeReceiveTerminal,
+    ReceiveTerminal,
 }
 
 pub(super) struct Fault {
+    pub sender_store: usize,
     pub fired: std::sync::atomic::AtomicBool,
     pub boundary: Boundary,
     pub before_append: bool,
@@ -25,6 +30,7 @@ pub(super) struct Fault {
     pub receiver_paused: tokio::sync::Notify,
     pub release_sender: tokio::sync::Notify,
     pub release_receiver: tokio::sync::Notify,
+    pub storage_release: (StdMutex<bool>, std::sync::Condvar),
     pub sender_schedule_ranges: AtomicU64,
     pub sender_service_attempts: AtomicU64,
 }
@@ -45,6 +51,7 @@ pub(super) fn install_boundary(
     boundary: Boundary,
 ) -> Arc<Fault> {
     let fault = Arc::new(Fault {
+        sender_store: sender as *const Store as usize,
         fired: std::sync::atomic::AtomicBool::new(false),
         boundary,
         before_append,
@@ -52,6 +59,7 @@ pub(super) fn install_boundary(
         receiver_paused: tokio::sync::Notify::new(),
         release_sender: tokio::sync::Notify::new(),
         release_receiver: tokio::sync::Notify::new(),
+        storage_release: (StdMutex::new(false), std::sync::Condvar::new()),
         sender_schedule_ranges: AtomicU64::new(0),
         sender_service_attempts: AtomicU64::new(0),
     });
@@ -157,4 +165,17 @@ pub(super) fn append_boundary(
         ));
     }
     Ok(())
+}
+
+/// Holds an actual blocking checkpoint before its redb transaction begins.
+pub(super) fn checkpoint_boundary(store: &Store) {
+    if let Some(fault) = get(store)
+        && fault.boundary == Boundary::NativeCheckpoint
+        && !fault.fired.swap(true, Ordering::SeqCst)
+    {
+        fault.receiver_paused.notify_one();
+        let (released, changed) = &fault.storage_release;
+        let released = released.lock().unwrap();
+        drop(changed.wait_while(released, |released| !*released).unwrap());
+    }
 }

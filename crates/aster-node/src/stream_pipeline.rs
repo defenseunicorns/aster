@@ -387,6 +387,7 @@ pub enum PipelineError {
     PartitionTooLarge,
     NonContiguousIndex { expected: u64, actual: u64 },
     WorkerPanicked,
+    Cancelled,
     MapFailed(String),
     SinkFailed(String),
     Adapter(Arc<dyn Error + Send + Sync>),
@@ -1077,6 +1078,7 @@ where
 {
     run_ordered_pipeline_source(
         job_id,
+        None,
         IteratorPartitionSource {
             iterator: partitions.into_iter(),
         },
@@ -1118,8 +1120,36 @@ where
     Sink: FnMut(MappedPartition<T>) -> SinkFuture,
     SinkFuture: Future<Output = Result<(), PipelineError>>,
 {
+    run_ordered_channel_pipeline_from_cancellable(
+        job_id,
+        receiver,
+        initial_index,
+        limits,
+        map,
+        sink,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn run_ordered_channel_pipeline_from_cancellable<T, Map, Sink, SinkFuture>(
+    job_id: StreamJobId,
+    receiver: mpsc::Receiver<Result<StreamPartition, PipelineError>>,
+    initial_index: u64,
+    limits: PipelineLimits,
+    map: Map,
+    sink: Sink,
+    cancellation: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<PipelineReport, PipelineError>
+where
+    T: Send + 'static,
+    Map: Fn(StreamPartition) -> Result<T, PipelineError> + Send + Sync + 'static,
+    Sink: FnMut(MappedPartition<T>) -> SinkFuture,
+    SinkFuture: Future<Output = Result<(), PipelineError>>,
+{
     run_ordered_pipeline_source(
         job_id,
+        cancellation,
         ChannelPartitionSource { receiver },
         initial_index,
         limits,
@@ -1129,8 +1159,18 @@ where
     .await
 }
 
+async fn pipeline_cancelled(cancellation: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancellation {
+        Some(cancel) => {
+            let _ = cancel.wait_for(|cancel| *cancel).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 async fn run_ordered_pipeline_source<Source, T, Map, Sink, SinkFuture>(
     job_id: StreamJobId,
+    mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
     mut source: Source,
     initial_index: u64,
     limits: PipelineLimits,
@@ -1188,7 +1228,11 @@ where
             while in_flight_items < admission_limit {
                 if next_partition.is_none() && !source_done {
                     let next = if in_flight_items == 0 {
-                        source.next_partition().await
+                        tokio::select! {
+                            biased;
+                            _ = pipeline_cancelled(&mut cancellation) => return Err(PipelineError::Cancelled),
+                            next = source.next_partition() => next,
+                        }
                     } else {
                         match source.try_next_partition() {
                             PartitionSourcePoll::Ready(next) => next,
@@ -1262,7 +1306,11 @@ where
                 continue;
             }
 
-            let pending = map_pool.recv().await?;
+            let pending = tokio::select! {
+                biased;
+                _ = pipeline_cancelled(&mut cancellation) => return Err(PipelineError::Cancelled),
+                pending = map_pool.recv() => pending?,
+            };
             let reorder_started = Instant::now();
             let index = pending.mapped.index;
             let bytes = pending.mapped.input_bytes;
@@ -1313,7 +1361,12 @@ where
                     pending.map_time,
                     pending.mapped_at.elapsed(),
                 );
+                if cancellation.as_ref().is_some_and(|cancel| *cancel.borrow() || cancel.has_changed().is_err()) {
+                    return Err(PipelineError::Cancelled);
+                }
                 let sink_started = Instant::now();
+                // Finish an admitted sink operation, including a blocking durable
+                // commit, before shutting down and joining the mapper workers.
                 sink(pending.mapped).await?;
                 add_observation(
                     &mut stages,

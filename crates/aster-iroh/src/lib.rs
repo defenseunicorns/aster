@@ -587,6 +587,8 @@ impl EndpointConfig {
 /// Carrier failure at a bounded, operator-visible stage.
 #[derive(Debug)]
 pub enum CarrierError {
+    /// The peer cancelled only this transfer direction.
+    TransferCancelled,
     /// Invalid local carrier configuration.
     Configuration(String),
     /// The authenticated peer emitted bytes that violate carrier framing.
@@ -613,6 +615,7 @@ pub enum CarrierError {
 impl fmt::Display for CarrierError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TransferCancelled => write!(formatter, "transfer direction cancelled"),
             Self::Configuration(message) => write!(formatter, "carrier configuration: {message}"),
             Self::Protocol(message) => write!(formatter, "carrier protocol: {message}"),
             Self::Invariant(message) => write!(formatter, "carrier invariant: {message}"),
@@ -2117,6 +2120,7 @@ pub struct SendUniTurn {
 
 /// Owned receiver for one ordered, bounded unidirectional carrier turn.
 pub struct ReceiveUniTurn {
+    selective: bool,
     stream: RecvStream,
     deadline: Instant,
     max_frame_bytes: usize,
@@ -2126,6 +2130,26 @@ pub struct ReceiveUniTurn {
     position: UniTurnPosition,
     complete: bool,
     eof: bool,
+}
+
+const TRANSFER_CANCELLED_CODE: u32 = 0x270;
+
+fn stream_write_error(error: iroh::endpoint::WriteError) -> CarrierError {
+    if matches!(error, iroh::endpoint::WriteError::Stopped(code) if code == TRANSFER_CANCELLED_CODE.into())
+    {
+        CarrierError::TransferCancelled
+    } else {
+        CarrierError::Transport(error.to_string())
+    }
+}
+
+fn stream_read_error(error: iroh::endpoint::ReadError) -> CarrierError {
+    if matches!(error, iroh::endpoint::ReadError::Reset(code) if code == TRANSFER_CANCELLED_CODE.into())
+    {
+        CarrierError::TransferCancelled
+    } else {
+        CarrierError::Transport(error.to_string())
+    }
 }
 
 const STREAM_DATA_MAGIC: &[u8; 8] = b"ASTRSD\x01\x01";
@@ -2478,6 +2502,45 @@ impl Connection {
         deadline: Instant,
         max_turn_bytes: usize,
     ) -> Result<ReceiveUniTurn, CarrierError> {
+        self.accept_uni_inner(deadline, max_turn_bytes, false).await
+    }
+
+    /// Receives a cancellable Blob phase. Cancellation preserves the reverse
+    /// phase and stops only the selected incoming stream, even before arrival.
+    pub async fn accept_uni_cancellable(
+        &self,
+        deadline: Instant,
+        max_turn_bytes: usize,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<ReceiveUniTurn, CarrierError> {
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|value| *value) => {
+                let mut state = lock_uni_turn_state(&self.uni_turn_state)?;
+                match *state {
+                    UniTurnState::ReceivingFirst => state.finish_receive(UniTurnPosition::First)?,
+                    UniTurnState::ReceivingSecond => state.finish_receive(UniTurnPosition::Second)?,
+                    UniTurnState::ExpectFirstReceive | UniTurnState::ExpectSecondReceive => state.skip()?,
+                    _ => return Err(CarrierError::TransferCancelled),
+                }
+                let connection = self.inner.clone();
+                tokio::spawn(async move {
+                    if let Ok(Ok(mut stream)) = timeout_at(deadline, connection.accept_uni()).await {
+                        let _ = stream.stop(TRANSFER_CANCELLED_CODE.into());
+                    }
+                });
+                Err(CarrierError::TransferCancelled)
+            }
+            result = self.accept_uni_inner(deadline, max_turn_bytes, true) => result,
+        }
+    }
+
+    async fn accept_uni_inner(
+        &self,
+        deadline: Instant,
+        max_turn_bytes: usize,
+        selective: bool,
+    ) -> Result<ReceiveUniTurn, CarrierError> {
         let position = {
             let mut state = lock_uni_turn_state(&self.uni_turn_state)?;
             state.begin_receive()?
@@ -2498,6 +2561,7 @@ impl Connection {
             }
         };
         let mut turn = ReceiveUniTurn {
+            selective,
             stream,
             deadline,
             max_frame_bytes: self.max_uni_frame_bytes(),
@@ -2753,7 +2817,7 @@ impl BoundedSendStream {
         timeout_at(self.deadline, self.stream.write_all(self.magic))
             .await
             .map_err(|_| CarrierError::Timeout("stream pair send"))?
-            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+            .map_err(stream_write_error)?;
         self.started = true;
         Ok(())
     }
@@ -2812,7 +2876,7 @@ impl BoundedSendStream {
         })
         .await
         .map_err(|_| CarrierError::Timeout("stream pair send"))?
-        .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        .map_err(stream_write_error)?;
         self.written_bytes = next;
         Ok(())
     }
@@ -2836,10 +2900,22 @@ impl BoundedSendStream {
                 self.complete = true;
                 Ok(())
             }
+            Some(code) if code == TRANSFER_CANCELLED_CODE.into() => {
+                Err(CarrierError::TransferCancelled)
+            }
             Some(code) => Err(CarrierError::Transport(format!(
                 "peer reset stream direction with code {code}"
             ))),
         }
+    }
+
+    /// Cancels this direction without closing the connection.
+    pub fn cancel(&mut self) -> Result<(), CarrierError> {
+        self.stream
+            .reset(TRANSFER_CANCELLED_CODE.into())
+            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        self.complete = true;
+        Ok(())
     }
 
     pub fn reset(&mut self) -> Result<(), CarrierError> {
@@ -2884,7 +2960,7 @@ impl BoundedReceiveStream {
         timeout_at(self.deadline, self.stream.read(output))
             .await
             .map_err(|_| CarrierError::Timeout("stream pair receive"))?
-            .map_err(|error| CarrierError::Transport(error.to_string()))
+            .map_err(stream_read_error)
     }
 
     async fn ensure_started(&mut self) -> Result<(), CarrierError> {
@@ -2966,6 +3042,15 @@ impl BoundedReceiveStream {
         Ok(Some(frame))
     }
 
+    /// Stops this direction with a recoverable transfer cancellation.
+    pub fn cancel(&mut self) -> Result<(), CarrierError> {
+        self.stream
+            .stop(TRANSFER_CANCELLED_CODE.into())
+            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        self.complete = true;
+        Ok(())
+    }
+
     pub fn stop(&mut self) -> Result<(), CarrierError> {
         self.stream
             .stop(2u8.into())
@@ -3044,17 +3129,22 @@ impl SendUniTurn {
             self.stream
                 .write_all(&length)
                 .await
-                .map_err(|error| CarrierError::Transport(error.to_string()))?;
+                .map_err(stream_write_error)?;
             self.stream
                 .write_all(frame)
                 .await
-                .map_err(|error| CarrierError::Transport(error.to_string()))
+                .map_err(stream_write_error)
         })
         .await;
         match written {
             Ok(Ok(())) => {
                 self.written_bytes = next_total;
                 Ok(checked)
+            }
+            Ok(Err(CarrierError::TransferCancelled)) => {
+                lock_uni_turn_state(&self.state)?.finish_send(self.position)?;
+                self.complete = true;
+                Err(E::from(CarrierError::TransferCancelled))
             }
             Ok(Err(error)) => {
                 self.abort();
@@ -3078,8 +3168,13 @@ impl SendUniTurn {
                 Ok(())
             }
             Ok(Err(error)) => {
-                let error = CarrierError::Transport(error.to_string());
-                self.abort();
+                let error = stream_write_error(error);
+                if matches!(error, CarrierError::TransferCancelled) {
+                    lock_uni_turn_state(&self.state)?.finish_send(self.position)?;
+                    self.complete = true;
+                } else {
+                    self.abort();
+                }
                 Err(error)
             }
             Err(_) => {
@@ -3128,6 +3223,17 @@ impl Drop for SendUniTurn {
 }
 
 impl ReceiveUniTurn {
+    /// Cancels only this receive phase and permits the unrelated reverse turn.
+    pub fn cancel(&mut self) -> Result<(), CarrierError> {
+        if self.complete {
+            return Ok(());
+        }
+        let _ = self.stream.stop(TRANSFER_CANCELLED_CODE.into());
+        lock_uni_turn_state(&self.state)?.finish_receive(self.position)?;
+        self.complete = true;
+        Ok(())
+    }
+
     async fn read_preamble(&mut self) -> Result<(), CarrierError> {
         let mut magic = [0u8; UNI_TURN_MAGIC.len()];
         let mut read = 0usize;
@@ -3240,7 +3346,11 @@ impl ReceiveUniTurn {
 impl Drop for ReceiveUniTurn {
     fn drop(&mut self) {
         if !self.complete {
-            self.abort();
+            if self.selective {
+                let _ = self.cancel();
+            } else {
+                self.abort();
+            }
         }
     }
 }
