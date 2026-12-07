@@ -519,6 +519,7 @@ dependencies = [
  "futures",
  "sha2",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
