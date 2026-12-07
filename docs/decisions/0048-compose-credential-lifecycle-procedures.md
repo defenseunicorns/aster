@@ -25,18 +25,39 @@ Issue 55 uses two layers:
 2. A selected site supplies an annex. The annex names its environment, owners,
    mechanisms, accepted gaps, and evidence.
 
-The site annex stays outside this repository. This decision does not select a
-new CLI, automation, or authorization ledger.
+The site can keep the annex in this repository or link an external annex. This
+decision does not select a new CLI, automation, or authorization ledger.
 
 ```mermaid
 flowchart LR
-  D[Merged decision] --> A[Selected-site annex]
-  A --> P[Run procedures]
-  P --> E[Retain evidence]
-  E --> C{Every Issue 55 item complete?}
-  C -->|No| P
-  C -->|Yes| X[Close Issue 55]
+  D[Decision] --> A[Site annex]
+  A --> R[Lifecycle run]
+  R --> E[Evidence]
+  E --> V{All Issue 55 checks pass?}
+  V -->|No| R
+  V -->|Yes| T[Team acceptance]
 ```
+
+Compose requires one protected current-generation policy record at the fixed
+`/run/secrets/aster-credential-policy` mount. Preflight and agent startup fail
+closed when the record is absent, invalid, or does not permit the selected
+generation. Startup checks it before token or bundle loading and before Aster
+opens listeners or changes durable state. The destruction procedure also
+checks that the host source is absent. Another preflight failure does not prove
+that permission was removed.
+
+The site owns the record source, changes, history, write protection, and
+rollback authorization. Aster will not add a lifecycle ledger or new lifecycle
+tool for this decision.
+
+The supported path checks the site's full authorization history before each
+policy update. A remove decision is final. Aster enforces the current policy
+record. The site enforces its history and retention rules.
+
+Rollback needs a new site decision that permits the prior generation. To
+destroy the permitted generation, the site removes the policy record before
+local cleanup. A non-current generation is already not permitted. This check
+does not replace mission revocation or rekey.
 
 ## Owners
 
@@ -44,7 +65,8 @@ flowchart LR
 |---|---|
 | Site owner | Approve the annex, site mechanisms, retention, and evidence. |
 | Aster operator | Run the Compose guide and record each result. |
-| Mission authority | Authorize use and record revocation, rekey, or confirmed no use. |
+| Lifecycle authority | Authorize the exact local activation, rotation, recovery, rollback, and destruction actions. |
+| Mission authority | Record revocation, rekey, or confirmed no use. |
 
 The site annex names the people or systems that hold these duties. A local site
 decision cannot replace mission authorization.
@@ -56,19 +78,14 @@ location. The operator uses the Compose guide for Aster commands.
 
 | Procedure | Owner and entry check | Required result | Failure rule and evidence |
 |---|---|---|---|
-| Encrypt and decrypt | Site owner. Protected storage, key management, and approved plaintext delivery are ready. | Inputs, generations, and backups use the named storage and key mechanisms. Plaintext is available only for the required action and is cleaned up. | Stop the action. Protect or clean up plaintext. Record the mechanism checks, delivery result, and cleanup result. |
-| Activate | Aster operator. The site status check permits the exact generation. Mission authority authorizes it. | Preflight passes. The container is recreated. Live verification names the selected generation. | Reject a destroyed or unauthorized generation. Do not claim activation if preflight, recreation, or verification fails. If recreation starts and a later check fails, stop the agent. Record each check and result. |
-| Rotate | Aster operator. The site status check permits the new generation. Mission authority authorizes it. The prior generation has an approved retention limit. | Create the new generation, recreate the container, and verify the live generation. Keep the prior generation only within its limit. | Reject a destroyed or unauthorized generation. If recreation starts and a later check fails, stop the agent. Do not use an unverified generation. Record the old, new, observed, and final results. |
-| Back up | Site owner protects the backup. Aster operator stops the agent and verifies the stop. | Copy only the paths named by the guide. Encrypt the copy in protected storage. Set retention. Test that exact copy for restore. The backup is complete only after all results are recorded. | Do not use an incomplete, unprotected, or failed-test copy. Keep the agent stopped until copy integrity is known. Record protection, retention, integrity, restore-test, and cleanup results. |
-| Recover | Aster operator. The agent is stopped. The site owner approves the backup for the environment. Mission authority authorizes the exact generation. The backup is within retention and intact. | Restore one complete generation and state copy. Run preflight, live verification, and the application recovery check. Keep the prior state until the check passes. | Keep the agent stopped. Preserve the prior state. Record the failed step, changed paths, cleanup result, and next action. |
-| Roll back | Aster operator. Mission authority confirms that the exact generation is authorized, unexpired, present, and intact. | Select the generation, run preflight, recreate the container, and verify the live generation. | Reject a destroyed, expired, revoked, unauthorized, missing, or damaged generation. Stop the agent after a failed switch. Record the rejection or final observed generation. |
-| Destroy | Site owner controls local cleanup. Mission authority controls revocation, rekey, or confirmed no use. The agent is stopped. | The site tracking mechanism marks the generation destroyed. The operator removes the approved local generation. The site handles backups, snapshots, storage copies, swap, and media under its named mechanisms. | Do not restore or activate a destroyed or unauthorized generation. Keep local cleanup, mission action, and peer delivery as separate results. Record incomplete work and accepted gaps. |
-| Protect the runtime | Site owner. The annex names the supported host environment. | For each control, the annex names the mechanism and whether Aster, the platform, or the site supplies it. Controls cover host files, input material, Docker access, memory, swap, filesystems, snapshots, backups, storage copies, and media. | Record a failed control or an accepted gap. Do not claim that logical deletion is physical erasure. Do not claim that a read-only container mount makes its host source immutable. |
-
-The site can use an existing change, authorization, or records system for
-generation status. This decision does not define its schema. The supported
-activation and recovery procedures must check that system and reject destroyed
-or unauthorized generations.
+| Encrypt and decrypt | Site owner. Storage, keys, and a plaintext path are ready. | Stored copies use the named encryption. Plaintext exists only during the action. It is then removed. | Stop. Protect or remove plaintext. Record each check and result. |
+| Activate | Aster operator. The exact generation has permission and approval. | Preflight passes. Compose recreates the container. The live check names the generation. | Reject a destroyed or unapproved generation. Stop the agent after a failed switch. Record each result. |
+| Rotate | Aster operator. The new generation has permission and approval. The old generation has a retention limit. | Create and start the new generation. Verify it. Keep the old one only within its limit. | Reject a destroyed or unapproved generation. Stop after a failed switch. Record the old, new, live, and final results. |
+| Back up | Site owner protects the backup. Aster operator stops the agent and checks the stop. | Copy one full generation. Encrypt it. Set retention. Test that copy for restore. | Do not use a partial, open, or failed copy. Keep the agent stopped until the checks pass. Record each result. |
+| Recover | Aster operator. The agent is stopped. The site approves the backup and generation. The copy is in retention and intact. | Restore one full generation. Run preflight and the live check. Keep the old generation until both pass. | Keep the agent stopped. Keep the old generation. Record the failed step, changed paths, cleanup, and next action. |
+| Roll back | Aster operator. The exact generation is approved, in retention, present, and intact. | Select it. Run preflight. Recreate and verify the container. | Reject a destroyed, expired, revoked, unapproved, missing, or damaged generation. Stop after a failed switch. Record the result. |
+| Destroy | Site owner controls cleanup. Lifecycle authority removes permission. Mission authority records its separate action. | Remove permission. Stop and check the agent. Then remove the approved local generation. Apply site rules to all other copies. | A failed stop blocks cleanup. Do not use a destroyed or unapproved generation. Record local, mission, and peer results separately. |
+| Protect the runtime | Site owner. The annex names the host. | Name each control, owner, and supplier. Cover files, inputs, Docker access, memory, swap, snapshots, backups, storage copies, and media. | Record each failed control and accepted gap. Do not claim physical erasure or an immutable host source. |
 
 If a required stop fails, the operator stops further lifecycle work, records
 the running state, treats the deployment as an incident, and notifies the site
@@ -78,7 +95,7 @@ owner.
 
 Before use, the site annex names:
 
-- the merged Decision 0048 revision that it uses;
+- the exact signed source revision that it uses;
 - the selected deployment environment and site owner;
 - the executable mechanism and owner for each procedure;
 - the supported host environment and runtime controls;
@@ -92,10 +109,11 @@ satisfy Issue 55.
 
 ## Systemd guarantee comparison
 
-`Retained` means that Compose supplies the named positive guarantee. `Changed`
-means that Compose uses a different mechanism. `Not supplied` means that the
-selected site must supply a required mechanism. An accepted gap does not
-satisfy a required Issue 55 control.
+`Retained` means that Compose keeps the named guarantee. `Changed` means that
+Compose uses a different mechanism. `Not supplied` means that the
+selected site must supply a mechanism when its annex declares that control
+required. An accepted gap does not satisfy a control that the annex declares
+required.
 
 | Systemd guarantee | Compose result | Reason |
 |---|---|---|
@@ -103,7 +121,7 @@ satisfy a required Issue 55 control.
 | Provisioning restart | Changed | Compose activates a generation by container recreation. |
 | Bearer-token activation | Changed | Compose uses container recreation. It does not supply token hot reload. |
 | Dedicated backup and recovery commands | Not supplied | The Compose guide gives steps, not dedicated commands. The site supplies protected storage, retention, and restore testing. |
-| Destruction ledger or tombstone | Not supplied | The site supplies status tracking and authorization checks for supported activation and recovery. |
+| Destruction ledger or tombstone | Not supplied | Aster checks one current-generation policy record. The site keeps change history and controls rollback authorization. |
 | Ownership and exact file permissions | Retained | Compose preflight checks the selected files. |
 | Read-only credential mounts | Retained | Compose mounts the selected files read-only. The host source can still change. |
 | Memory filesystem | Not supplied | Compose does not supply the systemd memory-filesystem guarantee. |
@@ -122,8 +140,8 @@ these failure paths:
 | Activation | Requested generation, status and authorization checks, destroyed and unauthorized rejection results, observed generation, verification result, and stop result. |
 | Rotation | Prior and new generations, failed step, observed generation, stop result, and final result. |
 | Backup | Stop result, protected-storage and encryption checks, partial-copy result, and cleanup result. |
-| Recovery | Backup identity, target status, authorization and retention checks, destroyed and unauthorized rejection results, restore result, live verification, application check, failed step, changed paths, and final stopped result. |
-| Destruction | Failed step, local cleanup result, remaining copies, separate mission result, peer delivery result or limit, and accepted gaps. |
+| Recovery | Backup identity, target status, authorization and retention checks, destroyed and unauthorized rejection results, restore result, live verification, failed step, changed paths, and final stopped result. |
+| Destruction | Permission-removal result, stop result, failed step, local cleanup result, remaining copies, separate mission result, peer delivery result or limit, and accepted gaps. |
 | Rollback | Target status and authorization checks, rejection or verification result, stop result, and final observed generation. |
 
 Evidence contains no credential secret. A failed check stays open until the
@@ -133,19 +151,27 @@ site completes and links a successful retest.
 
 - Local deletion does not perform mission revocation or rekey.
 - A disconnected peer cannot apply a control that it did not receive.
+- Aster does not detect rollback of the site-owned policy source. The site
+  authority is trusted to protect that source and its history.
+- Application-state disaster recovery is outside this credential lifecycle
+  decision.
 - Logical deletion does not prove physical erasure.
 - A read-only container mount does not make its host source immutable.
 - These procedures do not qualify a Docker host or prove production readiness.
 
 ## Completion
 
-This decision PR defines procedures. It does not supply the selected-site annex
-or runtime evidence. It must not close Issue 55 when it merges.
+Issue 55 can close only after the policy check is implemented, the
+[selected-site run](../validation/compose-credential-lifecycle-development-example.md)
+passes, and the site owner and Issue 55 assignee accept the linked evidence.
+A PR merge alone must not close Issue 55.
 
-After this decision merges, the Issue 55 assignee names the selected environment
-and site owner. The site owner accepts the annex and evidence. The issue links
-the accepted annex and evidence. The assignee checks that every Issue 55 item
-has linked evidence before closing the issue.
+Pre-merge development evidence names the exact signed source revision that it
+tested. Acceptance occurs only after merge. At acceptance, the annex or linked
+evidence also names the merged Decision 0048 revision. The Issue 55 assignee
+names the selected environment and site owner. The site owner accepts the annex
+and evidence. The issue links the accepted annex and evidence. The assignee
+checks that every Issue 55 item has linked evidence before closing the issue.
 
 If the merged decision changes, each affected evidence item returns to pending
 until the site repeats its check.

@@ -35,6 +35,48 @@ rollback authorization, and destruction/cleanup of host copies, snapshots,
 backups, swap, and media. Removing a generation is logical cleanup; it is not
 a claim of physical erasure.
 
+The supported Compose path requires one protected current-generation policy.
+Preflight and agent startup check that policy before use. The site protects the
+policy source and its history.
+
+Run the shell blocks in one Bash session. Stop on the first failed command:
+
+```sh
+set -euo pipefail
+
+stop_after_failed_switch() {
+  if ! docker compose "$@" stop -t 40 aster-agent; then
+    printf '%s\n' 'INCIDENT: the agent stop failed' >&2
+    return 1
+  fi
+  local running_agent_ids
+  if ! running_agent_ids="$(
+    docker compose "$@" ps --status running -q aster-agent
+  )"; then
+    printf '%s\n' 'INCIDENT: the agent stop check failed' >&2
+    return 1
+  fi
+  if test -n "$running_agent_ids"; then
+    printf '%s\n' 'INCIDENT: the agent is still running' >&2
+    return 1
+  fi
+}
+
+activate_selected_generation() {
+  if ! docker compose "$@" run --rm preflight; then
+    return 1
+  fi
+  if ! docker compose "$@" up -d --force-recreate preflight aster-agent; then
+    stop_after_failed_switch "$@" || true
+    return 1
+  fi
+  if ! docker compose "$@" run --rm verify; then
+    stop_after_failed_switch "$@" || true
+    return 1
+  fi
+}
+```
+
 ## Download and verify a release bundle
 
 The normal deployment path does not build Aster locally. A release operator
@@ -165,13 +207,15 @@ export ASTER_UID="$(id -u)" ASTER_GID="$(id -g)"
 test "$ASTER_UID" -ne 0 && test "$ASTER_GID" -ne 0
 export ASTER_DEPLOYMENT_ROOT="$(pwd -P)/aster-site-a"
 export ASTER_GENERATION_PARENT="$ASTER_DEPLOYMENT_ROOT/credential-generations"
+export ASTER_CONTROL_DIR="$ASTER_DEPLOYMENT_ROOT/control"
+export ASTER_CREDENTIAL_POLICY_FILE="$ASTER_CONTROL_DIR/aster-credential-policy.json"
 export ASTER_STATE_DIR="$ASTER_DEPLOYMENT_ROOT/state"
 export ASTER_TRANSFER_DIR="$ASTER_DEPLOYMENT_ROOT/transfer"
 export ASTER_TOKEN_INPUT="$ASTER_DEPLOYMENT_ROOT/input/client-token"
 export ASTER_BUNDLE_INPUT="$ASTER_DEPLOYMENT_ROOT/input/mission.astpb03"
 install -d -m 0700 "$ASTER_DEPLOYMENT_ROOT" "$ASTER_GENERATION_PARENT" \
+  "$ASTER_CONTROL_DIR" \
   "$ASTER_STATE_DIR" "$ASTER_TRANSFER_DIR" "$ASTER_DEPLOYMENT_ROOT/input"
-chmod 0600 "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
 ```
 
 Protect both inputs under site policy. The generation creator wraps the token
@@ -181,6 +225,13 @@ as an absolute, singly linked, owner-matched regular file with mode `0400` or
 `0600` and valid token contents. Confirm that both
 inputs belong to the intended issuance and authorization transaction before
 creation.
+
+After the approved source writes both files, set and check their modes:
+
+```sh
+test -f "$ASTER_TOKEN_INPUT" && test -f "$ASTER_BUNDLE_INPUT"
+chmod 0600 "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+```
 
 ## Create an immutable generation
 
@@ -205,16 +256,60 @@ The sole success line is
 `generation-<hex>` directory, inspect its non-secret `manifest.json`, and
 verify the directory and four files are owned by `$ASTER_UID:$ASTER_GID`.
 Credential files must be exactly `0400` or `0600`, singly linked, and unchanged.
+Remove the plaintext bundle input after creation. Keep the protected token
+input only while operator commands need it. On a creation failure, clean up
+plaintext input before any retry. Stop if cleanup fails.
 
 ```sh
 export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-hex>"
+export ASTER_CREDENTIAL_GENERATION='<64-hex>'
 chmod 0500 "$ASTER_CREDENTIAL_GENERATION_DIR"
 find "$ASTER_CREDENTIAL_GENERATION_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
+rm -- "$ASTER_BUNDLE_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
 ```
 
 The host-side `chmod` is idempotent and closes the directory if a desktop
 bind-mount implementation did not preserve the creator container's final
 `0500` mode. Stop if ownership or file modes do not match these requirements.
+
+## Permit one generation
+
+Review all authorization entries for the selected generation in the linked
+site change record. Copy the reviewed result into these variables. Stop if a
+remove entry exists, the latest decision is not `permit`, or retention ended:
+
+```sh
+export ASTER_AUTHORIZATION_GENERATION='<64-lowercase-hex>'
+export ASTER_AUTHORIZATION_DECISION=permit
+export ASTER_AUTHORIZATION_REMOVE_FOUND=false
+export ASTER_AUTHORIZATION_RETENTION_END='<UTC time or none>'
+test "$ASTER_AUTHORIZATION_GENERATION" = "$ASTER_CREDENTIAL_GENERATION"
+test "$ASTER_AUTHORIZATION_DECISION" = permit
+test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false
+if test "$ASTER_AUTHORIZATION_RETENTION_END" != none; then
+  test "$(date -u -d "$ASTER_AUTHORIZATION_RETENTION_END" +%s)" \
+    -ge "$(date -u +%s)"
+fi
+```
+
+Record the approval and retention limit in the evidence. Then update the
+current policy through one same-directory rename:
+
+```sh
+export ASTER_POLICY_TEMP="$(mktemp "$ASTER_CONTROL_DIR/.aster-credential-policy.XXXXXX")"
+umask 077
+printf '{"schema":"aster-compose-credential-policy/v1","generation":"%s"}\n' \
+  "$ASTER_CREDENTIAL_GENERATION" > "$ASTER_POLICY_TEMP"
+chmod 0400 "$ASTER_POLICY_TEMP"
+sync -f "$ASTER_POLICY_TEMP"
+mv -fT -- "$ASTER_POLICY_TEMP" "$ASTER_CREDENTIAL_POLICY_FILE"
+sync -f "$ASTER_CONTROL_DIR"
+test -f "$ASTER_CREDENTIAL_POLICY_FILE"
+```
+
+The site protects the host source and its change history. Compose mounts this
+source read-only at `/run/secrets/aster-credential-policy`.
 
 ## Configure and validate without a daemon lifecycle test
 
@@ -247,7 +342,8 @@ project name means intentionally addressing that existing deployment; it never
 creates a second agent.
 
 Inspect the render for the two image digests, numeric identity, the exact state
-and transfer bind mounts, and exactly three sources below the selected generation. It must not
+and transfer bind mounts, three sources below the selected generation, and the
+fixed policy source. It must not
 contain credential bytes, a Docker socket, host namespaces, extra capabilities,
 or Swarm `deploy` configuration.
 
@@ -263,14 +359,16 @@ docker compose -f ./compose.yaml run --rm preflight
 ```
 
 The preflight has `network_mode: none`, no state mount, a read-only root
-filesystem, the runtime UID/GID, and the same three secret mounts as the agent.
-Do not proceed after any preflight failure.
+filesystem, the runtime UID/GID, and the same credential and policy mounts as
+the agent. Do not proceed after any preflight failure.
 
 ## Activate and verify
 
 ```sh
-docker compose -f ./compose.yaml up -d --force-recreate aster-agent
-docker compose -f ./compose.yaml run --rm verify
+if ! activate_selected_generation -f ./compose.yaml; then
+  printf '%s\n' 'ERROR: activation failed' >&2
+  exit 1
+fi
 docker compose -f ./compose.yaml run --rm asterctl --json status
 ```
 
@@ -279,6 +377,10 @@ returned `credential_generation` with the selected manifest. `VERIFY
 status=pass` confirms that comparison; it does not authorize rollback or
 qualify the host. Never use plain `docker compose restart` for rotation because
 restart does not apply changed Compose configuration.
+
+If recreation starts and verification fails, stop the agent and verify the
+stop. Record the failure. If the stop fails, treat the deployment as an
+incident.
 
 The `asterctl` service uses the same admin image, shares the agent network
 namespace, and receives only the selected client token plus the operator-owned
@@ -298,10 +400,11 @@ override to all lifecycle commands:
 export ASTER_MESH_BIND_ADDRESS='<reviewed-host-ipv4>'
 export ASTER_MESH_PUBLISHED_PORT=8183
 docker compose -f compose.yaml -f compose.remote-mesh.yaml config --format json
-docker compose -f compose.yaml -f compose.remote-mesh.yaml run --rm preflight
-docker compose -f compose.yaml -f compose.remote-mesh.yaml \
-  up -d --force-recreate aster-agent
-docker compose -f compose.yaml -f compose.remote-mesh.yaml run --rm verify
+if ! activate_selected_generation \
+  -f compose.yaml -f compose.remote-mesh.yaml; then
+  printf '%s\n' 'ERROR: remote-mesh activation failed' >&2
+  exit 1
+fi
 ```
 
 The bind address is required and the published port must be in `1..65535`.
@@ -312,16 +415,33 @@ required.
 
 ## Rotate, roll back, and retain
 
-Create a new immutable generation, rerun static validation, render inspection,
-and preflight, then select it and repeat the exact force-recreate and
-authenticated verify commands. The state directory remains in place.
+Create a new immutable generation. Select it from its manifest:
+
+```sh
+export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-hex>"
+export ASTER_CREDENTIAL_GENERATION="$(
+  jq -er '.generation' "$ASTER_CREDENTIAL_GENERATION_DIR/manifest.json"
+)"
+test "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")" = \
+  "generation-$ASTER_CREDENTIAL_GENERATION"
+```
+
+Rerun static validation and render inspection. Stop the old agent and verify
+the stop. Run the authorization checks and update the policy through the
+approved site procedure. Then run preflight, recreate, and verify. Use
+`activate_selected_generation -f ./compose.yaml` for that switch. The state
+directory remains in place.
 
 Retain the prior generation only for the site's bounded rollback window. An
 explicit rollback is allowed only when the authority confirms that the prior
-generation is still authorized, unexpired, present, and intact. Select that
-directory, rerun preflight, recreate, and verify. Never roll back a revoked,
-expired, destroyed, or otherwise unauthorized generation; successful startup
-alone is not authorization.
+generation is still authorized, unexpired, present, and intact. Stop the
+current agent and verify the stop. Select the prior directory with the same
+manifest commands, rerun the full authorization checks, change the current
+policy through an approved site action, confirm the selected record, rerun
+preflight, recreate, and verify.
+Use the same `activate_selected_generation` command for rollback.
+Never roll back a revoked, expired, destroyed, or otherwise unauthorized
+generation; successful startup alone is not authorization.
 
 After the reviewed window, stop using the old generation, remove it according
 to site retention and cleanup policy, and separately handle backups, snapshots,
@@ -330,58 +450,111 @@ directory as part of credential rotation.
 
 ## Backup, recovery, and incidents
 
-Back up the state directory and credential generations only into the site's
-encrypted persistent storage with access controls, audit, restore testing, and
-retention appropriate to their classification. Never copy a live database.
-Quiesce the one agent, verify that it stopped, and archive only the exact
-user-owned paths:
+Back up credential generations only into the site's encrypted persistent
+storage. The storage needs access controls, audit, restore testing, and
+retention for its classification. Stop the one agent, verify the stop, and
+archive the exact credential generation:
 
 ```sh
-export ASTER_BACKUP_DIR="$ASTER_DEPLOYMENT_ROOT/encrypted-backups/aster-site-a-20261008"
-install -d -m 0700 "$ASTER_BACKUP_DIR"
+: "${ASTER_BACKUP_WORK:=$ASTER_DEPLOYMENT_ROOT/backup-work/aster-site-a-20261008}"
+export ASTER_BACKUP_WORK
+install -d -m 0700 "$ASTER_BACKUP_WORK"
 docker compose -f ./compose.yaml stop -t 40 aster-agent
-test -z "$(docker compose -f ./compose.yaml ps --status running -q aster-agent)"
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f ./compose.yaml ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
 umask 077
-tar --acls --xattrs -cpf "$ASTER_BACKUP_DIR/state.tar" -C "$ASTER_STATE_DIR" .
-tar --acls --xattrs -cpf "$ASTER_BACKUP_DIR/credential-generation.tar" \
+tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
   -C "$ASTER_GENERATION_PARENT" "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
-(cd "$ASTER_BACKUP_DIR" && \
-  sha256sum state.tar credential-generation.tar > SHA256SUMS)
-docker compose -f ./compose.yaml up -d --force-recreate aster-agent
-docker compose -f ./compose.yaml run --rm verify
+(cd "$ASTER_BACKUP_WORK" && \
+  sha256sum credential-generation.tar > SHA256SUMS)
 ```
 
 Record the project name, image digests, configuration digest, selected
-generation name, and `SHA256SUMS` with the backup. The archive is a
-logical copy containing classified state or credentials; encryption and media
-custody remain site responsibilities.
+generation name, and `SHA256SUMS` with the backup. The archive is a logical
+copy that contains credentials. Encryption and media custody remain site
+responsibilities. The site mechanism must encrypt the archive before it
+accepts the backup. It must then remove the plaintext work files. Keep the
+agent stopped until encryption, decryption, hash, and plaintext-cleanup checks
+pass. Then restart through the selected-site procedure and run live
+verification.
 
-For a tested restore, first verify both checksums and restore one complete
-generation into its private parent. Never merge files from generations. Then
-replace only the exact state directory. Preserve the old directory until the
-application-level recovery check succeeds:
+For a tested restore, first authorize the exact generation and stop the agent
+through the site procedure. Verify approval, retention, and integrity. Reject
+unsafe archive members, links, devices, extra files, and wrong file modes.
+Decrypt the archive into `ASTER_BACKUP_WORK`. Check its hash. Then check its
+exact member names and types before extraction:
 
 ```sh
-(cd "$ASTER_BACKUP_DIR" && sha256sum -c SHA256SUMS)
-test ! -e "$ASTER_CREDENTIAL_GENERATION_DIR"
-tar --acls --xattrs --same-permissions -xpf \
-  "$ASTER_BACKUP_DIR/credential-generation.tar" -C "$ASTER_GENERATION_PARENT"
-docker compose -f ./compose.yaml down
-test "$(dirname "$ASTER_STATE_DIR")" = "$ASTER_DEPLOYMENT_ROOT"
-export ASTER_PRE_RESTORE_STATE="$ASTER_STATE_DIR.before-restore"
-test ! -e "$ASTER_PRE_RESTORE_STATE"
-mv -- "$ASTER_STATE_DIR" "$ASTER_PRE_RESTORE_STATE"
-install -d -m 0700 "$ASTER_STATE_DIR"
-tar --acls --xattrs --same-permissions -xpf "$ASTER_BACKUP_DIR/state.tar" \
-  -C "$ASTER_STATE_DIR"
-docker compose -f ./compose.yaml run --rm preflight
-docker compose -f ./compose.yaml up -d --force-recreate aster-agent
-docker compose -f ./compose.yaml run --rm verify
+export ASTER_CREDENTIAL_GENERATION='<authorized-64-hex>'
+export ASTER_RECOVERY_BASENAME="generation-$ASTER_CREDENTIAL_GENERATION"
+: "${ASTER_RECOVERY_PARENT:=$ASTER_GENERATION_PARENT}"
+export ASTER_RECOVERY_PARENT
+export ASTER_RECOVERY_QUARANTINE_DIR="$ASTER_RECOVERY_PARENT/.recovery-$ASTER_CREDENTIAL_GENERATION"
+export ASTER_RECOVERY_ARCHIVE="$ASTER_BACKUP_WORK/credential-generation.tar"
+export ASTER_RECOVERY_CHECKSUMS="$ASTER_BACKUP_WORK/SHA256SUMS"
+test -f "$ASTER_RECOVERY_ARCHIVE"
+test -f "$ASTER_RECOVERY_CHECKSUMS"
+(cd "$ASTER_BACKUP_WORK" && sha256sum --check SHA256SUMS)
+test ! -e "$ASTER_RECOVERY_QUARANTINE_DIR"
+install -d -m 0700 "$ASTER_RECOVERY_QUARANTINE_DIR"
+tar -tf "$ASTER_RECOVERY_ARCHIVE" \
+  > "$ASTER_RECOVERY_QUARANTINE_DIR/members"
+printf '%s\n' \
+  "$ASTER_RECOVERY_BASENAME/" \
+  "$ASTER_RECOVERY_BASENAME/aster-client-token" \
+  "$ASTER_RECOVERY_BASENAME/aster-mission-activation" \
+  "$ASTER_RECOVERY_BASENAME/aster-provisioning-bundle" \
+  "$ASTER_RECOVERY_BASENAME/manifest.json" | sort \
+  > "$ASTER_RECOVERY_QUARANTINE_DIR/expected"
+sort "$ASTER_RECOVERY_QUARANTINE_DIR/members" \
+  > "$ASTER_RECOVERY_QUARANTINE_DIR/actual"
+cmp "$ASTER_RECOVERY_QUARANTINE_DIR/expected" \
+  "$ASTER_RECOVERY_QUARANTINE_DIR/actual"
+tar -tvf "$ASTER_RECOVERY_ARCHIVE" | \
+  awk 'substr($1, 1, 1) != "d" && substr($1, 1, 1) != "-" { exit 1 }'
+tar --extract --file "$ASTER_RECOVERY_ARCHIVE" \
+  --directory "$ASTER_RECOVERY_QUARANTINE_DIR" \
+  --no-same-owner --same-permissions --delay-directory-restore
+export ASTER_RECOVERY_CHECKED_DIR="$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME"
+test "$(jq -er '.generation' "$ASTER_RECOVERY_CHECKED_DIR/manifest.json")" \
+  = "$ASTER_CREDENTIAL_GENERATION"
+test "$(stat -c '%u:%g %a' "$ASTER_RECOVERY_CHECKED_DIR")" \
+  = "$ASTER_UID:$ASTER_GID 500"
+for name in aster-client-token aster-mission-activation \
+  aster-provisioning-bundle manifest.json; do
+  test "$(stat -c '%u:%g %a' "$ASTER_RECOVERY_CHECKED_DIR/$name")" \
+    = "$ASTER_UID:$ASTER_GID 400"
+done
+export ASTER_RECOVERY_GENERATION_DIR="$ASTER_RECOVERY_PARENT/$ASTER_RECOVERY_BASENAME"
+test ! -e "$ASTER_RECOVERY_GENERATION_DIR"
+mv -T -- "$ASTER_RECOVERY_CHECKED_DIR" "$ASTER_RECOVERY_GENERATION_DIR"
+rm -- "$ASTER_RECOVERY_QUARANTINE_DIR/members" \
+  "$ASTER_RECOVERY_QUARANTINE_DIR/expected" \
+  "$ASTER_RECOVERY_QUARANTINE_DIR/actual"
+rmdir -- "$ASTER_RECOVERY_QUARANTINE_DIR"
+export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_RECOVERY_GENERATION_DIR"
 ```
 
-Successful preflight and generation verification do not replace an
-application-level state recovery check. Remove `ASTER_PRE_RESTORE_STATE` only
-after that check and the site's recovery policy authorize its cleanup.
+Select the new directory only after these checks. Do not replace or merge an
+existing directory. Update the policy through the approved site procedure.
+Run `activate_selected_generation -f ./compose.yaml`. Keep the old generation
+until the checked
+generation passes preflight and live verification. Never merge files from
+generations. Keep the state directory in its original path.
+
+Remove the held prior generation only after live verification and the site
+recovery policy permit its cleanup. If recovery fails before install, remove
+the recovery work directory and keep the original generation. If recovery fails after
+the recovery directory is selected or the policy changes, keep the agent
+stopped and preserve both generations under the incident retention rule. Stop
+further use if cleanup fails.
+
+This credential procedure does not back up or recover Aster application
+state. The Blob store binds its owner record to the exact database path and
+backing. A copied database can fail closed after restore. Use no copied-state
+recovery claim until Aster supplies and tests a supported mechanism.
 
 For suspected credential disclosure, stop the affected service if policy
 requires it, preserve approved forensic evidence without copying secrets into
@@ -394,25 +567,56 @@ them only under the site's incident and cleanup procedure.
 
 `docker compose down` removes this project's containers and default network but
 preserves `ASTER_STATE_DIR`; use it for ordinary service cleanup. Final
-decommissioning is a separate authorized action. Stop the exact project,
-inspect the exact user-owned path, and only then remove it:
-
-```sh
-docker compose -f ./compose.yaml down
-test "$(dirname "$ASTER_STATE_DIR")" = "$ASTER_DEPLOYMENT_ROOT"
-find "$ASTER_STATE_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
-rm --one-file-system -r -- "$ASTER_STATE_DIR"
-```
+decommissioning is a separate authorized action.
 
 After the authority confirms that rollback and recovery are no longer allowed,
-inspect the exact selected generation path and logically remove only that
-directory:
+remove the current policy record and check that its host path is absent. Run
+preflight. Record either the Aster `credential policy is unavailable` error or
+the Compose missing-source error. A different failure does not prove permission
+removal. Then stop the agent and verify the stop. If the stop fails, do not
+clean up or claim destruction. A non-current generation is already not
+permitted. Inspect the exact selected generation path and remove only that
+directory. Then remove the project. Inspect the exact state path before state
+cleanup:
 
 ```sh
+chmod 0600 "$ASTER_CREDENTIAL_POLICY_FILE"
+rm -- "$ASTER_CREDENTIAL_POLICY_FILE"
+sync -f "$ASTER_CONTROL_DIR"
+test ! -e "$ASTER_CREDENTIAL_POLICY_FILE"
+export ASTER_POLICY_REJECT_OUTPUT="$(mktemp "$ASTER_CONTROL_DIR/.policy-reject.XXXXXX")"
+if docker compose -f ./compose.yaml run --rm preflight \
+  > "$ASTER_POLICY_REJECT_OUTPUT" 2>&1; then
+  rm -- "$ASTER_POLICY_REJECT_OUTPUT"
+  exit 1
+fi
+if grep -Fq 'credential policy is unavailable' "$ASTER_POLICY_REJECT_OUTPUT"; then
+  :
+elif grep -Fq "$ASTER_CREDENTIAL_POLICY_FILE" "$ASTER_POLICY_REJECT_OUTPUT" && \
+  grep -Eqi 'does not exist|not found|no such file' "$ASTER_POLICY_REJECT_OUTPUT"; then
+  :
+else
+  sed -n '1,20p' "$ASTER_POLICY_REJECT_OUTPUT" >&2
+  rm -- "$ASTER_POLICY_REJECT_OUTPUT"
+  exit 1
+fi
+rm -- "$ASTER_POLICY_REJECT_OUTPUT"
+test ! -e "$ASTER_CREDENTIAL_POLICY_FILE"
+docker compose -f ./compose.yaml stop -t 40 aster-agent
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f ./compose.yaml ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
 test "$(dirname "$ASTER_CREDENTIAL_GENERATION_DIR")" = "$ASTER_GENERATION_PARENT"
 find "$ASTER_CREDENTIAL_GENERATION_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
 chmod 0700 "$ASTER_CREDENTIAL_GENERATION_DIR"
 rm --one-file-system -r -- "$ASTER_CREDENTIAL_GENERATION_DIR"
+docker compose -f ./compose.yaml down
+test "$(dirname "$ASTER_STATE_DIR")" = "$ASTER_DEPLOYMENT_ROOT"
+find "$ASTER_STATE_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
+rm --one-file-system -r -- "$ASTER_STATE_DIR"
+rm -f -- "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_TOKEN_INPUT"
 ```
 
 Repeat only for explicitly authorized retained generations. These commands do

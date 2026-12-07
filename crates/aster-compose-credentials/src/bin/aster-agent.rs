@@ -14,7 +14,8 @@ use aster_agent::{
     runtime::{AgentExit, AgentSignal, TokenReloadPolicy, run_customer_agent_with_credentials},
 };
 use aster_compose_credentials::{
-    ComposeActivation, ComposeProvisioningLoader, read_client_token_file,
+    ComposeActivation, ComposeClientToken, ComposeCredentialError, ComposeProvisioningLoader,
+    read_client_token_file, validate_policy_for_activation,
 };
 use sha2::{Digest as _, Sha256};
 
@@ -159,8 +160,30 @@ fn parse_invocation(arguments: impl Iterator<Item = String>) -> Result<Invocatio
 }
 
 fn load_compose_credentials() -> Result<(StartupCredentials, ComposeProvisioningLoader), BoxError> {
-    let token_envelope = read_client_token_file()?;
-    let activation = ComposeActivation::from_fixed_file()?;
+    load_compose_credentials_with(
+        ComposeActivation::from_fixed_file,
+        validate_policy_for_activation,
+        read_client_token_file,
+        ComposeProvisioningLoader::from_fixed_file,
+    )
+}
+
+fn load_compose_credentials_with<LoadActivation, ValidatePolicy, LoadToken, LoadBundle>(
+    load_activation: LoadActivation,
+    validate_policy: ValidatePolicy,
+    load_token: LoadToken,
+    load_bundle: LoadBundle,
+) -> Result<(StartupCredentials, ComposeProvisioningLoader), BoxError>
+where
+    LoadActivation: FnOnce() -> Result<ComposeActivation, ComposeCredentialError>,
+    ValidatePolicy: FnOnce(&ComposeActivation) -> Result<(), ComposeCredentialError>,
+    LoadToken: FnOnce() -> Result<ComposeClientToken, ComposeCredentialError>,
+    LoadBundle:
+        FnOnce(ComposeActivation) -> Result<ComposeProvisioningLoader, ComposeCredentialError>,
+{
+    let activation = load_activation()?;
+    validate_policy(&activation)?;
+    let token_envelope = load_token()?;
     let mut token_bytes = token_envelope.into_token_for_activation(&activation)?;
     let token = ClientToken::from_bytes(std::mem::take(&mut *token_bytes))?;
     let generation = CredentialGeneration::new(*activation.generation().as_bytes());
@@ -170,7 +193,7 @@ fn load_compose_credentials() -> Result<(StartupCredentials, ComposeProvisioning
         activation.operation(),
         Some(generation),
     );
-    let loader = ComposeProvisioningLoader::from_fixed_file(activation)?;
+    let loader = load_bundle(activation)?;
     Ok((credentials, loader))
 }
 
@@ -206,6 +229,91 @@ fn translated_signals() -> Result<tokio::sync::mpsc::Receiver<AgentSignal>, BoxE
         }
     });
     Ok(receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aster_compose_credentials::{
+        ComposeCredentialError, ComposeCredentialGeneration, ComposeCredentialReason,
+        encode_activation, provisioning_secret_ref,
+    };
+    use aster_mesh::ProvisioningLoadId;
+    use std::cell::RefCell;
+
+    fn activation() -> ComposeActivation {
+        let generation = ComposeCredentialGeneration::new([0x41; 32]);
+        let operation = ProvisioningLoadId::new([0x52; 32]);
+        let secret_ref = provisioning_secret_ref(generation, [0x63; 32]).expect("reference");
+        let encoded = encode_activation(generation, operation, &secret_ref).expect("activation");
+        ComposeActivation::from_bytes(&encoded).expect("parsed activation")
+    }
+
+    #[test]
+    fn policy_rejection_stops_before_token_and_bundle_reads() {
+        let calls = RefCell::new(Vec::new());
+
+        let result = load_compose_credentials_with(
+            || {
+                calls.borrow_mut().push("activation");
+                Ok(activation())
+            },
+            |_| {
+                calls.borrow_mut().push("policy");
+                Err(ComposeCredentialError::new(
+                    ComposeCredentialReason::InvalidPolicy,
+                ))
+            },
+            || {
+                calls.borrow_mut().push("token");
+                panic!("token read after policy rejection")
+            },
+            |_| {
+                calls.borrow_mut().push("bundle");
+                panic!("bundle read after policy rejection")
+            },
+        );
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("policy rejection accepted"),
+        };
+        assert_eq!(error.to_string(), "credential policy is invalid");
+        assert_eq!(*calls.borrow(), ["activation", "policy"]);
+    }
+
+    #[test]
+    fn matching_policy_proceeds_to_the_token_read() {
+        let calls = RefCell::new(Vec::new());
+
+        let result = load_compose_credentials_with(
+            || {
+                calls.borrow_mut().push("activation");
+                Ok(activation())
+            },
+            |_| {
+                calls.borrow_mut().push("policy");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("token");
+                Err(ComposeCredentialError::new(
+                    ComposeCredentialReason::InvalidToken,
+                ))
+            },
+            |_| {
+                calls.borrow_mut().push("bundle");
+                panic!("bundle read after token rejection")
+            },
+        );
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("token rejection accepted"),
+        };
+        assert_eq!(error.to_string(), "credential token is invalid");
+        assert_eq!(*calls.borrow(), ["activation", "policy", "token"]);
+    }
 }
 
 #[cfg(not(unix))]

@@ -471,13 +471,16 @@ test "$ASTER_GID" -ne 0
 export COMPOSE_PROJECT_NAME=aster-site-a
 export ASTER_DEPLOYMENT_ROOT="$(pwd -P)/$COMPOSE_PROJECT_NAME"
 export ASTER_GENERATION_PARENT="$ASTER_DEPLOYMENT_ROOT/credential-generations"
+export ASTER_CONTROL_DIR="$ASTER_DEPLOYMENT_ROOT/control"
+export ASTER_CREDENTIAL_POLICY_FILE="$ASTER_CONTROL_DIR/aster-credential-policy.json"
 export ASTER_STATE_DIR="$ASTER_DEPLOYMENT_ROOT/state"
 export ASTER_TRANSFER_DIR="$ASTER_DEPLOYMENT_ROOT/transfer"
 export ASTER_TOKEN_INPUT="$ASTER_DEPLOYMENT_ROOT/input/client-token"
 export ASTER_BUNDLE_INPUT="$ASTER_DEPLOYMENT_ROOT/input/mission.astpb03"
 
 install -d -m 0700 "$ASTER_DEPLOYMENT_ROOT" \
-  "$ASTER_GENERATION_PARENT" "$ASTER_STATE_DIR" "$ASTER_TRANSFER_DIR" \
+  "$ASTER_GENERATION_PARENT" "$ASTER_CONTROL_DIR" \
+  "$ASTER_STATE_DIR" "$ASTER_TRANSFER_DIR" \
   "$ASTER_DEPLOYMENT_ROOT/input"
 umask 077
 openssl rand -hex 32 > "$ASTER_TOKEN_INPUT"
@@ -489,6 +492,10 @@ Keep `$ASTER_TOKEN_INPUT` owner-only: the credential generator wraps a copy
 for the agent, while the one-shot `asterctl` service mounts this plaintext
 input as its only credential. Regenerate and retain the matching input when
 rotating the API token.
+
+Keep one Bash session for this runbook. Before Step 3, use the
+[failure-handling block](release/docker-compose.md#custody-boundary). It defines
+`activate_selected_generation` and stops the agent after a failed switch.
 
 ### Step 3: create a credential generation
 
@@ -511,12 +518,20 @@ export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-
 test -d "$ASTER_CREDENTIAL_GENERATION_DIR"
 chmod 0500 "$ASTER_CREDENTIAL_GENERATION_DIR"
 jq . "$ASTER_CREDENTIAL_GENERATION_DIR/manifest.json"
+export ASTER_CREDENTIAL_GENERATION="$(
+  jq -er '.generation' "$ASTER_CREDENTIAL_GENERATION_DIR/manifest.json"
+)"
+rm -- "$ASTER_BUNDLE_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
 ```
 
 Do not print the other generation files. This command installs an existing
 bundle; it does not issue one. The explicit host-side mode enforcement is
 idempotent and covers engines whose bind-mount layer does not preserve the
 container's final directory-mode change.
+After the site approves this generation, use the
+[complete Compose procedure](release/docker-compose.md#permit-one-generation)
+for the approval record and policy update. Do not continue without approval.
 
 ### Step 4: configure and start
 
@@ -536,10 +551,9 @@ Add only reviewed peers, Blob interests, and capacity values. Then run:
 ```sh
 docker compose -f "$ASTER_COMPOSE_FILE" config --format json \
   > /tmp/aster-compose.rendered.json
-docker compose -f "$ASTER_COMPOSE_FILE" run --rm preflight
-docker compose -f "$ASTER_COMPOSE_FILE" \
-  up -d --force-recreate aster-agent
-docker compose -f "$ASTER_COMPOSE_FILE" run --rm verify
+if ! activate_selected_generation -f "$ASTER_COMPOSE_FILE"; then
+  exit 1
+fi
 docker compose -f "$ASTER_COMPOSE_FILE" ps
 ```
 
@@ -609,9 +623,9 @@ then confirm a later read reports expiry rather than returning content.
 ### Step 6: verify durable data after agent replacement
 
 ```sh
-docker compose -f "$ASTER_COMPOSE_FILE" \
-  up -d --force-recreate aster-agent
-docker compose -f "$ASTER_COMPOSE_FILE" run --rm verify
+if ! activate_selected_generation -f "$ASTER_COMPOSE_FILE"; then
+  exit 1
+fi
 docker compose -f "$ASTER_COMPOSE_FILE" run --rm asterctl --json query \
   --topic chat.events --scope mission/team/alpha
 docker compose -f "$ASTER_COMPOSE_FILE" run --rm asterctl \
@@ -670,12 +684,10 @@ export ASTER_MESH_BIND_ADDRESS='<THIS_HOST_ZEROTIER_IPV4>'
 export ASTER_MESH_PUBLISHED_PORT=8183
 docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
   config --format json > /tmp/aster-compose.remote.rendered.json
-docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
-  run --rm preflight
-docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
-  up -d --force-recreate aster-agent
-docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
-  run --rm verify
+if ! activate_selected_generation \
+  -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE"; then
+  exit 1
+fi
 ```
 
 Proceed only after preflight passes and verification prints
@@ -728,14 +740,23 @@ and matching Blob hashes—not contact counters alone—prove transfer.
 
 ### Rotate or stop
 
-For rotation, create and select a new generation, repeat validation and
-preflight, then force-create and verify. Do not use `docker compose restart`.
+For rotation, create and select a new generation. Stop and check the current
+agent. Record approval and update the policy with the complete Compose
+procedure. Then use the failure-safe switch below. Do not use `docker compose
+restart`.
 For the default closed profile:
 
 ```sh
-docker compose -f "$ASTER_COMPOSE_FILE" \
-  up -d --force-recreate aster-agent
-docker compose -f "$ASTER_COMPOSE_FILE" run --rm verify
+export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-hex>"
+export ASTER_CREDENTIAL_GENERATION="$(
+  jq -er '.generation' "$ASTER_CREDENTIAL_GENERATION_DIR/manifest.json"
+)"
+test "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")" = \
+  "generation-$ASTER_CREDENTIAL_GENERATION"
+# Complete the authorization checks and policy update in the Compose guide.
+if ! activate_selected_generation -f "$ASTER_COMPOSE_FILE"; then
+  exit 1
+fi
 ```
 
 Stop or remove this project's containers and network:
@@ -748,10 +769,10 @@ docker compose -f "$ASTER_COMPOSE_FILE" down
 Remote-mesh lifecycle commands:
 
 ```sh
-docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
-  up -d --force-recreate aster-agent
-docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
-  run --rm verify
+if ! activate_selected_generation \
+  -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE"; then
+  exit 1
+fi
 docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
   stop -t 40 aster-agent
 docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
