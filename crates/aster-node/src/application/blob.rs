@@ -268,7 +268,7 @@ impl fmt::Display for BlobSubscriptionId {
 /// The selector covers exact signed publications in the selected topic and
 /// scope. When descendants are enabled, each descendant scope remains visible
 /// in its delivery metadata. The request changes only the local application
-/// ledger; durable Blob receive interests govern network receipt separately.
+/// ledger; Blob receive interests govern network receipt separately.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlobSubscriptionRequest {
     pub operation_key: Vec<u8>,
@@ -890,7 +890,7 @@ pub struct SelectedBlobHandle {
 }
 
 impl SelectedBlobHandle {
-    /// Reads the complete durable Blob receive policy.
+    /// Reads the complete Blob receive policy.
     pub async fn blob_receive_interests(
         &self,
     ) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
@@ -904,7 +904,8 @@ impl SelectedBlobHandle {
     }
 
     /// Replaces the complete policy. Empty means receive none. Success follows
-    /// durable storage, live application, and quiescence of removed receives.
+    /// a mission database commit, live application, and completion of receive
+    /// cancellation.
     /// Once admitted, dropping the waiter does not cancel the replacement.
     pub async fn replace_blob_receive_interests(
         &self,
@@ -2491,7 +2492,7 @@ impl SelectedBlobNode {
             .map_err(|error| application_error("blob receive interests", error.into()))
     }
 
-    /// Replaces the complete durable receive policy while stopped.
+    /// Replaces the complete receive policy in the mission database while stopped.
     pub fn replace_blob_receive_interests(
         &self,
         interests: &[BlobReceiveInterest],

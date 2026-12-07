@@ -3,7 +3,7 @@
 .\" Clean Room — Privileged
 .TH ASTERCTL-BLOB-INTERESTS 1 "2026-12-07" "Aster" "User Commands"
 .SH NAME
-asterctl-blob-interests \- read or replace durable Blob receive interests
+asterctl-blob-interests \- read or replace Blob receive interests
 .SH SYNOPSIS
 .B asterctl
 .RI [ GLOBAL-OPTIONS ]
@@ -23,9 +23,9 @@ An empty list receives no Blobs. The list survives restart and is loaded before
 mesh startup. Set requires between 1 and 256 unique selectors; clear stores an
 empty list. Set replaces the entire list atomically.
 .PP
-Success follows durable save, live policy application, and quiescence of removed
-receives, including storage workers. Unrelated transfers, serving, and stored
-data are preserved. A dropped client waiter does not undo an admitted update.
+Success means the node has saved the list in the mission database, applied it,
+and stopped removed receives, including their storage workers.
+Unrelated transfers, serving, and stored data are preserved. A dropped client waiter does not undo an admitted update.
 Read the list or retry the complete replacement after an uncertain result.
 .PP
 Receive interests do not grant authorization or create application subscriptions.

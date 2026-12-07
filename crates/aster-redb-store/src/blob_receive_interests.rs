@@ -54,7 +54,7 @@ impl Store {
         read_snapshot(&table, authority)
     }
 
-    /// Durably replaces the entire local receive policy in one transaction.
+    /// Replaces the entire local receive policy in one database transaction.
     ///
     /// This storage operation does not apply policy to running network tasks.
     /// The running node must serialize persistence with live application and

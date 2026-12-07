@@ -1,4 +1,4 @@
-//! Durable receive intent and cancellation, independent of contact policy leases.
+//! Stored receive interests and cancellation, independent of contact policy leases.
 
 use aster_mesh::{Scope, Topic};
 use aster_redb_store::{BlobReceiveInterest, Store, StoreError};
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn durable_queue_survives_dropped_waiter_failure_retry_and_restart() {
+    async fn update_queue_survives_dropped_waiter_failure_retry_and_restart() {
         let path = std::env::temp_dir().join(format!(
             "aster270-policy-{}-{}.redb",
             std::process::id(),

@@ -524,7 +524,7 @@ requires an owner-provisioned bearer token from an owner-only regular file.
 This makes the deployment unit suitable for a same-host process or Kubernetes
 sidecar, not a remotely exposed service. State and Record interests configure
 mesh carriage; their live application RPCs remain unavailable until
-handle-backed APIs exist. Blob receive interests are durable live policy set through the Blob API;
+handle-backed APIs exist. The Blob API sets receive interests in the mission database;
 they do not grant or configure application API access. The explicitly named
 unprotected-reference mission
 bundle is non-production provisioning and must remain owner-only on supported

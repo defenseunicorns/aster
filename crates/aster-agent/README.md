@@ -29,13 +29,13 @@ feature and an already running agent at `127.0.0.1:8181`; pass its provisioned
 client token (without the `Bearer ` prefix). See the
 [agent quickstart](../../docs/quickstart/connect-agent.md) for local setup.
 
-Blob receive interests are a durable mission-local policy, loaded before mesh
-startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
+The mission database stores Blob receive interests. The node restores them before
+mesh startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
 to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
 topic/scope pairs; descendant scopes are not implicit.
 
-A successful replacement means the list is durably saved, active in the running
-node, and removed receives have stopped, including their storage workers.
+A successful replacement means the node has saved the list in the mission database,
+applied it, and stopped removed receives, including their storage workers.
 Unrelated transfers, serving, and stored data remain available. A dropped client
 waiter does not undo an admitted update; read the list or retry the complete
 replacement to resolve an uncertain result. The list survives restart.

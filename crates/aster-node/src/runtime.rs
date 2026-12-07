@@ -1180,7 +1180,7 @@ pub struct MutableSourceInterests {
 
 impl MutableSourceInterests {
     /// Creates explicit State and Record selector sets. Blob receive policy is
-    /// managed durably through the selected Blob API.
+    /// stored in the mission database through the selected Blob API.
     pub fn new(state: Vec<SourceInterestSelector>, record: Vec<SourceInterestSelector>) -> Self {
         Self {
             state,
@@ -1190,7 +1190,7 @@ impl MutableSourceInterests {
         }
     }
 
-    // Legacy contact fixtures seed durable policy explicitly in their harness.
+    // Legacy contact fixtures save receive interests explicitly in their harness.
     #[cfg(test)]
     fn with_test_blob_policy(mut self, blob: Vec<SourceInterestSelector>) -> Self {
         self.test_blob_policy = Some(blob);
@@ -63067,7 +63067,7 @@ mod tests {
                 .unwrap();
             assert!(
                 checkpoint.durable_pack_checkpoint().is_some(),
-                "admitted commit finishes durably before success"
+                "admitted database commit finishes before success"
             );
             drop(checkpoint);
             let probe = pipeline_probe.as_ref().unwrap();
@@ -64290,8 +64290,8 @@ mod tests {
             None
         );
 
-        // Blob intent is durable now; omitting startup selectors does not clear
-        // the policy retained by the rejected Blob contact above.
+        // The mission database stores Blob interests. Omitting startup selectors
+        // does not clear the policy retained by the rejected Blob contact above.
         for store in [&source_store, &receiver_store] {
             store.replace_blob_receive_interests(&[]).unwrap();
         }

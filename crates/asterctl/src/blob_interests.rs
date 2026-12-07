@@ -1,6 +1,6 @@
 use crate::{api, validation};
 
-pub const HELP: &str = "Usage: asterctl [OPTIONS] blob interests list|set TOPIC@SCOPE...|clear\n\nReplace the complete durable local Blob receive policy. Empty receives none.\nSet requires at least one unique exact TOPIC@SCOPE selector (maximum 256).\nRemoval cancels unmatched receives; stored data and serving are retained.\nSee asterctl --help for global options.\n";
+pub const HELP: &str = "Usage: asterctl [OPTIONS] blob interests list|set TOPIC@SCOPE...|clear\n\nReplace the complete local Blob receive policy. Empty receives none.\nSet requires at least one unique exact TOPIC@SCOPE selector (maximum 256).\nRemoval cancels unmatched receives; stored data and serving are retained.\nSee asterctl --help for global options.\n";
 
 #[derive(Debug, PartialEq)]
 pub enum Action {

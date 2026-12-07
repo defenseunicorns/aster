@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Durable live Blob receive policy with atomic full-list replacement, selective
-  cancellation and storage-worker quiescence. Added `GetBlobInterests`,
+- Blob receive interests stored in the mission database with atomic full-list
+  replacement and cancellation that waits for storage workers. Added `GetBlobInterests`,
   `SetBlobInterests`, and `asterctl blob interests list|set|clear`. Empty policies
   receive no Blobs; stored data and serving remain available.
 

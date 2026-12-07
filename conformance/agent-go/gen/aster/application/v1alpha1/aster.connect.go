@@ -100,10 +100,11 @@ const (
 // AsterApplicationServiceClient is a client for the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceClient interface {
-	// GetBlobInterests reads the complete durable local receive policy.
+	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
-	// Success follows durable save, live application, and cancellation quiescence.
+	// Success follows a mission database commit, live application, and completion
+	// of receive cancellation.
 	SetBlobInterests(context.Context, *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error)
 	// GetStatus returns a bounded local synchronization snapshot.
 	GetStatus(context.Context, *connect.Request[GetStatusRequest]) (*connect.Response[GetStatusResponse], error)
@@ -431,10 +432,11 @@ func (c *asterApplicationServiceClient) ReadBlob(ctx context.Context, req *conne
 // AsterApplicationServiceHandler is an implementation of the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceHandler interface {
-	// GetBlobInterests reads the complete durable local receive policy.
+	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
-	// Success follows durable save, live application, and cancellation quiescence.
+	// Success follows a mission database commit, live application, and completion
+	// of receive cancellation.
 	SetBlobInterests(context.Context, *connect.Request[SetBlobInterestsRequest]) (*connect.Response[SetBlobInterestsResponse], error)
 	// GetStatus returns a bounded local synchronization snapshot.
 	GetStatus(context.Context, *connect.Request[GetStatusRequest]) (*connect.Response[GetStatusResponse], error)

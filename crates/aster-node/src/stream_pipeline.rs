@@ -1365,7 +1365,7 @@ where
                     return Err(PipelineError::Cancelled);
                 }
                 let sink_started = Instant::now();
-                // Finish an admitted sink operation, including a blocking durable
+                // Finish an admitted sink operation, including a blocking database
                 // commit, before shutting down and joining the mapper workers.
                 sink(pending.mapped).await?;
                 add_observation(
