@@ -11,6 +11,8 @@ publish = false
 fuzzing = ["aster-mesh/fuzzing"]
 nearby-discovery = ["aster-iroh/nearby-discovery"]
 device-validation = ["aster-mesh/test-utils"]
+transport-startup-internal = []
+transport-startup-test-support = ["transport-startup-internal"]
 
 [lib]
 name = "aster_node"

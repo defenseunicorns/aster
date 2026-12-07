@@ -3,6 +3,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, Weak},
@@ -10,6 +11,7 @@ use std::{
 };
 
 use aster_contact::OrderedContact;
+use aster_contact::StableCarrierId;
 use aster_mesh::NodeId;
 use tokio::sync::{mpsc, watch};
 
@@ -38,6 +40,146 @@ impl EventTransportKind {
     /// Returns the stable local kind identifier.
     pub const fn as_u16(self) -> u16 {
         self.0
+    }
+}
+
+/// Carrier evidence required by one node-authorized Event route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventCarrierConstraint {
+    /// The carrier must independently authenticate this exact stable identity.
+    Authenticated(StableCarrierId),
+    /// The carrier supplies only a locator; the mission handshake authenticates the peer.
+    MissionAuthenticatedLocator,
+}
+
+/// One immutable Event route requested for a node startup.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct AuthorizedEventRoute {
+    /// Exact mission peer selected by node-owned startup authority.
+    pub peer: NodeId,
+    /// Exact transport allowed for this route.
+    pub transport: EventTransportKind,
+    /// Exact carrier evidence required before the mission handshake.
+    pub carrier: EventCarrierConstraint,
+    /// Emission policy bound to this peer's semantic admission.
+    pub emission: crate::EventEmissionPolicy,
+}
+
+impl fmt::Debug for AuthorizedEventRoute {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedEventRoute")
+            .field("transport", &self.transport)
+            .field("emission", &self.emission)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Validation failure for an immutable Event startup roster.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthorizedEventRosterError {
+    /// The roster exceeds the fixed node eligibility bound.
+    TooManyRoutes,
+    /// The same route was supplied more than once.
+    DuplicateRoute,
+    /// One peer and transport were assigned contradictory carrier constraints.
+    ConflictingRoute,
+    /// Routes for one mission peer disagree on semantic emission policy.
+    ConflictingPeerEmissionPolicy,
+    /// The carrier constraint is not valid for the selected transport.
+    TransportCarrierMismatch,
+}
+
+impl fmt::Display for AuthorizedEventRosterError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::TooManyRoutes => "authorized Event roster exceeds its route bound",
+            Self::DuplicateRoute => "authorized Event roster contains a duplicate route",
+            Self::ConflictingRoute => "authorized Event roster contains a conflicting route",
+            Self::ConflictingPeerEmissionPolicy => {
+                "authorized Event routes for one peer disagree on emission policy"
+            }
+            Self::TransportCarrierMismatch => {
+                "authorized Event route carrier constraint does not match its transport"
+            }
+        })
+    }
+}
+
+impl std::error::Error for AuthorizedEventRosterError {}
+
+/// Bounded, validated Event routes for one immutable node startup generation.
+#[derive(Eq, PartialEq)]
+pub struct AuthorizedEventRoster {
+    routes: Vec<AuthorizedEventRoute>,
+}
+
+impl fmt::Debug for AuthorizedEventRoster {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AuthorizedEventRoster")
+            .field("route_count", &self.routes.len())
+            .finish()
+    }
+}
+
+impl AuthorizedEventRoster {
+    /// Validates and retains one complete startup route roster.
+    pub fn try_new(
+        routes: impl IntoIterator<Item = AuthorizedEventRoute>,
+    ) -> Result<Self, AuthorizedEventRosterError> {
+        let mut validated = Vec::new();
+        let mut peer_policy = BTreeMap::new();
+        let mut exact_routes =
+            BTreeMap::<(NodeId, EventTransportKind), AuthorizedEventRoute>::new();
+        for route in routes {
+            if validated.len() == MAX_EVENT_PEER_ELIGIBILITY {
+                return Err(AuthorizedEventRosterError::TooManyRoutes);
+            }
+            let carrier_matches_transport = matches!(
+                (route.transport, route.carrier),
+                (
+                    EventTransportKind::IROH_QUIC_V1,
+                    EventCarrierConstraint::Authenticated(_)
+                ) | (
+                    EventTransportKind::BLE_L2CAP_V1,
+                    EventCarrierConstraint::MissionAuthenticatedLocator
+                )
+            );
+            if !carrier_matches_transport {
+                return Err(AuthorizedEventRosterError::TransportCarrierMismatch);
+            }
+            if let Some(existing) = exact_routes.get(&(route.peer, route.transport)) {
+                return if existing == &route {
+                    Err(AuthorizedEventRosterError::DuplicateRoute)
+                } else if existing.emission != route.emission {
+                    Err(AuthorizedEventRosterError::ConflictingPeerEmissionPolicy)
+                } else {
+                    Err(AuthorizedEventRosterError::ConflictingRoute)
+                };
+            }
+            if peer_policy
+                .get(&route.peer)
+                .is_some_and(|emission| *emission != route.emission)
+            {
+                return Err(AuthorizedEventRosterError::ConflictingPeerEmissionPolicy);
+            }
+            peer_policy.insert(route.peer, route.emission);
+            exact_routes.insert((route.peer, route.transport), route);
+            validated.push(route);
+        }
+        Ok(Self { routes: validated })
+    }
+
+    pub(crate) fn into_routes(self) -> Vec<AuthorizedEventRoute> {
+        self.routes
+    }
+
+    /// Returns the exact routes for host startup preflight.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub fn routes(&self) -> &[AuthorizedEventRoute] {
+        &self.routes
     }
 }
 
@@ -353,8 +495,12 @@ fn prune_invalid_pending_cohorts(
 
 type EventAttemptFuture =
     Pin<Box<dyn Future<Output = Result<(), ContactOutcome>> + Send + 'static>>;
-type EventAttemptRunner =
-    Arc<dyn Fn(Arc<dyn OrderedContact>) -> EventAttemptFuture + Send + Sync + 'static>;
+type EventAttemptRunner = Arc<
+    dyn Fn(EventTransportKind, Arc<dyn OrderedContact>) -> EventAttemptFuture
+        + Send
+        + Sync
+        + 'static,
+>;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct EventCohortKey {
@@ -575,6 +721,16 @@ impl AutomaticEventTransportHandle {
             .contains_key(&kind)
     }
 
+    pub(crate) fn has_any_registration(&self) -> bool {
+        !self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .adapters
+            .is_empty()
+    }
+
     #[cfg(test)]
     fn with_clock<F>(clock: F) -> Self
     where
@@ -704,6 +860,7 @@ impl AutomaticEventTransportHandle {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn request_attempt_admission<F, Fut>(
         &self,
         mission: NodeId,
@@ -719,11 +876,32 @@ impl AutomaticEventTransportHandle {
             peer,
             EventAttemptRetention::DurableGeneration,
             false,
+            move |_kind, contact| runner(contact),
+        )
+        .0
+    }
+
+    pub(crate) fn request_attempt_admission_with_kind<F, Fut>(
+        &self,
+        mission: NodeId,
+        peer: NodeId,
+        runner: F,
+    ) -> EventAttemptAdmission
+    where
+        F: Fn(EventTransportKind, Arc<dyn OrderedContact>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), ContactOutcome>> + Send + 'static,
+    {
+        self.request_attempt_admission_inner(
+            mission,
+            peer,
+            EventAttemptRetention::DurableGeneration,
+            false,
             runner,
         )
         .0
     }
 
+    #[cfg(test)]
     pub(crate) fn request_observed_attempt<F, Fut>(
         &self,
         mission: NodeId,
@@ -732,6 +910,29 @@ impl AutomaticEventTransportHandle {
     ) -> (EventAttemptAdmission, EventAttemptObservation)
     where
         F: Fn(Arc<dyn OrderedContact>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), ContactOutcome>> + Send + 'static,
+    {
+        let (admission, observation) = self.request_attempt_admission_inner(
+            mission,
+            peer,
+            EventAttemptRetention::CallerOwned,
+            true,
+            move |_kind, contact| runner(contact),
+        );
+        (
+            admission,
+            observation.expect("observed attempts always return their completion observation"),
+        )
+    }
+
+    pub(crate) fn request_observed_attempt_with_kind<F, Fut>(
+        &self,
+        mission: NodeId,
+        peer: NodeId,
+        runner: F,
+    ) -> (EventAttemptAdmission, EventAttemptObservation)
+    where
+        F: Fn(EventTransportKind, Arc<dyn OrderedContact>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), ContactOutcome>> + Send + 'static,
     {
         let (admission, observation) = self.request_attempt_admission_inner(
@@ -756,7 +957,7 @@ impl AutomaticEventTransportHandle {
         runner: F,
     ) -> (EventAttemptAdmission, Option<EventAttemptObservation>)
     where
-        F: Fn(Arc<dyn OrderedContact>) -> Fut + Send + Sync + 'static,
+        F: Fn(EventTransportKind, Arc<dyn OrderedContact>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), ContactOutcome>> + Send + 'static,
     {
         let mut state = self
@@ -843,7 +1044,8 @@ impl AutomaticEventTransportHandle {
                 observed.then(|| completed_observation(Err(ContactOutcome::admission_busy())));
             return (EventAttemptAdmission::CapacityFull, completion);
         }
-        let runner: EventAttemptRunner = Arc::new(move |contact| Box::pin(runner(contact)));
+        let runner: EventAttemptRunner =
+            Arc::new(move |kind, contact| Box::pin(runner(kind, contact)));
         let (completion, observation) = event_attempt_completion();
         state.pending.push_back(PendingEventCohort {
             key,
@@ -1244,7 +1446,7 @@ impl EventOutboundAttempt {
             contact.close();
             return self.complete_run(&Err(outcome), contact.as_ref(), true);
         }
-        let runner = (Arc::clone(&self.runner))(Arc::clone(&contact));
+        let runner = (Arc::clone(&self.runner))(self.kind, Arc::clone(&contact));
         tokio::pin!(runner);
         let (result, contact_closed) = tokio::select! {
             biased;
@@ -1613,13 +1815,125 @@ mod tests {
     use super::*;
     use aster_contact::{
         CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler,
-        TransientLocator,
+        StableCarrierId, TransientLocator,
     };
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, UNIX_EPOCH};
 
     const MISSION: [u8; 32] = [0x11; 32];
     const PEER: [u8; 32] = [0x22; 32];
+
+    fn authorized_route(
+        peer: NodeId,
+        transport: EventTransportKind,
+        carrier: EventCarrierConstraint,
+        emission: crate::EventEmissionPolicy,
+    ) -> AuthorizedEventRoute {
+        AuthorizedEventRoute {
+            peer,
+            transport,
+            carrier,
+            emission,
+        }
+    }
+
+    #[test]
+    fn authorized_event_route_debug_redacts_peer_and_carrier_identity() {
+        let route = authorized_route(
+            [0xa5; 32],
+            EventTransportKind::IROH_QUIC_V1,
+            EventCarrierConstraint::Authenticated(StableCarrierId::new([0x5a; 32])),
+            crate::EventEmissionPolicy::Normal,
+        );
+        let route_debug = format!("{route:?}");
+        let roster_debug = format!(
+            "{:?}",
+            AuthorizedEventRoster::try_new([route]).expect("valid authorized route")
+        );
+
+        assert_eq!(
+            route_debug,
+            "AuthorizedEventRoute { transport: EventTransportKind(1), emission: Normal, .. }"
+        );
+        assert_eq!(roster_debug, "AuthorizedEventRoster { route_count: 1 }");
+    }
+
+    #[test]
+    fn authorized_event_transport_roster_rejects_duplicates_conflicts_and_excess_routes() {
+        let iroh = authorized_route(
+            PEER,
+            EventTransportKind::IROH_QUIC_V1,
+            EventCarrierConstraint::Authenticated(StableCarrierId::new([0x31; 32])),
+            crate::EventEmissionPolicy::Normal,
+        );
+        assert_eq!(
+            AuthorizedEventRoster::try_new([iroh, iroh]),
+            Err(AuthorizedEventRosterError::DuplicateRoute)
+        );
+
+        assert_eq!(
+            AuthorizedEventRoster::try_new([
+                iroh,
+                authorized_route(
+                    PEER,
+                    EventTransportKind::IROH_QUIC_V1,
+                    EventCarrierConstraint::Authenticated(StableCarrierId::new([0x32; 32])),
+                    crate::EventEmissionPolicy::Normal,
+                ),
+            ]),
+            Err(AuthorizedEventRosterError::ConflictingRoute)
+        );
+
+        assert_eq!(
+            AuthorizedEventRoster::try_new([
+                iroh,
+                authorized_route(
+                    PEER,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    EventCarrierConstraint::MissionAuthenticatedLocator,
+                    crate::EventEmissionPolicy::ReceiveOnly,
+                ),
+            ]),
+            Err(AuthorizedEventRosterError::ConflictingPeerEmissionPolicy)
+        );
+
+        let too_many = (0..=MAX_EVENT_PEER_ELIGIBILITY).map(|index| {
+            let mut peer = [0u8; 32];
+            peer[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            authorized_route(
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                EventCarrierConstraint::MissionAuthenticatedLocator,
+                crate::EventEmissionPolicy::Normal,
+            )
+        });
+        assert_eq!(
+            AuthorizedEventRoster::try_new(too_many),
+            Err(AuthorizedEventRosterError::TooManyRoutes)
+        );
+    }
+
+    #[test]
+    fn authorized_event_transport_roster_rejects_carrier_constraint_for_wrong_transport() {
+        assert_eq!(
+            AuthorizedEventRoster::try_new([authorized_route(
+                PEER,
+                EventTransportKind::BLE_L2CAP_V1,
+                EventCarrierConstraint::Authenticated(StableCarrierId::new([0x33; 32])),
+                crate::EventEmissionPolicy::Normal,
+            )]),
+            Err(AuthorizedEventRosterError::TransportCarrierMismatch)
+        );
+        assert_eq!(
+            AuthorizedEventRoster::try_new([authorized_route(
+                PEER,
+                EventTransportKind::IROH_QUIC_V1,
+                EventCarrierConstraint::MissionAuthenticatedLocator,
+                crate::EventEmissionPolicy::Normal,
+            )]),
+            Err(AuthorizedEventRosterError::TransportCarrierMismatch)
+        );
+    }
 
     struct TestOrderedContact;
 

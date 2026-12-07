@@ -2,17 +2,22 @@ use aster_ble_linux::{
     ContactLimits, ControllerConfig, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
     LeasedDiscoveryCredentialSet, LinkConfig, RING1_MAXIMUM_DEADLINE,
     RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, RosteredDiscoveryConfig,
-    RosteredSupervisorConfig, SupervisorConfig, spawn_linux_btle_event_supervisor,
-    spawn_linux_rostered_btle_event_supervisor,
+    RosteredSupervisorConfig, SupervisorConfig, spawn_linux_btle_carrier_supervisor,
+    spawn_linux_rostered_btle_carrier_supervisor,
 };
 use aster_host::{
     TrustedClockLeaseGuard, TrustedClockSample, UnprotectedReferenceAuthorityGuard,
     load_unprotected_reference_discovery_credentials,
 };
+use aster_contact::TransientLocator;
 use aster_node::{
-    MutableSourceInterests, NodeApplication, NodeOperatorOutputPolicy, TransportNeutralNodeConfig,
-    mission::UnprotectedReferenceMission, parse_node_id,
+    AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventEmissionPolicy,
+    EventTransportKind, MutableSourceInterests, NodeApplication, NodeOperatorOutputPolicy,
+    RunningNode, TransportNeutralNodeConfig, mission::UnprotectedReferenceMission, parse_node_id,
     start_externally_supervised_transport_neutral_node,
+};
+use aster_transport_startup::btle::{
+    LinuxBtleNodeContact, attach_linux_btle_event_route, commit_linux_btle_transport_admission,
 };
 use bluer::{Address, AddressType};
 use std::{
@@ -232,10 +237,22 @@ async fn run(config: EvaluationConfig) -> Result<(), String> {
             )
             .await
             .map_err(|_| "failed to start the transport-neutral node".to_owned())?;
-            let supervisor = spawn_linux_btle_event_supervisor(
-                supervisor_config,
-                node.ordered_event_contacts(),
-            );
+            let contact = linux_event_contact(&node, config.mission_peer)?;
+            let supervisor = spawn_linux_btle_carrier_supervisor(supervisor_config, contact);
+            if let Err(error) = commit_linux_btle_transport_admission(&node) {
+                let supervisor_result = supervisor
+                    .shutdown()
+                    .await
+                    .map_err(|shutdown| shutdown.to_string());
+                let node_result = node
+                    .shutdown()
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "node shutdown failed".to_owned());
+                supervisor_result?;
+                node_result?;
+                return Err(error.to_string());
+            }
             let wait_result = wait_for_fixed_stop(
                 wait_for_shutdown_signal(),
                 supervisor.wait_for_completion(),
@@ -288,10 +305,23 @@ async fn run(config: EvaluationConfig) -> Result<(), String> {
             )
             .await
             .map_err(|_| "failed to start the transport-neutral node".to_owned())?;
-            let supervisor = spawn_linux_rostered_btle_event_supervisor(
-                supervisor_config,
-                node.ordered_event_contacts(),
-            );
+            let contact = linux_event_contact(&node, config.mission_peer)?;
+            let supervisor =
+                spawn_linux_rostered_btle_carrier_supervisor(supervisor_config, contact);
+            if let Err(error) = commit_linux_btle_transport_admission(&node) {
+                let supervisor_result = supervisor
+                    .shutdown()
+                    .await
+                    .map_err(|shutdown| shutdown.to_string());
+                let node_result = node
+                    .shutdown()
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| "node shutdown failed".to_owned());
+                supervisor_result?;
+                node_result?;
+                return Err(error.to_string());
+            }
             let mut shutdown_signal = Box::pin(wait_for_shutdown_signal());
             let wait_result = loop {
                 tokio::select! {
@@ -331,6 +361,35 @@ async fn run(config: EvaluationConfig) -> Result<(), String> {
             .await
         }
     }
+}
+
+fn linux_event_contact(
+    node: &RunningNode,
+    peer: [u8; 32],
+) -> Result<std::sync::Arc<dyn aster_ble_linux::LinuxBtleCarrierContact>, String> {
+    let capability = node
+        .authorize_event_routes(
+            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                peer,
+                transport: EventTransportKind::BLE_L2CAP_V1,
+                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                emission: EventEmissionPolicy::Normal,
+            }])
+            .map_err(|_| "invalid Linux BTLE Event route".to_owned())?,
+        )
+        .map_err(|_| "failed to authorize Linux BTLE Event route".to_owned())?
+        .pop()
+        .ok_or_else(|| "Linux BTLE Event route authority was not issued".to_owned())?;
+    let route = attach_linux_btle_event_route(
+        node,
+        capability,
+        TransientLocator::new(b"linux-btle-evaluation".to_vec())
+            .map_err(|_| "invalid Linux BTLE route locator".to_owned())?,
+    )
+    .map_err(|_| "failed to attach Linux BTLE Event route".to_owned())?;
+    let contact = LinuxBtleNodeContact::new(std::sync::Arc::new(route))
+        .map_err(|error| error.to_string())?;
+    Ok(std::sync::Arc::new(contact))
 }
 
 fn load_reference_credentials(

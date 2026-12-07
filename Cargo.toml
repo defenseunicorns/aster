@@ -15,11 +15,13 @@ members = [
   "crates/asterctl",
   "crates/aster-node",
   "crates/aster-core",
+  "crates/aster-crypto",
   "crates/aster-host",
   "crates/aster-ble",
   "crates/aster-ffi",
   "crates/aster-provisioning-age",
   "crates/aster-systemd-credentials",
+  "crates/aster-transport-startup",
 ]
 exclude = ["fuzz"]
 
@@ -44,6 +46,7 @@ futures = "=0.3.34"
 getrandom = { version = "=0.4.3", default-features = false, features = ["sys_rng"] }
 hkdf = "=0.13.0"
 hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+hybrid-array = { version = "=0.4.14", features = ["zeroize"] }
 iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
 iroh-relay = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
 iroh-mdns-address-lookup = { version = "=0.6.1", default-features = false }

@@ -1,16 +1,16 @@
 use crate::{
     BluezSocketFactory, BtleAvailability, DriverError, DriverErrorKind, FixedRole,
     OpenCancellation, ValidatedConfig, ValidatedSupervisorConfig,
+    carrier_contact::{
+        LinuxBtleCarrierContact as CarrierContact,
+        LinuxBtleCarrierContactOperation as CarrierContactOperation,
+    },
     controller::{AvailabilityMonitor, BluezAvailabilityMonitor},
     open_contact_with_factory,
     peer::{BluezPeerAclObserver, PeerAclObserver},
     policy::{CappedBackoff, LifecycleCancellation},
 };
 use aster_contact::OrderedContact;
-use aster_node::{
-    ContactDisposition, ContactOutcome, ContactReason, MissionPeerExpectation,
-    OrderedEventContactHandle, OrderedEventContactRole, PeerReceipt,
-};
 use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 
@@ -19,20 +19,8 @@ const MAXIMUM_PEER_RETRY: Duration = Duration::from_secs(30);
 
 type ContactOpenFuture =
     Pin<Box<dyn Future<Output = Result<Arc<dyn OrderedContact>, DriverError>> + Send>>;
-pub(crate) type ContactAdmissionFuture =
-    Pin<Box<dyn Future<Output = Result<PeerReceipt, ContactOutcome>> + Send>>;
-
 trait ContactOpener: Send + Sync {
     fn open(&self, config: ValidatedConfig, cancellation: OpenCancellation) -> ContactOpenFuture;
-}
-
-pub(crate) trait ContactAdmission: Send + Sync {
-    fn run(
-        &self,
-        role: OrderedEventContactRole,
-        contact: Arc<dyn OrderedContact>,
-        peer: MissionPeerExpectation,
-    ) -> ContactAdmissionFuture;
 }
 
 struct ProductionContactOpener;
@@ -47,33 +35,15 @@ impl ContactOpener for ProductionContactOpener {
     }
 }
 
-impl ContactAdmission for OrderedEventContactHandle {
-    fn run(
-        &self,
-        role: OrderedEventContactRole,
-        contact: Arc<dyn OrderedContact>,
-        peer: MissionPeerExpectation,
-    ) -> ContactAdmissionFuture {
-        let contacts = self.clone();
-        Box::pin(async move { contacts.run(role, contact, peer).await })
-    }
-}
-
 /// Terminal, sanitized failures from the unattended Linux BTLE supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SupervisorError {
     /// Validated-impossible local driver configuration reached the contact loop.
     Configuration,
-    /// The node stopped admitting ordered Event contacts.
-    AdmissionClosed,
-    /// The node actor could not accept the contact.
-    ActorUnavailable,
-    /// The node actor stopped before completing the contact.
-    ActorStopped,
-    /// Authenticated work is suppressed until a new authority lifecycle recreates the supervisor.
-    ContactSuppressed(ContactReason),
-    /// A closed contact outcome forbids automatic retry.
-    ContactTerminal(ContactReason),
+    /// The contact consumer suspended this carrier owner.
+    ContactSuspended,
+    /// The contact consumer stopped this carrier owner.
+    ContactStopped,
     /// The controller monitor stopped with a closed driver category.
     Controller(DriverErrorKind),
     /// The discovery credential epoch ended cleanly and requires owner restart.
@@ -88,21 +58,8 @@ impl fmt::Display for SupervisorError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Configuration => formatter.write_str("Linux BTLE configuration failed"),
-            Self::AdmissionClosed => {
-                formatter.write_str("Linux BTLE ordered Event admission is closed")
-            }
-            Self::ActorUnavailable => {
-                formatter.write_str("Linux BTLE ordered Event actor is unavailable")
-            }
-            Self::ActorStopped => formatter.write_str("Linux BTLE ordered Event actor stopped"),
-            Self::ContactSuppressed(reason) => write!(
-                formatter,
-                "Linux BTLE ordered Event contact suppressed: {reason:?}"
-            ),
-            Self::ContactTerminal(reason) => write!(
-                formatter,
-                "Linux BTLE ordered Event contact terminated: {reason:?}"
-            ),
+            Self::ContactSuspended => formatter.write_str("Linux BTLE carrier owner suspended"),
+            Self::ContactStopped => formatter.write_str("Linux BTLE carrier owner stopped"),
             Self::Controller(kind) => write!(formatter, "Linux BTLE controller failed: {kind:?}"),
             Self::CredentialExpired => {
                 formatter.write_str("Linux BTLE discovery credential expired")
@@ -117,8 +74,8 @@ impl fmt::Display for SupervisorError {
 
 impl Error for SupervisorError {}
 
-/// Owned unattended Linux BTLE Event lifecycle.
-pub struct LinuxBtleEventSupervisor {
+/// Owned unattended Linux BTLE carrier lifecycle.
+pub struct LinuxBtleCarrierSupervisor {
     availability: watch::Receiver<BtleAvailability>,
     completion: watch::Receiver<bool>,
     cancellation: LifecycleCancellation,
@@ -126,7 +83,7 @@ pub struct LinuxBtleEventSupervisor {
     contacts: JoinHandle<Result<(), SupervisorError>>,
 }
 
-impl LinuxBtleEventSupervisor {
+impl LinuxBtleCarrierSupervisor {
     /// Returns a receiver for coarse controller availability.
     pub fn availability(&self) -> watch::Receiver<BtleAvailability> {
         self.availability.clone()
@@ -153,33 +110,33 @@ impl LinuxBtleEventSupervisor {
         let (contact_result, monitor_result) = tokio::join!(self.contacts, self.monitor);
         let contact_result = contact_result.map_err(|_| SupervisorError::TaskStopped);
         let monitor_result = monitor_result.map_err(|_| SupervisorError::TaskStopped);
-        eprintln!("BTLE_EVENT status=stopped");
+        eprintln!("BTLE_CARRIER status=stopped");
         contact_result??;
         monitor_result?.map_err(|error| SupervisorError::Controller(error.kind()))
     }
 }
 
-/// Starts one unattended Linux BTLE Event supervisor for the provisioned peer.
-pub fn spawn_linux_btle_event_supervisor(
+/// Starts one unattended Linux BTLE carrier supervisor.
+pub fn spawn_linux_btle_carrier_supervisor(
     config: ValidatedSupervisorConfig,
-    contacts: OrderedEventContactHandle,
-) -> LinuxBtleEventSupervisor {
-    spawn_linux_btle_event_supervisor_with(
+    contacts: Arc<dyn CarrierContact>,
+) -> LinuxBtleCarrierSupervisor {
+    spawn_linux_btle_carrier_supervisor_with(
         config,
-        Arc::new(contacts),
+        contacts,
         Arc::new(BluezAvailabilityMonitor::new()),
         Arc::new(ProductionContactOpener),
         Arc::new(BluezPeerAclObserver::new()),
     )
 }
 
-fn spawn_linux_btle_event_supervisor_with(
+fn spawn_linux_btle_carrier_supervisor_with(
     config: ValidatedSupervisorConfig,
-    admission: Arc<dyn ContactAdmission>,
+    contacts: Arc<dyn CarrierContact>,
     monitor: Arc<dyn AvailabilityMonitor>,
     opener: Arc<dyn ContactOpener>,
     peer_observer: Arc<dyn PeerAclObserver>,
-) -> LinuxBtleEventSupervisor {
+) -> LinuxBtleCarrierSupervisor {
     let cancellation = LifecycleCancellation::new();
     let initial = BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
     let (updates, availability) = watch::channel(initial);
@@ -209,7 +166,7 @@ fn spawn_linux_btle_event_supervisor_with(
             contact_availability,
             contact_cancellation,
             opener,
-            admission,
+            contacts,
             peer_observer,
         )
         .await;
@@ -217,7 +174,7 @@ fn spawn_linux_btle_event_supervisor_with(
         result
     });
 
-    LinuxBtleEventSupervisor {
+    LinuxBtleCarrierSupervisor {
         availability,
         completion,
         cancellation,
@@ -246,7 +203,7 @@ async fn run_contact_loop(
     mut availability: watch::Receiver<BtleAvailability>,
     cancellation: LifecycleCancellation,
     opener: Arc<dyn ContactOpener>,
-    admission: Arc<dyn ContactAdmission>,
+    contacts: Arc<dyn CarrierContact>,
     peer_observer: Arc<dyn PeerAclObserver>,
 ) -> Result<(), SupervisorError> {
     loop {
@@ -263,17 +220,14 @@ async fn run_contact_loop(
                 &mut availability,
                 &cancellation,
                 opener.as_ref(),
-                admission.as_ref(),
+                contacts.as_ref(),
                 peer_observer.as_ref(),
             )
             .await?
             {
-                AttemptOutcome::Success(receipt) => {
+                AttemptOutcome::Success => {
                     backoff.reset();
-                    eprintln!(
-                        "BTLE_EVENT status=contact-complete offered={} fetched={} inserted={}",
-                        receipt.offered, receipt.fetched, receipt.inserted
-                    );
+                    eprintln!("BTLE_CARRIER status=contact-complete");
                     if config.role() == FixedRole::Listener {
                         continue;
                     }
@@ -288,7 +242,7 @@ async fn run_contact_loop(
                 AttemptOutcome::Retry(category) => {
                     let delay = backoff.next_delay();
                     eprintln!(
-                        "BTLE_EVENT status=contact-failed category={category:?} retry_ms={}",
+                        "BTLE_CARRIER status=contact-failed category={category:?} retry_ms={}",
                         delay.as_millis()
                     );
                     match wait_for_delay(delay, &mut availability, &cancellation).await {
@@ -315,53 +269,15 @@ enum RetryCategory {
     Cancelled,
     Transport,
     PeerRejected,
-    AdmissionBusy,
-    Contact,
-}
-
-struct ContactCompletion {
-    offered: usize,
-    fetched: usize,
-    inserted: usize,
-}
-
-impl From<PeerReceipt> for ContactCompletion {
-    fn from(receipt: PeerReceipt) -> Self {
-        Self {
-            offered: receipt.offered,
-            fetched: receipt.fetched,
-            inserted: receipt.inserted,
-        }
-    }
+    CarrierContact,
 }
 
 enum AttemptOutcome {
-    Success(ContactCompletion),
+    Success,
     Retry(RetryCategory),
     Reselect,
     Changed,
     Stopped,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ContactScheduleEffect {
-    RetryLater,
-    Reselect,
-    Suppress,
-    Cancelled,
-    Terminal,
-}
-
-pub(super) const fn contact_schedule_effect(
-    disposition: ContactDisposition,
-) -> ContactScheduleEffect {
-    match disposition {
-        ContactDisposition::RetryLater => ContactScheduleEffect::RetryLater,
-        ContactDisposition::Reselect => ContactScheduleEffect::Reselect,
-        ContactDisposition::Suppress => ContactScheduleEffect::Suppress,
-        ContactDisposition::Cancelled => ContactScheduleEffect::Cancelled,
-        ContactDisposition::Terminal => ContactScheduleEffect::Terminal,
-    }
 }
 
 async fn run_attempt(
@@ -369,7 +285,7 @@ async fn run_attempt(
     availability: &mut watch::Receiver<BtleAvailability>,
     cancellation: &LifecycleCancellation,
     opener: &dyn ContactOpener,
-    admission: &dyn ContactAdmission,
+    contacts: &dyn CarrierContact,
     peer_observer: &dyn PeerAclObserver,
 ) -> Result<AttemptOutcome, SupervisorError> {
     let driver_config = config.link().for_role(config.role());
@@ -377,7 +293,7 @@ async fn run_attempt(
     let open = opener.open(driver_config, open_cancellation.clone());
     tokio::pin!(open);
     eprintln!(
-        "BTLE_EVENT status={} role={:?}",
+        "BTLE_CARRIER status={} role={:?}",
         match config.role() {
             FixedRole::Initiator => "opening",
             FixedRole::Listener => "listening",
@@ -410,31 +326,26 @@ async fn run_attempt(
         }
     };
 
-    let role = match config.role() {
-        FixedRole::Initiator => OrderedEventContactRole::Initiator,
-        FixedRole::Listener => OrderedEventContactRole::Responder,
-    };
-    let peer = MissionPeerExpectation::new(contact.peer_evidence(), config.peer_mission_id());
-    let mut contact_result = admission.run(role, contact.clone(), peer);
+    let mut contact_result = contacts.run(config.role(), contact.clone());
     let outcome = tokio::select! {
         biased;
         () = cancellation.cancelled() => {
             contact.close();
             let _ = (&mut contact_result).await;
-            DrainedAdmissionOutcome::Stopped
+            DrainedContactOutcome::Stopped
         }
         changed = availability.changed() => {
             contact.close();
             let _ = (&mut contact_result).await;
             if changed.is_ok() {
-                DrainedAdmissionOutcome::Changed
+                DrainedContactOutcome::Changed
             } else {
-                DrainedAdmissionOutcome::Stopped
+                DrainedContactOutcome::Stopped
             }
         }
         result = &mut contact_result => {
             contact.close();
-            DrainedAdmissionOutcome::Completed(classify_admission_result(result))
+            DrainedContactOutcome::Completed(classify_carrier_operation(result))
         },
     };
     drop(contact_result);
@@ -444,50 +355,30 @@ async fn run_attempt(
         () = cancellation.cancelled() => crate::peer::PeerAclObservation::Cancelled,
         observation = peer_observer.observe(config.link(), cancellation) => observation,
     };
-    eprintln!("BTLE_EVENT peer_acl={peer_acl}");
+    eprintln!("BTLE_CARRIER peer_acl={peer_acl}");
 
     match outcome {
-        DrainedAdmissionOutcome::Completed(result) => result,
-        DrainedAdmissionOutcome::Changed => Ok(AttemptOutcome::Changed),
-        DrainedAdmissionOutcome::Stopped => Ok(AttemptOutcome::Stopped),
+        DrainedContactOutcome::Completed(result) => result,
+        DrainedContactOutcome::Changed => Ok(AttemptOutcome::Changed),
+        DrainedContactOutcome::Stopped => Ok(AttemptOutcome::Stopped),
     }
 }
 
-fn classify_admission_result(
-    result: Result<PeerReceipt, ContactOutcome>,
+fn classify_carrier_operation(
+    operation: CarrierContactOperation,
 ) -> Result<AttemptOutcome, SupervisorError> {
-    match result {
-        Ok(receipt) => Ok(AttemptOutcome::Success(receipt.into())),
-        Err(outcome) if outcome.reason() == ContactReason::AdmissionBusy => {
-            Ok(AttemptOutcome::Retry(RetryCategory::AdmissionBusy))
+    match operation {
+        CarrierContactOperation::Complete => Ok(AttemptOutcome::Success),
+        CarrierContactOperation::ReopenAfterBackoff => {
+            Ok(AttemptOutcome::Retry(RetryCategory::CarrierContact))
         }
-        Err(outcome) if outcome.reason() == ContactReason::AdmissionClosed => {
-            Err(SupervisorError::AdmissionClosed)
-        }
-        Err(outcome) if outcome.reason() == ContactReason::ActorUnavailable => {
-            Err(SupervisorError::ActorUnavailable)
-        }
-        Err(outcome) if outcome.reason() == ContactReason::ActorStopped => {
-            Err(SupervisorError::ActorStopped)
-        }
-        Err(outcome) => classify_contact_disposition(outcome.disposition(), outcome.reason()),
+        CarrierContactOperation::ReopenImmediately => Ok(AttemptOutcome::Reselect),
+        CarrierContactOperation::SuspendOwner => Err(SupervisorError::ContactSuspended),
+        CarrierContactOperation::StopOwner => Err(SupervisorError::ContactStopped),
     }
 }
 
-fn classify_contact_disposition(
-    disposition: ContactDisposition,
-    reason: ContactReason,
-) -> Result<AttemptOutcome, SupervisorError> {
-    match contact_schedule_effect(disposition) {
-        ContactScheduleEffect::RetryLater => Ok(AttemptOutcome::Retry(RetryCategory::Contact)),
-        ContactScheduleEffect::Reselect => Ok(AttemptOutcome::Reselect),
-        ContactScheduleEffect::Suppress => Err(SupervisorError::ContactSuppressed(reason)),
-        ContactScheduleEffect::Cancelled => Ok(AttemptOutcome::Stopped),
-        ContactScheduleEffect::Terminal => Err(SupervisorError::ContactTerminal(reason)),
-    }
-}
-
-enum DrainedAdmissionOutcome {
+enum DrainedContactOutcome {
     Completed(Result<AttemptOutcome, SupervisorError>),
     Changed,
     Stopped,
@@ -562,9 +453,6 @@ mod tests {
     use aster_contact::{
         CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler,
         OrderedContact, TransientLocator,
-    };
-    use aster_node::{
-        ContactOutcome, MissionPeerExpectation, OrderedEventContactRole, PeerReceipt,
     };
     use bluer::{Address, AddressType};
     use std::{
@@ -847,18 +735,11 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Copy)]
-    enum AdmissionFailure {
-        Closed,
-        Busy,
-        Unavailable,
-        Stopped,
-        Contact,
-    }
-
-    enum AdmissionAction {
-        Fail(AdmissionFailure),
-        Succeed,
+    enum CarrierContactAction {
+        Complete,
+        ReopenAfterBackoff,
+        SuspendOwner,
+        StopOwner,
         Pending,
         PendingUntilClosed(Arc<TestContact>),
         DelayedTeardown(Arc<TeardownControl>),
@@ -885,81 +766,124 @@ mod tests {
         }
     }
 
-    struct FakeAdmission {
-        actions: Mutex<VecDeque<AdmissionAction>>,
+    struct FakeCarrierContact {
+        actions: Mutex<VecDeque<CarrierContactAction>>,
         calls: AtomicUsize,
-        roles: Mutex<Vec<OrderedEventContactRole>>,
-        peers: Mutex<Vec<[u8; 32]>>,
+        roles: Mutex<Vec<FixedRole>>,
         activity: Arc<Activity>,
     }
 
-    impl FakeAdmission {
+    impl FakeCarrierContact {
         fn new(
-            actions: impl IntoIterator<Item = AdmissionAction>,
+            actions: impl IntoIterator<Item = CarrierContactAction>,
             activity: Arc<Activity>,
         ) -> Arc<Self> {
             Arc::new(Self {
                 actions: Mutex::new(actions.into_iter().collect()),
                 calls: AtomicUsize::new(0),
                 roles: Mutex::new(Vec::new()),
-                peers: Mutex::new(Vec::new()),
                 activity,
             })
         }
     }
 
-    impl ContactAdmission for FakeAdmission {
+    impl CarrierContact for FakeCarrierContact {
         fn run(
             &self,
-            role: OrderedEventContactRole,
+            role: FixedRole,
             _contact: Arc<dyn OrderedContact>,
-            peer: MissionPeerExpectation,
-        ) -> ContactAdmissionFuture {
+        ) -> crate::LinuxBtleCarrierContactFuture {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.roles.lock().unwrap().push(role);
-            self.peers.lock().unwrap().push(peer.mission_id());
             let action = self
                 .actions
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(AdmissionAction::Pending);
+                .unwrap_or(CarrierContactAction::Pending);
             let guard = self.activity.enter();
             Box::pin(async move {
                 let _guard = guard;
                 match action {
-                    AdmissionAction::Succeed => Ok(PeerReceipt::default()),
-                    AdmissionAction::Pending => pending().await,
-                    AdmissionAction::PendingUntilClosed(contact) => {
+                    CarrierContactAction::Complete => CarrierContactOperation::Complete,
+                    CarrierContactAction::ReopenAfterBackoff => {
+                        CarrierContactOperation::ReopenAfterBackoff
+                    }
+                    CarrierContactAction::SuspendOwner => CarrierContactOperation::SuspendOwner,
+                    CarrierContactAction::StopOwner => CarrierContactOperation::StopOwner,
+                    CarrierContactAction::Pending => pending().await,
+                    CarrierContactAction::PendingUntilClosed(contact) => {
                         contact.wait_until_closed().await;
-                        Err(ContactOutcome::admission_busy())
+                        CarrierContactOperation::ReopenAfterBackoff
                     }
-                    AdmissionAction::DelayedTeardown(control) => {
+                    CarrierContactAction::DelayedTeardown(control) => {
                         control.wait().await;
-                        Err(ContactOutcome::admission_busy())
+                        CarrierContactOperation::ReopenAfterBackoff
                     }
-                    AdmissionAction::Fail(failure) => Err(match failure {
-                        AdmissionFailure::Closed => ContactOutcome::admission_closed(),
-                        AdmissionFailure::Busy | AdmissionFailure::Contact => {
-                            ContactOutcome::admission_busy()
-                        }
-                        AdmissionFailure::Unavailable => ContactOutcome::actor_unavailable(),
-                        AdmissionFailure::Stopped => ContactOutcome::actor_stopped(),
-                    }),
                 }
             })
         }
+    }
+
+    struct CarrierOnlyContact {
+        roles: Mutex<Vec<FixedRole>>,
+        evidence: Mutex<Vec<CarrierPeerEvidence>>,
+    }
+
+    impl crate::carrier_contact::LinuxBtleCarrierContact for CarrierOnlyContact {
+        fn run(
+            &self,
+            role: FixedRole,
+            contact: Arc<dyn OrderedContact>,
+        ) -> crate::carrier_contact::LinuxBtleCarrierContactFuture {
+            self.roles.lock().unwrap().push(role);
+            self.evidence.lock().unwrap().push(contact.peer_evidence());
+            Box::pin(async { crate::carrier_contact::LinuxBtleCarrierContactOperation::Complete })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn carrier_supervisor_delegates_only_role_contact_and_evidence() {
+        let activity = Arc::new(Activity::default());
+        let contact = TestContact::new();
+        let (monitor, events) = fake_monitor();
+        let opener = FakeOpener::new([OpenAction::Succeed(contact.clone())], activity);
+        let carrier_contact = Arc::new(CarrierOnlyContact {
+            roles: Mutex::new(Vec::new()),
+            evidence: Mutex::new(Vec::new()),
+        });
+        let supervisor = spawn_linux_btle_carrier_supervisor_with(
+            config(1, 2, Duration::from_secs(10)),
+            carrier_contact.clone(),
+            monitor,
+            opener,
+            Arc::new(StaticPeerObserver),
+        );
+
+        events.send(BtleAvailability::Available).unwrap();
+        settle().await;
+
+        assert_eq!(
+            *carrier_contact.roles.lock().unwrap(),
+            [FixedRole::Initiator]
+        );
+        assert!(matches!(
+            carrier_contact.evidence.lock().unwrap().as_slice(),
+            [CarrierPeerEvidence::UnauthenticatedLocator { .. }]
+        ));
+        assert_eq!(contact.closed.load(Ordering::SeqCst), 1);
+        supervisor.shutdown().await.unwrap();
     }
 
     fn spawn_test(
         config: ValidatedSupervisorConfig,
         monitor: Arc<dyn AvailabilityMonitor>,
         opener: Arc<dyn ContactOpener>,
-        admission: Arc<dyn ContactAdmission>,
-    ) -> LinuxBtleEventSupervisor {
-        spawn_linux_btle_event_supervisor_with(
+        contacts: Arc<dyn CarrierContact>,
+    ) -> LinuxBtleCarrierSupervisor {
+        spawn_linux_btle_carrier_supervisor_with(
             config,
-            admission,
+            contacts,
             monitor,
             opener,
             Arc::new(StaticPeerObserver),
@@ -970,7 +894,7 @@ mod tests {
         let contact = TestContact::new();
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Succeed(contact.clone())], activity.clone());
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity.clone());
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity.clone());
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1068,8 +992,8 @@ mod tests {
         });
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Succeed(contact)], activity.clone());
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity);
-        let supervisor = spawn_linux_btle_event_supervisor_with(
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity);
+        let supervisor = spawn_linux_btle_carrier_supervisor_with(
             config(1, 2, Duration::from_secs(10)),
             admission,
             monitor,
@@ -1095,8 +1019,8 @@ mod tests {
         });
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Succeed(TestContact::new())], activity.clone());
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity);
-        let supervisor = spawn_linux_btle_event_supervisor_with(
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity);
+        let supervisor = spawn_linux_btle_carrier_supervisor_with(
             config(1, 2, Duration::from_secs(10)),
             admission,
             monitor,
@@ -1116,7 +1040,7 @@ mod tests {
         let activity = Arc::new(Activity::default());
         let (monitor, _events) = fake_monitor();
         let opener = FakeOpener::new([], activity.clone());
-        let admission = FakeAdmission::new([], activity);
+        let admission = FakeCarrierContact::new([], activity);
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1141,7 +1065,7 @@ mod tests {
         let activity = Arc::new(Activity::default());
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Pending], activity.clone());
-        let admission = FakeAdmission::new([], activity.clone());
+        let admission = FakeCarrierContact::new([], activity.clone());
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1179,8 +1103,8 @@ mod tests {
             [OpenAction::Pending, OpenAction::Succeed(contact.clone())],
             activity.clone(),
         );
-        let admission = FakeAdmission::new(
-            [AdmissionAction::PendingUntilClosed(contact.clone())],
+        let admission = FakeCarrierContact::new(
+            [CarrierContactAction::PendingUntilClosed(contact.clone())],
             activity.clone(),
         );
         let supervisor = spawn_test(
@@ -1227,8 +1151,8 @@ mod tests {
             [OpenAction::Succeed(contact.clone()), OpenAction::Pending],
             activity.clone(),
         );
-        let admission = FakeAdmission::new(
-            [AdmissionAction::DelayedTeardown(teardown.clone())],
+        let admission = FakeCarrierContact::new(
+            [CarrierContactAction::DelayedTeardown(teardown.clone())],
             activity.clone(),
         );
         let supervisor = spawn_test(
@@ -1270,8 +1194,8 @@ mod tests {
         let contact = TestContact::new();
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Succeed(contact.clone())], activity.clone());
-        let admission = FakeAdmission::new(
-            [AdmissionAction::DelayedTeardown(teardown.clone())],
+        let admission = FakeCarrierContact::new(
+            [CarrierContactAction::DelayedTeardown(teardown.clone())],
             activity.clone(),
         );
         let supervisor = spawn_test(
@@ -1316,10 +1240,10 @@ mod tests {
             ],
             activity.clone(),
         );
-        let admission = FakeAdmission::new(
+        let admission = FakeCarrierContact::new(
             [
-                AdmissionAction::Fail(AdmissionFailure::Busy),
-                AdmissionAction::Fail(AdmissionFailure::Contact),
+                CarrierContactAction::ReopenAfterBackoff,
+                CarrierContactAction::ReopenAfterBackoff,
             ],
             activity.clone(),
         );
@@ -1361,7 +1285,7 @@ mod tests {
             ],
             activity.clone(),
         );
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity);
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity);
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1408,7 +1332,7 @@ mod tests {
             [OpenAction::Succeed(TestContact::new()), OpenAction::Pending],
             activity.clone(),
         );
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity);
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity);
         let initiator = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1432,7 +1356,7 @@ mod tests {
             [OpenAction::Succeed(TestContact::new()), OpenAction::Pending],
             activity.clone(),
         );
-        let admission = FakeAdmission::new([AdmissionAction::Succeed], activity);
+        let admission = FakeCarrierContact::new([CarrierContactAction::Complete], activity);
         let listener = spawn_test(
             config(2, 1, Duration::from_secs(10)),
             monitor,
@@ -1447,30 +1371,28 @@ mod tests {
             *opener.roles.lock().unwrap(),
             [FixedRole::Listener, FixedRole::Listener]
         );
-        assert_eq!(
-            *admission.roles.lock().unwrap(),
-            [OrderedEventContactRole::Responder]
-        );
-        assert_eq!(*admission.peers.lock().unwrap(), [[1; 32]]);
+        assert_eq!(*admission.roles.lock().unwrap(), [FixedRole::Listener]);
         listener.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
-    async fn terminal_admission_errors_stop_the_supervisor() {
+    async fn carrier_owner_commands_stop_the_supervisor() {
         let cases = [
-            (AdmissionFailure::Closed, SupervisorError::AdmissionClosed),
             (
-                AdmissionFailure::Unavailable,
-                SupervisorError::ActorUnavailable,
+                CarrierContactAction::SuspendOwner,
+                SupervisorError::ContactSuspended,
             ),
-            (AdmissionFailure::Stopped, SupervisorError::ActorStopped),
+            (
+                CarrierContactAction::StopOwner,
+                SupervisorError::ContactStopped,
+            ),
         ];
-        for (failure, expected) in cases {
+        for (action, expected) in cases {
             let activity = Arc::new(Activity::default());
             let (monitor, events) = fake_monitor();
             let opener =
                 FakeOpener::new([OpenAction::Succeed(TestContact::new())], activity.clone());
-            let admission = FakeAdmission::new([AdmissionAction::Fail(failure)], activity.clone());
+            let admission = FakeCarrierContact::new([action], activity.clone());
             let supervisor = spawn_test(
                 config(1, 2, Duration::from_secs(10)),
                 monitor,
@@ -1491,7 +1413,7 @@ mod tests {
             [OpenAction::Fail(DriverErrorKind::Configuration)],
             activity.clone(),
         );
-        let admission = FakeAdmission::new([], activity);
+        let admission = FakeCarrierContact::new([], activity);
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1507,45 +1429,26 @@ mod tests {
     }
 
     #[test]
-    fn contact_dispositions_have_distinct_scheduler_effects() {
+    fn carrier_operations_have_distinct_platform_effects() {
         assert!(matches!(
-            classify_contact_disposition(
-                ContactDisposition::RetryLater,
-                ContactReason::TransportInterrupted,
-            ),
-            Ok(AttemptOutcome::Retry(RetryCategory::Contact))
+            classify_carrier_operation(CarrierContactOperation::ReopenAfterBackoff),
+            Ok(AttemptOutcome::Retry(RetryCategory::CarrierContact))
         ));
         assert!(matches!(
-            classify_contact_disposition(
-                ContactDisposition::Reselect,
-                ContactReason::CarrierUnavailable,
-            ),
+            classify_carrier_operation(CarrierContactOperation::ReopenImmediately),
             Ok(AttemptOutcome::Reselect)
         ));
         assert!(matches!(
-            classify_contact_disposition(
-                ContactDisposition::Suppress,
-                ContactReason::ProtocolViolation,
-            ),
-            Err(SupervisorError::ContactSuppressed(
-                ContactReason::ProtocolViolation
-            ))
+            classify_carrier_operation(CarrierContactOperation::SuspendOwner),
+            Err(SupervisorError::ContactSuspended)
         ));
         assert!(matches!(
-            classify_contact_disposition(
-                ContactDisposition::Cancelled,
-                ContactReason::CallerCancelled,
-            ),
-            Ok(AttemptOutcome::Stopped)
+            classify_carrier_operation(CarrierContactOperation::StopOwner),
+            Err(SupervisorError::ContactStopped)
         ));
         assert!(matches!(
-            classify_contact_disposition(
-                ContactDisposition::Terminal,
-                ContactReason::LocalInvariant,
-            ),
-            Err(SupervisorError::ContactTerminal(
-                ContactReason::LocalInvariant
-            ))
+            classify_carrier_operation(CarrierContactOperation::Complete),
+            Ok(AttemptOutcome::Success)
         ));
     }
 
@@ -1554,8 +1457,7 @@ mod tests {
         let activity = Arc::new(Activity::default());
         let (monitor, events) = fake_monitor();
         let opener = FakeOpener::new([OpenAction::Succeed(TestContact::new())], activity.clone());
-        let admission =
-            FakeAdmission::new([AdmissionAction::Fail(AdmissionFailure::Closed)], activity);
+        let admission = FakeCarrierContact::new([CarrierContactAction::StopOwner], activity);
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             monitor,
@@ -1568,7 +1470,7 @@ mod tests {
 
         assert_eq!(
             supervisor.shutdown().await.unwrap_err(),
-            SupervisorError::AdmissionClosed
+            SupervisorError::ContactStopped
         );
     }
 
@@ -1576,7 +1478,7 @@ mod tests {
     async fn task_panic_signals_completion_before_shutdown() {
         let activity = Arc::new(Activity::default());
         let opener = FakeOpener::new([], activity.clone());
-        let admission = FakeAdmission::new([], activity);
+        let admission = FakeCarrierContact::new([], activity);
         let supervisor = spawn_test(
             config(1, 2, Duration::from_secs(10)),
             Arc::new(PanickingMonitor),
@@ -1597,7 +1499,7 @@ mod tests {
         async fn run_case(
             availability: bool,
             open_actions: Vec<OpenAction>,
-            admission_actions: Vec<AdmissionAction>,
+            admission_actions: Vec<CarrierContactAction>,
         ) -> (Arc<Activity>, Vec<Arc<TestContact>>) {
             let contacts = open_actions
                 .iter()
@@ -1609,7 +1511,7 @@ mod tests {
             let activity = Arc::new(Activity::default());
             let (monitor, events) = fake_monitor();
             let opener = FakeOpener::new(open_actions, activity.clone());
-            let admission = FakeAdmission::new(admission_actions, activity.clone());
+            let admission = FakeCarrierContact::new(admission_actions, activity.clone());
             let supervisor = spawn_test(
                 config(1, 2, Duration::from_secs(10)),
                 monitor,
@@ -1631,7 +1533,7 @@ mod tests {
             run_case(
                 true,
                 vec![OpenAction::Succeed(active_contact.clone())],
-                vec![AdmissionAction::PendingUntilClosed(active_contact)],
+                vec![CarrierContactAction::PendingUntilClosed(active_contact)],
             )
             .await,
             run_case(
@@ -1643,7 +1545,7 @@ mod tests {
             run_case(
                 true,
                 vec![OpenAction::Succeed(TestContact::new())],
-                vec![AdmissionAction::Succeed],
+                vec![CarrierContactAction::Complete],
             )
             .await,
         ];
@@ -1671,7 +1573,7 @@ mod tests {
         contacts.abort();
         let (_updates, availability) = watch::channel(BtleAvailability::Available);
         let (_completion_updates, completion) = watch::channel(false);
-        let supervisor = LinuxBtleEventSupervisor {
+        let supervisor = LinuxBtleCarrierSupervisor {
             availability,
             completion,
             cancellation,

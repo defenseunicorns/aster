@@ -13,10 +13,9 @@ use aster_mesh::ProvisioningSecretRef;
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
-fn customer_binary_statically_selects_the_systemd_provider() {
-    // Break caught: leaving the customer invocation as a placeholder or
-    // restoring runtime provider selection would prevent the approved D06
-    // provider from failing closed before state or listeners are opened.
+fn customer_binary_fails_closed_without_systemd_credentials_directory() {
+    // Break caught: bypassing common systemd credential construction could
+    // allow startup to reach state or listener creation without credentials.
     let fixture = BinaryFixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
         .arg("--config")
@@ -29,8 +28,7 @@ fn customer_binary_statically_selects_the_systemd_provider() {
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
     assert!(stdout.is_empty(), "unexpected stdout: {stdout}");
-    assert_eq!(stderr, "ERROR provisioning secret store is unavailable\n");
-    assert!(!stderr.contains("protected provider required"));
+    assert_eq!(stderr, "ERROR agent credential validation failed\n");
     assert!(
         fs::read_dir(&fixture.state)
             .expect("inspect state directory")
@@ -41,50 +39,9 @@ fn customer_binary_statically_selects_the_systemd_provider() {
 }
 
 #[test]
-fn enabled_btle_binary_uses_real_systemd_wrapper_and_fails_closed_when_source_is_missing() {
-    // Break caught: unit-testing only an injected startup closure could leave
-    // the packaged binary disconnected from the exact systemd roster loader.
-    let fixture = BinaryFixture::new();
-    let mut config: serde_json::Value =
-        serde_json::from_slice(&fs::read(&fixture.config).expect("read systemd config"))
-            .expect("parse systemd config");
-    config["btle"] = serde_json::json!({
-        "enabled": true,
-        "peer": "aa".repeat(32),
-        "deployment_scope_id": "42".repeat(32),
-        "policy": "rostered",
-        "emission_policy": "normal",
-        "priority": 100,
-        "credential": "aster-btle-roster"
-    });
-    fs::write(&fixture.config, config.to_string()).expect("enable BTLE policy");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-        .arg("--config")
-        .arg(&fixture.config)
-        .env_remove("CREDENTIALS_DIRECTORY")
-        .output()
-        .expect("run enabled customer binary");
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-        "ERROR BTLE startup credential validation failed\n"
-    );
-    assert!(
-        fs::read_dir(&fixture.state)
-            .expect("inspect state directory")
-            .next()
-            .is_none(),
-        "missing roster source must not publish checkpoint state"
-    );
-}
-
-#[test]
-fn customer_startup_accepts_shared_iroh_btle_peer_before_btle_credentials() {
-    // Break caught: the packaged composition must admit one exact peer through
-    // both transports, then fail at the independently required credential
-    // boundary without creating durable state.
+fn customer_binary_accepts_shared_iroh_btle_peer_configuration() {
+    // Break caught: treating one mission peer on two transports as two peers
+    // would reject an otherwise valid packaged configuration.
     let fixture = BinaryFixture::new();
     let carrier = aster_iroh::SecretKey::from_bytes(&[11; 32]).public();
     let iroh_peer = format!("{carrier}@127.0.0.1:9001={}", "aa".repeat(32));
@@ -104,24 +61,20 @@ fn customer_startup_accepts_shared_iroh_btle_peer_before_btle_credentials() {
     fs::write(&fixture.config, config.to_string()).expect("write overlapping roster");
 
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-        .arg("--config")
+        .arg("--check-config")
         .arg(&fixture.config)
-        .env_remove("CREDENTIALS_DIRECTORY")
         .output()
-        .expect("run packaged customer startup");
+        .expect("check packaged customer configuration");
 
-    assert!(!output.status.success());
+    assert!(output.status.success());
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-        "ERROR BTLE startup credential validation failed\n"
-    );
+    assert!(output.stderr.is_empty());
     assert!(
         fs::read_dir(&fixture.state)
             .expect("inspect state directory")
             .next()
             .is_none(),
-        "missing roster source must not create durable state"
+        "configuration validation must not create durable state"
     );
 }
 
@@ -161,6 +114,11 @@ fn systemd_binary_has_no_runtime_provider_selector() {
         .output()
         .expect("run forbidden provider selector");
     assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+        "ERROR --config cannot be combined with legacy flags\n"
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
         .arg("--config")
@@ -169,9 +127,10 @@ fn systemd_binary_has_no_runtime_provider_selector() {
         .env_remove("CREDENTIALS_DIRECTORY")
         .output()
         .expect("run with ignored provider environment");
+    assert!(!output.status.success());
     assert_eq!(
         String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-        "ERROR provisioning secret store is unavailable\n"
+        "ERROR agent credential validation failed\n"
     );
 }
 
