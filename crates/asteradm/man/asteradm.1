@@ -1,0 +1,30 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm \- administer Aster nodes
+.SH SYNOPSIS
+.SY asteradm
+.RI [ OPTIONS ]
+.I COMMAND
+.YS
+.SH DESCRIPTION
+.B asteradm
+is the Aster administration utility.
+.SH COMMANDS
+.TP 4
+.B node
+Manage local node state. See
+.BR asteradm-node (1).
+.SH OPTIONS
+.TP 4
+.B \-\-json
+Show the result as JSON. This option can appear before or after the subcommands.
+.TP 4
+.BR \-h ", " \-\-help
+Show help for the selected command and exit.
+.SH EXIT STATUS
+0 on success or help, 1 on command failure, 2 for invalid or missing arguments.
+.SH SEE ALSO
+.BR asteradm-node (1)
