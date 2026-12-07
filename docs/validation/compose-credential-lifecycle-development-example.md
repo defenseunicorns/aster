@@ -9,7 +9,7 @@ Clean Room — Privileged.
 - Aster operator: Andrii Sirak
 - Lifecycle authority: Andrii Sirak
 - Mission authority: Andrii Sirak
-- Acceptance: proposed; retained evidence and team acceptance are pending
+- Acceptance: proposed; local evidence is retained; team acceptance is pending
 
 This annex uses [Decision 0048](../decisions/0048-compose-credential-lifecycle-procedures.md).
 It does not qualify Docker Desktop or prove production readiness.
@@ -346,6 +346,9 @@ test ! -e "$ASTER_DELIVERY_ROOT"
 ```
 
 ## Evidence
+
+The selected local result is the
+[post-policy evidence](evidence/2026-12-08-compose-credential-lifecycle-development-post-policy.md).
 
 The repository retains the redacted annex and final evidence for the life of
 Issue 55 and its decision. Raw logs and test keys stay in the disposable local
