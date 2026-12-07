@@ -108,11 +108,6 @@ struct GenerationOptions {
     replacement_gate: Option<ReplacementGate>,
 }
 
-struct GenerationCommit<'a> {
-    observer: &'a GenerationObserver,
-    replacement: bool,
-}
-
 #[cfg(feature = "sdk-test-support")]
 struct ReplacementGate {
     boundary: ReplacementBoundary,
@@ -631,10 +626,6 @@ where
                         status.clone(),
                         &mut controls.generation_options,
                         Some(cancellation.clone()),
-                        GenerationCommit {
-                            observer: &controls.generation_observer,
-                            replacement: true,
-                        },
                     ));
                     let (terminated, startup_result) = loop {
                         tokio::select! {
@@ -663,6 +654,7 @@ where
                     match startup_result {
                         Ok(GenerationStartup::Running(replacement)) => {
                             if termination_is_pending(&mut signals) {
+                                cancellation.cancel();
                                 return stop_after_replacement_retirement(
                                     *replacement,
                                     status,
@@ -671,6 +663,17 @@ where
                                     config.limits().shutdown_grace(),
                                 )
                                 .await;
+                            }
+                            if commit_ready_publication(
+                                &cancellation,
+                                &status,
+                                &controls.generation_observer,
+                                &replacement.runtime,
+                                &replacement_credentials,
+                            ) != Some(true)
+                            {
+                                let _ = cancel_generation(*replacement).await;
+                                return fail_runtime(status, health_stop, health_task).await;
                             }
                             credentials = replacement_credentials;
                             generation = *replacement;
@@ -747,7 +750,6 @@ async fn start_generation<L>(
     status: ServiceStatus,
     generation_options: &mut GenerationOptions,
     cancellation: Option<StartupCancellation>,
-    commit: GenerationCommit<'_>,
 ) -> Result<GenerationStartup, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader + ?Sized,
@@ -755,10 +757,7 @@ where
     let (runtime_config, forwarding) =
         compose_runtime_config(config, credentials, loader, generation_options)?;
     #[cfg(feature = "sdk-test-support")]
-    let replacement_gate = commit
-        .replacement
-        .then_some(())
-        .and(generation_options.replacement_gate.as_mut());
+    let replacement_gate = generation_options.replacement_gate.as_mut();
     let outcome = Box::pin(start_prepared_generation(
         config,
         credentials,
@@ -771,9 +770,8 @@ where
     ))
     .await?;
     #[cfg(feature = "sdk-test-support")]
-    if commit.replacement
-        && let (GenerationStartup::Running(generation), Some(gate)) =
-            (&outcome, generation_options.replacement_gate.as_mut())
+    if let (GenerationStartup::Running(generation), Some(gate)) =
+        (&outcome, generation_options.replacement_gate.as_mut())
         && gate.boundary == ReplacementBoundary::BeforeReady
     {
         let _ = gate.entered.send(generation.runtime.test_control());
@@ -781,32 +779,7 @@ where
             let _ = release.await;
         }
     }
-    #[cfg(not(feature = "sdk-test-support"))]
-    let _ = commit.replacement;
-    let GenerationStartup::Running(generation) = outcome else {
-        return Ok(outcome);
-    };
-    if !commit.replacement {
-        return Ok(GenerationStartup::Running(generation));
-    }
-    let Some(cancellation) = cancellation.as_ref() else {
-        return Ok(GenerationStartup::Running(generation));
-    };
-    let ready = commit_ready_publication(
-        cancellation,
-        &status,
-        commit.observer,
-        &generation.runtime,
-        credentials,
-    );
-    match ready {
-        Some(true) => Ok(GenerationStartup::Running(generation)),
-        Some(false) => {
-            let _ = cancel_generation(*generation).await;
-            Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime))
-        }
-        None => cancel_generation(*generation).await,
-    }
+    Ok(outcome)
 }
 
 fn commit_ready_publication(

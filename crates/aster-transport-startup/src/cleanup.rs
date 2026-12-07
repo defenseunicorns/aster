@@ -69,7 +69,7 @@ enum Slot {
 }
 
 struct CleanupJob {
-    payload: AsyncMutex<RuntimePayload>,
+    payload: AsyncMutex<Option<RuntimePayload>>,
     dispatch: Mutex<DispatchState>,
 }
 
@@ -404,7 +404,7 @@ impl QuarantineInner {
         *slot = Slot::Occupied {
             generation: token.generation,
             job: Arc::new(CleanupJob {
-                payload: AsyncMutex::new(payload),
+                payload: AsyncMutex::new(Some(payload)),
                 dispatch: Mutex::new(DispatchState::Idle),
             }),
         };
@@ -743,7 +743,15 @@ async fn run_cleanup_job(
     loop {
         let retirement = AssertUnwindSafe(async {
             let mut payload = job.payload.lock().await;
-            payload.retire().await
+            let retirement = payload
+                .as_mut()
+                .expect("active cleanup payload")
+                .retire()
+                .await;
+            if retirement == Retirement::Confirmed {
+                payload.take();
+            }
+            retirement
         })
         .catch_unwind()
         .await;
