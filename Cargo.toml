@@ -11,6 +11,7 @@ members = [
   "crates/aster-negentropy",
   "crates/aster-iroh",
   "crates/aster-agent",
+  "crates/asteradm",
   "crates/asterctl",
   "crates/aster-node",
   "crates/aster-core",

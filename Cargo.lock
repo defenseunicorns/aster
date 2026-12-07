@@ -494,6 +494,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "asteradm"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "aster-agent",
+ "aster-node",
+ "clap",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "rustix",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "asterctl"
 version = "0.1.0-alpha.1"
 dependencies = [
