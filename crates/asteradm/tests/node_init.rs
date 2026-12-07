@@ -64,6 +64,7 @@ fn assert_compatible_state(state: &Path) {
     aster_agent::ClientToken::load(state.join("api-token")).unwrap();
 }
 
+// Runs init twice. The second run fails and leaves all three files unchanged.
 #[test]
 fn repeat_conflicts_without_changing_files() {
     let fixture = Fixture::new();
@@ -76,6 +77,9 @@ fn repeat_conflicts_without_changing_files() {
     assert!(before == snapshot(&state), "rerun changed files");
 }
 
+// Creates files in a new directory and an existing empty directory. Checks 0700 for the
+// new directory and unchanged 0755 permissions for the existing directory. Checks file
+// permissions, key and token compatibility, and the absence of extra files.
 #[test]
 fn initialization() {
     for existing in [false, true] {
@@ -101,6 +105,9 @@ fn initialization() {
     }
 }
 
+// Runs --force in an empty directory, with only a private key, and with all three
+// files. Checks creation, replacement, file permissions, and key and token
+// compatibility. Checks that unrelated files and directories remain unchanged.
 #[test]
 fn force_replacement() {
     for existing in [0, 1, 3] {
@@ -163,6 +170,8 @@ fn force_replacement() {
     }
 }
 
+// Places an empty or nonempty file at each target name. Checks that init fails without
+// changing existing files or creating the remaining files.
 #[test]
 fn existing_file_prevents_initialization() {
     for name in ["identity.key", "api-token", "identity.key.pub"] {
@@ -180,6 +189,8 @@ fn existing_file_prevents_initialization() {
     }
 }
 
+// Forces a write error. Checks a nonzero exit code, nonempty stderr, and no creation of
+// the public key or token files. Does not compare error text.
 #[test]
 fn stops_on_write_error() {
     let fixture = Fixture::new();
@@ -194,13 +205,18 @@ fn stops_on_write_error() {
         .arg(&state)
         .output()
         .unwrap();
-    let code = output.status.code().expect("process terminated by a signal");
+    let code = output
+        .status
+        .code()
+        .expect("process terminated by a signal");
     assert_ne!(code, 0);
     assert!(!output.stderr.is_empty());
     assert!(!state.join("identity.key.pub").exists());
     assert!(!state.join("api-token").exists());
 }
 
+// Uses a path whose parent directory does not exist. Checks that init fails and does
+// not create the target directory.
 #[test]
 fn missing_parent_prevents_creation() {
     let fixture = Fixture::new();
@@ -209,6 +225,8 @@ fn missing_parent_prevents_creation() {
     assert!(!absent.exists());
 }
 
+// Uses a relative --state path. Checks that the command creates all three files under
+// the current directory.
 #[test]
 fn accepts_relative_paths() {
     let fixture = Fixture::new();
@@ -221,6 +239,8 @@ fn accepts_relative_paths() {
     assert_eq!(snapshot(&fixture.state()).len(), 3);
 }
 
+// Runs with umask 000. Checks 0700 directory permissions and 0600 permissions for all
+// three files.
 #[test]
 fn permissive_umask_ignored() {
     let fixture = Fixture::new();
@@ -248,6 +268,8 @@ fn permissive_umask_ignored() {
     }
 }
 
+// Checks that stdout contains no raw private key or token bytes. Checks that stderr is
+// empty.
 #[test]
 fn secrets_stay_off_output() {
     let fixture = Fixture::new();
@@ -266,6 +288,8 @@ fn secrets_stay_off_output() {
     }
 }
 
+// Uses a path with invalid UTF-8 bytes, with and without --json. Checks that both runs
+// create all three files. Does not inspect JSON output.
 #[test]
 fn accepts_non_utf8_state_path() {
     use std::os::unix::ffi::OsStringExt;
