@@ -168,10 +168,13 @@ A PR merge alone must not close Issue 55.
 
 Pre-merge development evidence names the exact signed source revision that it
 tested. Acceptance occurs only after merge. At acceptance, the annex or linked
-evidence also names the merged Decision 0048 revision. The Issue 55 assignee
-names the selected environment and site owner. The site owner accepts the annex
-and evidence. The issue links the accepted annex and evidence. The assignee
-checks that every Issue 55 item has linked evidence before closing the issue.
+evidence names the tested merged source revision and all tested image digests.
+The Issue 55 assignee names the selected environment and site owner. The site
+owner accepts the annex and evidence. The issue links the accepted annex and
+evidence. The assignee checks that every Issue 55 item has linked evidence
+before closing the issue.
 
-If the merged decision changes, each affected evidence item returns to pending
-until the site repeats its check.
+If a relevant decision, procedure, selected-site annex, site mechanism,
+provider, runtime, dependency, tested image or artifact, or Compose file
+changes, each affected evidence item returns to pending until the site repeats
+its check.

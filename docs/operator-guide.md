@@ -753,6 +753,11 @@ export ASTER_CREDENTIAL_GENERATION="$(
 )"
 test "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")" = \
   "generation-$ASTER_CREDENTIAL_GENERATION"
+docker compose -f "$ASTER_COMPOSE_FILE" stop -t 40 aster-agent
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f "$ASTER_COMPOSE_FILE" ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
 # Complete the authorization checks and policy update in the Compose guide.
 if ! activate_selected_generation -f "$ASTER_COMPOSE_FILE"; then
   exit 1
@@ -766,13 +771,27 @@ docker compose -f "$ASTER_COMPOSE_FILE" stop -t 40 aster-agent
 docker compose -f "$ASTER_COMPOSE_FILE" down
 ```
 
-Remote-mesh lifecycle commands:
+For remote-mesh rotation, stop and check the agent before the policy update and
+switch:
 
 ```sh
+docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
+  stop -t 40 aster-agent
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
+    ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
+# Complete the authorization checks and policy update in the Compose guide.
 if ! activate_selected_generation \
   -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE"; then
   exit 1
 fi
+```
+
+Stop or remove the remote-mesh deployment:
+
+```sh
 docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
   stop -t 40 aster-agent
 docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \

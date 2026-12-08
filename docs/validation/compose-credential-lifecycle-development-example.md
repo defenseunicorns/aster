@@ -314,21 +314,299 @@ expect_reject() {
 |---:|---|---|---|
 | 1 | A is ready. No agent runs. No policy or backup exists. | Permit A. Select A. Run `activate_selected_generation -f ./compose.yaml`. | Preflight and live verification pass for A. |
 | 2 | A is live. Policy permits A. B is ready. | Select B. Run preflight with `expect_reject`. | Preflight fails with `credential policy generation does not match`. A stays live. |
-| 3 | No agent runs. A is selected. Policy A can be restored after each fault. | Test an absent file, mode `0000`, 4097-byte file, wrong schema, extra field, duplicate field, all-zero generation, and invalid JSON. Run preflight with `expect_reject` after each change. | Each run fails. Accept a Docker source error for an absent or unreadable file. Other cases use `credential policy is invalid`. |
-| 4 | No agent runs. A is selected. Policy A and a durable-state fingerprint are recorded. | For absent, invalid, and B policy records, run `docker compose -f ./compose.yaml run --rm --no-deps aster-agent` with `expect_reject`. Hash all state files after the tests. | Each direct start fails. No agent runs. The state hash does not change. |
+| 3 | No agent runs. A is selected. Policy A can be restored after each fault. | Test an absent file, mode `0000`, 4097-byte file, wrong schema, extra field, duplicate field, all-zero generation, and invalid JSON. Run preflight after each change. | Each run shows its required policy or source error. |
+| 4 | No agent runs. A is selected. Policy A and a durable-state fingerprint are recorded. | For absent, invalid, and B policy records, run `direct_start_must_reject`. Hash the full state tree after the tests. | Each direct start shows its required policy or source error within 15 seconds. No agent runs. The state hash does not change. |
 | 5 | A is live. Policy permits A. B is ready and authorized. | Stop A and verify the stop. Select and permit B. Run the switch function. | Live verification reports B. |
 | 6 | A is live. Policy permits A. B is ready and authorized. | Stop A and verify the stop. Select and permit B. Set a wrong configuration digest and run the switch function. | B preflight fails. No agent runs. |
-| 7 | No agent runs. B is ready. No backup exists. | Create the backup. First use an unknown GPG recipient with the cleanup trap. Then truncate a test copy of the tar file. | Encryption fails. Plaintext work files are absent. `tar -tf` rejects the partial copy. |
-| 8 | No agent runs. Policy permits A. An encrypted B backup exists. | Truncate a test copy of the encrypted archive. Test a `reject` decision and a past retention time before decryption. | GPG rejects the corrupt copy. The other two checks stop before restore. |
+| 7 | No agent runs. B is selected and ready. No backup exists. | Create the backup. First use an unknown GPG recipient with the cleanup trap. Then truncate a test copy of the tar file. | Encryption fails. Plaintext work files are absent. `tar -tf` rejects the partial copy. |
+| 8 | No agent runs. B is selected for the recovery test. Policy still permits A. An encrypted B backup exists. | Use reviewed site-history entries for a `reject` decision and an expired retention end. Then use a reviewed current permit and pass the full gate before decrypting a corrupt test copy. | The gate stops both negative history cases. The current permit passes. GPG rejects the corrupt copy. Retain the reviewed entries and results. |
 | 9 | No agent runs. Policy permits B. An accepted encrypted B backup exists. The recovery parent is empty. | Decrypt the backup and checksum. Run `sha256sum --check`. Use the restore block in the Compose guide and select the restored B directory. | Member, type, owner, mode, generation, preflight, and live checks pass. |
 | 10 | No agent runs. Policy permits A. A held B backup is past retention. | Check the UTC end time before a policy update. | The check stops. Policy stays on A. |
 | 11 | B is live. Policy permits B. A is retained and authorized for rollback. | Stop B and verify the stop. Select and permit A. Run the switch function. | Live verification reports A. |
 | 12 | B is live. Policy permits B. A is retained and authorized for rollback. | Stop B and verify the stop. Select and permit A. Set a wrong configuration digest and run the switch function. | The rollback fails and the agent stays stopped. |
 | 13 | A is live. Policy permits A. The original B, restored B, and encrypted B backup remain. Checks 1–12 passed. | Add the terminal B remove decision to the protected site history. Record its hash for signed evidence. | The remove entry exists before B cleanup. |
 | 14 | Check 13 passed. A is live. B copies remain. | Set `DOCKER_HOST=unix:///no-such-docker.sock` for the stop command and join cleanup with `&&`. | Stop fails, cleanup does not run, and the result is an incident. |
-| 15 | Check 14 preserved the B copies. Policy permits A. | Review the full B history. Set `ASTER_AUTHORIZATION_REMOVE_FOUND=true`. Run `expect_reject test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false`. Confirm that policy stays on A. Then run preflight with the original and restored B directories. Select and verify A again. Remove B and its backup. | The history gate rejects a new B permit. Policy stays on A. Both B preflight runs fail with a policy mismatch. A is selected and live. B copies are absent. |
+| 15 | Check 14 preserved the B copies. Policy permits A. | Review the retained B history and its terminal remove entry. Reject any later permit. Confirm that policy stays on A. Then run preflight with the original and restored B directories. Select and verify A again. Remove B and its backup. | The retained history and decision show the rejected permit. Policy stays on A. Both B preflight runs fail with a policy mismatch. A is selected and live. B copies are absent. |
 | 16 | Check 15 removed the B copies. A is selected and live. | Record local copies, mission action, peer delivery, swap, snapshots, and physical erasure as separate results. | No untested result is marked as passed. |
 | 17 | Check 16 is recorded. A is selected and live. Policy permits A. | Add terminal removal of A permission to the protected site history. Record its hash for signed evidence. Remove the policy source. Stop and verify A. Remove the delivery root, encrypted root, GPG home, and Compose project. | The remove entry exists before cleanup. Plaintext, test keys, local backups, containers, and the project network are absent. |
+
+Run each numbered block only after you establish its start state. Keep the
+helper definitions in the same Bash session. The Compose guide supplies normal
+commands. These blocks supply additional fault actions.
+
+### Shared fault helpers
+
+Run this state-neutral block once before Checks 3 and 4:
+
+```sh
+run_preflight() {
+  docker compose -f ./compose.yaml run --rm preflight
+}
+
+export ASTER_FAULT_LOG="$ASTER_CONTROL_DIR/issue55-fault-result.log"
+export ASTER_POLICY_SOURCE_ERROR='bind source path does not exist|aster-credential-policy[^ ]*.*([Nn]o such file|not found)|([Nn]o such file|not found).*aster-credential-policy'
+export ASTER_POLICY_MODE_ERROR='credential policy is (invalid|unavailable)|aster-credential-policy[^ ]*.*([Pp]ermission denied|[Oo]peration not permitted)|([Pp]ermission denied|[Oo]peration not permitted).*aster-credential-policy'
+test ! -e "$ASTER_FAULT_LOG"
+expect_reject_with() {
+  local expected="$1" status
+  shift
+  if "$@" > "$ASTER_FAULT_LOG" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  cat "$ASTER_FAULT_LOG" >&2
+  case "$status" in
+    0|125|126|127) return 1 ;;
+  esac
+  grep -Eq "$expected" "$ASTER_FAULT_LOG"
+}
+
+export ASTER_VALID_POLICY="$(
+  printf '{"schema":"aster-compose-credential-policy/v1","generation":"%s"}' \
+    "$ASTER_CREDENTIAL_GENERATION"
+)"
+export ASTER_OTHER_GENERATION='<B-64-lowercase-hex>'
+test "${#ASTER_OTHER_GENERATION}" -eq 64
+case "$ASTER_OTHER_GENERATION" in *[!0-9a-f]*) exit 1 ;; esac
+test "$ASTER_OTHER_GENERATION" != "$ASTER_CREDENTIAL_GENERATION"
+```
+
+### Check 3 fault commands
+
+```sh
+cleanup_check_3() {
+  install_policy "$ASTER_VALID_POLICY"
+  rm -f -- "$ASTER_CREDENTIAL_POLICY_FILE.absent" "$ASTER_FAULT_LOG"
+}
+trap cleanup_check_3 EXIT
+mv -- "$ASTER_CREDENTIAL_POLICY_FILE" "$ASTER_CREDENTIAL_POLICY_FILE.absent"
+expect_reject_with "$ASTER_POLICY_SOURCE_ERROR" run_preflight
+mv -- "$ASTER_CREDENTIAL_POLICY_FILE.absent" "$ASTER_CREDENTIAL_POLICY_FILE"
+chmod 0000 "$ASTER_CREDENTIAL_POLICY_FILE"
+expect_reject_with "$ASTER_POLICY_MODE_ERROR" run_preflight
+chmod 0400 "$ASTER_CREDENTIAL_POLICY_FILE"
+for policy in \
+  '{"schema":"wrong","generation":"'"$ASTER_CREDENTIAL_GENERATION"'"}' \
+  '{"schema":"aster-compose-credential-policy/v1","extra":1,"generation":"'"$ASTER_CREDENTIAL_GENERATION"'"}' \
+  '{"schema":"aster-compose-credential-policy/v1","generation":"'"$ASTER_CREDENTIAL_GENERATION"'","generation":"'"$ASTER_CREDENTIAL_GENERATION"'"}' \
+  '{"schema":"aster-compose-credential-policy/v1","generation":"0000000000000000000000000000000000000000000000000000000000000000"}' \
+  '{'; do
+  install_policy "$policy"
+  expect_reject_with 'credential policy is invalid' run_preflight
+done
+policy_temp="$(mktemp "$ASTER_CONTROL_DIR/.oversized-policy.XXXXXX")"
+dd if=/dev/zero bs=4097 count=1 status=none | tr '\000' x > "$policy_temp"
+chmod 0400 "$policy_temp"
+mv -fT -- "$policy_temp" "$ASTER_CREDENTIAL_POLICY_FILE"
+expect_reject_with 'credential policy is invalid' run_preflight
+cleanup_check_3
+trap - EXIT
+```
+
+### Check 4 fault commands
+
+```sh
+
+# Check 4: each direct start rejects and durable state stays unchanged.
+state_fingerprint() {
+  {
+    find "$ASTER_STATE_DIR" \
+      -printf '%P\t%y\t%U\t%G\t%m\t%s\t%l\n' | LC_ALL=C sort
+    find "$ASTER_STATE_DIR" -type f -print0 | LC_ALL=C sort -z | \
+      xargs -0 -r sha256sum
+  } | sha256sum
+}
+export ASTER_DIRECT_START_CONTAINER="${COMPOSE_PROJECT_NAME}-issue55-direct-${ASTER_RUN_ID}"
+test -z "$(
+  docker ps -aq --filter "name=^/${ASTER_DIRECT_START_CONTAINER}$"
+)"
+cleanup_check_4() {
+  docker rm -f "$ASTER_DIRECT_START_CONTAINER" >/dev/null 2>&1 || true
+  install_policy "$ASTER_VALID_POLICY"
+  rm -f -- "$ASTER_CREDENTIAL_POLICY_FILE.absent" "$ASTER_FAULT_LOG"
+}
+direct_start_must_reject() {
+  local expected="$1" status
+  if timeout --signal=TERM --kill-after=5s 15s \
+    docker compose -f ./compose.yaml run \
+      --name "$ASTER_DIRECT_START_CONTAINER" --no-deps aster-agent \
+      > "$ASTER_FAULT_LOG" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+  docker rm -f "$ASTER_DIRECT_START_CONTAINER" >/dev/null 2>&1 || true
+  cat "$ASTER_FAULT_LOG" >&2
+  case "$status" in
+    0|124|125|126|127|137) return 1 ;;
+  esac
+  grep -Eq "$expected" "$ASTER_FAULT_LOG"
+}
+trap cleanup_check_4 EXIT
+export ASTER_STATE_BEFORE="$(state_fingerprint)"
+mv -- "$ASTER_CREDENTIAL_POLICY_FILE" "$ASTER_CREDENTIAL_POLICY_FILE.absent"
+direct_start_must_reject "$ASTER_POLICY_SOURCE_ERROR"
+mv -- "$ASTER_CREDENTIAL_POLICY_FILE.absent" "$ASTER_CREDENTIAL_POLICY_FILE"
+install_policy '{'
+direct_start_must_reject 'credential policy is invalid'
+install_policy "$(
+  printf '{"schema":"aster-compose-credential-policy/v1","generation":"%s"}' \
+    "$ASTER_OTHER_GENERATION"
+)"
+direct_start_must_reject 'credential policy generation does not match'
+cleanup_check_4
+trap - EXIT
+test "$(state_fingerprint)" = "$ASTER_STATE_BEFORE"
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f ./compose.yaml ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
+```
+
+### Check 7 fault commands
+
+```sh
+cleanup_check_7() {
+  cleanup_plaintext_backup
+  rm -f -- "$ASTER_BACKUP_WORK/rejected.gpg" \
+    "$ASTER_BACKUP_WORK/partial.tar" "$ASTER_FAULT_LOG"
+}
+trap cleanup_check_7 EXIT
+tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
+  -C "$ASTER_GENERATION_PARENT" \
+  "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
+(cd "$ASTER_BACKUP_WORK" && \
+  sha256sum credential-generation.tar > SHA256SUMS)
+expect_reject_with 'No public key' \
+  gpg --batch --yes --trust-model always \
+  --recipient 0000000000000000000000000000000000000001 \
+  --output "$ASTER_BACKUP_WORK/rejected.gpg" \
+  --encrypt "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -e "$ASTER_BACKUP_WORK/rejected.gpg"
+cleanup_plaintext_backup
+test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
+  -C "$ASTER_GENERATION_PARENT" \
+  "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
+(cd "$ASTER_BACKUP_WORK" && \
+  sha256sum credential-generation.tar > SHA256SUMS)
+head -c 64 "$ASTER_BACKUP_WORK/credential-generation.tar" \
+  > "$ASTER_BACKUP_WORK/partial.tar"
+expect_reject_with \
+  'Unexpected EOF|This does not look like a tar archive' \
+  tar -tf "$ASTER_BACKUP_WORK/partial.tar"
+cleanup_check_7
+test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -e "$ASTER_BACKUP_WORK/partial.tar"
+trap - EXIT
+```
+
+### Check 8 fault commands
+
+First, the lifecycle authority adds a `reject` entry for B. Review the full
+history. Copy that entry into the authorization variables from the Compose
+guide. Then run:
+
+```sh
+export ASTER_LIFECYCLE_HISTORY="$ASTER_CONTROL_DIR/aster-lifecycle-history.md"
+test -f "$ASTER_LIFECYCLE_HISTORY"
+test "$(stat -c '%u' "$ASTER_LIFECYCLE_HISTORY")" = "$ASTER_UID"
+case "$(stat -c '%a' "$ASTER_LIFECYCLE_HISTORY")" in
+  400|600) ;;
+  *) exit 1 ;;
+esac
+: "${ASTER_AUTHORIZATION_GENERATION:?copy the reviewed generation}"
+: "${ASTER_AUTHORIZATION_DECISION:?copy the reviewed decision}"
+: "${ASTER_AUTHORIZATION_REMOVE_FOUND:?copy the full-history result}"
+test "$ASTER_AUTHORIZATION_GENERATION" = "$ASTER_CREDENTIAL_GENERATION"
+expect_reject test "$ASTER_AUTHORIZATION_DECISION" = permit
+test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false
+sha256sum "$ASTER_LIFECYCLE_HISTORY"
+```
+
+Next, the lifecycle authority adds a permit entry with an expired retention
+end. Review the full history and replace the authorization variables. Then run:
+
+```sh
+: "${ASTER_AUTHORIZATION_RETENTION_END:?copy the reviewed retention end}"
+test "$ASTER_AUTHORIZATION_GENERATION" = "$ASTER_CREDENTIAL_GENERATION"
+test "$ASTER_AUTHORIZATION_DECISION" = permit
+test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false
+expect_reject test \
+  "$(date -u -d "$ASTER_AUTHORIZATION_RETENTION_END" +%s)" \
+  -ge "$(date -u +%s)"
+sha256sum "$ASTER_LIFECYCLE_HISTORY"
+```
+
+Finally, the lifecycle authority adds a current permit within retention. Review
+the full history and replace the authorization variables. Pass the complete
+gate and retain its history hash:
+
+```sh
+test "$ASTER_AUTHORIZATION_GENERATION" = "$ASTER_CREDENTIAL_GENERATION"
+test "$ASTER_AUTHORIZATION_DECISION" = permit
+test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false
+if test "$ASTER_AUTHORIZATION_RETENTION_END" != none; then
+  test "$(date -u -d "$ASTER_AUTHORIZATION_RETENTION_END" +%s)" \
+    -ge "$(date -u +%s)"
+fi
+sha256sum "$ASTER_LIFECYCLE_HISTORY"
+```
+
+Now test the corrupt encrypted copy:
+
+```sh
+cleanup_check_8() {
+  rm -f -- "$ASTER_BACKUP_WORK/corrupt.gpg" \
+    "$ASTER_BACKUP_WORK/corrupt.tar" "$ASTER_FAULT_LOG"
+}
+trap cleanup_check_8 EXIT
+head -c 64 "$ASTER_ENCRYPTED_GENERATION_DIR/credential-generation.tar.gpg" \
+  > "$ASTER_BACKUP_WORK/corrupt.gpg"
+expect_reject_with \
+  '[Nn]o valid OpenPGP data|[Pp]remature EOF|[Ii]nvalid packet|[Dd]ecryption failed|[Uu]nknown system error' \
+  gpg --batch --yes --pinentry-mode loopback \
+  --passphrase-file "$ASTER_GPG_PASSPHRASE_FILE" \
+  --output "$ASTER_BACKUP_WORK/corrupt.tar" \
+  --decrypt "$ASTER_BACKUP_WORK/corrupt.gpg"
+cleanup_check_8
+test ! -e "$ASTER_BACKUP_WORK/corrupt.gpg"
+test ! -e "$ASTER_BACKUP_WORK/corrupt.tar"
+trap - EXIT
+```
+
+### Check 14 fault commands
+
+```sh
+export ASTER_CLEANUP_SENTINEL="$ASTER_DEPLOYMENT_ROOT/cleanup-must-not-run"
+: > "$ASTER_CLEANUP_SENTINEL"
+failed_stop() {
+  if DOCKER_HOST=unix:///no-such-docker.sock docker compose \
+    -f ./compose.yaml stop -t 40 aster-agent; then
+    export ASTER_STOP_STATUS=0
+  else
+    export ASTER_STOP_STATUS=$?
+  fi
+  return "$ASTER_STOP_STATUS"
+}
+if failed_stop && rm -- "$ASTER_CLEANUP_SENTINEL"; then
+  export ASTER_STOP_CLEANUP_STATUS=0
+else
+  export ASTER_STOP_CLEANUP_STATUS=$?
+fi
+test "$ASTER_STOP_STATUS" -ne 0
+test "$ASTER_STOP_CLEANUP_STATUS" -ne 0
+test -e "$ASTER_CLEANUP_SENTINEL"
+rm -- "$ASTER_CLEANUP_SENTINEL"
+test ! -e "$ASTER_CLEANUP_SENTINEL"
+```
+
+Checks 13 and 15 also require review of the full retained history. Retain the
+reviewed history, its hash, and the authority decision. A shell assignment alone
+does not prove either decision.
 
 After the last retention and destruction check, remove the local encrypted
 files and the delivery root:
