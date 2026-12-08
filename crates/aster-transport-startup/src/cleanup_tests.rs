@@ -18,9 +18,9 @@ use crate::{
     test_support::{CleanupGate, CleanupOutcome, ExecutorFaults, ResourceProbe},
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use crate::{btle::LinuxBtleStartupError, runtime::linux_btle_cleanup_retirement};
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_ble_linux::SupervisorError;
 
 #[tokio::test]
@@ -103,7 +103,7 @@ async fn unconfirmed_resource_cleanup_stays_quarantined() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn linux_platform_cleanup_error_requires_quarantine() {
     assert_eq!(
         linux_btle_cleanup_retirement(&LinuxBtleStartupError::Carrier(
