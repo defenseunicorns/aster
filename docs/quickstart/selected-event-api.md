@@ -48,7 +48,8 @@ cargo run --locked -p aster-node --example live_event_application -- \
   demo/mesh mesh.ping-pong --initialize-publication-journal
 ```
 
-Among the runtime lifecycle lines, expect one application line shaped like:
+Among the runtime lifecycle lines, expect `INBOX_IMPORTED` for each new inbox
+entry and a summary line shaped like:
 
 ```text
 LIVE_EVENT id=<64 hex characters> inserted=true query_items=<n> deliveries=<n> gaps=0 scanned_through=<n> sync=Offline
@@ -56,8 +57,11 @@ LIVE_EVENT id=<64 hex characters> inserted=true query_items=<n> deliveries=<n> g
 
 `query_items` and `deliveries` can exceed one because the disposable demo
 already populated the topic. The example filters its query to the local
-publisher, acknowledges every returned delivery, reports only gaps anchored by
-freshly verified local observations, unsubscribes, and gracefully shuts down.
+publisher and imports each received payload into `live_event_application-inbox.redb`
+with the Event ID as its key. It acknowledges each delivery after the inbox
+entry is durable. A repeat delivery reuses the committed entry. The example
+reports only gaps anchored by freshly verified local observations, unsubscribes,
+and gracefully shuts down.
 
 For subsequent runs, omit `--initialize-publication-journal`. The example opens
 its existing private journal, fences the previous session, and recovers a pending
@@ -231,7 +235,8 @@ sequenceDiagram
 
 The complete runnable source is
 [`crates/aster-node/examples/live_event_application.rs`](../../crates/aster-node/examples/live_event_application.rs).
-Its central shape is:
+The example below uses `app` to represent your application's storage and
+processing code.
 
 ```rust
 let running = start_node(NodeConfig {
@@ -289,6 +294,8 @@ let deliveries = events
     })
     .await?;
 for delivery in deliveries.deliveries {
+    // Your application commits the result before acknowledging this Event.
+    app.process_and_commit_event(&delivery.event).await?;
     events
         .acknowledge(journal.client_context()?, subscription.id, delivery.event.id)
         .await?;

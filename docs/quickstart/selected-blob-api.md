@@ -289,6 +289,10 @@ Acknowledgement and deduplication therefore use the publication identity, while
 the existing read API continues to use the content-and-metadata `BlobId` plus
 the delivered topic and scope.
 
+Commit each delivery's result in your application before acknowledging it.
+Make the processing safe to repeat if a delivery returns after a restart.
+In this example, `app` is your application's storage and processing code.
+
 ```rust
 use aster_node::application::{
     BlobDeliveryItem, BlobPollRequest, BlobReadRequest, BlobSubscriptionRequest,
@@ -321,11 +325,13 @@ for item in page.deliveries {
                 scope: delivery.scope.clone(),
             };
             // Read `read` with `read_page` when the application needs plaintext.
+            app.process_and_commit_blob(delivery.publication, &read).await?;
             blobs
                 .acknowledge(subscription.id, delivery.publication, delivery.token)
                 .await?;
         }
         BlobDeliveryItem::Retirement(retirement) => {
+            app.process_and_commit_blob_retirement(&retirement).await?;
             blobs
                 .acknowledge(
                     subscription.id,
