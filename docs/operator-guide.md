@@ -365,9 +365,7 @@ an observed preflight, not a reservation; retain filesystem/database/journal
 and operational reserve beyond the logical object size. For a one-hour Blob,
 add `--ttl-ms 3600000`.
 Publication success means the Blob is durable on Node A; it does not wait for
-Node B. Wait for a later eligible contact before reading on Node B. For a
-large-object engineering run, retain the pipeline receipt and follow the
-[Blob streaming engineering runbook](validation/blob-streaming-engineering-runbook.md).
+Node B. Wait for a later eligible contact before reading on Node B.
 
 On Node B, inspect or wait for that exact publication before reading:
 
