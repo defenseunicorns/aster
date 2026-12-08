@@ -17,7 +17,7 @@ use std::{
 use aster_agent::{
     config::{check_config, load_and_validate_config},
     proto::aster::application::v1alpha1 as api,
-    runtime::{AgentExit, AgentSignal, run_customer_agent},
+    runtime::{AgentExit, AgentSignal, run_customer_agent, wait_for_retained_runtime_cleanup},
 };
 use aster_mesh::{
     MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningLoadId, ProvisioningLoadReceipt,
@@ -115,8 +115,13 @@ fn run_agent_process(arguments: &[String]) -> ExitCode {
         }
     };
     eprintln!("TEST_PROVIDER kind=unprotected-test-only customer-provider=false");
-    let mut loader = UnprotectedTestFileLoader;
-    match runtime.block_on(run_customer_agent(config, &mut loader, signals)) {
+    let result = runtime.block_on(run_customer_agent(
+        config,
+        || Ok(UnprotectedTestFileLoader),
+        signals,
+    ));
+    wait_for_retained_runtime_cleanup();
+    match result {
         Ok(AgentExit::Clean) => ExitCode::SUCCESS,
         Ok(AgentExit::Forced) => ExitCode::from(2),
         Ok(AgentExit::Failed(_)) | Err(_) => {

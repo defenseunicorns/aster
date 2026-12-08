@@ -142,18 +142,8 @@ async fn stream_prefix_conflict_contact(
 ) -> Result<CompletedPeerContact, NodeError> {
     let server_cache = test_event_route_cache(&server_store, &server_mission);
     let client_cache = test_event_route_cache(&client_store, &client_mission);
-    let server = Endpoint::bind(
-        aster_iroh::SecretKey::generate(),
-        EndpointConfig::direct("127.0.0.1:0".parse().unwrap()),
-    )
-    .await
-    .unwrap();
-    let client = Endpoint::bind(
-        aster_iroh::SecretKey::generate(),
-        EndpointConfig::direct("127.0.0.1:0".parse().unwrap()),
-    )
-    .await
-    .unwrap();
+    let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+    let (client_owner, client) = bind_owned_direct_test_endpoint().await;
     let peer = MissionPeerBinding::new(client.id(), client_mission.identity());
     let allowed = BTreeSet::from([client.id()]);
     let server_identity = server_mission.identity();
@@ -188,7 +178,7 @@ async fn stream_prefix_conflict_contact(
             peer: MissionExpectedPeer {
                 carrier: ExpectedPeer {
                     id: server.id(),
-                    address: loopback(&server),
+                    address: port_loopback(&server),
                 },
                 mission: server_identity,
             }
@@ -206,8 +196,8 @@ async fn stream_prefix_conflict_contact(
         },
     )
     .await;
-    client.close().await;
-    server.close().await;
+    client_owner.shutdown().await.expect("client owner shutdown");
+    server_owner.shutdown().await.expect("server owner shutdown");
     let _ = server_task.await.unwrap();
     result
 }

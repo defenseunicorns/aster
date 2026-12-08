@@ -4,11 +4,37 @@ use std::{error::Error, fmt, path::PathBuf, time::Duration};
 
 use aster_mesh::ProvisioningSecretLoader;
 use aster_node::{
-    NodeBootstrapErrorKind, NodeError, NodeOperatorOutputPolicy, RunningNode,
-    start_supervised_node_with_automatic_iroh_event_peer,
-    start_supervised_node_with_forwarding_and_output_policy,
+    AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventTransportKind,
+    NodeBootstrapErrorKind, NodeConfig, StableCarrierId, TransportNeutralNodeConfig,
+};
+use aster_transport_startup::{
+    AsterRuntimeConfig, AsterRuntimeShutdownError, AsterRuntimeStartupError, IrohStartup,
+    RunningAsterRuntime,
+    agent_startup_internal::{
+        StartupCancellation, start_aster_runtime_with_cancellation_and_forwarding,
+    },
+    start_aster_runtime_with_forwarding,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+use aster_ble_linux::{
+    AutomaticRosteredSupervisorConfig, ContactLimits, ControllerAdmissionPolicy,
+    ControllerProbeLimits, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
+    LeasedDiscoveryCredentialSet, RING1_MAXIMUM_DEADLINE, RING1_MAXIMUM_EXCHANGE_BYTES,
+    RING1_MAXIMUM_FRAME_BYTES, RosteredDiscoveryConfig,
+};
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+use aster_host::{
+    BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
+    DiscoveryCredentialError, TrustedClock, TrustedClockSample, prepare_discovery_credential,
+};
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+use aster_systemd_credentials::SystemdBtleRosterCredentialLoader;
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+use aster_transport_startup::btle::BtleAttemptSchedule;
+#[cfg(target_os = "linux")]
+use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
     config::{ConfigReason, ValidatedRuntimeConfig, ValidatedSystemdAgentConfig},
@@ -21,22 +47,16 @@ use crate::{
     server::{BoundAgent, ServerStop},
 };
 
-const NODE_FAILURE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const RECONSTRUCTION_RETRY_INITIAL: Duration = Duration::from_millis(250);
+const RECONSTRUCTION_RETRY_MAXIMUM: Duration = Duration::from_secs(30);
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+const BTLE_EVENT_CONTACT_CADENCE: Duration = Duration::from_secs(60);
 
-mod btle;
-
-use btle::ActiveBtleRuntime;
-#[cfg(not(feature = "sdk-test-support"))]
-use btle::BtleRuntimeOwnerError;
-pub use btle::BtleRuntimeStartup;
-#[cfg(feature = "sdk-test-support")]
-#[doc(hidden)]
-pub use btle::{BtleRuntimeOwner, BtleRuntimeOwnerError};
-
-/// Conservative single-line test envelope: more than twice the current fixed
-/// lifecycle record while keeping operator metadata below one kibibyte.
-#[cfg(test)]
-const MAX_OPERATOR_RECORD_BYTES: usize = 512;
+/// Keeps this process runtime alive until retained cleanup no longer needs it.
+/// Terminal custody can remain after this function returns.
+pub fn wait_for_retained_runtime_cleanup() {
+    aster_transport_startup::wait_for_retained_cleanup();
+}
 
 /// One process-control signal after platform-specific translation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,6 +94,68 @@ impl TokenReloadObserver {
     }
 }
 
+#[derive(Default)]
+struct GenerationObserver {
+    #[cfg(feature = "sdk-test-support")]
+    started: Option<mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>>,
+}
+
+#[derive(Default)]
+struct GenerationOptions {
+    #[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+    btle_factory: Option<Box<TestBtleFactory>>,
+    #[cfg(feature = "sdk-test-support")]
+    replacement_gate: Option<ReplacementGate>,
+}
+
+#[cfg(feature = "sdk-test-support")]
+struct ReplacementGate {
+    boundary: ReplacementBoundary,
+    entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    release: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+#[cfg(feature = "sdk-test-support")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ReplacementBoundary {
+    BeforeServerSpawn,
+    BeforeReady,
+}
+
+#[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+type TestBtleFactory = dyn FnMut(
+        &TransportNeutralNodeConfig,
+        crate::config::ValidatedBtlePolicy,
+    ) -> Result<LinuxBtleStartup, AgentRuntimeError>
+    + Send;
+
+#[derive(Default)]
+struct RuntimeControls {
+    reload_observer: TokenReloadObserver,
+    generation_observer: GenerationObserver,
+    generation_options: GenerationOptions,
+}
+
+impl GenerationObserver {
+    #[cfg(feature = "sdk-test-support")]
+    fn for_test(
+        started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    ) -> Self {
+        Self {
+            started: Some(started),
+        }
+    }
+
+    fn started(&self, runtime: &RunningAsterRuntime) {
+        #[cfg(feature = "sdk-test-support")]
+        if let Some(started) = &self.started {
+            let _ = started.send(runtime.test_control());
+        }
+        #[cfg(not(feature = "sdk-test-support"))]
+        let _ = runtime;
+    }
+}
+
 impl fmt::Debug for TokenReloadPolicy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -86,7 +168,7 @@ impl fmt::Debug for TokenReloadPolicy {
 /// Bounded process outcome returned to the customer binary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentExit {
-    /// Every owned server and node resource stopped cleanly.
+    /// Every owned server and runtime resource stopped cleanly.
     Clean,
     /// A second signal or the configured grace deadline forced termination.
     Forced,
@@ -120,260 +202,347 @@ impl Error for AgentRuntimeError {}
 
 /// Runs one protected customer agent until a translated terminal signal or a
 /// bounded fatal task transition.
-pub async fn run_customer_agent<L>(
+pub async fn run_customer_agent<L, F>(
     config: ValidatedSystemdAgentConfig,
-    loader: &mut L,
+    mut new_loader: F,
     signals: mpsc::Receiver<AgentSignal>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader + ?Sized,
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<L, AgentRuntimeError>,
 {
-    run_customer_agent_with_btle(config, loader, signals, BtleRuntimeStartup::disabled()).await
-}
-
-/// Runs the systemd-style customer agent with one optional prepared BTLE owner.
-#[doc(hidden)]
-pub async fn run_customer_agent_with_btle<L>(
-    config: ValidatedSystemdAgentConfig,
-    loader: &mut L,
-    signals: mpsc::Receiver<AgentSignal>,
-    btle: BtleRuntimeStartup,
-) -> Result<AgentExit, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
-    require_matching_btle_policy(config.runtime(), &btle)?;
-    // The complete credential set is read and checked before any listener or
-    // state side effect. The already-validated config owns all stable values.
-    let credentials = load_startup_credentials(config.credential_paths())
-        .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
     let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, _) = config.into_parts();
-    run_customer_agent_with_credentials_and_btle_inner(
+    let (runtime, paths) = config.into_parts();
+    let source = move || {
+        let credentials = load_startup_credentials(&paths)
+            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
+        Ok((credentials, new_loader()?))
+    };
+    Box::pin(run_customer_agent_inner(
         runtime,
-        credentials,
-        loader,
+        source,
         signals,
         TokenReloadPolicy::ReloadFrom(token_path),
-        btle,
-        TokenReloadObserver::default(),
+        RuntimeControls::default(),
+    ))
+    .await
+}
+
+/// Runs the configured customer agent and exposes feature-gated generation fault controls.
+#[cfg(feature = "sdk-test-support")]
+#[doc(hidden)]
+pub async fn run_customer_agent_with_runtime_observer<L, F>(
+    config: ValidatedSystemdAgentConfig,
+    mut new_loader: F,
+    signals: mpsc::Receiver<AgentSignal>,
+    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<L, AgentRuntimeError>,
+{
+    let token_path = PathBuf::from(config.credential_paths().client_token_file());
+    let (runtime, paths) = config.into_parts();
+    let source = move || {
+        let credentials = load_startup_credentials(&paths)
+            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
+        Ok((credentials, new_loader()?))
+    };
+    Box::pin(run_customer_agent_inner(
+        runtime,
+        source,
+        signals,
+        TokenReloadPolicy::ReloadFrom(token_path),
+        RuntimeControls {
+            generation_observer: GenerationObserver::for_test(started),
+            ..RuntimeControls::default()
+        },
+    ))
+    .await
+}
+
+/// Runs the agent with a feature-gated replacement pre-Ready boundary.
+#[cfg(feature = "sdk-test-support")]
+#[doc(hidden)]
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>(
+    config: ValidatedSystemdAgentConfig,
+    loader_factory: F,
+    signals: mpsc::Receiver<AgentSignal>,
+    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_release: tokio::sync::oneshot::Receiver<()>,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<L, AgentRuntimeError>,
+{
+    run_customer_agent_with_replacement_gate(
+        config,
+        loader_factory,
+        signals,
+        started,
+        replacement_entered,
+        replacement_release,
+        ReplacementBoundary::BeforeReady,
     )
     .await
 }
 
-pub async fn run_customer_agent_with_credentials<L>(
+/// Runs the agent with a feature-gated replacement pre-server boundary.
+#[cfg(feature = "sdk-test-support")]
+#[doc(hidden)]
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<L, F>(
+    config: ValidatedSystemdAgentConfig,
+    loader_factory: F,
+    signals: mpsc::Receiver<AgentSignal>,
+    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_release: tokio::sync::oneshot::Receiver<()>,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<L, AgentRuntimeError>,
+{
+    run_customer_agent_with_replacement_gate(
+        config,
+        loader_factory,
+        signals,
+        started,
+        replacement_entered,
+        replacement_release,
+        ReplacementBoundary::BeforeServerSpawn,
+    )
+    .await
+}
+
+#[cfg(feature = "sdk-test-support")]
+async fn run_customer_agent_with_replacement_gate<L, F>(
+    config: ValidatedSystemdAgentConfig,
+    mut loader_factory: F,
+    signals: mpsc::Receiver<AgentSignal>,
+    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+    replacement_release: tokio::sync::oneshot::Receiver<()>,
+    boundary: ReplacementBoundary,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<L, AgentRuntimeError>,
+{
+    let token_path = PathBuf::from(config.credential_paths().client_token_file());
+    let (runtime, credential_paths) = config.into_parts();
+    let source = move || {
+        let credentials = load_startup_credentials(&credential_paths)
+            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
+        Ok((credentials, loader_factory()?))
+    };
+    Box::pin(run_customer_agent_inner(
+        runtime,
+        source,
+        signals,
+        TokenReloadPolicy::ReloadFrom(token_path),
+        RuntimeControls {
+            generation_observer: GenerationObserver::for_test(started),
+            generation_options: GenerationOptions {
+                replacement_gate: Some(ReplacementGate {
+                    boundary,
+                    entered: replacement_entered,
+                    release: Some(replacement_release),
+                }),
+                ..GenerationOptions::default()
+            },
+            ..RuntimeControls::default()
+        },
+    ))
+    .await
+}
+
+pub async fn run_customer_agent_with_credentials<L, F>(
     config: ValidatedRuntimeConfig,
-    credentials: StartupCredentials,
-    loader: &mut L,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     reload: TokenReloadPolicy,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader + ?Sized,
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    run_customer_agent_with_credentials_and_btle_inner(
+    Box::pin(run_customer_agent_inner(
         config,
-        credentials,
-        loader,
+        source,
         signals,
         reload,
-        BtleRuntimeStartup::disabled(),
-        TokenReloadObserver::default(),
-    )
+        RuntimeControls::default(),
+    ))
     .await
 }
 
 /// Runs the credential-ready customer agent and acknowledges handled reloads.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_reload_observer<L>(
+pub async fn run_customer_agent_with_credentials_and_reload_observer<L, F>(
     config: ValidatedRuntimeConfig,
-    credentials: StartupCredentials,
-    loader: &mut L,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     reload: TokenReloadPolicy,
     reload_handled: mpsc::UnboundedSender<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader + ?Sized,
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    run_customer_agent_with_credentials_and_btle_inner(
+    Box::pin(run_customer_agent_inner(
         config,
-        credentials,
-        loader,
+        source,
         signals,
         reload,
-        BtleRuntimeStartup::disabled(),
-        TokenReloadObserver::for_test(reload_handled),
-    )
+        RuntimeControls {
+            reload_observer: TokenReloadObserver::for_test(reload_handled),
+            ..RuntimeControls::default()
+        },
+    ))
     .await
 }
 
-fn require_matching_btle_policy(
-    config: &ValidatedRuntimeConfig,
-    btle: &BtleRuntimeStartup,
-) -> Result<(), AgentRuntimeError> {
-    if btle.matches_config(config.btle_policy(), config.state()) {
-        Ok(())
-    } else {
-        Err(AgentRuntimeError::Lifecycle(FailureReason::Startup))
-    }
-}
-
-async fn run_customer_agent_with_credentials_and_btle_inner<L>(
+/// Runs the credential-ready agent and exposes feature-gated generation fault controls.
+#[cfg(feature = "sdk-test-support")]
+#[doc(hidden)]
+pub async fn run_customer_agent_with_credentials_and_runtime_observer<L, F>(
     config: ValidatedRuntimeConfig,
-    credentials: StartupCredentials,
-    loader: &mut L,
-    mut signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
-    btle: BtleRuntimeStartup,
-    reload_observer: TokenReloadObserver,
+    source: F,
+    signals: mpsc::Receiver<AgentSignal>,
+    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader + ?Sized,
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    require_matching_btle_policy(&config, &btle)?;
-    let application_address = config.application();
-    let health_address = config.health();
-    let forwarding = config.forwarding();
-    let configured_emission_policy = config.emission_policy();
-    let automatic_iroh_event_peer = config.automatic_iroh_event_peer();
-    let credential_generation = credentials.generation();
-    let limits = *config.limits();
-    let node_config = open_node_config(&config, &credentials, loader)
-        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
-    let health = BoundHealth::bind(health_address)
+    Box::pin(run_customer_agent_inner(
+        config,
+        source,
+        signals,
+        TokenReloadPolicy::Disabled,
+        RuntimeControls {
+            generation_observer: GenerationObserver::for_test(started),
+            ..RuntimeControls::default()
+        },
+    ))
+    .await
+}
+
+#[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+#[doc(hidden)]
+pub async fn run_customer_agent_with_credentials_and_btle_factory<L, S, F>(
+    config: ValidatedRuntimeConfig,
+    source: S,
+    signals: mpsc::Receiver<AgentSignal>,
+    factory: F,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut(
+            &TransportNeutralNodeConfig,
+            crate::config::ValidatedBtlePolicy,
+        ) -> Result<LinuxBtleStartup, AgentRuntimeError>
+        + Send
+        + 'static,
+{
+    Box::pin(run_customer_agent_inner(
+        config,
+        source,
+        signals,
+        TokenReloadPolicy::Disabled,
+        RuntimeControls {
+            generation_options: GenerationOptions {
+                btle_factory: Some(Box::new(factory)),
+                ..GenerationOptions::default()
+            },
+            ..RuntimeControls::default()
+        },
+    ))
+    .await
+}
+
+struct Generation {
+    runtime: RunningAsterRuntime,
+    stream_stop: tokio::sync::watch::Sender<bool>,
+    server_stop: tokio::sync::watch::Sender<ServerStop>,
+    server_task: JoinHandle<Result<(), crate::server::ServerError>>,
+}
+
+type ServerTask = JoinHandle<Result<(), crate::server::ServerError>>;
+
+enum GenerationStartup {
+    Running(Box<Generation>),
+    Cancelled,
+}
+
+enum RunningTransition {
+    Reconstruct,
+    Drain,
+    Fatal { health_completed: bool },
+}
+
+async fn run_customer_agent_inner<L, F>(
+    config: ValidatedRuntimeConfig,
+    mut credential_source: F,
+    mut signals: mpsc::Receiver<AgentSignal>,
+    reload: TokenReloadPolicy,
+    mut controls: RuntimeControls,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+{
+    let (mut credentials, mut loader) = credential_source()?;
+    let (initial_runtime_config, initial_forwarding) = {
+        compose_runtime_config(
+            &config,
+            &credentials,
+            &mut loader,
+            &mut controls.generation_options,
+        )?
+    };
+    let health = BoundHealth::bind(config.health())
         .await
         .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
     let status = ServiceStatus::starting();
-    let (health_stop_send, health_stop_receive) = tokio::sync::watch::channel(false);
+    let (health_stop, health_stop_receive) = tokio::sync::watch::channel(false);
     let mut health_task = tokio::spawn(health.serve(status.clone(), health_stop_receive));
     emit_lifecycle(LifecycleState::Starting, "startup", "started", false, 0);
-    tokio::task::yield_now().await;
 
-    let node_start = match automatic_iroh_event_peer {
-        Some(peer) => {
-            start_supervised_node_with_automatic_iroh_event_peer(
-                node_config,
-                forwarding,
-                customer_node_output_policy(),
-                peer,
-            )
-            .await
-        }
-        None => {
-            start_supervised_node_with_forwarding_and_output_policy(
-                node_config,
-                forwarding,
-                customer_node_output_policy(),
-            )
-            .await
-        }
-    };
-    let node = match node_start {
-        Ok(node) => node,
-        Err(error) => {
-            let kind = classify_node_startup(&error);
-            fail_startup(&status, &health_stop_send, &mut health_task).await;
-            return Err(AgentRuntimeError::Bootstrap(kind));
-        }
-    };
-    let mut btle_runtime = match btle.start(&node) {
-        Ok(runtime) => runtime,
-        Err(_) => {
-            let mut absent_btle = ActiveBtleRuntime::absent();
-            cleanup_node_with_btle(node, &mut absent_btle, limits.shutdown_grace()).await;
-            fail_startup(&status, &health_stop_send, &mut health_task).await;
+    let mut generation = match Box::pin(start_prepared_generation(
+        &config,
+        &credentials,
+        status.clone(),
+        initial_runtime_config,
+        initial_forwarding,
+        None,
+        #[cfg(feature = "sdk-test-support")]
+        None,
+    ))
+    .await
+    {
+        Ok(GenerationStartup::Running(generation)) => *generation,
+        Ok(GenerationStartup::Cancelled) => {
+            fail_startup(&status, &health_stop, &mut health_task).await;
             return Err(AgentRuntimeError::Lifecycle(FailureReason::Startup));
         }
-    };
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    let _btle_status_output = BtleStatusOutputCloseOnDrop::new(
-        btle_runtime
-            .is_present()
-            .then(|| process_btle_status_output().clone()),
-    );
-    let state_root = node.state_root().to_path_buf();
-    let application = match BoundAgent::bind(application_address).await {
-        Ok(application) => application,
-        Err(_) => {
-            cleanup_node_with_btle(node, &mut btle_runtime, limits.shutdown_grace()).await;
-            fail_startup(&status, &health_stop_send, &mut health_task).await;
-            return Err(AgentRuntimeError::Listener(FailureReason::Startup));
+        Err(error) => {
+            fail_startup(&status, &health_stop, &mut health_task).await;
+            return Err(error);
         }
     };
+    controls.generation_observer.started(&generation.runtime);
+    status
+        .transition(LifecycleState::Ready)
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?;
+    emit_ready_lifecycle(credentials.generation());
 
-    let events = node.selected_events();
-    let blobs = node.selected_blobs();
-    let monitored_events = events.clone();
-    let (stream_stop_send, stream_stop_receive) = tokio::sync::watch::channel(false);
-    let (server_stop_send, server_stop_receive) = tokio::sync::watch::channel(ServerStop::Run);
-    let service = match application_service_with_blobs(
-        events,
-        blobs,
-        state_root,
-        configured_emission_policy,
-        credential_generation,
-        stream_stop_receive,
-    ) {
-        Ok(service) => service,
-        Err(_) => {
-            cleanup_node_with_btle(node, &mut btle_runtime, limits.shutdown_grace()).await;
-            fail_startup(&status, &health_stop_send, &mut health_task).await;
-            return Err(AgentRuntimeError::Listener(FailureReason::Startup));
-        }
-    };
-    let mut server_task = tokio::spawn(application.serve(
-        service,
-        credentials.token().clone(),
-        status.clone(),
-        limits,
-        server_stop_receive,
-    ));
-    tokio::task::yield_now().await;
-    if server_task.is_finished() {
-        cleanup_node_with_btle(node, &mut btle_runtime, limits.shutdown_grace()).await;
-        fail_startup(&status, &health_stop_send, &mut health_task).await;
-        return Err(AgentRuntimeError::Listener(FailureReason::Startup));
-    }
-    // This final terminal observation is the startup linearization point.
-    // Completion observed here is startup failure; completion published after
-    // it is a runtime failure even if the synchronous Ready transition below
-    // has not yet returned.
-    let startup_composed = !btle_runtime.is_terminal()
-        && btle_runtime.install_eligibility().is_ok()
-        && node.open_transport_admission();
-    if startup_composed {
-        btle_runtime.start_schedule();
-    }
-    let startup_ready = startup_composed
-        && !btle_runtime.is_terminal()
-        && status.transition(LifecycleState::Ready).is_ok();
-    if !startup_ready {
-        let _ = server_stop_send.send(ServerStop::Force);
-        server_task.abort();
-        cleanup_node_with_btle(node, &mut btle_runtime, limits.shutdown_grace()).await;
-        fail_startup(&status, &health_stop_send, &mut health_task).await;
-        return Err(AgentRuntimeError::Lifecycle(FailureReason::Startup));
-    }
-    emit_ready_lifecycle(credential_generation);
-
-    let mut node_monitor = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(NODE_FAILURE_CHECK_INTERVAL).await;
-            if monitored_events.status().await.is_err() {
-                return;
-            }
-        }
-    });
-
-    enum RunningTransition {
-        Drain,
-        Fatal { health_completed: bool },
-    }
-
-    let transition = loop {
-        tokio::select! {
+    loop {
+        let transition = tokio::select! {
+            biased;
             signal = signals.recv() => match signal {
                 Some(AgentSignal::Hangup) => {
                     let (reason, retryable, response_code) =
@@ -385,58 +554,840 @@ where
                         retryable,
                         response_code,
                     );
-                    reload_observer.handled();
+                    controls.reload_observer.handled();
+                    continue;
                 }
-                Some(AgentSignal::Terminate) => break RunningTransition::Drain,
-                None => break RunningTransition::Fatal { health_completed: false },
+                Some(AgentSignal::Terminate) => RunningTransition::Drain,
+                None => RunningTransition::Fatal { health_completed: false },
             },
-            _ = &mut node_monitor => {
-                break RunningTransition::Fatal { health_completed: false };
+            () = generation.runtime.wait_for_software_fault() => RunningTransition::Reconstruct,
+            _ = &mut generation.server_task => RunningTransition::Fatal { health_completed: false },
+            _ = &mut health_task => RunningTransition::Fatal { health_completed: true },
+        };
+
+        match transition {
+            RunningTransition::Reconstruct => {
+                status
+                    .transition(LifecycleState::Starting)
+                    .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))?;
+                emit_lifecycle(
+                    LifecycleState::Starting,
+                    "reconstruction",
+                    "retiring",
+                    true,
+                    503,
+                );
+                if retire_generation(generation, config.limits().shutdown_grace())
+                    .await
+                    .is_err_and(|error| !error.retirement_is_confirmed())
+                {
+                    return fail_runtime(status, health_stop, health_task).await;
+                }
+
+                if termination_is_pending(&mut signals) {
+                    return stop_without_generation(status, health_stop, health_task).await;
+                }
+
+                let mut attempt = 0_u32;
+                loop {
+                    if termination_is_pending(&mut signals) {
+                        return stop_without_generation(status, health_stop, health_task).await;
+                    }
+                    let (replacement_credentials, mut replacement_loader) =
+                        match credential_source() {
+                            Ok(generation_credentials) => generation_credentials,
+                            Err(_) => {
+                                if wait_for_reconstruction_retry(
+                                    &mut signals,
+                                    attempt,
+                                    reconstruction_jitter_seed(),
+                                )
+                                .await
+                                {
+                                    return stop_without_generation(
+                                        status,
+                                        health_stop,
+                                        health_task,
+                                    )
+                                    .await;
+                                }
+                                attempt = attempt.saturating_add(1);
+                                continue;
+                            }
+                        };
+                    if termination_is_pending(&mut signals) {
+                        return stop_without_generation(status, health_stop, health_task).await;
+                    }
+                    let cancellation = StartupCancellation::new();
+                    let mut startup = Box::pin(start_generation(
+                        &config,
+                        &replacement_credentials,
+                        &mut replacement_loader,
+                        status.clone(),
+                        &mut controls.generation_options,
+                        Some(cancellation.clone()),
+                    ));
+                    let (terminated, startup_result) = loop {
+                        tokio::select! {
+                            biased;
+                            signal = signals.recv() => match signal {
+                                Some(AgentSignal::Terminate) | None => {
+                                    cancellation.cancel();
+                                    break (true, startup.as_mut().await);
+                                }
+                                Some(AgentSignal::Hangup) => {}
+                            },
+                            result = &mut startup => break (false, result),
+                        }
+                    };
+                    drop(startup);
+                    if terminated {
+                        return finish_terminated_startup(
+                            startup_result,
+                            status,
+                            health_stop,
+                            health_task,
+                            config.limits().shutdown_grace(),
+                        )
+                        .await;
+                    }
+                    match startup_result {
+                        Ok(GenerationStartup::Running(replacement)) => {
+                            if termination_is_pending(&mut signals) {
+                                cancellation.cancel();
+                                return stop_after_replacement_retirement(
+                                    *replacement,
+                                    status,
+                                    health_stop,
+                                    health_task,
+                                    config.limits().shutdown_grace(),
+                                )
+                                .await;
+                            }
+                            if commit_ready_publication(
+                                &cancellation,
+                                &status,
+                                &controls.generation_observer,
+                                &replacement.runtime,
+                                &replacement_credentials,
+                            ) != Some(true)
+                            {
+                                let _ = cancel_generation(*replacement).await;
+                                return fail_runtime(status, health_stop, health_task).await;
+                            }
+                            credentials = replacement_credentials;
+                            generation = *replacement;
+                            break;
+                        }
+                        Ok(GenerationStartup::Cancelled) => {
+                            return fail_runtime(status, health_stop, health_task).await;
+                        }
+                        Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)) => {
+                            return fail_runtime(status, health_stop, health_task).await;
+                        }
+                        Err(_) => {
+                            if wait_for_reconstruction_retry(
+                                &mut signals,
+                                attempt,
+                                reconstruction_jitter_seed(),
+                            )
+                            .await
+                            {
+                                return stop_without_generation(status, health_stop, health_task)
+                                    .await;
+                            }
+                            attempt = attempt.saturating_add(1);
+                        }
+                    }
+                }
             }
-            _ = &mut server_task => {
-                break RunningTransition::Fatal { health_completed: false };
+            RunningTransition::Drain => {
+                return drain_generation(
+                    status,
+                    signals,
+                    generation,
+                    health_stop,
+                    health_task,
+                    config.limits().shutdown_grace(),
+                )
+                .await;
             }
-            _ = &mut health_task => {
-                break RunningTransition::Fatal { health_completed: true };
+            RunningTransition::Fatal { health_completed } => {
+                let _ = retire_generation(generation, config.limits().shutdown_grace()).await;
+                let _ = status.fail(FailureReason::Runtime);
+                emit_lifecycle(
+                    LifecycleState::Failed,
+                    "fatal_transition",
+                    "runtime",
+                    false,
+                    500,
+                );
+                if !health_completed {
+                    stop_health(health_stop, health_task).await;
+                }
+                return Ok(AgentExit::Failed(FailureReason::Runtime));
             }
-            () = btle_runtime.wait_terminal(), if btle_runtime.is_present() => {
-                break RunningTransition::Fatal { health_completed: false };
+        }
+    }
+}
+
+fn termination_is_pending(signals: &mut mpsc::Receiver<AgentSignal>) -> bool {
+    loop {
+        match signals.try_recv() {
+            Ok(AgentSignal::Terminate) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                return true;
             }
+            Ok(AgentSignal::Hangup) => {}
+            Err(mpsc::error::TryRecvError::Empty) => return false,
+        }
+    }
+}
+
+async fn start_generation<L>(
+    config: &ValidatedRuntimeConfig,
+    credentials: &StartupCredentials,
+    loader: &mut L,
+    status: ServiceStatus,
+    generation_options: &mut GenerationOptions,
+    cancellation: Option<StartupCancellation>,
+) -> Result<GenerationStartup, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader + ?Sized,
+{
+    let (runtime_config, forwarding) =
+        compose_runtime_config(config, credentials, loader, generation_options)?;
+    #[cfg(feature = "sdk-test-support")]
+    let replacement_gate = generation_options.replacement_gate.as_mut();
+    let outcome = Box::pin(start_prepared_generation(
+        config,
+        credentials,
+        status.clone(),
+        runtime_config,
+        forwarding,
+        cancellation.clone(),
+        #[cfg(feature = "sdk-test-support")]
+        replacement_gate,
+    ))
+    .await?;
+    #[cfg(feature = "sdk-test-support")]
+    if let (GenerationStartup::Running(generation), Some(gate)) =
+        (&outcome, generation_options.replacement_gate.as_mut())
+        && gate.boundary == ReplacementBoundary::BeforeReady
+    {
+        let _ = gate.entered.send(generation.runtime.test_control());
+        if let Some(release) = gate.release.take() {
+            let _ = release.await;
+        }
+    }
+    Ok(outcome)
+}
+
+fn commit_ready_publication(
+    cancellation: &StartupCancellation,
+    status: &ServiceStatus,
+    observer: &GenerationObserver,
+    runtime: &RunningAsterRuntime,
+    credentials: &StartupCredentials,
+) -> Option<bool> {
+    cancellation.commit_ready_publication(Box::new(|| {
+        if status.transition(LifecycleState::Ready).is_err() {
+            false
+        } else {
+            observer.started(runtime);
+            emit_ready_lifecycle(credentials.generation());
+            true
+        }
+    }))
+}
+
+async fn start_prepared_generation(
+    config: &ValidatedRuntimeConfig,
+    credentials: &StartupCredentials,
+    status: ServiceStatus,
+    runtime_config: AsterRuntimeConfig,
+    forwarding: aster_node::SelectedForwardingConfig,
+    cancellation: Option<StartupCancellation>,
+    #[cfg(feature = "sdk-test-support")] replacement_gate: Option<&mut ReplacementGate>,
+) -> Result<GenerationStartup, AgentRuntimeError> {
+    let application = BoundAgent::bind(config.application())
+        .await
+        .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
+    let runtime_result = match cancellation.clone() {
+        Some(cancellation) => {
+            start_aster_runtime_with_cancellation_and_forwarding(
+                runtime_config,
+                forwarding,
+                cancellation,
+            )
+            .await
+        }
+        None => start_aster_runtime_with_forwarding(runtime_config, forwarding).await,
+    };
+    let runtime = match runtime_result {
+        Ok(runtime) => runtime,
+        Err(AsterRuntimeStartupError::Cancelled) => return Ok(GenerationStartup::Cancelled),
+        Err(error) => return Err(classify_runtime_startup(error)),
+    };
+    if cancellation_requested(&cancellation) {
+        rollback_runtime(runtime).await?;
+        return Ok(GenerationStartup::Cancelled);
+    }
+    let state_root = runtime.node().state_root().to_path_buf();
+    let (stream_stop, stream_stop_receive) = tokio::sync::watch::channel(false);
+    let service = match application_service_with_blobs(
+        runtime.node().selected_events(),
+        runtime.node().selected_blobs(),
+        state_root,
+        config.emission_policy(),
+        credentials.generation(),
+        stream_stop_receive,
+    ) {
+        Ok(service) => service,
+        Err(_) => {
+            rollback_runtime(runtime).await?;
+            return Err(AgentRuntimeError::Listener(FailureReason::Startup));
         }
     };
-
-    match transition {
-        RunningTransition::Drain => {
-            let resources = DrainResources {
-                stream_stop_send,
-                server_stop_send,
-                server_task,
-                health_stop_send,
-                health_task,
-                node_monitor,
-                node,
-                btle_runtime,
-            };
-            drain(status, signals, resources, limits.shutdown_grace()).await
+    #[cfg(feature = "sdk-test-support")]
+    if let Some(gate) = replacement_gate
+        && gate.boundary == ReplacementBoundary::BeforeServerSpawn
+    {
+        let _ = gate.entered.send(runtime.test_control());
+        if let Some(release) = gate.release.take() {
+            let _ = release.await;
         }
-        RunningTransition::Fatal { health_completed } => {
-            let _ = status.fail(FailureReason::Runtime);
-            emit_lifecycle(
-                LifecycleState::Failed,
-                "fatal_transition",
-                "runtime",
-                false,
-                500,
-            );
-            let _ = stream_stop_send.send(true);
-            let _ = server_stop_send.send(ServerStop::Force);
+    }
+    let (server_stop, server_stop_receive) = tokio::sync::watch::channel(ServerStop::Run);
+    let server_task = commit_server_spawn(cancellation.as_ref(), move || {
+        tokio::spawn(application.serve(
+            service,
+            credentials.token().clone(),
+            status,
+            *config.limits(),
+            server_stop_receive,
+        ))
+    });
+    let Some(server_task) = server_task else {
+        rollback_runtime(runtime).await?;
+        return Ok(GenerationStartup::Cancelled);
+    };
+    let generation = Generation {
+        runtime,
+        stream_stop,
+        server_stop,
+        server_task,
+    };
+    tokio::task::yield_now().await;
+    if cancellation_requested(&cancellation) {
+        return cancel_generation(generation).await;
+    }
+    if generation.server_task.is_finished() {
+        let Generation { runtime, .. } = generation;
+        rollback_runtime(runtime).await?;
+        return Err(AgentRuntimeError::Listener(FailureReason::Startup));
+    }
+    Ok(GenerationStartup::Running(Box::new(generation)))
+}
+
+fn cancellation_requested(cancellation: &Option<StartupCancellation>) -> bool {
+    cancellation
+        .as_ref()
+        .is_some_and(StartupCancellation::is_cancelled)
+}
+
+fn commit_server_spawn(
+    cancellation: Option<&StartupCancellation>,
+    spawn: impl FnOnce() -> ServerTask,
+) -> Option<ServerTask> {
+    let Some(cancellation) = cancellation else {
+        return Some(spawn());
+    };
+    let mut server_task = None;
+    let committed = cancellation.commit_server_spawn(Box::new(|| {
+        server_task = Some(spawn());
+    }));
+    committed.then_some(server_task).flatten()
+}
+
+async fn cancel_generation(generation: Generation) -> Result<GenerationStartup, AgentRuntimeError> {
+    match retire_generation(generation, Duration::ZERO).await {
+        Ok(()) => Ok(GenerationStartup::Cancelled),
+        Err(error) if error.retirement_is_confirmed() => Ok(GenerationStartup::Cancelled),
+        Err(_) => Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)),
+    }
+}
+
+async fn rollback_runtime(runtime: RunningAsterRuntime) -> Result<(), AgentRuntimeError> {
+    tokio::spawn(async move { runtime.shutdown().await })
+        .await
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))?
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))
+}
+
+fn compose_runtime_config<L>(
+    config: &ValidatedRuntimeConfig,
+    credentials: &StartupCredentials,
+    loader: &mut L,
+    generation_options: &mut GenerationOptions,
+) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader + ?Sized,
+{
+    let NodeConfig {
+        state,
+        bind,
+        mission,
+        peers,
+        mutable_interests,
+        sync_interval,
+        run_for,
+        application,
+    } = open_node_config(config, credentials, loader)
+        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
+    let node = TransportNeutralNodeConfig {
+        state: state.clone(),
+        mission,
+        mutable_interests,
+        sync_interval,
+        run_for,
+        application,
+    };
+    let iroh_event_peer = config
+        .automatic_iroh_event_peer()
+        .or_else(|| peers.first().map(|peer| peer.mission));
+    let mut routes = Vec::with_capacity(usize::from(iroh_event_peer.is_some()) + 1);
+    let iroh = if let Some(event_peer) = iroh_event_peer {
+        let carrier = peers
+            .iter()
+            .find(|peer| peer.mission == event_peer)
+            .expect("selected Iroh Event peer is configured")
+            .carrier
+            .id;
+        routes.push(AuthorizedEventRoute {
+            peer: event_peer,
+            transport: EventTransportKind::IROH_QUIC_V1,
+            carrier: EventCarrierConstraint::Authenticated(StableCarrierId::new(
+                *carrier.as_bytes(),
+            )),
+            emission: config.emission_policy(),
+        });
+        Some(IrohStartup::new(
+            aster_iroh::IrohEndpointStartupConfig {
+                endpoint: aster_iroh::EndpointConfig::direct(bind),
+                pinned_relay: config.forwarding().controlled_relay().cloned(),
+                relay_only: config.forwarding().controlled_relay_only(),
+            },
+            peers,
+            config.forwarding(),
+            event_peer,
+        ))
+    } else {
+        None
+    };
+
+    #[cfg(target_os = "linux")]
+    let btle = compose_linux_btle(config, &node, &mut routes, generation_options)?;
+    #[cfg(not(target_os = "linux"))]
+    if config.btle_policy().is_some() {
+        return Err(AgentRuntimeError::Configuration(
+            ConfigReason::InvalidBtlePolicy,
+        ));
+    }
+
+    let authorized_events = AuthorizedEventRoster::try_new(routes)
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?;
+    Ok((
+        AsterRuntimeConfig {
+            node,
+            authorized_events,
+            iroh,
+            #[cfg(target_os = "linux")]
+            btle,
+        },
+        config.forwarding().clone(),
+    ))
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+fn compose_linux_btle(
+    config: &ValidatedRuntimeConfig,
+    node: &TransportNeutralNodeConfig,
+    routes: &mut Vec<AuthorizedEventRoute>,
+    generation_options: &mut GenerationOptions,
+) -> Result<Option<LinuxBtleStartup>, AgentRuntimeError> {
+    #[cfg(not(feature = "sdk-test-support"))]
+    let _ = generation_options;
+    let Some(policy) = config.btle_policy().copied() else {
+        return Ok(None);
+    };
+    routes.push(AuthorizedEventRoute {
+        peer: policy.peer(),
+        transport: EventTransportKind::BLE_L2CAP_V1,
+        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+        emission: policy.emission_policy(),
+    });
+    #[cfg(feature = "sdk-test-support")]
+    if let Some(factory) = generation_options.btle_factory.as_mut() {
+        return factory(node, policy).map(Some);
+    }
+    let provider = SystemdBtleRosterCredentialLoader::from_environment()
+        .map(SystemdBtleArtifactLoader)
+        .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+    let prepared = prepare_discovery_credential(
+        provider,
+        SystemTrustedClock,
+        *policy.deployment_scope_id(),
+        config.state(),
+    )
+    .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+    if !prepared
+        .matches_binding(*policy.deployment_scope_id(), config.state())
+        .map_err(|_| AgentRuntimeError::Credential(CredentialReason::Changed))?
+    {
+        return Err(AgentRuntimeError::Credential(CredentialReason::Changed));
+    }
+    let (material, authority) = prepared.into_parts();
+    let credentials = adopt_discovery_credentials(material)?;
+    let carrier = AutomaticRosteredSupervisorConfig {
+        controller_policy: ControllerAdmissionPolicy::default(),
+        controller_probe_limits: ControllerProbeLimits::new(
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(8),
+        ),
+        discovery: RosteredDiscoveryConfig { credentials },
+        local_mission_id: node.mission.identity(),
+        local_mission_authority_id: node.mission.mission_authority_id(),
+        peer_mission_id: policy.peer(),
+        contact_cadence: BTLE_EVENT_CONTACT_CADENCE,
+        contact_limits: ContactLimits {
+            maximum_frame_bytes: RING1_MAXIMUM_FRAME_BYTES,
+            maximum_exchange_bytes: RING1_MAXIMUM_EXCHANGE_BYTES,
+            open_timeout: Duration::from_secs(5),
+            operation_timeout: RING1_MAXIMUM_DEADLINE,
+        },
+    }
+    .validate()
+    .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?;
+    Ok(Some(
+        LinuxBtleStartup::new(
+            carrier,
+            BtleAttemptSchedule::new(BTLE_EVENT_CONTACT_CADENCE)
+                .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?,
+            policy.configured_priority(),
+        )
+        .with_credential_authority(authority),
+    ))
+}
+
+#[cfg(all(not(feature = "systemd-provider"), target_os = "linux"))]
+fn compose_linux_btle(
+    config: &ValidatedRuntimeConfig,
+    _node: &TransportNeutralNodeConfig,
+    _routes: &mut Vec<AuthorizedEventRoute>,
+    _generation_options: &mut GenerationOptions,
+) -> Result<Option<LinuxBtleStartup>, AgentRuntimeError> {
+    if config.btle_policy().is_some() {
+        Err(AgentRuntimeError::Configuration(
+            ConfigReason::InvalidBtlePolicy,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+struct SystemdBtleArtifactLoader(SystemdBtleRosterCredentialLoader);
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+impl DiscoveryCredentialArtifactProvider for SystemdBtleArtifactLoader {
+    fn load_bounded_artifact(
+        &mut self,
+    ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
+        let bytes = self
+            .0
+            .load_artifact()
+            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)?;
+        BoundedDiscoveryCredentialArtifact::from_zeroizing(bytes)
+            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)
+    }
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+struct SystemTrustedClock;
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+impl TrustedClock for SystemTrustedClock {
+    fn sample(&mut self) -> Result<TrustedClockSample, DiscoveryCredentialError> {
+        let wall_unix_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| DiscoveryCredentialError::ClockDiscontinuity)?
+            .as_secs();
+        Ok(TrustedClockSample::new(
+            wall_unix_seconds,
+            std::time::Instant::now(),
+        ))
+    }
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+fn adopt_discovery_credentials(
+    material: aster_host::DiscoveryCredentialMaterialParts,
+) -> Result<LeasedDiscoveryCredentialSet, AgentRuntimeError> {
+    let (emitting, overlap, expires_at) = material.into_adapter_parts();
+    let adopt = |(generation, secret)| {
+        let generation = DiscoveryGeneration::new(generation)
+            .map_err(|_| AgentRuntimeError::Credential(CredentialReason::Changed))?;
+        let secret = DiscoverySecret::from_zeroizing(secret)
+            .map_err(|_| AgentRuntimeError::Credential(CredentialReason::Changed))?;
+        Ok(DiscoveryCredential::new(generation, secret))
+    };
+    LeasedDiscoveryCredentialSet::new(
+        adopt(emitting)?,
+        overlap.map(adopt).transpose()?,
+        expires_at,
+    )
+    .map_err(|_| AgentRuntimeError::Credential(CredentialReason::Changed))
+}
+
+async fn retire_generation(
+    generation: Generation,
+    _grace: Duration,
+) -> Result<(), AsterRuntimeShutdownError> {
+    begin_retirement(generation, ServerStop::Force)
+        .finish()
+        .await
+}
+
+struct RetirementSupervisor {
+    force: tokio::sync::watch::Sender<bool>,
+    task: JoinHandle<Result<(), AsterRuntimeShutdownError>>,
+}
+
+impl RetirementSupervisor {
+    fn force(&self) {
+        let _ = self.force.send(true);
+    }
+
+    async fn finish(self) -> Result<(), AsterRuntimeShutdownError> {
+        self.task
+            .await
+            .unwrap_or(Err(AsterRuntimeShutdownError::RetirementUnconfirmed))
+    }
+}
+
+fn begin_retirement(generation: Generation, initial_stop: ServerStop) -> RetirementSupervisor {
+    let (force, mut force_receive) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
+        let Generation {
+            runtime,
+            stream_stop,
+            server_stop,
+            mut server_task,
+        } = generation;
+        let _ = stream_stop.send(true);
+        let _ = server_stop.send(initial_stop);
+        if initial_stop == ServerStop::Force {
             server_task.abort();
-            node_monitor.abort();
-            cleanup_node_with_btle(node, &mut btle_runtime, limits.shutdown_grace()).await;
-            if !health_completed {
-                stop_health(health_stop_send, health_task).await;
+            let _ = server_task.await;
+        } else {
+            tokio::select! {
+                _ = &mut server_task => {}
+                changed = force_receive.changed() => {
+                    if changed.is_ok() && *force_receive.borrow() {
+                        let _ = server_stop.send(ServerStop::Force);
+                        server_task.abort();
+                    }
+                    let _ = server_task.await;
+                }
             }
-            Ok(AgentExit::Failed(FailureReason::Runtime))
+        }
+        runtime.shutdown().await
+    });
+    RetirementSupervisor { force, task }
+}
+
+async fn drain_generation(
+    status: ServiceStatus,
+    mut signals: mpsc::Receiver<AgentSignal>,
+    generation: Generation,
+    health_stop: tokio::sync::watch::Sender<bool>,
+    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
+    grace: Duration,
+) -> Result<AgentExit, AgentRuntimeError> {
+    status
+        .transition(LifecycleState::Draining)
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
+    emit_lifecycle(
+        LifecycleState::Draining,
+        "drain_start",
+        "terminating",
+        false,
+        503,
+    );
+    let deadline = tokio::time::sleep(grace);
+    tokio::pin!(deadline);
+    let mut retirement = begin_retirement(generation, ServerStop::Drain);
+    let mut forced = false;
+    loop {
+        tokio::select! {
+            result = &mut retirement.task => {
+                let result = result.unwrap_or(Err(AsterRuntimeShutdownError::RetirementUnconfirmed));
+                if result.is_err() {
+                    let _ = status.fail(FailureReason::Shutdown);
+                    stop_health(health_stop, health_task).await;
+                    return Ok(AgentExit::Failed(FailureReason::Shutdown));
+                }
+                status.transition(LifecycleState::Stopped)
+                    .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
+                let reason = if forced { "forced" } else { "clean" };
+                emit_lifecycle(LifecycleState::Stopped, "shutdown_result", reason, false, 200);
+                stop_health(health_stop, health_task).await;
+                return Ok(if forced { AgentExit::Forced } else { AgentExit::Clean });
+            }
+            signal = signals.recv(), if !forced => {
+                if matches!(signal, Some(AgentSignal::Terminate) | None) {
+                    forced = true;
+                    retirement.force();
+                }
+            }
+            () = &mut deadline, if !forced => {
+                forced = true;
+                retirement.force();
+            }
+        }
+    }
+}
+
+async fn finish_terminated_startup(
+    result: Result<GenerationStartup, AgentRuntimeError>,
+    status: ServiceStatus,
+    health_stop: tokio::sync::watch::Sender<bool>,
+    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
+    grace: Duration,
+) -> Result<AgentExit, AgentRuntimeError> {
+    match result {
+        Ok(GenerationStartup::Cancelled) | Err(AgentRuntimeError::Credential(_)) => {
+            stop_without_generation(status, health_stop, health_task).await
+        }
+        Ok(GenerationStartup::Running(generation)) => {
+            stop_after_replacement_retirement(*generation, status, health_stop, health_task, grace)
+                .await
+        }
+        Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)) => {
+            fail_runtime(status, health_stop, health_task).await
+        }
+        Err(_) => stop_without_generation(status, health_stop, health_task).await,
+    }
+}
+
+async fn stop_after_replacement_retirement(
+    generation: Generation,
+    status: ServiceStatus,
+    health_stop: tokio::sync::watch::Sender<bool>,
+    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
+    grace: Duration,
+) -> Result<AgentExit, AgentRuntimeError> {
+    match retire_generation(generation, grace).await {
+        Ok(()) => stop_without_generation(status, health_stop, health_task).await,
+        Err(error) if error.retirement_is_confirmed() => {
+            stop_without_generation(status, health_stop, health_task).await
+        }
+        Err(_) => fail_runtime(status, health_stop, health_task).await,
+    }
+}
+
+async fn stop_without_generation(
+    status: ServiceStatus,
+    health_stop: tokio::sync::watch::Sender<bool>,
+    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
+) -> Result<AgentExit, AgentRuntimeError> {
+    status
+        .transition(LifecycleState::Draining)
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
+    status
+        .transition(LifecycleState::Stopped)
+        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
+    stop_health(health_stop, health_task).await;
+    Ok(AgentExit::Clean)
+}
+
+async fn fail_runtime(
+    status: ServiceStatus,
+    health_stop: tokio::sync::watch::Sender<bool>,
+    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
+) -> Result<AgentExit, AgentRuntimeError> {
+    let _ = status.fail(FailureReason::Runtime);
+    emit_lifecycle(
+        LifecycleState::Failed,
+        "fatal_transition",
+        "runtime",
+        false,
+        500,
+    );
+    stop_health(health_stop, health_task).await;
+    Ok(AgentExit::Failed(FailureReason::Runtime))
+}
+
+async fn wait_for_reconstruction_retry(
+    signals: &mut mpsc::Receiver<AgentSignal>,
+    attempt: u32,
+    jitter_seed: u64,
+) -> bool {
+    let delay = reconstruction_retry_delay(attempt, jitter_seed);
+    let retry = tokio::time::sleep(delay);
+    tokio::pin!(retry);
+    loop {
+        tokio::select! {
+            () = &mut retry => return false,
+            signal = signals.recv() => match signal {
+                Some(AgentSignal::Terminate) | None => return true,
+                Some(AgentSignal::Hangup) => {}
+            }
+        }
+    }
+}
+
+fn reconstruction_jitter_seed() -> u64 {
+    static SEQUENCE: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(0x9e37_79b9_7f4a_7c15, std::sync::atomic::Ordering::Relaxed);
+    (elapsed.as_nanos() as u64) ^ sequence.rotate_left(17)
+}
+
+fn reconstruction_retry_delay(attempt: u32, jitter_seed: u64) -> Duration {
+    let shift = attempt.min(31);
+    let base = RECONSTRUCTION_RETRY_INITIAL
+        .checked_mul(1_u32 << shift)
+        .unwrap_or(RECONSTRUCTION_RETRY_MAXIMUM)
+        .min(RECONSTRUCTION_RETRY_MAXIMUM);
+    let base_millis = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
+    let jitter_window = (base_millis / 4).max(1);
+    Duration::from_millis(base_millis.saturating_sub(jitter_seed % (jitter_window + 1)))
+}
+
+fn classify_runtime_startup(error: AsterRuntimeStartupError) -> AgentRuntimeError {
+    match error {
+        AsterRuntimeStartupError::CleanupCapacity
+        | AsterRuntimeStartupError::RollbackUnconfirmed
+        | AsterRuntimeStartupError::Cancelled => {
+            AgentRuntimeError::Lifecycle(FailureReason::Runtime)
+        }
+        AsterRuntimeStartupError::Node(error) => AgentRuntimeError::Bootstrap(match error {
+            aster_node::NodeError::Configuration(_) => NodeBootstrapErrorKind::InvalidConfiguration,
+            _ => NodeBootstrapErrorKind::StateUnavailable,
+        }),
+        AsterRuntimeStartupError::EventRoutes(_)
+        | AsterRuntimeStartupError::Iroh(_)
+        | AsterRuntimeStartupError::AdmissionCommit => {
+            AgentRuntimeError::Lifecycle(FailureReason::Startup)
+        }
+        #[cfg(target_os = "linux")]
+        AsterRuntimeStartupError::LinuxBtle(_) => {
+            AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }
     }
 }
@@ -457,253 +1408,9 @@ fn apply_token_reload(
     }
 }
 
-async fn cleanup_node_with_btle(node: RunningNode, btle: &mut ActiveBtleRuntime, grace: Duration) {
-    node.close_admission();
-    let deadline = tokio::time::Instant::now() + grace;
-    let mut btle_task = btle.begin_cleanup();
-    let (btle_clean, btle_timed_out) = match btle_task.as_mut() {
-        Some(task) => match wait_until(deadline, task).await {
-            Some(Ok(Ok(()))) => (true, false),
-            Some(_) => (false, false),
-            None => (false, true),
-        },
-        None => (true, false),
-    };
-    if btle_timed_out {
-        abort_btle_waiter(&mut btle_task).await;
-    } else {
-        btle_task.take();
-    }
-    let node_clean = wait_until(deadline, async move { node.shutdown().await.is_ok() })
-        .await
-        .unwrap_or(false);
-    let _ = btle_clean && node_clean;
-}
-
-async fn wait_until<T>(
-    deadline: tokio::time::Instant,
-    future: impl std::future::Future<Output = T>,
-) -> Option<T> {
-    tokio::time::timeout_at(deadline, future).await.ok()
-}
-
-const fn customer_node_output_policy() -> NodeOperatorOutputPolicy {
-    NodeOperatorOutputPolicy::CustomerSafe
-}
-
-struct DrainResources {
-    stream_stop_send: tokio::sync::watch::Sender<bool>,
-    server_stop_send: tokio::sync::watch::Sender<ServerStop>,
-    server_task: JoinHandle<Result<(), crate::server::ServerError>>,
-    health_stop_send: tokio::sync::watch::Sender<bool>,
-    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
-    node_monitor: JoinHandle<()>,
-    node: RunningNode,
-    btle_runtime: ActiveBtleRuntime,
-}
-
-async fn drain(
-    status: ServiceStatus,
-    mut signals: mpsc::Receiver<AgentSignal>,
-    resources: DrainResources,
-    grace: Duration,
-) -> Result<AgentExit, AgentRuntimeError> {
-    let DrainResources {
-        stream_stop_send,
-        server_stop_send,
-        mut server_task,
-        health_stop_send,
-        mut health_task,
-        node_monitor,
-        node,
-        mut btle_runtime,
-    } = resources;
-    status
-        .transition(LifecycleState::Draining)
-        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
-    emit_lifecycle(
-        LifecycleState::Draining,
-        "drain_start",
-        "terminating",
-        false,
-        503,
-    );
-    let _ = stream_stop_send.send(true);
-    let _ = server_stop_send.send(ServerStop::Drain);
-    node_monitor.abort();
-    node.close_transport_admission();
-
-    #[cfg(feature = "sdk-test-support")]
-    let node_shutdown_observer = btle_runtime.node_shutdown_observer();
-    #[cfg(feature = "sdk-test-support")]
-    let cleanup_retired_observer = btle_runtime.cleanup_retired_observer();
-    let deadline = tokio::time::sleep(grace);
-    tokio::pin!(deadline);
-    let mut btle_task = btle_runtime.begin_cleanup();
-
-    let (node_shutdown_send, node_shutdown_receive) = tokio::sync::oneshot::channel();
-    let mut node_shutdown_send = Some(node_shutdown_send);
-    let mut node_task = tokio::spawn(async move {
-        let _ = node_shutdown_receive.await;
-        node.shutdown().await.map(|_| ())
-    });
-    let mut server_done = false;
-    let mut btle_done = btle_task.is_none();
-    let mut node_done = false;
-    let mut failed = false;
-    let mut signals_open = true;
-
-    while !server_done || !btle_done || !node_done {
-        tokio::select! {
-            signal = signals.recv(), if signals_open => match signal {
-                Some(AgentSignal::Terminate) => {
-                    force_shutdown(
-                        &server_stop_send,
-                        &mut server_task,
-                        &mut btle_task,
-                        &mut node_task,
-                        health_stop_send,
-                        health_task,
-                    ).await;
-                    emit_lifecycle(
-                        LifecycleState::Draining,
-                        "shutdown_result",
-                        "forced",
-                        false,
-                        500,
-                    );
-                    return Ok(AgentExit::Forced);
-                }
-                Some(AgentSignal::Hangup) => {}
-                None => signals_open = false,
-            },
-            result = &mut server_task, if !server_done => {
-                server_done = true;
-                failed |= !matches!(result, Ok(Ok(())));
-                if btle_done && let Some(send) = node_shutdown_send.take() {
-                    #[cfg(feature = "sdk-test-support")]
-                    if let Some(observer) = &node_shutdown_observer {
-                        observer();
-                    }
-                    let _ = send.send(());
-                }
-            }
-            result = wait_btle_task(&mut btle_task), if !btle_done => {
-                btle_done = true;
-                failed |= !matches!(result, Ok(Ok(())));
-                btle_task.take();
-                #[cfg(feature = "sdk-test-support")]
-                if let Some(observer) = &cleanup_retired_observer {
-                    observer();
-                }
-                if server_done && let Some(send) = node_shutdown_send.take() {
-                    #[cfg(feature = "sdk-test-support")]
-                    if let Some(observer) = &node_shutdown_observer {
-                        observer();
-                    }
-                    let _ = send.send(());
-                }
-            }
-            result = &mut node_task, if !node_done => {
-                node_done = true;
-                failed |= !matches!(result, Ok(Ok(())));
-            }
-            _ = &mut health_task => {
-                server_task.abort();
-                abort_btle_waiter(&mut btle_task).await;
-                node_task.abort();
-                let _ = status.fail(FailureReason::Shutdown);
-                emit_lifecycle(
-                    LifecycleState::Failed,
-                    "fatal_transition",
-                    "shutdown",
-                    false,
-                    500,
-                );
-                return Ok(AgentExit::Failed(FailureReason::Shutdown));
-            }
-            () = &mut deadline => {
-                force_shutdown(
-                    &server_stop_send,
-                    &mut server_task,
-                    &mut btle_task,
-                    &mut node_task,
-                    health_stop_send,
-                    health_task,
-                ).await;
-                emit_lifecycle(
-                    LifecycleState::Draining,
-                    "shutdown_result",
-                    "forced",
-                    false,
-                    500,
-                );
-                return Ok(AgentExit::Forced);
-            }
-        }
-    }
-
-    if failed {
-        let _ = status.fail(FailureReason::Shutdown);
-        emit_lifecycle(
-            LifecycleState::Failed,
-            "fatal_transition",
-            "shutdown",
-            false,
-            500,
-        );
-        stop_health(health_stop_send, health_task).await;
-        return Ok(AgentExit::Failed(FailureReason::Shutdown));
-    }
-
-    status
-        .transition(LifecycleState::Stopped)
-        .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Shutdown))?;
-    emit_lifecycle(
-        LifecycleState::Stopped,
-        "shutdown_result",
-        "clean",
-        false,
-        200,
-    );
-    stop_health(health_stop_send, health_task).await;
-    Ok(AgentExit::Clean)
-}
-
-async fn force_shutdown(
-    server_stop_send: &tokio::sync::watch::Sender<ServerStop>,
-    server_task: &mut JoinHandle<Result<(), crate::server::ServerError>>,
-    btle_task: &mut Option<JoinHandle<Result<(), BtleRuntimeOwnerError>>>,
-    node_task: &mut JoinHandle<Result<(), NodeError>>,
-    health_stop_send: tokio::sync::watch::Sender<bool>,
-    health_task: JoinHandle<Result<(), crate::health::HealthError>>,
-) {
-    let _ = server_stop_send.send(ServerStop::Force);
-    server_task.abort();
-    abort_btle_waiter(btle_task).await;
-    node_task.abort();
-    stop_health(health_stop_send, health_task).await;
-}
-
-async fn wait_btle_task(
-    task: &mut Option<JoinHandle<Result<(), BtleRuntimeOwnerError>>>,
-) -> Result<Result<(), BtleRuntimeOwnerError>, tokio::task::JoinError> {
-    match task.as_mut() {
-        Some(task) => task.await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn abort_btle_waiter(task: &mut Option<JoinHandle<Result<(), BtleRuntimeOwnerError>>>) {
-    if let Some(mut task) = task.take() {
-        task.abort();
-        let _ = (&mut task).await;
-    }
-}
-
 async fn fail_startup(
     status: &ServiceStatus,
-    health_stop_send: &tokio::sync::watch::Sender<bool>,
+    health_stop: &tokio::sync::watch::Sender<bool>,
     health_task: &mut JoinHandle<Result<(), crate::health::HealthError>>,
 ) {
     let _ = status.fail(FailureReason::Startup);
@@ -714,23 +1421,16 @@ async fn fail_startup(
         false,
         500,
     );
-    let _ = health_stop_send.send(true);
+    let _ = health_stop.send(true);
     let _ = health_task.await;
 }
 
 async fn stop_health(
-    health_stop_send: tokio::sync::watch::Sender<bool>,
+    health_stop: tokio::sync::watch::Sender<bool>,
     mut health_task: JoinHandle<Result<(), crate::health::HealthError>>,
 ) {
-    let _ = health_stop_send.send(true);
+    let _ = health_stop.send(true);
     let _ = (&mut health_task).await;
-}
-
-fn classify_node_startup(error: &NodeError) -> NodeBootstrapErrorKind {
-    match error {
-        NodeError::Configuration(_) => NodeBootstrapErrorKind::InvalidConfiguration,
-        _ => NodeBootstrapErrorKind::StateUnavailable,
-    }
 }
 
 fn emit_lifecycle(
@@ -783,392 +1483,6 @@ fn lifecycle_record(
     })
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-pub(super) fn emit_btle_status(status: aster_ble_linux::BtleCurrentStatus) {
-    let output = process_btle_status_output().clone();
-    if output.send_replace_with(
-        btle_status_record(status).to_string(),
-        spawn_process_btle_status_output,
-    ) {
-        schedule_btle_status_output_retry(output);
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn process_btle_status_output() -> &'static std::sync::Arc<ProcessBtleStatusOutputSlot> {
-    static OUTPUT: std::sync::OnceLock<std::sync::Arc<ProcessBtleStatusOutputSlot>> =
-        std::sync::OnceLock::new();
-    OUTPUT.get_or_init(|| std::sync::Arc::new(ProcessBtleStatusOutputSlot::default()))
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-// Four attempts per second bounds a failed sink without making ordinary
-// operator output recovery visibly sluggish. This is a private process limit.
-const BTLE_STATUS_OUTPUT_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn write_btle_status_record(record: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let stdout = std::io::stdout();
-    let mut stdout = stdout.lock();
-    stdout.write_all(record.as_bytes())?;
-    stdout.write_all(b"\n")?;
-    stdout.flush()
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn spawn_process_btle_status_output() -> Option<ProcessBtleStatusOutput> {
-    spawn_btle_status_output(BTLE_STATUS_OUTPUT_RETRY, write_btle_status_record)
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn schedule_btle_status_output_retry(output: std::sync::Arc<ProcessBtleStatusOutputSlot>) {
-    schedule_btle_status_output_retry_with(
-        output,
-        BTLE_STATUS_OUTPUT_RETRY,
-        spawn_process_btle_status_output,
-    );
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn schedule_btle_status_output_retry_with(
-    output: std::sync::Arc<ProcessBtleStatusOutputSlot>,
-    retry_delay: std::time::Duration,
-    spawn: impl Fn() -> Option<ProcessBtleStatusOutput> + Send + 'static,
-) {
-    tokio::spawn(drive_btle_status_output_retry(output, retry_delay, spawn));
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-async fn drive_btle_status_output_retry(
-    output: std::sync::Arc<ProcessBtleStatusOutputSlot>,
-    retry_delay: std::time::Duration,
-    spawn: impl Fn() -> Option<ProcessBtleStatusOutput>,
-) {
-    loop {
-        tokio::select! {
-            () = tokio::time::sleep(retry_delay) => {}
-            () = output.closed.notified() => return,
-        }
-        if !output.retry_with(&spawn) {
-            return;
-        }
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-#[derive(Default)]
-struct ProcessBtleStatusOutputSlot {
-    state: std::sync::Mutex<ProcessBtleStatusOutputSlotState>,
-    closed: tokio::sync::Notify,
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-#[derive(Default)]
-struct ProcessBtleStatusOutputSlotState {
-    output: Option<ProcessBtleStatusOutput>,
-    latest: Option<String>,
-    retry_scheduled: bool,
-    closed: bool,
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl ProcessBtleStatusOutputSlot {
-    fn send_replace_with(
-        &self,
-        record: String,
-        spawn: impl FnOnce() -> Option<ProcessBtleStatusOutput>,
-    ) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed {
-            return false;
-        }
-        if let Some(output) = state.output.as_ref() {
-            match output.send_replace(record) {
-                Ok(()) => return false,
-                Err(record) => {
-                    state.output = None;
-                    state.latest = Some(record);
-                    return schedule_output_retry(&mut state);
-                }
-            }
-        }
-
-        state.latest = Some(record);
-        if state.retry_scheduled {
-            return false;
-        }
-        match spawn() {
-            Some(output) => {
-                if let Some(record) = state.latest.take()
-                    && let Err(record) = output.send_replace(record)
-                {
-                    state.latest = Some(record);
-                    return schedule_output_retry(&mut state);
-                }
-                state.output = Some(output);
-                false
-            }
-            None => schedule_output_retry(&mut state),
-        }
-    }
-
-    fn retry_with(&self, spawn: impl FnOnce() -> Option<ProcessBtleStatusOutput>) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed || state.output.is_some() || state.latest.is_none() {
-            state.retry_scheduled = false;
-            return false;
-        }
-        match spawn() {
-            Some(output) => {
-                let record = state.latest.take().expect("checked retained record");
-                match output.send_replace(record) {
-                    Ok(()) => {
-                        state.output = Some(output);
-                        state.retry_scheduled = false;
-                        false
-                    }
-                    Err(record) => {
-                        state.latest = Some(record);
-                        true
-                    }
-                }
-            }
-            None => true,
-        }
-    }
-
-    fn close(&self) {
-        let output = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed {
-                return;
-            }
-            state.closed = true;
-            state.latest = None;
-            state.retry_scheduled = false;
-            state.output.take()
-        };
-        drop(output);
-        self.closed.notify_one();
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn schedule_output_retry(state: &mut ProcessBtleStatusOutputSlotState) -> bool {
-    if state.retry_scheduled {
-        false
-    } else {
-        state.retry_scheduled = true;
-        true
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-struct BtleStatusOutputCloseOnDrop {
-    output: Option<std::sync::Arc<ProcessBtleStatusOutputSlot>>,
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl BtleStatusOutputCloseOnDrop {
-    fn new(output: Option<std::sync::Arc<ProcessBtleStatusOutputSlot>>) -> Self {
-        Self { output }
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl Drop for BtleStatusOutputCloseOnDrop {
-    fn drop(&mut self) {
-        if let Some(output) = &self.output {
-            output.close();
-        }
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-struct ProcessBtleStatusOutput {
-    shared: std::sync::Arc<(
-        std::sync::Mutex<ProcessBtleStatusOutputState>,
-        std::sync::Condvar,
-    )>,
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-struct ProcessBtleStatusOutputState {
-    latest: Option<String>,
-    closed: bool,
-    running: bool,
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl ProcessBtleStatusOutput {
-    fn send_replace(&self, record: String) -> Result<(), String> {
-        let (state, changed) = &*self.shared;
-        let mut state = state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.closed || !state.running {
-            return Err(record);
-        }
-        state.latest = Some(record);
-        changed.notify_one();
-        Ok(())
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl Drop for ProcessBtleStatusOutput {
-    fn drop(&mut self) {
-        let (state, changed) = &*self.shared;
-        state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed = true;
-        changed.notify_one();
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn spawn_btle_status_output(
-    retry_delay: std::time::Duration,
-    mut write: impl FnMut(&str) -> std::io::Result<()> + Send + 'static,
-) -> Option<ProcessBtleStatusOutput> {
-    let shared = std::sync::Arc::new((
-        std::sync::Mutex::new(ProcessBtleStatusOutputState {
-            latest: None,
-            closed: false,
-            running: true,
-        }),
-        std::sync::Condvar::new(),
-    ));
-    let writer_shared = shared.clone();
-    std::thread::Builder::new()
-        .name("aster-btle-status".to_owned())
-        .spawn(move || {
-            struct WriterExit(
-                std::sync::Arc<(
-                    std::sync::Mutex<ProcessBtleStatusOutputState>,
-                    std::sync::Condvar,
-                )>,
-            );
-
-            impl Drop for WriterExit {
-                fn drop(&mut self) {
-                    let (state, changed) = &*self.0;
-                    state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .running = false;
-                    changed.notify_all();
-                }
-            }
-
-            let _exit = WriterExit(writer_shared.clone());
-            let (shared_state, changed) = &*writer_shared;
-            loop {
-                let mut state = shared_state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                while state.latest.is_none() && !state.closed {
-                    state = changed
-                        .wait(state)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-                let record = state.latest.take();
-                if record.is_none() && state.closed {
-                    return;
-                }
-                drop(state);
-                if let Some(record) = record {
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&record)));
-                    if matches!(result, Ok(Ok(()))) {
-                        continue;
-                    }
-
-                    let mut state = shared_state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state.closed {
-                        return;
-                    }
-                    if state.latest.is_none() {
-                        state.latest = Some(record);
-                    }
-                    let (state_after_wait, _) = changed
-                        .wait_timeout_while(state, retry_delay, |state| !state.closed)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if state_after_wait.closed {
-                        return;
-                    }
-                }
-            }
-        })
-        .ok()
-        .map(|_| ProcessBtleStatusOutput { shared })
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-fn btle_status_record(status: aster_ble_linux::BtleCurrentStatus) -> serde_json::Value {
-    use aster_ble_linux::BtleCurrentStatus;
-
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let (availability, reason) = match status {
-        BtleCurrentStatus::Available { .. } => ("available", "available"),
-        BtleCurrentStatus::Unavailable { reason, .. } => {
-            ("unavailable", btle_status_reason_name(reason))
-        }
-    };
-    serde_json::json!({
-        "timestamp": timestamp,
-        "operation": "btle_status",
-        "adapter_kind": "ble_l2cap_v1",
-        "availability": availability,
-        "reason": reason,
-    })
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-const fn btle_status_reason_name(reason: aster_ble_linux::AvailabilityReason) -> &'static str {
-    use aster_ble_linux::AvailabilityReason;
-
-    match reason {
-        AvailabilityReason::Activating => "activating",
-        AvailabilityReason::UnsupportedAddressFamily => "unsupported_address_family",
-        AvailabilityReason::UnsupportedProtocol => "unsupported_protocol",
-        AvailabilityReason::UnsupportedLeCoc => "unsupported_le_coc",
-        AvailabilityReason::BluezUnavailable => "bluez_unavailable",
-        AvailabilityReason::ControllerAbsent => "controller_absent",
-        AvailabilityReason::ControllerUnpowered => "controller_unpowered",
-        AvailabilityReason::ControllerUnauthorized => "controller_unauthorized",
-        AvailabilityReason::ControllerIdentityMismatch => "controller_identity_mismatch",
-        AvailabilityReason::ResourceExhausted => "resource_exhausted",
-        AvailabilityReason::DeadlineExceeded => "deadline_exceeded",
-        AvailabilityReason::Cancelled => "cancelled",
-        AvailabilityReason::PlatformFailure => "platform_failure",
-        AvailabilityReason::QualifiedOnly => "qualified_only",
-        AvailabilityReason::KnownUnsafe => "known_unsafe",
-        AvailabilityReason::AmbiguousUnsafeOverlap => "ambiguous_unsafe_overlap",
-        AvailabilityReason::CredentialExpired => "credential_expired",
-        AvailabilityReason::CredentialUnavailable => "credential_unavailable",
-        AvailabilityReason::CleanupUnconfirmed => "cleanup_unconfirmed",
-        AvailabilityReason::ReceiveOnlyPolicy => "receive_only_policy",
-    }
-}
-
 const fn lifecycle_state_name(state: LifecycleState) -> &'static str {
     match state {
         LifecycleState::Starting => "starting",
@@ -1184,465 +1498,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_check_reloads_a_watch_change_after_its_first_observation() {
-        // Break caught: returning false on `has_changed() == Ok(true)` can
-        // publish Ready after the owner already reported completion.
-        let (completion_send, completion) = tokio::sync::watch::channel(false);
-        let mut completion = Some(completion);
-
-        assert!(btle::completion_is_terminal_after_read(
-            &mut completion,
-            || completion_send.send(true).expect("publish terminal state")
-        ));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn btle_and_node_cleanup_share_one_process_deadline() {
-        // Break caught: assigning the full grace period independently to BTLE
-        // cleanup and node shutdown can make one process stop take two grace
-        // periods instead of the configured process-level bound.
-        let grace = Duration::from_millis(100);
-        let started = tokio::time::Instant::now();
-        let deadline = started + grace;
-        let first = wait_until(deadline, tokio::time::sleep(Duration::from_millis(60))).await;
-        let second = wait_until(deadline, tokio::time::sleep(Duration::from_millis(60))).await;
-
-        assert!(first.is_some());
-        assert!(second.is_none());
-        assert_eq!(tokio::time::Instant::now() - started, grace);
-    }
-
-    #[test]
-    fn disabled_reload_has_one_fixed_unsupported_outcome() {
-        let token = crate::ClientToken::from_bytes(b"0123456789abcdef0123456789abcdef".to_vec())
-            .expect("test token");
-        let credentials = crate::credentials::StartupCredentials::new(
-            token,
-            aster_mesh::ProvisioningSecretRef::from_opaque(b"reference".to_vec())
-                .expect("test reference"),
-            aster_mesh::ProvisioningLoadId::new([7; 32]),
-            None,
-        );
-        assert_eq!(
-            apply_token_reload(&TokenReloadPolicy::Disabled, &credentials),
-            ("unsupported", false, 501)
-        );
-        assert!(
-            credentials
-                .token()
-                .authorizes(Some(b"Bearer 0123456789abcdef0123456789abcdef"))
-        );
-    }
-
-    #[test]
-    fn customer_output_boundary_selects_silent_node_and_fixed_agent_records() {
-        // Break caught: starting the selected node in legacy mode mixes raw
-        // node receipts with the agent lifecycle allowlist even when the JSON
-        // serializer itself remains bounded.
-        assert_eq!(
-            customer_node_output_policy(),
-            aster_node::NodeOperatorOutputPolicy::CustomerSafe
-        );
-        use LifecycleState::{Draining, Failed, Ready, Starting, Stopped};
-        let mut records = [
-            (Starting, "startup", "started", false, 0),
-            (Ready, "readiness", "ready", false, 200),
-            (Ready, "token_reload", "unsupported", false, 501),
-            (Ready, "token_reload", "reloaded", false, 200),
-            (Ready, "token_reload", "rejected", true, 503),
-            (Draining, "drain_start", "terminating", false, 503),
-            (Failed, "fatal_transition", "startup", false, 500),
-            (Failed, "fatal_transition", "runtime", false, 500),
-            (Failed, "fatal_transition", "shutdown", false, 500),
-            (Draining, "shutdown_result", "forced", false, 500),
-            (Stopped, "shutdown_result", "clean", false, 200),
-        ]
-        .map(|(state, operation, reason, retryable, code)| {
-            lifecycle_record(state, operation, reason, retryable, code)
-        })
-        .to_vec();
-        let mut ready_with_generation =
-            lifecycle_record(LifecycleState::Ready, "readiness", "ready", false, 200);
-        ready_with_generation
-            .as_object_mut()
-            .expect("lifecycle record object")
-            .insert(
-                "credential_generation".to_owned(),
-                credential_generation_hex(crate::credentials::CredentialGeneration::new(
-                    [0xab; 32],
-                ))
-                .into(),
-            );
-        records.push(ready_with_generation);
-        let combined = records
-            .iter()
-            .map(serde_json::Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        const ALLOWED_FIELDS: [&str; 9] = [
-            "timestamp",
-            "lifecycle_state",
-            "operation",
-            "reason",
-            "retryable",
-            "response_code",
-            "latency_bucket",
-            "correlation_id",
-            "credential_generation",
-        ];
-        for canary in [
-            "config-canary",
-            "error-canary",
-            "event-canary",
-            "peer-canary",
-            "provider-canary",
-            "/path-canary",
-        ] {
-            assert!(!combined.contains(canary));
-        }
-        for line in combined.lines() {
-            assert!(line.len() < MAX_OPERATOR_RECORD_BYTES);
-            let record: serde_json::Value = serde_json::from_str(line).expect("lifecycle JSON");
-            let object = record.as_object().expect("JSON object");
-            let has_generation = object.contains_key("credential_generation");
-            assert_eq!(object.len(), 8 + usize::from(has_generation));
-            for required in &ALLOWED_FIELDS[..8] {
-                assert!(object.contains_key(*required));
-            }
-            assert!(
-                object
-                    .keys()
-                    .all(|field| ALLOWED_FIELDS.contains(&field.as_str()))
-            );
-            if has_generation {
-                assert_eq!(record["operation"], "readiness");
-                assert_eq!(
-                    record["credential_generation"].as_str().map(str::len),
-                    Some(64)
-                );
-            }
-        }
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_current_status_record_has_one_bounded_allowlisted_shape() {
-        // Break caught: forwarding driver text or controller identity through
-        // the agent output boundary expands operator metadata beyond the
-        // bounded allowlisted status policy.
-        let records = [
-            btle_status_record(aster_ble_linux::BtleCurrentStatus::Available {
-                support: aster_ble_linux::BtleSupport::Qualified,
-            }),
-            btle_status_record(aster_ble_linux::BtleCurrentStatus::Unavailable {
-                reason: aster_ble_linux::AvailabilityReason::CredentialExpired,
-                support: aster_ble_linux::BtleSupport::Unqualified,
-            }),
-        ];
-        let expected_fields = [
-            "timestamp",
-            "operation",
-            "adapter_kind",
-            "availability",
-            "reason",
-        ];
-
-        for record in &records {
-            assert!(record.to_string().len() < MAX_OPERATOR_RECORD_BYTES);
-            let object = record.as_object().expect("BTLE status JSON object");
-            assert_eq!(object.len(), expected_fields.len());
-            assert!(
-                object
-                    .keys()
-                    .all(|field| expected_fields.contains(&field.as_str()))
-            );
-            assert_eq!(record["operation"], "btle_status");
-            assert_eq!(record["adapter_kind"], "ble_l2cap_v1");
-            assert!(record.get("support").is_none());
-        }
-
-        assert_eq!(records[0]["availability"], "available");
-        assert_eq!(records[0]["reason"], "available");
-        assert_eq!(records[1]["availability"], "unavailable");
-        assert_eq!(records[1]["reason"], "credential_expired");
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_status_output_coalesces_while_process_writer_is_blocked() {
-        let (started, writer_started) = std::sync::mpsc::channel();
-        let (written, records) = std::sync::mpsc::channel();
-        let release =
-            std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let writer_release = release.clone();
-        let mut first = true;
-        let output = spawn_btle_status_output(std::time::Duration::from_millis(1), move |record| {
-            written.send(record.to_owned()).unwrap();
-            if first {
-                first = false;
-                started.send(()).unwrap();
-                let (released, wake) = &*writer_release;
-                let mut released = released.lock().unwrap();
-                while !*released {
-                    released = wake.wait(released).unwrap();
-                }
-            }
-            Ok(())
-        })
-        .expect("test status writer thread");
-
-        output
-            .send_replace("first".to_owned())
-            .expect("live test writer");
-        writer_started
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("writer entered the blocked output boundary");
-        output
-            .send_replace("middle".to_owned())
-            .expect("live test writer");
-        output
-            .send_replace("latest".to_owned())
-            .expect("live test writer");
-
-        let (released, wake) = &*release;
-        *released.lock().unwrap() = true;
-        wake.notify_one();
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .expect("first record before the deadlock bound"),
-            "first"
-        );
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .expect("coalesced record before the deadlock bound"),
-            "latest"
-        );
-        drop(output);
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_status_output_guard_drains_final_record_before_exit() {
-        struct ExitSignal(Option<std::sync::mpsc::Sender<()>>);
-
-        impl Drop for ExitSignal {
-            fn drop(&mut self) {
-                let _ = self.0.take().expect("one exit signal").send(());
-            }
-        }
-
-        let slot = std::sync::Arc::new(ProcessBtleStatusOutputSlot::default());
-        let guard = BtleStatusOutputCloseOnDrop::new(Some(slot.clone()));
-        let (started, writer_started) = std::sync::mpsc::channel();
-        let (written, records) = std::sync::mpsc::channel();
-        let (exited, writer_exited) = std::sync::mpsc::channel();
-        let release =
-            std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-        let writer_release = release.clone();
-        let exit = ExitSignal(Some(exited));
-        let mut first = true;
-
-        assert!(!slot.send_replace_with("first".to_owned(), || {
-            spawn_btle_status_output(std::time::Duration::from_millis(1), move |record| {
-                let _keep_until_writer_exit = &exit;
-                written.send(record.to_owned()).unwrap();
-                if first {
-                    first = false;
-                    started.send(()).unwrap();
-                    let (released, wake) = &*writer_release;
-                    let mut released = released.lock().unwrap();
-                    while !*released {
-                        released = wake.wait(released).unwrap();
-                    }
-                }
-                Ok(())
-            })
-        }));
-        writer_started
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("writer entered the blocked output boundary");
-        assert!(!slot.send_replace_with("final".to_owned(), || {
-            panic!("live slot must not replace its writer")
-        }));
-        drop(guard);
-
-        let (released, wake) = &*release;
-        *released.lock().unwrap() = true;
-        wake.notify_one();
-
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .expect("first record before the deadlock bound"),
-            "first"
-        );
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .expect("final record before the deadlock bound"),
-            "final"
-        );
-        writer_exited
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("writer exited after draining the final record");
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_status_output_retries_failed_write_with_latest_record() {
-        let (failed, first_attempt) = std::sync::mpsc::channel();
-        let (replace_ready, replacement_enqueued) = std::sync::mpsc::channel();
-        let (written, records) = std::sync::mpsc::channel();
-        let mut fail_once = true;
-        let output =
-            spawn_btle_status_output(std::time::Duration::from_millis(10), move |record| {
-                if fail_once {
-                    fail_once = false;
-                    failed.send(record.to_owned()).unwrap();
-                    replacement_enqueued.recv().unwrap();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "injected output failure",
-                    ));
-                }
-                written.send(record.to_owned()).unwrap();
-                Ok(())
-            })
-            .expect("test status writer thread");
-
-        output
-            .send_replace("stale".to_owned())
-            .expect("live test writer");
-        assert_eq!(
-            first_attempt
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .unwrap(),
-            "stale"
-        );
-        output
-            .send_replace("latest".to_owned())
-            .expect("live test writer");
-        replace_ready.send(()).unwrap();
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .unwrap(),
-            "latest"
-        );
-        assert!(records.try_recv().is_err());
-        drop(output);
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_status_output_close_interrupts_failed_write_retry() {
-        struct ExitSignal(Option<std::sync::mpsc::Sender<()>>);
-
-        impl Drop for ExitSignal {
-            fn drop(&mut self) {
-                let _ = self.0.take().expect("one exit signal").send(());
-            }
-        }
-
-        let (attempted, first_attempt) = std::sync::mpsc::channel();
-        let (exited, writer_exited) = std::sync::mpsc::channel();
-        let exit = ExitSignal(Some(exited));
-        let output = spawn_btle_status_output(std::time::Duration::from_secs(30), move |_| {
-            let _keep_until_writer_exit = &exit;
-            attempted.send(()).unwrap();
-            Err(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "injected persistent output failure",
-            ))
-        })
-        .expect("test status writer thread");
-
-        output
-            .send_replace("unwritten".to_owned())
-            .expect("live test writer");
-        first_attempt
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("writer attempted output");
-        drop(output);
-        writer_exited
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("close interrupted retry wait");
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[tokio::test]
-    async fn btle_status_output_schedule_retries_initialization_without_new_status() {
-        let slot = std::sync::Arc::new(ProcessBtleStatusOutputSlot::default());
-        let (written, mut records) = tokio::sync::mpsc::unbounded_channel();
-
-        assert!(slot.send_replace_with("current".to_owned(), || None));
-        schedule_btle_status_output_retry_with(
-            slot.clone(),
-            std::time::Duration::from_millis(1),
-            move || {
-                let written = written.clone();
-                spawn_btle_status_output(std::time::Duration::from_millis(1), move |record| {
-                    written.send(record.to_owned()).unwrap();
-                    Ok(())
-                })
-            },
-        );
-
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), records.recv())
-                .await
-                .expect("retry produced output before the deadlock bound")
-                .expect("test output channel remained open"),
-            "current"
-        );
-        slot.close();
-    }
-
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-    #[test]
-    fn btle_status_output_guard_close_is_terminal() {
-        let slot = std::sync::Arc::new(ProcessBtleStatusOutputSlot::default());
-        let (written, records) = std::sync::mpsc::channel();
-        assert!(!slot.send_replace_with("before-close".to_owned(), || {
-            spawn_btle_status_output(std::time::Duration::from_millis(1), move |record| {
-                written.send(record.to_owned()).unwrap();
-                Ok(())
-            })
-        }));
-        assert_eq!(
-            records
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .unwrap(),
-            "before-close"
-        );
-
-        drop(BtleStatusOutputCloseOnDrop::new(Some(slot.clone())));
-        assert!(!slot.send_replace_with("after-close".to_owned(), || {
-            panic!("closed slot must not spawn")
-        }));
-        assert!(records.try_recv().is_err());
-    }
-
-    #[test]
-    fn btle_owner_errors_are_fixed_and_redacted() {
-        // Break caught: carrying a platform error through the owner boundary
-        // can leak controller, path, or credential metadata.
-        assert_eq!(
-            BtleRuntimeOwnerError::Startup.to_string(),
-            "BTLE runtime owner failed"
-        );
-        assert_eq!(
-            BtleRuntimeOwnerError::Cleanup.to_string(),
-            "BTLE runtime owner failed"
-        );
-    }
-
-    #[test]
     fn runtime_errors_render_without_variant_details() {
-        // Break caught: Debug-like rendering of fixed variants can disclose a
-        // lower-level source when the enum later gains internal context.
         assert_eq!(
             AgentRuntimeError::Bootstrap(NodeBootstrapErrorKind::Rejected).to_string(),
             "agent node bootstrap failed"
@@ -1651,5 +1507,44 @@ mod tests {
             AgentRuntimeError::Credential(CredentialReason::FileAccess).to_string(),
             "agent credential validation failed"
         );
+    }
+
+    #[test]
+    fn reconstruction_retry_delay_is_jittered_and_capped() {
+        let first_low = reconstruction_retry_delay(1, 0);
+        let first_high = reconstruction_retry_delay(1, u64::MAX);
+        assert_ne!(first_low, first_high, "retry delay includes jitter");
+        assert!(first_low > Duration::ZERO);
+        assert!(first_high <= RECONSTRUCTION_RETRY_MAXIMUM);
+        let capped_low = reconstruction_retry_delay(u32::MAX, 0);
+        let capped_high = reconstruction_retry_delay(u32::MAX, u64::MAX);
+        assert_ne!(capped_low, capped_high, "capped retries retain jitter");
+        assert!(capped_low > Duration::ZERO);
+        assert!(capped_high <= RECONSTRUCTION_RETRY_MAXIMUM);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hangup_does_not_extend_reconstruction_retry_deadline() {
+        let (signal_tx, mut signal_rx) = mpsc::channel(1);
+        let original_delay = Duration::from_millis(250);
+        let retry =
+            tokio::spawn(async move { wait_for_reconstruction_retry(&mut signal_rx, 0, 0).await });
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(original_delay - Duration::from_millis(1)).await;
+        signal_tx
+            .send(AgentSignal::Hangup)
+            .await
+            .expect("retry signal receiver remains open");
+        tokio::task::yield_now().await;
+        assert!(!retry.is_finished(), "retry ended before its deadline");
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            retry.is_finished(),
+            "hangup moved the original retry deadline"
+        );
+        assert!(!retry.await.expect("retry task joins"));
     }
 }
