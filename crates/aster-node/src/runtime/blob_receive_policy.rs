@@ -73,10 +73,6 @@ impl Receive {
         }
     }
 
-    pub(super) fn cancellation(&self) -> watch::Receiver<bool> {
-        self.cancelled.subscribe()
-    }
-
     pub(super) fn is_cancelled(&self) -> bool {
         *self.cancelled.borrow()
     }
@@ -121,20 +117,13 @@ impl BlobReceivePolicy {
             .clone()
     }
 
+    #[cfg(test)]
     pub(super) fn register(&self, topic: &Topic, scope: &Scope) -> Option<Arc<Receive>> {
-        self.register_inner(topic, scope, true)
+        let receive = self.register_pending(topic, scope)?;
+        receive.begin_storage().then_some(receive)
     }
 
     pub(super) fn register_pending(&self, topic: &Topic, scope: &Scope) -> Option<Arc<Receive>> {
-        self.register_inner(topic, scope, false)
-    }
-
-    fn register_inner(
-        &self,
-        topic: &Topic,
-        scope: &Scope,
-        storage_started: bool,
-    ) -> Option<Arc<Receive>> {
         let mut state = self
             .0
             .lock()
@@ -148,7 +137,7 @@ impl BlobReceivePolicy {
             interest,
             cancelled: watch::channel(false).0,
             finished: watch::channel(false).0,
-            storage_started: Mutex::new(storage_started),
+            storage_started: Mutex::new(false),
             cancel_transport: Mutex::new(None),
         });
         state.active.push(Arc::downgrade(&receive));

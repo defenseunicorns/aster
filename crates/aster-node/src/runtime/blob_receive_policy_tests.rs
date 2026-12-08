@@ -249,7 +249,7 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     }
     let source_cache = test_event_route_cache(&source, &services.member);
     let receiver_cache = test_event_route_cache(&receiver, &services.other);
-    let fault = blob_stream_test::install_boundary(
+    let fault = blob_ranges_stream_test::install_boundary(
         &source,
         &receiver,
         false,
@@ -364,8 +364,8 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
             "cancellation must not settle the send cursor"
         );
     }
-    blob_stream_test::remove(&source);
-    blob_stream_test::remove(&receiver);
+    blob_ranges_stream_test::remove(&source);
+    blob_ranges_stream_test::remove(&receiver);
     receiver_cache
         .blob_receive_policy
         .replace(receiver.clone(), interests)
@@ -385,118 +385,4 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     drop(receiver);
     fs::remove_dir_all(source_root).unwrap();
     fs::remove_dir_all(receiver_root).unwrap();
-}
-
-#[tokio::test]
-async fn blob_receive_policy_rejects_stale_source_and_retains_pending_progress() {
-    let services = control_test_services([0x95; 32]);
-    let source_root = root("policy-admission-source");
-    let target_root = root("policy-admission-target");
-    for path in [&source_root, &target_root] {
-        fs::create_dir_all(path).unwrap();
-    }
-    let authority = services.member.mission_authority_id();
-    let source = Store::open_for_mission(source_root.join(STORE_FILE), authority).unwrap();
-    let target =
-        Arc::new(Store::open_for_mission(target_root.join(STORE_FILE), authority).unwrap());
-    let transfer = publish_test_blob(
-        &source,
-        &mut open_test_sealer(&services.member),
-        &services.topic,
-        &services.scope,
-        1,
-        &[9; 4096],
-    );
-    let sealed = source.get_blob(transfer).unwrap().unwrap().sealed;
-    let mut verifier = open_test_sealer(&services.other);
-    let cache = test_event_route_cache(&target, &services.other);
-    let interests = vec![aster_redb_store::BlobReceiveInterest::new(
-        services.topic.clone(),
-        services.scope.clone(),
-    )];
-    cache
-        .blob_receive_policy
-        .replace(target.clone(), interests.clone())
-        .await
-        .unwrap();
-    let advertised =
-        protected_blob_interest(&target, &verifier, &MutableSourceInterests::default(), true)
-            .unwrap();
-    let (_, session, _) = blob_stream::tests::mission_pair_from_bundles(
-        &services.member.fresh_bundle().unwrap().to_bytes().unwrap(),
-        &services.other.fresh_bundle().unwrap().to_bytes().unwrap(),
-    );
-    let peer = session.peer_observation().mission_id();
-    let commitments = session.peer_route_grant_commitments().to_vec();
-    let guard = EventLaneGuard::capture(
-        Arc::new(RwLock::new(())).read_owned().await,
-        &target,
-        verifier.identity(),
-        peer,
-        0,
-    )
-    .unwrap();
-    cache
-        .blob_receive_policy
-        .replace(target.clone(), Vec::new())
-        .await
-        .unwrap();
-    CONTACT_EVENT_ROUTE_CACHE
-        .scope(cache.clone(), async {
-            let admission = MutablePeerAdmission {
-                peer,
-                commitments: &commitments,
-                interest: MutableReceiveInterest::Blob(&advertised),
-            };
-            assert_eq!(
-                accept_received_mutable(
-                    &target,
-                    &guard,
-                    &mut verifier,
-                    admission,
-                    MutableTransferId::Blob(transfer),
-                    &sealed,
-                    None
-                )
-                .unwrap()
-                .0,
-                MutableApplyDisposition::DeferredCapacity
-            );
-            assert!(target.pending_blob_source(transfer).unwrap().is_none());
-            cache
-                .blob_receive_policy
-                .replace(target.clone(), interests)
-                .await
-                .unwrap();
-            assert_eq!(
-                accept_received_mutable(
-                    &target,
-                    &guard,
-                    &mut verifier,
-                    admission,
-                    MutableTransferId::Blob(transfer),
-                    &sealed,
-                    None
-                )
-                .unwrap()
-                .0,
-                MutableApplyDisposition::Inserted
-            );
-            let retained = target.pending_blob_source(transfer).unwrap().unwrap();
-            cache
-                .blob_receive_policy
-                .replace(target.clone(), Vec::new())
-                .await
-                .unwrap();
-            assert!(cache.blob_receive_policy.snapshot().is_empty());
-            assert_eq!(
-                target.pending_blob_source(transfer).unwrap().unwrap(),
-                retained
-            );
-        })
-        .await;
-    drop(target);
-    drop(source);
-    fs::remove_dir_all(source_root).unwrap();
-    fs::remove_dir_all(target_root).unwrap();
 }
