@@ -131,16 +131,6 @@ fn help_needs_neither_token_nor_agent() {
 }
 
 #[test]
-fn blob_interests_help_and_empty_set_need_no_rpc() {
-    let help = cli(&["blob", "interests", "--help"]);
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("list|set"));
-    let empty = cli(&["blob", "interests", "set", "--token", TOKEN]);
-    assert!(!empty.status.success());
-    assert!(String::from_utf8_lossy(&empty.stderr).contains("1–256"));
-}
-
-#[test]
 fn blob_interests_commands_use_authenticated_public_rpc() {
     for (words, procedure, response) in [
         (

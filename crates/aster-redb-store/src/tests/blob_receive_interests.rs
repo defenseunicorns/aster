@@ -5,7 +5,7 @@ fn interest(topic: &str, scope: &str) -> BlobReceiveInterest {
 }
 
 #[test]
-fn blob_receive_interests_survive_abrupt_exit_after_commit() {
+fn survive_abrupt_exit_after_commit() {
     const CHILD_PATH: &str = "ASTER_BLOB_INTERESTS_COMMIT_CHILD_PATH";
     if let Some(path) = std::env::var_os(CHILD_PATH) {
         let store = Store::open_for_mission(PathBuf::from(path), [31; 32]).unwrap();
@@ -16,7 +16,7 @@ fn blob_receive_interests_survive_abrupt_exit_after_commit() {
     }
     let file = TestFile::new("blob-receive-interests-crash");
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "tests::blob_receive_interests::blob_receive_interests_survive_abrupt_exit_after_commit"])
+        .args(["--exact", "tests::blob_receive_interests::survive_abrupt_exit_after_commit"])
         .env(CHILD_PATH, &file.0)
         .status().unwrap();
     assert!(child.success());
@@ -28,7 +28,7 @@ fn blob_receive_interests_survive_abrupt_exit_after_commit() {
 }
 
 #[test]
-fn blob_receive_interests_concurrent_replacements_are_complete_snapshots() {
+fn concurrent_replacements_are_complete_snapshots() {
     let file = TestFile::new("blob-receive-interest-concurrency");
     let store = Store::open_for_mission(&file.0, [31; 32]).unwrap();
     let a = vec![
@@ -62,7 +62,7 @@ fn blob_receive_interests_concurrent_replacements_are_complete_snapshots() {
 }
 
 #[test]
-fn blob_receive_interests_require_a_bound_mission() {
+fn require_a_bound_mission() {
     let file = TestFile::new("blob-receive-interest-unbound");
     let store = Store::open(&file.0).unwrap();
     assert!(matches!(
@@ -76,7 +76,7 @@ fn blob_receive_interests_require_a_bound_mission() {
 }
 
 #[test]
-fn blob_receive_interests_reject_wrong_table_kind() {
+fn reject_wrong_table_kind() {
     let file = TestFile::new("blob-receive-interest-table-kind");
     let store = Store::open_for_mission(&file.0, [31; 32]).unwrap();
     let write = store.database.begin_write().unwrap();
@@ -97,7 +97,7 @@ fn blob_receive_interests_reject_wrong_table_kind() {
 }
 
 #[test]
-fn blob_receive_interests_reject_corruption_without_repair() {
+fn reject_corruption_without_repair() {
     const TABLE: TableDefinition<u8, &[u8]> =
         TableDefinition::new("aster.blob-receive-interests.v1");
     for corruption in 0..5 {
@@ -150,7 +150,7 @@ fn blob_receive_interests_reject_corruption_without_repair() {
 }
 
 #[test]
-fn blob_receive_interests_validate_before_replacement() {
+fn validate_before_replacement() {
     let file = TestFile::new("blob-receive-interest-validation");
     let store = Store::open_for_mission(&file.0, [31; 32]).unwrap();
     let saved = vec![interest("images", "mission/a")];
@@ -178,7 +178,7 @@ fn blob_receive_interests_validate_before_replacement() {
 }
 
 #[test]
-fn blob_receive_interests_replace_retry_clear_and_restart() {
+fn replace_retry_clear_and_restart() {
     let file = TestFile::new("blob-receive-interests");
     let authority = [31; 32];
     let store = Store::open_for_mission(&file.0, authority).unwrap();

@@ -836,9 +836,8 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
          exact source-sealed Aster objects. Events follow durable application Consume/Carry\n\
          selectors. Repeatable --state-interest and --record-interest values opt\n\
          the receiver into exact topic/scope source lanes; an empty class interest means\n\
-         receive-none. Blob source and resumable carrier phases require selected semantic\n\
-         v7/v8 profile 4: v7 is durable-only and v8 adds authenticated finite custody.\n\
-         Semantic v5/v6 Blob intent fails without carrier fallback.\n\
+         receive-none. Blob transfers require semantic v9 and profile 5, with receiver checkpoints.\n\
+         Earlier semantic versions do not carry Blob transfers.\n\
          Record ingest retains concurrent revisions and never executes application merge code.\n\
          The demo defaults to the N-instance ping-pong scenario;\n\
          the explicit control scenario requires exactly four role-bound nodes. Concurrent demos\n\

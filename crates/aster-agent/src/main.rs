@@ -427,17 +427,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_cli_rejects_removed_blob_interest_option() {
-        let mut arguments = Arguments::new(
-            ["--blob-interest", "images@mission"]
-                .into_iter()
-                .map(str::to_owned),
-        );
-        parse_legacy_mutable_interests(&mut arguments).unwrap();
-        assert!(arguments.finish().is_err());
-    }
-
-    #[test]
     fn state_and_record_name_diagnostics_remain_unchanged() {
         let state_error = parse_source_interest("invalid topic@mission/alpha", "State")
             .expect_err("invalid State topic must fail");

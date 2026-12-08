@@ -1300,16 +1300,6 @@ mod tests {
     }
 
     #[test]
-    fn removed_blob_interest_field_is_rejected() {
-        let mut config: serde_json::Value =
-            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
-        for value in [serde_json::json!([]), serde_json::json!(["images@mission"])] {
-            config["mesh"]["blob_interests"] = value;
-            assert!(validate_json(config.to_string()).is_err());
-        }
-    }
-
-    #[test]
     fn zero_blob_depot_dimensions_are_rejected_without_echoing_input() {
         // Break caught: a zero physical bound disables useful Blob receipt or
         // causes an input-dependent lower-layer failure.

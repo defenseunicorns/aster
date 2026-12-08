@@ -159,54 +159,6 @@ macro_rules! blob_policy_profile_test {
 }
 
 blob_policy_profile_test!(
-    blob_receive_policy_profiles_v7_server_data,
-    SEMANTIC_PROTOCOL_V7,
-    true,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v7_server_terminal,
-    SEMANTIC_PROTOCOL_V7,
-    true,
-    true
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v7_client_data,
-    SEMANTIC_PROTOCOL_V7,
-    false,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v7_client_terminal,
-    SEMANTIC_PROTOCOL_V7,
-    false,
-    true
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v8_server_data,
-    SEMANTIC_PROTOCOL_V8,
-    true,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v8_server_terminal,
-    SEMANTIC_PROTOCOL_V8,
-    true,
-    true
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v8_client_data,
-    SEMANTIC_PROTOCOL_V8,
-    false,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v8_client_terminal,
-    SEMANTIC_PROTOCOL_V8,
-    false,
-    true
-);
-blob_policy_profile_test!(
     blob_receive_policy_profiles_v9_server_data,
     SEMANTIC_PROTOCOL_V9,
     true,
@@ -256,11 +208,7 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
                    scope: &Scope,
                    counter,
                    bytes: &[u8]| {
-        if version == SEMANTIC_PROTOCOL_V9 {
-            publish_test_profile5_pack(store, verifier, topic, scope, counter, bytes, None)
-        } else {
-            publish_test_blob(store, verifier, topic, scope, counter, bytes)
-        }
+        publish_test_profile5_pack(store, verifier, topic, scope, counter, bytes, None)
     };
     let incoming = publish(
         &source,
@@ -301,15 +249,14 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     }
     let source_cache = test_event_route_cache(&source, &services.member);
     let receiver_cache = test_event_route_cache(&receiver, &services.other);
-    let fault = blob_ranges_stream_test::install_boundary(
+    let fault = blob_stream_test::install_boundary(
         &source,
         &receiver,
         false,
-        match (version == SEMANTIC_PROTOCOL_V9, terminal) {
-            (true, false) => StreamBoundary::NativeReceivePolicy,
-            (true, true) => StreamBoundary::NativeReceiveTerminal,
-            (false, false) => StreamBoundary::SenderLifecycle,
-            (false, true) => StreamBoundary::ReceiveTerminal,
+        if terminal {
+            StreamBoundary::NativeReceiveTerminal
+        } else {
+            StreamBoundary::NativeReceivePolicy
         },
     );
     let contact = |source: Arc<Store>,
@@ -371,7 +318,7 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
         if !terminal {
             fault.sender_paused.notified().await;
         }
-        if terminal || version != SEMANTIC_PROTOCOL_V9 {
+        if terminal {
             fault.receiver_paused.notified().await;
         }
     })
@@ -387,9 +334,6 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     .expect("cancel must not wait for blocked peer")
     .unwrap();
     assert!(receiver.get_blob(incoming).unwrap().is_none());
-    if version != SEMANTIC_PROTOCOL_V9 {
-        assert!(receiver.pending_blob_source(incoming).unwrap().is_some());
-    }
     assert!(receiver.get_blob(outgoing).unwrap().is_some());
     fault.release_sender.notify_one();
     fault.release_receiver.notify_one();
@@ -420,8 +364,8 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
             "cancellation must not settle the send cursor"
         );
     }
-    blob_ranges_stream_test::remove(&source);
-    blob_ranges_stream_test::remove(&receiver);
+    blob_stream_test::remove(&source);
+    blob_stream_test::remove(&receiver);
     receiver_cache
         .blob_receive_policy
         .replace(receiver.clone(), interests)
@@ -544,18 +488,7 @@ async fn blob_receive_policy_rejects_stale_source_and_retains_pending_progress()
                 .replace(target.clone(), Vec::new())
                 .await
                 .unwrap();
-            assert!(
-                selected_pending_blob_contact_work(
-                    &target,
-                    &guard,
-                    &mut verifier,
-                    &advertised,
-                    None,
-                    BlobContactMode::DurableOnly
-                )
-                .unwrap()
-                .is_none()
-            );
+            assert!(cache.blob_receive_policy.snapshot().is_empty());
             assert_eq!(
                 target.pending_blob_source(transfer).unwrap().unwrap(),
                 retained

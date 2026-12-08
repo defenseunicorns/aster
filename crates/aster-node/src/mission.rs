@@ -22,12 +22,12 @@ use aster_iroh::{
     Connection, EndpointId, SecretKey,
 };
 use aster_mesh::{
-    ApplicationProtection, AuthenticatedBlobCustodySendContextV1,
-    AuthenticatedBlobCustodySendContextV2, AuthenticatedChannelBinding, BlobCustodyClaimV1,
+    ApplicationProtection,
+    AuthenticatedBlobCustodySendContextV2, AuthenticatedChannelBinding,
     BlobCustodyClaimV2, BlobCustodyDirectionV1, ClassicalAuthenticatedSession,
     ClassicalProvisioningBundle, ClassicalSessionInitiator, ClassicalSessionResponder,
     CustodyClaims, CustodyExpectation, MAX_PROTECTED_PROVISIONING_BYTES,
-    MAX_UNPROTECTED_PROVISIONING_BYTES, NodeId, OpenedBlobSourceFrameV1, ProvisioningBundle,
+    MAX_UNPROTECTED_PROVISIONING_BYTES, NodeId, ProvisioningBundle,
     ProvisioningLoadId, ProvisioningProtectionError, ProvisioningSecretLoader,
     ProvisioningSecretRef, ProvisioningSecretStoreError, ProvisioningUnprotector,
     ReferenceAuthenticatedSession, ReferenceEnvelopeSealer, ReferenceSessionAwaitingFinished,
@@ -61,9 +61,7 @@ const MAX_SOFTWARE_ERASURE_PATH_BYTES: usize =
     MAX_SOFTWARE_ERASURE_DESCRIPTOR_BYTES - SOFTWARE_ERASURE_DESCRIPTOR_HEADER_BYTES;
 const ERASE_BUFFER_BYTES: usize = 8 * 1024;
 const CLASSICAL_CHANNEL_BINDING_CONTEXT_MAGIC: &[u8; 8] = b"ASTRCB01";
-// The selected contact runtime below implements the legacy fixed lanes and the
-// v7/v8 BlobRangesStreamV1 lane. The separate profile-5 Blob DAG must not be
-// advertised here until it is dispatched by this contact owner.
+// Blob transfers use semantic v9; the other lanes also support v7/v8.
 const SELECTED_CONTACT_SEMANTIC_CEILING: u16 = 9;
 const MISSION_HANDSHAKE_EXCHANGE_LIMIT: usize = 2 * 1024 * 1024;
 /// Exact bytes in a canonical carrier-bound classical mission context.
@@ -2841,17 +2839,6 @@ impl HybridMissionSession {
         self.inner.session_id()
     }
 
-    /// Mints one exact non-clone outbound Blob custody context.
-    pub(crate) fn mint_blob_custody_send_context(
-        &self,
-        direction: BlobCustodyDirectionV1,
-        exchange_id: u64,
-        finalization_charge_ms: u64,
-    ) -> Result<AuthenticatedBlobCustodySendContextV1, MissionSessionError> {
-        self.inner
-            .mint_blob_custody_send_context(direction, exchange_id, finalization_charge_ms)
-            .map_err(Into::into)
-    }
 
     pub(crate) fn mint_blob_custody_send_context_v2(
         &self,
@@ -2892,29 +2879,7 @@ impl HybridMissionSession {
         self.inner.open_frame(frame).map_err(Into::into)
     }
 
-    /// Protects one complete v8 Blob source-bearing frame in profile 4.
-    pub(crate) fn seal_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        claim: Option<&BlobCustodyClaimV1>,
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, MissionSessionError> {
-        self.inner
-            .seal_blob_source_frame(direction, claim, plaintext)
-            .map_err(Into::into)
-    }
 
-    /// Opens one complete v8 Blob source-bearing frame and returns its exact
-    /// finite-contact authority when a claim is present.
-    pub(crate) fn open_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        frame: &[u8],
-    ) -> Result<OpenedBlobSourceFrameV1, MissionSessionError> {
-        self.inner
-            .open_blob_source_frame(direction, frame)
-            .map_err(Into::into)
-    }
 
     /// Protects and records this endpoint's one canonical transfer-profile offer.
     pub(crate) fn seal_transfer_profile_offer(
@@ -3207,6 +3172,11 @@ impl HybridMissionSession {
         profile: crate::event_pages::TransferProfileId,
         direction: crate::frame::EventDirection,
     ) -> Result<Vec<u8>, MissionSessionError> {
+        if lane == crate::event_pages::LaneId::Blob {
+            return Err(MissionSessionError::Authentication(EnvelopeError(
+                "Blob requires its attempt-bound stream record context".into(),
+            )));
+        }
         let domain = match semantic_version {
             crate::event_pages::SEMANTIC_PROTOCOL_V7 => b"ASTER/v7-lane-record/v1\0".as_slice(),
             crate::event_pages::SEMANTIC_PROTOCOL_V8 => b"ASTER/v8-lane-record/v1\0".as_slice(),
@@ -4500,8 +4470,8 @@ mod tests {
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
             .expect("negotiate v8 profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
-        let lane = crate::event_pages::LaneId::Blob;
-        let profile = crate::event_pages::TransferProfileId::BlobRangesStreamV1;
+        let lane = crate::event_pages::LaneId::State;
+        let profile = crate::event_pages::TransferProfileId::LegacyV6;
         let direction = EventDirection::ToSessionResponder;
 
         let v8 = sender
