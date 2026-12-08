@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Removed unused support for the CBOR binary format and all related code.
+
 ### Added
 
 - An adapter-neutral bounded ordered-contact contract with typed
@@ -85,12 +89,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed unintended database file changes when opening with provisioning for a
+  different mission was rejected.
 - Fixed Store inspection, Event-operation audits, and compatibility checks to
   read validated file descriptors instead of reopening paths.
 - Fixed redb 4.5 compatibility in Store and publication journals.
 - Fixed unused-field warnings in `aster-node` builds.
 
 ### Security
+- Fixed RUSTSEC-2026-0649 and RUSTSEC-2026-0650 by updating serde_json to 1.0.157 in the workspace and fuzz lockfiles.
+- Fixed RUSTSEC-2026-0592 by updating url to 2.5.9 in the workspace and fuzz lockfiles; replaced yanked chacha20 and wnaf releases with 0.10.2 and 0.14.1.
 - Fixed RUSTSEC-2026-0459 by updating rusqlite to 0.41.1 and libsqlite3-sys to 0.39.1.
 - Bounded abandoned received Profile-5 uploads with a receiver-local 30-day
   idle-retention lease refreshed by durable checkpoint progress, reclaimed

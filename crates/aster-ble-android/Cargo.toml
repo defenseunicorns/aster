@@ -21,6 +21,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+aster-iroh = { path = "../aster-iroh" }
+
 [lints.rust]
 # Descriptor adoption and exported JNI symbols require narrowly scoped unsafe
 # operations. The transport-neutral node and adapter implementation remain safe.

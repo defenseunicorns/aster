@@ -269,9 +269,18 @@ impl ValidatedRuntimeConfig {
     pub const fn btle_policy(&self) -> Option<&ValidatedBtlePolicy> {
         self.btle.as_ref()
     }
+
+    pub(crate) fn automatic_iroh_event_peer(&self) -> Option<NodeId> {
+        self.btle.as_ref().and_then(|policy| {
+            self.peers
+                .iter()
+                .any(|peer| peer.mission == policy.peer())
+                .then_some(policy.peer())
+        })
+    }
 }
 
-/// Exact restart-only Linux rostered-BTLE startup policy.
+/// Exact Linux rostered-BTLE startup policy for one runtime generation.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct ValidatedBtlePolicy {
     peer: NodeId,
@@ -305,11 +314,6 @@ impl ValidatedBtlePolicy {
 
     pub const fn credential_name(&self) -> &'static str {
         BTLE_ROSTER_CREDENTIAL_NAME
-    }
-
-    /// Discovery credential renewal is applied only by controlled restart.
-    pub const fn renewal_requires_restart(&self) -> bool {
-        true
     }
 }
 
@@ -623,6 +627,18 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     let mutable_interests = MutableSourceInterests::default().with_blob(blob_interests);
     let emission_policy = raw.mesh.emission_policy.into();
     let btle = validate_btle_policy(raw.btle, emission_policy)?;
+    if btle
+        .as_ref()
+        .is_some_and(|policy| policy.emission_policy() != emission_policy)
+    {
+        return Err(ConfigError::new(ConfigReason::BtleEmissionPolicyConflict));
+    }
+    let btle_adds_peer = btle
+        .as_ref()
+        .is_some_and(|policy| peers.iter().all(|peer| peer.mission != policy.peer()));
+    if btle_adds_peer && peers.len() >= MAX_CONFIGURED_PEERS {
+        return Err(ConfigError::new(ConfigReason::TooManyPeers));
+    }
     let forwarding = validate_forwarding(raw.storage, emission_policy, raw.mesh.relay)?;
     let limits = validate_limits(raw.limits)?;
 
@@ -999,7 +1015,7 @@ mod tests {
         MAX_CONTROL_ITEMS,
     };
 
-    use super::{ConfigReason, load_and_validate_config};
+    use super::{ConfigReason, MAX_CONFIGURED_PEERS, load_and_validate_config};
     use crate::MAX_AGENT_MESSAGE_BYTES;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -1094,7 +1110,6 @@ mod tests {
         assert_eq!(policy.emission_policy(), EventEmissionPolicy::Normal);
         assert_eq!(policy.configured_priority(), 100);
         assert_eq!(policy.credential_name(), "aster-btle-roster");
-        assert!(policy.renewal_requires_restart());
         assert_eq!(format!("{policy:?}"), "ValidatedBtlePolicy([REDACTED])");
 
         let mut with_controller = valid_btle_policy();
@@ -1103,6 +1118,123 @@ mod tests {
             config_with_btle(with_controller),
             ConfigReason::UnknownField,
         );
+    }
+
+    #[test]
+    fn same_mission_peer_may_authorize_iroh_and_btle() {
+        let config = validate_json(config_with_btle_and_iroh_peer("aa"))
+            .expect("one exact peer may be eligible through both transports");
+        assert_eq!(config.runtime.peers.len(), 1);
+        assert_eq!(
+            config.btle_policy().expect("enabled BTLE policy").peer(),
+            config.runtime.peers[0].mission
+        );
+        assert_eq!(config.automatic_iroh_event_peer(), Some([0xaa; 32]));
+    }
+
+    #[test]
+    fn receive_only_overlap_selects_the_btle_peer_for_iroh_ingress() {
+        // Break caught: filtering overlap by origination capability can leave
+        // one receive-only peer admitted through both legacy Iroh and BTLE.
+        let first_carrier = aster_iroh::SecretKey::from_bytes(&[0x31; 32]).public();
+        let overlap_carrier = aster_iroh::SecretKey::from_bytes(&[0x32; 32]).public();
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_btle(valid_btle_policy())).unwrap();
+        config["mesh"]["emission_policy"] = serde_json::json!("receive_only");
+        config["mesh"]["peers"] = serde_json::json!([
+            format!("{first_carrier}@127.0.0.1:9001={}", "bb".repeat(32)),
+            format!("{overlap_carrier}@127.0.0.1:9002={}", "aa".repeat(32)),
+        ]);
+        config["btle"]["emission_policy"] = serde_json::json!("receive_only");
+
+        let validated = validate_json(config.to_string()).expect("receive-only overlap");
+
+        assert_eq!(validated.automatic_iroh_event_peer(), Some([0xaa; 32]));
+    }
+
+    #[test]
+    fn node_and_btle_routes_require_matching_emission_policy() {
+        // Break caught: accepting either direction of a node/BTLE mismatch
+        // would give one transport different origination authority.
+        for (node_policy, btle_policy) in [("normal", "receive_only"), ("receive_only", "normal")] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_with_btle_and_iroh_peer("aa")).unwrap();
+            config["mesh"]["emission_policy"] = serde_json::json!(node_policy);
+            config["btle"]["emission_policy"] = serde_json::json!(btle_policy);
+
+            assert_reason(config.to_string(), ConfigReason::BtleEmissionPolicyConflict);
+        }
+    }
+
+    #[test]
+    fn btle_policy_accepts_distinct_iroh_peer() {
+        // Break caught: the duplicate-peer guard must not disable mixed
+        // transport deployments whose roster entries name different peers.
+        let config = validate_json(config_with_btle_and_iroh_peer("bb"))
+            .expect("distinct Iroh and BTLE mission peers");
+        assert_eq!(
+            config.btle_policy().expect("enabled BTLE policy").peer(),
+            [0xaa; 32]
+        );
+        assert_eq!(config.automatic_iroh_event_peer(), None);
+    }
+
+    #[test]
+    fn enabled_btle_policy_reserves_one_shared_peer_slot() {
+        // Break caught: accepting 256 Iroh peers plus BTLE exceeds the node's
+        // shared configured-peer admission bound.
+        validate_json(config_with_iroh_peers(256, None)).expect("256 Iroh peers without BTLE");
+        assert_reason(
+            config_with_iroh_peers(256, Some(valid_btle_policy())),
+            ConfigReason::TooManyPeers,
+        );
+        validate_json(config_with_iroh_peers(255, Some(valid_btle_policy())))
+            .expect("255 Iroh peers plus one BTLE peer");
+        let mut overlapping: serde_json::Value =
+            serde_json::from_str(&config_with_iroh_peers(255, Some(valid_btle_policy()))).unwrap();
+        let carrier = aster_iroh::SecretKey::from_bytes(&[0x7a; 32]).public();
+        overlapping["mesh"]["peers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(format!(
+                "{carrier}@127.0.0.1:9001={}",
+                "aa".repeat(32)
+            )));
+        validate_json(overlapping.to_string())
+            .expect("BTLE on an existing Iroh mission peer consumes one shared slot");
+        validate_json(config_with_iroh_peers(
+            256,
+            Some(serde_json::json!({"enabled": false})),
+        ))
+        .expect("disabled BTLE does not reserve a peer slot");
+    }
+
+    #[test]
+    fn receive_only_btle_policy_still_reserves_one_shared_peer_slot() {
+        // Break caught: receive-only changes emission, not the exact peer
+        // authority admitted through the shared runtime roster.
+        let mut policy = valid_btle_policy();
+        policy["emission_policy"] = serde_json::json!("receive_only");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_iroh_peers(256, Some(policy))).unwrap();
+        config["mesh"]["emission_policy"] = serde_json::json!("receive_only");
+        assert_reason(config.to_string(), ConfigReason::TooManyPeers);
+    }
+
+    #[test]
+    fn overlapping_btle_transport_uses_existing_peer_at_capacity() {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_iroh_peers(256, Some(valid_btle_policy()))).unwrap();
+        let peer = config["mesh"]["peers"][0]
+            .as_str()
+            .expect("generated Iroh peer");
+        let (carrier, _) = peer.rsplit_once('=').expect("mission-qualified peer");
+        config["mesh"]["peers"][0] = serde_json::json!(format!("{carrier}={}", "aa".repeat(32)));
+
+        let validated = validate_json(config.to_string())
+            .expect("a second transport for an existing peer consumes no peer slot");
+        assert_eq!(validated.runtime.peers.len(), MAX_CONFIGURED_PEERS);
+        assert_eq!(validated.automatic_iroh_event_peer(), Some([0xaa; 32]));
     }
 
     #[test]
@@ -1147,24 +1279,6 @@ mod tests {
             policy[field] = value;
             assert_reason(config_with_btle(policy), ConfigReason::InvalidBtlePolicy);
         }
-    }
-
-    #[test]
-    fn btle_emission_policy_cannot_weaken_node_receive_only_policy() {
-        // Break caught: a transport-local normal policy must not originate
-        // traffic after the node-wide configuration selected receive-only.
-        let mut receive_only_node: serde_json::Value =
-            serde_json::from_str(&config_with_btle(valid_btle_policy())).unwrap();
-        receive_only_node["mesh"]["emission_policy"] = serde_json::json!("receive_only");
-        assert_reason(
-            receive_only_node.to_string(),
-            ConfigReason::BtleEmissionPolicyConflict,
-        );
-
-        let mut local_receive_only = valid_btle_policy();
-        local_receive_only["emission_policy"] = serde_json::json!("receive_only");
-        validate_json(config_with_btle(local_receive_only))
-            .expect("node normal with stricter BTLE receive-only policy");
     }
 
     #[test]
@@ -1746,6 +1860,37 @@ mod tests {
         let mut config: serde_json::Value =
             serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
         config["btle"] = policy;
+        config.to_string()
+    }
+
+    fn config_with_btle_and_iroh_peer(peer_mission_byte: &str) -> String {
+        let carrier = aster_iroh::SecretKey::from_bytes(&[10; 32]).public();
+        let peer = format!("{carrier}@127.0.0.1:9001={}", peer_mission_byte.repeat(32));
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_btle(valid_btle_policy())).unwrap();
+        config["mesh"]["peers"] = serde_json::json!([peer]);
+        config.to_string()
+    }
+
+    fn config_with_iroh_peers(count: usize, btle: Option<serde_json::Value>) -> String {
+        let peers = (0..count)
+            .map(|index| {
+                let mut secret = [0x5a; 32];
+                secret[..8].copy_from_slice(
+                    &u64::try_from(index)
+                        .expect("configured peer fixture index fits u64")
+                        .to_le_bytes(),
+                );
+                let carrier = aster_iroh::SecretKey::from_bytes(&secret).public();
+                format!("{carrier}@127.0.0.1:9001={index:064x}")
+            })
+            .collect::<Vec<_>>();
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+        config["mesh"]["peers"] = serde_json::json!(peers);
+        if let Some(policy) = btle {
+            config["btle"] = policy;
+        }
         config.to_string()
     }
 

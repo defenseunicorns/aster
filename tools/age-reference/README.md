@@ -1,10 +1,10 @@
 # Official Go age interoperability oracle
 
 This test-only helper uses the official Go `filippo.io/age` implementation at
-exact version `v1.3.1` as an implementation-independent oracle for the
+exact version `v1.4.0` as an implementation-independent oracle for the
 experimental Rust X25519 provisioning provider. `check.sh` verifies:
 
-- the Go module resolves to exactly `filippo.io/age@v1.3.1`;
+- the Go module resolves to exactly `filippo.io/age@v1.4.0`;
 - no resolved Go module uses a `replace` directive;
 - the canonical non-CGO Linux/amd64 compiled module set and reviewed BSD-3-Clause
   license-file hashes match `dependency-licenses.tsv`;
@@ -43,9 +43,9 @@ BSD-3-Clause license.
 
 Primary sources consulted:
 
-- [age v1.3.1 release](https://github.com/FiloSottile/age/releases/tag/v1.3.1)
-- [official Go age package](https://pkg.go.dev/filippo.io/age@v1.3.1)
+- [age v1.4.0 release](https://github.com/FiloSottile/age/releases/tag/v1.4.0)
+- [official Go age package](https://pkg.go.dev/filippo.io/age@v1.4.0)
 - [age v1 format specification](https://age-encryption.org/v1)
-- [upstream license](https://github.com/FiloSottile/age/blob/v1.3.1/LICENSE)
+- [upstream license](https://github.com/FiloSottile/age/blob/v1.4.0/LICENSE)
 - [govulncheck v1.6.0](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck@v1.6.0)
 - [Go vulnerability database](https://go.dev/doc/security/vuln/database)

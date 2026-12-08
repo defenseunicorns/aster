@@ -20,7 +20,7 @@ use std::{
     process::{Command, Stdio},
     str::FromStr,
     sync::{
-        Arc, Mutex as StdMutex, RwLock as StdRwLock,
+        Arc, Mutex as StdMutex, RwLock as StdRwLock, Weak,
         atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
@@ -35,12 +35,17 @@ use std::os::unix::{
     fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
 };
 #[cfg(test)]
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
-use aster_contact::{ContactError, ContactErrorKind, OrderedContact};
+use aster_contact::{CarrierPeerEvidence, ContactError, ContactErrorKind, OrderedContact};
+#[cfg(any(test, feature = "transport-startup-internal"))]
+use aster_contact::{ChannelBindingCapability, StableCarrierId};
+#[cfg(test)]
+use aster_iroh::Endpoint;
 use aster_iroh::{
-    CarrierError, Endpoint, EndpointConfig, EndpointId, ExpectedPeer, PeerRoute, PinnedRelay,
-    ReceiveUniTurn, SelectedPath, SendUniTurn,
+    CarrierError, EndpointConfig, EndpointId, ExpectedPeer, IrohBindPolicy,
+    IrohEndpointStartupConfig, IrohNodePort, PeerRoute, PinnedRelay, ReceiveUniTurn, SelectedPath,
+    SendUniTurn, bind_owned,
 };
 #[cfg(feature = "nearby-discovery")]
 use aster_iroh::{
@@ -158,9 +163,12 @@ use crate::{
         validate_remote_event_send_plan,
     },
     event_transport::{
-        AutomaticEventTransportHandle, ContactDisposition, ContactOutcome, ContactProvenance,
-        ContactReason, ContactScope, ContactStage, EventAdapterControl, EventAdapterSnapshot,
-        EventAttemptAdmission, EventAttemptReceiver, EventPeerEligibility,
+        AuthorizedEventRoster, AutomaticEventTransportHandle, ContactDisposition, ContactOutcome,
+        ContactProvenance, ContactReason, ContactScope, ContactStage, EventAdapterControl,
+        EventAdapterRegistration, EventAdapterSnapshot, EventAdapterState, EventAttemptAdmission,
+        EventAttemptReceiver, EventCarrierConstraint, EventCohortAuthority, EventOutboundAttempt,
+        EventPeerEligibility, EventTransportKind, MAX_EVENT_PEER_ELIGIBILITY,
+        UnauthenticatedCarrierOpenFailure, event_cohort_authority_for_peer,
     },
     format_node_id, format_path_field, format_receipt_field,
     frame::{
@@ -344,6 +352,10 @@ const AUTOMATIC_NEARBY_REOPEN_MIN_BACKOFF: Duration = Duration::from_millis(250)
 const AUTOMATIC_NEARBY_REOPEN_MAX_BACKOFF: Duration = Duration::from_secs(4);
 const MAX_INBOUND_CONTACTS: usize = 16;
 const MAX_OUTBOUND_CONTACTS: usize = 16;
+// Fixed initial Iroh ranking. An operator-configured BTLE value above 100 can
+// prefer the qualified radio; an equal value preserves Iroh through the
+// selector's stable kind tie. This local value is not a protocol allocation.
+const DEFAULT_IROH_EVENT_PRIORITY: u16 = 100;
 // Preserve single-sided contact in the normal case, but do not let carrier-ID
 // ordering permanently hide a ReceiveOnly peer from a permitted initiator.
 const MIN_NON_PREFERRED_CONTACT_FALLBACK_DELAY: Duration = Duration::from_secs(1);
@@ -2383,6 +2395,25 @@ struct ContactTaskMetadata {
     event_inserted: Arc<AtomicBool>,
 }
 
+struct OutboundContactAbort {
+    task: TaskId,
+    abort: AbortHandle,
+    cancellation: NativeIrohCancellation,
+}
+
+#[derive(Clone, Default)]
+struct NativeIrohCancellation(Arc<AtomicBool>);
+
+impl NativeIrohCancellation {
+    fn cancel_for_collision(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn was_collision_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 impl ContactTaskMetadata {
     fn inbound(carrying_peer: EndpointId, event_inserted: Arc<AtomicBool>) -> Self {
         Self {
@@ -3812,6 +3843,454 @@ fn account_blob_receipt(total: &mut NodeReceipt, contact: &PeerReceipt) -> Resul
     Ok(())
 }
 
+static NEXT_EVENT_ROUTE_STARTUP_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_event_route_startup_generation() -> Result<u64, NodeError> {
+    NEXT_EVENT_ROUTE_STARTUP_GENERATION
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |generation| {
+            generation.checked_add(1)
+        })
+        .map_err(|_| NodeError::Protocol("Event route startup generation exhausted".into()))
+}
+
+struct NodeEventRouteAuthority {
+    startup_generation: u64,
+    routes_authorized: StdMutex<bool>,
+    attached_routes:
+        StdMutex<BTreeMap<(NodeId, EventTransportKind), Weak<AuthorizedEventRouteAdmission>>>,
+}
+
+impl NodeEventRouteAuthority {
+    fn new(startup_generation: u64) -> Self {
+        Self {
+            startup_generation,
+            routes_authorized: StdMutex::new(false),
+            attached_routes: StdMutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn attach_route(&self, route: &Arc<AuthorizedEventRouteAdmission>) {
+        self.attached_routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                (route.peer_admission.peer, route.transport),
+                Arc::downgrade(route),
+            );
+    }
+
+    fn attached_route(
+        &self,
+        peer: NodeId,
+        transport: EventTransportKind,
+    ) -> Option<Arc<AuthorizedEventRouteAdmission>> {
+        let mut attached = self
+            .attached_routes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let route = attached.get(&(peer, transport)).and_then(Weak::upgrade);
+        if route.is_none() {
+            attached.remove(&(peer, transport));
+        }
+        route
+    }
+}
+
+struct AuthorizedEventPeerAdmission {
+    peer: NodeId,
+    emission: Arc<LiveEmissionPolicy>,
+}
+
+struct AuthorizedEventRouteAdmission {
+    peer_admission: Arc<AuthorizedEventPeerAdmission>,
+    transport: EventTransportKind,
+    carrier: EventCarrierConstraint,
+}
+
+fn event_route_carrier_matches(
+    constraint: EventCarrierConstraint,
+    evidence: &CarrierPeerEvidence,
+) -> bool {
+    match (constraint, evidence) {
+        (
+            EventCarrierConstraint::Authenticated(expected),
+            CarrierPeerEvidence::AuthenticatedCarrier {
+                stable_carrier_id: actual,
+                ..
+            },
+        ) => expected == *actual,
+        (
+            EventCarrierConstraint::MissionAuthenticatedLocator,
+            CarrierPeerEvidence::UnauthenticatedLocator { .. },
+        ) => true,
+        _ => false,
+    }
+}
+
+/// Failure while issuing or consuming node-authorized Event route authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventRouteAuthorizationError {
+    /// This node startup already consumed its immutable roster.
+    RoutesAlreadyAuthorized,
+    /// The route policy differs from the node's selected emission policy.
+    EmissionPolicyMismatch,
+    /// The capability belongs to another running node instance.
+    NodeMismatch,
+    /// The capability belongs to another immutable startup generation.
+    StartupGenerationMismatch,
+    /// Transport admission is terminally closed or the capability epoch is stale.
+    AdmissionClosed,
+    /// The supplied carrier evidence does not satisfy the authorized constraint.
+    CarrierEvidenceMismatch,
+    /// The adapter requested a transport other than the route-bound transport.
+    TransportMismatch,
+    /// The authorized adapter kind could not acquire its single registration lease.
+    AdapterRegistrationRejected,
+    /// Legacy native Event ingress is configured for this node.
+    LegacyIngressActive,
+    /// The bounded automatic selector rejected the validated route roster.
+    EligibilityRejected,
+    /// The node could not read its live semantic policy state.
+    RuntimeUnavailable,
+}
+
+impl fmt::Display for EventRouteAuthorizationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::RoutesAlreadyAuthorized => {
+                "Event routes were already authorized for this node startup"
+            }
+            Self::EmissionPolicyMismatch => {
+                "Event route emission policy does not match the running node"
+            }
+            Self::NodeMismatch => "Event route capability belongs to another node",
+            Self::StartupGenerationMismatch => {
+                "Event route capability belongs to another startup generation"
+            }
+            Self::AdmissionClosed => "Event route admission is closed",
+            Self::CarrierEvidenceMismatch => {
+                "carrier evidence does not satisfy the authorized Event route"
+            }
+            Self::TransportMismatch => {
+                "adapter transport does not match the authorized Event route"
+            }
+            Self::AdapterRegistrationRejected => {
+                "authorized Event adapter registration was rejected"
+            }
+            Self::LegacyIngressActive => "legacy native Event ingress blocks route authorization",
+            Self::EligibilityRejected => "authorized Event route eligibility was rejected",
+            Self::RuntimeUnavailable => "Event route runtime authority is unavailable",
+        })
+    }
+}
+
+impl Error for EventRouteAuthorizationError {}
+
+/// Opaque move-only authority for one peer, transport, and carrier route.
+pub struct EventRouteCapability {
+    authority: Arc<NodeEventRouteAuthority>,
+    startup_generation: u64,
+    admission_epoch: u64,
+    route: Arc<AuthorizedEventRouteAdmission>,
+}
+
+impl EventRouteCapability {
+    /// Returns the exact mission peer bound into this move-only capability.
+    #[cfg(any(test, feature = "transport-startup-internal"))]
+    #[doc(hidden)]
+    pub fn mission_peer(&self) -> NodeId {
+        self.route.peer_admission.peer
+    }
+
+    /// Returns the exact transport kind bound into this move-only capability.
+    #[cfg(any(test, feature = "transport-startup-internal"))]
+    #[doc(hidden)]
+    pub fn transport_kind(&self) -> EventTransportKind {
+        self.route.transport
+    }
+}
+
+/// Adapter-facing attachment whose peer and transport come only from node authority.
+pub struct AuthorizedEventAdapterPort {
+    authority: Arc<NodeEventRouteAuthority>,
+    startup_generation: u64,
+    admission_epoch: u64,
+    route: Arc<AuthorizedEventRouteAdmission>,
+    peer_admission: Arc<AuthorizedEventPeerAdmission>,
+    transport: EventTransportKind,
+    expectation: MissionPeerExpectation,
+    automatic: RunningAutomaticEventTransportHandle,
+    ordered_contacts: OrderedEventContactHandle,
+}
+
+/// Concrete custody state for a closed node actor awaiting one externally owned Iroh port.
+#[doc(hidden)]
+pub struct PendingNode {
+    parts: Option<PendingNodeParts>,
+    prebind_ready: Option<oneshot::Receiver<()>>,
+    port_supply: Option<oneshot::Sender<IrohNodePort>>,
+    completed_ready: Option<NodeReady>,
+}
+
+struct PendingNodeParts {
+    #[cfg(test)]
+    contact_activity: Arc<ContactActivityProbe>,
+    selected_events: SelectedEventHandle,
+    selected_state: SelectedStateHandle,
+    selected_records: SelectedRecordHandle,
+    selected_blobs: SelectedBlobHandle,
+    selected_controls: SelectedControlHandle,
+    ordered_event_contacts: OrderedEventContactHandle,
+    automatic_event_transports: RunningAutomaticEventTransportHandle,
+    event_route_authority: Arc<NodeEventRouteAuthority>,
+    legacy_native_event_ingress: bool,
+    automatic_iroh_event_peer: Option<NodeId>,
+    automatic_iroh_event_registration: Option<mpsc::Sender<EventAdapterRegistration>>,
+    application_admission: Arc<AtomicBool>,
+    transport_admission: Arc<TransportAdmission>,
+    emission_policy: Arc<LiveEmissionPolicy>,
+    #[cfg(test)]
+    handles_sigint: bool,
+    #[cfg(unix)]
+    embedded_zeroization: Option<EmbeddedZeroizationSender>,
+    shutdown: Option<mpsc::Sender<()>>,
+    task: Option<JoinHandle<Result<NodeReceipt, NodeError>>>,
+    ready: Option<oneshot::Receiver<NodeReady>>,
+}
+
+impl PendingNodeParts {
+    fn close_admission(&self) {
+        close_node_admission(
+            &self.application_admission,
+            &self.transport_admission,
+            Some(&self.automatic_event_transports),
+        );
+    }
+
+    async fn actor_stopped_before_ready(&mut self) -> NodeError {
+        let result = {
+            let Some(task) = self.task.as_mut() else {
+                return NodeError::Protocol("pending node task was already consumed".into());
+            };
+            await_node_actor_task(task).await
+        };
+        self.task.take();
+        match result {
+            Err(error) => error,
+            Ok(_) => NodeError::Protocol("pending node stopped before readiness".into()),
+        }
+    }
+}
+
+async fn await_node_actor_task(
+    task: &mut JoinHandle<Result<NodeReceipt, NodeError>>,
+) -> Result<NodeReceipt, NodeError> {
+    task.await.map_err(node_actor_join_error)?
+}
+
+impl PendingNode {
+    #[cfg(feature = "transport-startup-test-support")]
+    #[doc(hidden)]
+    pub fn selected_events_for_test(&self) -> SelectedEventHandle {
+        self.parts
+            .as_ref()
+            .expect("pending node parts")
+            .selected_events
+            .clone()
+    }
+
+    /// Waits until a staged node completes initialization.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub async fn wait_until_ready(&mut self) -> Result<(), NodeError> {
+        self.await_ready().await
+    }
+
+    /// Waits until durable node initialization and Iroh policy validation finish.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub async fn wait_until_ready_for_port(&mut self) -> Result<(), NodeError> {
+        let receiver = self.prebind_ready.take().ok_or_else(|| {
+            NodeError::Protocol("pending Iroh node pre-bind milestone was already consumed".into())
+        })?;
+        if receiver.await.is_ok() {
+            return Ok(());
+        }
+        Err(self
+            .parts
+            .as_mut()
+            .expect("pending Iroh node parts")
+            .actor_stopped_before_ready()
+            .await)
+    }
+
+    /// Closes application and transport admission without dropping node custody.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub fn close_admission(&self) {
+        if let Some(parts) = self.parts.as_ref() {
+            parts.close_admission();
+        }
+    }
+
+    /// Supplies the port while retaining this staged owner across cancellation.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub async fn supply_port_in_place(&mut self, port: IrohNodePort) -> Result<(), NodeError> {
+        self.port_supply
+            .take()
+            .ok_or_else(|| NodeError::Protocol("pending Iroh port was already supplied".into()))?
+            .send(port)
+            .map_err(|_| NodeError::Protocol("pending Iroh port admission closed".into()))?;
+        self.await_ready().await
+    }
+
+    async fn await_ready(&mut self) -> Result<(), NodeError> {
+        let ready = match self
+            .parts
+            .as_mut()
+            .expect("pending node parts")
+            .ready
+            .take()
+            .expect("pending node readiness receiver")
+            .await
+        {
+            Ok(ready) => ready,
+            Err(_) => {
+                return Err(self
+                    .parts
+                    .as_mut()
+                    .expect("pending node parts")
+                    .actor_stopped_before_ready()
+                    .await);
+            }
+        };
+        self.completed_ready = Some(ready);
+        Ok(())
+    }
+
+    /// Converts a successfully supplied staged node without another fallible await.
+    #[doc(hidden)]
+    pub fn into_running(mut self) -> Result<RunningNode, NodeError> {
+        let ready = self.completed_ready.take().ok_or_else(|| {
+            NodeError::Protocol("pending Iroh node has not completed port attachment".into())
+        })?;
+        let mut parts = self.parts.take().expect("pending node parts");
+        #[cfg(not(test))]
+        let _bound_sockets = ready.bound_sockets;
+        Ok(RunningNode {
+            #[cfg(test)]
+            bound_sockets: ready.bound_sockets,
+            #[cfg(test)]
+            contact_activity: parts.contact_activity,
+            selected_events: parts.selected_events,
+            selected_state: parts.selected_state,
+            selected_records: parts.selected_records,
+            selected_blobs: parts.selected_blobs,
+            selected_controls: parts.selected_controls,
+            ordered_event_contacts: parts.ordered_event_contacts,
+            automatic_event_transports: parts.automatic_event_transports,
+            event_route_authority: parts.event_route_authority,
+            legacy_native_event_ingress: parts.legacy_native_event_ingress,
+            automatic_iroh_event_peer: parts.automatic_iroh_event_peer,
+            automatic_iroh_event_registration: parts.automatic_iroh_event_registration,
+            state_root: ready.state_root,
+            application_admission: parts.application_admission,
+            transport_admission: parts.transport_admission,
+            emission_policy: parts.emission_policy,
+            #[cfg(feature = "nearby-discovery")]
+            nearby_discovery_stop: ready.nearby_discovery_stop,
+            #[cfg(test)]
+            handles_sigint: parts.handles_sigint,
+            #[cfg(unix)]
+            embedded_zeroization: parts.embedded_zeroization,
+            shutdown: parts.shutdown.take(),
+            task: parts.task.take(),
+        })
+    }
+
+    async fn finish(mut self) -> Result<RunningNode, NodeError> {
+        self.await_ready().await?;
+        self.into_running()
+    }
+
+    /// Closes a staged node and confirms that its actor has joined.
+    #[cfg(feature = "transport-startup-internal")]
+    #[doc(hidden)]
+    pub async fn shutdown(mut self) -> Result<(), NodeError> {
+        self.port_supply.take();
+        self.prebind_ready.take();
+        let mut parts = self.parts.take().expect("pending node parts");
+        parts.close_admission();
+        if let Some(shutdown) = parts.shutdown.take() {
+            let _ = shutdown.send(()).await;
+        }
+        if let Some(task) = parts.task.take() {
+            let _receipt = task.await.map_err(node_actor_join_error)??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PendingNode {
+    fn drop(&mut self) {
+        self.port_supply.take();
+        self.prebind_ready.take();
+        if let Some(parts) = self.parts.as_mut() {
+            parts.close_admission();
+            if let Some(shutdown) = parts.shutdown.take() {
+                let _ = shutdown.try_send(());
+            }
+        }
+    }
+}
+
+impl AuthorizedEventAdapterPort {
+    /// Returns the exact node-authorized transport kind.
+    pub const fn transport_kind(&self) -> EventTransportKind {
+        self.transport
+    }
+
+    /// Returns the peer expectation derived from node authority and verified carrier evidence.
+    pub const fn mission_peer_expectation(&self) -> &MissionPeerExpectation {
+        &self.expectation
+    }
+
+    /// Returns the semantic emission policy shared by every route for this peer.
+    pub fn emission_policy(&self) -> EventEmissionPolicy {
+        self.peer_admission
+            .emission
+            .snapshot()
+            .expect("node-owned Event emission policy remains valid")
+            .policy
+    }
+
+    /// Registers the route-bound adapter kind through secure-roster authority.
+    pub fn register_paired(
+        &self,
+        snapshot: EventAdapterSnapshot,
+    ) -> Result<crate::EventAdapterRegistration, EventRouteAuthorizationError> {
+        self.automatic.register_authorized_paired(self, snapshot)
+    }
+
+    /// Runs an already-connected contact using only the route-bound mission peer.
+    pub async fn run_contact(
+        &self,
+        role: OrderedEventContactRole,
+        contact: Arc<dyn OrderedContact>,
+    ) -> Result<PeerReceipt, ContactOutcome> {
+        self.ordered_contacts
+            .run_authorized_route(self, role, contact)
+            .await
+    }
+
+    /// Runs one scheduled outbound attempt for this exact node-issued route.
+    #[doc(hidden)]
+    pub async fn run_scheduled_attempt(&self) -> AutomaticEventAttemptOutcome {
+        self.automatic.run_authorized_peer_attempt(self).await
+    }
+}
+
 /// Owned lifecycle for one running selected-stack node actor.
 pub struct RunningNode {
     #[cfg(test)]
@@ -3825,6 +4304,14 @@ pub struct RunningNode {
     selected_controls: SelectedControlHandle,
     ordered_event_contacts: OrderedEventContactHandle,
     automatic_event_transports: RunningAutomaticEventTransportHandle,
+    event_route_authority: Arc<NodeEventRouteAuthority>,
+    legacy_native_event_ingress: bool,
+    automatic_iroh_event_peer: Option<NodeId>,
+    #[cfg_attr(
+        not(any(test, feature = "transport-startup-internal")),
+        allow(dead_code)
+    )]
+    automatic_iroh_event_registration: Option<mpsc::Sender<EventAdapterRegistration>>,
     state_root: PinnedNodeStateRoot,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
@@ -3849,7 +4336,23 @@ const TRANSPORT_ADMISSION_TERMINAL_CLOSED: u8 = 2;
 /// authorized adapter. Once terminally closed, admission cannot be reopened.
 struct TransportAdmission {
     state: AtomicU8,
+    epoch: AtomicU64,
     changes: watch::Sender<()>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OrderedContactAdmissionRejection {
+    StartupClosed,
+    TerminalClosed,
+}
+
+impl OrderedContactAdmissionRejection {
+    fn outcome(self) -> ContactOutcome {
+        match self {
+            Self::StartupClosed => ContactOutcome::admission_busy(),
+            Self::TerminalClosed => ContactOutcome::admission_closed(),
+        }
+    }
 }
 
 impl TransportAdmission {
@@ -3865,12 +4368,34 @@ impl TransportAdmission {
         let (changes, _) = watch::channel(());
         Self {
             state: AtomicU8::new(state),
+            epoch: AtomicU64::new(1),
             changes,
         }
     }
 
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
     fn is_open(&self) -> bool {
         self.state.load(Ordering::Acquire) == TRANSPORT_ADMISSION_OPEN
+    }
+
+    fn is_startup_closed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == TRANSPORT_ADMISSION_STARTUP_CLOSED
+    }
+
+    fn ordered_contact_rejection(&self) -> Option<OrderedContactAdmissionRejection> {
+        match self.state.load(Ordering::Acquire) {
+            TRANSPORT_ADMISSION_OPEN => None,
+            TRANSPORT_ADMISSION_STARTUP_CLOSED => {
+                Some(OrderedContactAdmissionRejection::StartupClosed)
+            }
+            TRANSPORT_ADMISSION_TERMINAL_CLOSED => {
+                Some(OrderedContactAdmissionRejection::TerminalClosed)
+            }
+            _ => Some(OrderedContactAdmissionRejection::TerminalClosed),
+        }
     }
 
     fn allows_composition(&self) -> bool {
@@ -3900,6 +4425,11 @@ impl TransportAdmission {
             .swap(TRANSPORT_ADMISSION_TERMINAL_CLOSED, Ordering::AcqRel)
             != TRANSPORT_ADMISSION_TERMINAL_CLOSED
         {
+            let _ = self
+                .epoch
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |epoch| {
+                    Some(epoch.saturating_add(1))
+                });
             self.changes.send_replace(());
         }
     }
@@ -3921,7 +4451,12 @@ pub enum OrderedEventContactRole {
 #[derive(Default)]
 struct AutomaticEventRuntimeState {
     durable_generation: u64,
-    requested_generation: BTreeMap<NodeId, u64>,
+    requested_generation: BTreeMap<NodeId, RequestedEventGeneration>,
+}
+
+struct RequestedEventGeneration {
+    authority: EventCohortAuthority,
+    generation: u64,
 }
 
 /// Runtime-owned automatic Event transport registration and eligibility facade.
@@ -3933,6 +4468,8 @@ struct AutomaticEventRuntimeState {
 pub struct RunningAutomaticEventTransportHandle {
     coordinator: AutomaticEventTransportHandle,
     admission: Arc<TransportAdmission>,
+    lifecycle: Arc<StdMutex<()>>,
+    route_authority: Arc<NodeEventRouteAuthority>,
     state: Arc<StdMutex<AutomaticEventRuntimeState>>,
     mission: NodeId,
     ordered_contacts: OrderedEventContactHandle,
@@ -3947,15 +4484,39 @@ pub enum AutomaticEventRosterStatus {
     PendingCapacity,
 }
 
+/// Result of one transport-owner request for an automatic Event attempt.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutomaticEventAttemptOutcome {
+    /// The admitted attempt completed with its typed contact result.
+    Completed(Result<(), ContactOutcome>),
+    /// Node transport admission was closed before a request could run.
+    AdmissionClosed,
+    /// The requested peer no longer had current eligibility.
+    PeerUnavailable,
+    /// Secure-roster mode requires a node-issued adapter port.
+    SecureRosterRequired,
+}
+
+type AutomaticEventAttemptFuture =
+    Pin<Box<dyn Future<Output = Result<(), ContactOutcome>> + Send + 'static>>;
+
 impl RunningAutomaticEventTransportHandle {
     fn new(
         admission: Arc<TransportAdmission>,
         mission: NodeId,
         ordered_contacts: OrderedEventContactHandle,
+        outbound_enabled: bool,
     ) -> Self {
+        let coordinator = AutomaticEventTransportHandle::new();
+        coordinator.set_outbound_suspended(!outbound_enabled);
+        let lifecycle = Arc::clone(&ordered_contacts.lifecycle);
+        let route_authority = Arc::clone(&ordered_contacts.route_authority);
         Self {
-            coordinator: AutomaticEventTransportHandle::new(),
+            coordinator,
             admission,
+            lifecycle,
+            route_authority,
             state: Arc::new(StdMutex::new(AutomaticEventRuntimeState::default())),
             mission,
             ordered_contacts,
@@ -3973,6 +4534,13 @@ impl RunningAutomaticEventTransportHandle {
         &self,
         snapshot: EventAdapterSnapshot,
     ) -> Option<(EventAdapterControl, EventAttemptReceiver)> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.secure_roster_installed() {
+            return None;
+        }
         self.admission
             .allows_composition()
             .then(|| self.coordinator.register(snapshot))
@@ -3987,6 +4555,13 @@ impl RunningAutomaticEventTransportHandle {
         &self,
         snapshot: EventAdapterSnapshot,
     ) -> Option<crate::EventAdapterRegistration> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.secure_roster_installed() {
+            return None;
+        }
         self.admission
             .allows_composition()
             .then(|| self.coordinator.register_paired(snapshot))
@@ -3996,21 +4571,49 @@ impl RunningAutomaticEventTransportHandle {
     /// Replaces the complete exact-peer eligibility roster and wakes every
     /// unique current peer for this node's mission.
     ///
-    /// Returns `None` when node admission is closed or the bounded coordinator
-    /// rejects the replacement. A pending-capacity result keeps the accepted
-    /// roster and durable scheduling obligations for an event-driven retry.
+    /// Supervised startup may install the complete roster while transport
+    /// admission remains closed. Selection begins only when the supervisor
+    /// opens admission. Returns `None` after terminal closure or when the
+    /// bounded coordinator rejects the replacement. A pending-capacity result
+    /// keeps the accepted roster and durable scheduling obligations for an
+    /// event-driven retry.
     pub fn replace_eligibility(
         &self,
         eligibility: Vec<EventPeerEligibility>,
     ) -> Option<AutomaticEventRosterStatus> {
-        if !self.admission.is_open() {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.secure_roster_installed() {
             return None;
         }
-        let current_peers = eligibility
+        self.replace_eligibility_locked(eligibility)
+    }
+
+    fn replace_eligibility_locked(
+        &self,
+        eligibility: Vec<EventPeerEligibility>,
+    ) -> Option<AutomaticEventRosterStatus> {
+        if !self.admission.allows_composition() {
+            return None;
+        }
+        if eligibility.len() > MAX_EVENT_PEER_ELIGIBILITY {
+            return None;
+        }
+        let now = self.coordinator.authority_time();
+        let current_authority = eligibility
             .iter()
             .filter(|entry| entry.mission() == self.mission)
             .map(EventPeerEligibility::peer)
-            .collect::<BTreeSet<_>>();
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|peer| {
+                let authority =
+                    event_cohort_authority_for_peer(&eligibility, self.mission, peer, now);
+                (!authority.is_empty()).then_some((peer, authority))
+            })
+            .collect::<BTreeMap<_, _>>();
         let mut state = self
             .state
             .lock()
@@ -4018,18 +4621,101 @@ impl RunningAutomaticEventTransportHandle {
         if !self.coordinator.replace_eligibility(eligibility) {
             return None;
         }
-        state
-            .requested_generation
-            .retain(|peer, _| current_peers.contains(peer));
-        for peer in &current_peers {
-            state.requested_generation.entry(*peer).or_default();
+        state.requested_generation.retain(|peer, requested| {
+            current_authority
+                .get(peer)
+                .is_some_and(|authority| authority == &requested.authority)
+        });
+        for (peer, authority) in current_authority {
+            state
+                .requested_generation
+                .entry(peer)
+                .or_insert(RequestedEventGeneration {
+                    authority,
+                    generation: 0,
+                });
         }
-        let pending_capacity = self.schedule_current_generation(&mut state);
+        let pending_capacity =
+            self.admission.is_open() && self.schedule_current_generation(&mut state);
         Some(if pending_capacity {
             AutomaticEventRosterStatus::PendingCapacity
         } else {
             AutomaticEventRosterStatus::Scheduled
         })
+    }
+
+    /// Runs one transport-owner request for a current exact peer.
+    #[doc(hidden)]
+    pub async fn run_peer_attempt(&self, peer: NodeId) -> AutomaticEventAttemptOutcome {
+        {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.secure_roster_installed() {
+                return AutomaticEventAttemptOutcome::SecureRosterRequired;
+            }
+            if !self.admission.is_open() {
+                return AutomaticEventAttemptOutcome::AdmissionClosed;
+            }
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.requested_generation.contains_key(&peer) {
+                return AutomaticEventAttemptOutcome::PeerUnavailable;
+            }
+        }
+        self.observe_peer_attempt(peer).await
+    }
+
+    async fn run_authorized_peer_attempt(
+        &self,
+        port: &AuthorizedEventAdapterPort,
+    ) -> AutomaticEventAttemptOutcome {
+        let peer = port.peer_admission.peer;
+        {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&self.route_authority, &port.authority)
+                || self.route_authority.startup_generation != port.startup_generation
+                || !self.admission.is_open()
+                || self.admission.epoch() != port.admission_epoch
+            {
+                return AutomaticEventAttemptOutcome::AdmissionClosed;
+            }
+            let Some(attached) = self.route_authority.attached_route(peer, port.transport) else {
+                return AutomaticEventAttemptOutcome::PeerUnavailable;
+            };
+            if !Arc::ptr_eq(&attached, &port.route) {
+                return AutomaticEventAttemptOutcome::PeerUnavailable;
+            }
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.requested_generation.contains_key(&peer) {
+                return AutomaticEventAttemptOutcome::PeerUnavailable;
+            }
+        }
+        self.observe_peer_attempt(peer).await
+    }
+
+    async fn observe_peer_attempt(&self, peer: NodeId) -> AutomaticEventAttemptOutcome {
+        let (admission, observation) = self.coordinator.request_observed_attempt_with_kind(
+            self.mission,
+            peer,
+            self.event_attempt_runner(peer),
+        );
+        let immediate_error = match admission {
+            EventAttemptAdmission::Accepted | EventAttemptAdmission::Retained => false,
+            EventAttemptAdmission::Closed | EventAttemptAdmission::CapacityFull => true,
+        };
+        let result = observation.wait().await;
+        debug_assert!(!immediate_error || result.is_err());
+        AutomaticEventAttemptOutcome::Completed(result)
     }
 
     fn note_durable_work(&self) {
@@ -4057,6 +4743,22 @@ impl RunningAutomaticEventTransportHandle {
         self.schedule_current_generation(&mut state);
     }
 
+    fn open_admission(&self) -> bool {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.admission.open_initial() {
+            return false;
+        }
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.schedule_current_generation(&mut state);
+        true
+    }
+
     fn schedule_current_generation(&self, state: &mut AutomaticEventRuntimeState) -> bool {
         let peers = state
             .requested_generation
@@ -4080,31 +4782,161 @@ impl RunningAutomaticEventTransportHandle {
             || state
                 .requested_generation
                 .get(&peer)
-                .is_some_and(|requested| *requested >= generation)
+                .is_some_and(|requested| requested.generation >= generation)
         {
             return true;
         }
-        let ordered_contacts = self.ordered_contacts.clone();
-        let accepted =
-            self.coordinator
-                .request_attempt_admission(self.mission, peer, move |contact| {
-                    let ordered_contacts = ordered_contacts.clone();
-                    async move {
-                        let expectation =
-                            MissionPeerExpectation::new(contact.peer_evidence(), peer);
-                        ordered_contacts
-                            .run(OrderedEventContactRole::Initiator, contact, expectation)
-                            .await
-                            .map(|_| ())
-                    }
-                });
-        match accepted {
+        let admission = self.coordinator.request_attempt_admission_with_kind(
+            self.mission,
+            peer,
+            self.event_attempt_runner(peer),
+        );
+        match admission {
             EventAttemptAdmission::Accepted => {
-                state.requested_generation.insert(peer, generation);
+                state
+                    .requested_generation
+                    .get_mut(&peer)
+                    .expect("scheduled peer retains current authority")
+                    .generation = generation;
+                true
+            }
+            EventAttemptAdmission::Retained => {
+                state
+                    .requested_generation
+                    .get_mut(&peer)
+                    .expect("retained peer retains current authority")
+                    .generation = generation;
+                true
+            }
+            EventAttemptAdmission::Closed => {
+                state.requested_generation.remove(&peer);
                 true
             }
             EventAttemptAdmission::CapacityFull => false,
         }
+    }
+
+    fn event_attempt_runner(
+        &self,
+        peer: NodeId,
+    ) -> impl Fn(EventTransportKind, Arc<dyn OrderedContact>) -> AutomaticEventAttemptFuture
+    + Send
+    + Sync
+    + 'static {
+        let ordered_contacts = self.ordered_contacts.clone();
+        let route_authority = Arc::clone(&self.route_authority);
+        move |kind: EventTransportKind, contact: Arc<dyn OrderedContact>| {
+            let ordered_contacts = ordered_contacts.clone();
+            let route_authority = Arc::clone(&route_authority);
+            Box::pin(async move {
+                if *route_authority
+                    .routes_authorized
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    ordered_contacts
+                        .run_authorized_automatic(route_authority, peer, kind, contact)
+                        .await
+                        .map(|_| ())
+                } else {
+                    let expectation = MissionPeerExpectation::new(contact.peer_evidence(), peer);
+                    ordered_contacts
+                        .run_legacy_internal(
+                            OrderedEventContactRole::Initiator,
+                            contact,
+                            expectation,
+                            true,
+                        )
+                        .await
+                        .map(|_| ())
+                }
+            })
+        }
+    }
+
+    fn secure_roster_installed(&self) -> bool {
+        *self
+            .route_authority
+            .routes_authorized
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn register_authorized_paired(
+        &self,
+        port: &AuthorizedEventAdapterPort,
+        snapshot: EventAdapterSnapshot,
+    ) -> Result<crate::EventAdapterRegistration, EventRouteAuthorizationError> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if snapshot.kind() != port.transport {
+            return Err(EventRouteAuthorizationError::TransportMismatch);
+        }
+        if !Arc::ptr_eq(&self.route_authority, &port.authority) {
+            return Err(EventRouteAuthorizationError::NodeMismatch);
+        }
+        if self.route_authority.startup_generation != port.startup_generation {
+            return Err(EventRouteAuthorizationError::StartupGenerationMismatch);
+        }
+        if !self.admission.is_startup_closed() || self.admission.epoch() != port.admission_epoch {
+            return Err(EventRouteAuthorizationError::AdmissionClosed);
+        }
+        let Some(attached) = self
+            .route_authority
+            .attached_route(port.peer_admission.peer, port.transport)
+        else {
+            return Err(EventRouteAuthorizationError::CarrierEvidenceMismatch);
+        };
+        if !Arc::ptr_eq(&attached, &port.route) {
+            return Err(EventRouteAuthorizationError::CarrierEvidenceMismatch);
+        }
+        self.coordinator
+            .register_paired(snapshot)
+            .ok_or(EventRouteAuthorizationError::AdapterRegistrationRejected)
+    }
+
+    fn update_emission_policy(
+        &self,
+        emission_policy: &LiveEmissionPolicy,
+        policy: EventEmissionPolicy,
+        #[cfg(feature = "nearby-discovery")] nearby_discovery_stop: Option<&NearbyDiscoveryControl>,
+    ) -> Result<u64, NodeError> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = emission_policy.snapshot()?;
+        if current.policy != policy && self.secure_roster_installed() {
+            return Err(NodeError::EmissionPolicyRestartRequired);
+        }
+        if current.policy != policy
+            && self
+                .coordinator
+                .has_registration(crate::EventTransportKind::BLE_L2CAP_V1)
+        {
+            return Err(NodeError::EmissionPolicyRestartRequired);
+        }
+        let update = emission_policy.update(policy)?;
+        self.coordinator
+            .set_outbound_suspended(!policy.permits_contact_initiation());
+        #[cfg(feature = "nearby-discovery")]
+        if policy != EventEmissionPolicy::Normal
+            && let Some(stop) = nearby_discovery_stop
+        {
+            stop.stop();
+        }
+        Ok(update.snapshot.revision)
+    }
+
+    fn close(&self) {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.coordinator.shutdown();
+        self.admission.close();
     }
 
     #[cfg(test)]
@@ -4128,7 +4960,15 @@ type OrderedEventContactTaskOutput = (
 );
 
 tokio::task_local! {
-    static ORDERED_CONTACT_EXACT_AUTHENTICATED: Arc<AtomicBool>;
+    static EVENT_CONTACT_EXACT_AUTHENTICATED: Arc<AtomicBool>;
+}
+
+tokio::task_local! {
+    static COORDINATED_IROH_EVENT_V9: ();
+}
+
+tokio::task_local! {
+    static COORDINATED_IROH_MAINTENANCE: ();
 }
 
 struct OrderedEventContactTaskFailure {
@@ -4136,27 +4976,28 @@ struct OrderedEventContactTaskFailure {
     error: Option<NodeError>,
 }
 
-fn mark_ordered_contact_authenticated() {
-    let _ = ORDERED_CONTACT_EXACT_AUTHENTICATED
+fn mark_event_contact_authenticated() {
+    let _ = EVENT_CONTACT_EXACT_AUTHENTICATED
         .try_with(|authenticated| authenticated.store(true, Ordering::Release));
 }
 
-#[allow(dead_code)] // The automatic attempt ticket calls this boundary in Task 2.
-fn classify_ordered_contact_carrier_open<T>(
-    opened: Result<T, ContactError>,
-) -> Result<T, ContactOutcome> {
-    opened.map_err(|error| match error.kind() {
-        ContactErrorKind::Unavailable => ContactOutcome::carrier_open_unavailable(),
-        ContactErrorKind::Configuration
-        | ContactErrorKind::Bounds
-        | ContactErrorKind::Timeout
-        | ContactErrorKind::Transport
-        | ContactErrorKind::Unauthorized
-        | ContactErrorKind::Protocol
-        | ContactErrorKind::Unsupported => {
-            ContactOutcome::local_invariant(ContactStage::CarrierOpen)
-        }
-    })
+fn require_event_contact_semantic_v9(
+    native_iroh: bool,
+    semantic_version: u16,
+) -> Result<(), NodeError> {
+    if !native_iroh && semantic_version != SEMANTIC_PROTOCOL_V9 {
+        return Err(NodeError::Protocol(
+            "ordered Event contacts require semantic protocol v9".into(),
+        ));
+    }
+    if COORDINATED_IROH_EVENT_V9.try_with(|_| ()).is_ok()
+        && semantic_version != SEMANTIC_PROTOCOL_V9
+    {
+        return Err(NodeError::Protocol(
+            "coordinated Iroh Event contacts require semantic protocol v9".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn await_ordered_contact_response<F>(
@@ -4215,10 +5056,14 @@ fn ordered_contact_transport_outcome(
                 ContactReason::TransportInterrupted,
             ),
             ContactErrorKind::Configuration
+            | ContactErrorKind::Invariant
             | ContactErrorKind::Bounds
+            | ContactErrorKind::Unsupported => {
+                ContactOutcome::local_invariant(ContactStage::AuthenticatedSession)
+            }
+            ContactErrorKind::RemoteBounds
             | ContactErrorKind::Unauthorized
-            | ContactErrorKind::Protocol
-            | ContactErrorKind::Unsupported => ContactOutcome::authenticated_session(
+            | ContactErrorKind::Protocol => ContactOutcome::authenticated_session(
                 ContactScope::Mission,
                 ContactDisposition::Suppress,
                 ContactReason::ProtocolViolation,
@@ -4248,9 +5093,12 @@ fn ordered_contact_transport_outcome(
                 ContactOutcome::pre_auth_remote(ContactReason::AuthenticationFailed)
             }
             ContactErrorKind::Configuration
+            | ContactErrorKind::Invariant
             | ContactErrorKind::Bounds
-            | ContactErrorKind::Protocol
             | ContactErrorKind::Unsupported => {
+                ContactOutcome::local_invariant(ContactStage::MissionHandshake)
+            }
+            ContactErrorKind::RemoteBounds | ContactErrorKind::Protocol => {
                 ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)
             }
         }
@@ -4266,19 +5114,16 @@ fn ordered_contact_failure(
             NodeError::Mission(MissionSessionError::Contact(error)) => {
                 ordered_contact_transport_outcome(error.kind(), true)
             }
-            NodeError::Carrier(_) => ContactOutcome::authenticated_transport(
-                ContactScope::Attempt,
-                ContactProvenance::Adapter,
-                ContactDisposition::Reselect,
-                ContactReason::TransportInterrupted,
-            ),
-            NodeError::EmissionPolicyChanged | NodeError::CustodySendSkipped => {
-                ContactOutcome::authenticated_session(
-                    ContactScope::Policy,
-                    ContactDisposition::RetryLater,
-                    ContactReason::PolicyRejected,
-                )
+            NodeError::Mission(MissionSessionError::Carrier(error)) | NodeError::Carrier(error) => {
+                ordered_iroh_carrier_outcome(error, true)
             }
+            NodeError::EmissionPolicyChanged
+            | NodeError::EmissionPolicyRestartRequired
+            | NodeError::CustodySendSkipped => ContactOutcome::authenticated_session(
+                ContactScope::Policy,
+                ContactDisposition::RetryLater,
+                ContactReason::PolicyRejected,
+            ),
             NodeError::Revoked(_) => ContactOutcome::authenticated_session(
                 ContactScope::ExpectedPeer,
                 ContactDisposition::Suppress,
@@ -4293,6 +5138,7 @@ fn ordered_contact_failure(
                 ContactReason::ProtocolViolation,
             ),
             NodeError::Configuration(_)
+            | NodeError::IrohBindPolicyMismatch { .. }
             | NodeError::Identity(_)
             | NodeError::MissionProvisioning(_)
             | NodeError::SoftwareErasure(_)
@@ -4316,13 +5162,8 @@ fn ordered_contact_failure(
             NodeError::Mission(MissionSessionError::Contact(error)) => {
                 ordered_contact_transport_outcome(error.kind(), false)
             }
-            NodeError::Mission(MissionSessionError::Carrier(_)) | NodeError::Carrier(_) => {
-                ContactOutcome::pre_auth_transport(
-                    ContactScope::Attempt,
-                    ContactProvenance::UnauthenticatedRemote,
-                    ContactDisposition::RetryLater,
-                    ContactReason::TransportInterrupted,
-                )
+            NodeError::Mission(MissionSessionError::Carrier(error)) | NodeError::Carrier(error) => {
+                ordered_iroh_carrier_outcome(error, false)
             }
             NodeError::Mission(MissionSessionError::CarrierSecurityProfileMismatch { .. })
             | NodeError::SourceEnvelope(_)
@@ -4330,10 +5171,13 @@ fn ordered_contact_failure(
             | NodeError::Protocol(_) => {
                 ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)
             }
-            NodeError::EmissionPolicyChanged | NodeError::CustodySendSkipped => {
+            NodeError::EmissionPolicyChanged
+            | NodeError::EmissionPolicyRestartRequired
+            | NodeError::CustodySendSkipped => {
                 ContactOutcome::local_policy(ContactStage::MissionHandshake)
             }
             NodeError::Configuration(_)
+            | NodeError::IrohBindPolicyMismatch { .. }
             | NodeError::Identity(_)
             | NodeError::MissionProvisioning(_)
             | NodeError::SoftwareErasure(_)
@@ -4347,6 +5191,82 @@ fn ordered_contact_failure(
     OrderedEventContactTaskFailure {
         outcome,
         error: Some(error),
+    }
+}
+
+fn ordered_iroh_carrier_outcome(error: &CarrierError, authenticated: bool) -> ContactOutcome {
+    let stage = if authenticated {
+        ContactStage::AuthenticatedSession
+    } else {
+        ContactStage::MissionHandshake
+    };
+    match error {
+        CarrierError::Configuration(_)
+        | CarrierError::Invariant(_)
+        | CarrierError::FrameTooLarge { .. }
+        | CarrierError::TurnTooLarge { .. } => ContactOutcome::local_invariant(stage),
+        CarrierError::Protocol(_)
+        | CarrierError::RemoteFrameTooLarge { .. }
+        | CarrierError::RemoteTurnTooLarge { .. }
+            if authenticated =>
+        {
+            ContactOutcome::authenticated_session(
+                ContactScope::Mission,
+                ContactDisposition::Suppress,
+                ContactReason::ProtocolViolation,
+            )
+        }
+        CarrierError::Protocol(_)
+        | CarrierError::RemoteFrameTooLarge { .. }
+        | CarrierError::RemoteTurnTooLarge { .. } => {
+            ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)
+        }
+        CarrierError::Transport(_) if authenticated => ContactOutcome::authenticated_transport(
+            ContactScope::Attempt,
+            ContactProvenance::AuthenticatedMission,
+            ContactDisposition::Reselect,
+            ContactReason::TransportInterrupted,
+        ),
+        CarrierError::Timeout(_) if authenticated => ContactOutcome::authenticated_transport(
+            ContactScope::Attempt,
+            ContactProvenance::AuthenticatedMission,
+            ContactDisposition::Reselect,
+            ContactReason::TransportTimeout,
+        ),
+        CarrierError::Transport(_) => ContactOutcome::pre_auth_transport(
+            ContactScope::Attempt,
+            ContactProvenance::UnauthenticatedRemote,
+            ContactDisposition::RetryLater,
+            ContactReason::TransportInterrupted,
+        ),
+        CarrierError::Timeout(_) => ContactOutcome::pre_auth_transport(
+            ContactScope::Attempt,
+            ContactProvenance::UnauthenticatedRemote,
+            ContactDisposition::RetryLater,
+            ContactReason::TransportTimeout,
+        ),
+        CarrierError::EndpointClosed if authenticated => ContactOutcome::authenticated_transport(
+            ContactScope::AdapterEpoch,
+            ContactProvenance::Adapter,
+            ContactDisposition::Reselect,
+            ContactReason::CarrierUnavailable,
+        ),
+        CarrierError::EndpointClosed => ContactOutcome::pre_auth_transport(
+            ContactScope::AdapterEpoch,
+            ContactProvenance::Adapter,
+            ContactDisposition::RetryLater,
+            ContactReason::CarrierUnavailable,
+        ),
+        CarrierError::UnauthorizedPeer(_) if authenticated => {
+            ContactOutcome::authenticated_session(
+                ContactScope::ExpectedPeer,
+                ContactDisposition::Suppress,
+                ContactReason::IdentityMismatch,
+            )
+        }
+        CarrierError::UnauthorizedPeer(_) => {
+            ContactOutcome::pre_auth_remote(ContactReason::IdentityMismatch)
+        }
     }
 }
 
@@ -4378,16 +5298,61 @@ impl Drop for OrderedEventContactCloseGuard {
 pub struct OrderedEventContactHandle {
     sender: mpsc::Sender<OrderedEventContactCommand>,
     admission: Arc<TransportAdmission>,
+    lifecycle: Arc<StdMutex<()>>,
+    route_authority: Arc<NodeEventRouteAuthority>,
     session_permit: Arc<Semaphore>,
 }
 
 impl OrderedEventContactHandle {
+    fn try_reserve_native_iroh(&self) -> Result<OwnedSemaphorePermit, ContactOutcome> {
+        let permit = self
+            .session_permit
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ContactOutcome::admission_busy())?;
+        if let Some(rejection) = self.admission.ordered_contact_rejection() {
+            drop(permit);
+            return Err(rejection.outcome());
+        }
+        Ok(permit)
+    }
+
+    async fn reserve_event_session(&self) -> Result<OwnedSemaphorePermit, ContactOutcome> {
+        let mut admission_changes = self.admission.subscribe();
+        if let Some(rejection) = self.admission.ordered_contact_rejection() {
+            return Err(rejection.outcome());
+        }
+        let permit = tokio::select! {
+            biased;
+            changed = admission_changes.changed() => {
+                if changed.is_err() {
+                    return Err(ContactOutcome::actor_stopped());
+                }
+                return Err(self
+                    .admission
+                    .ordered_contact_rejection()
+                    .map_or_else(ContactOutcome::actor_stopped, |rejection| rejection.outcome()));
+            }
+            permit = self.session_permit.clone().acquire_owned() => {
+                permit.map_err(|_| ContactOutcome::actor_stopped())?
+            }
+        };
+        if let Some(rejection) = self.admission.ordered_contact_rejection() {
+            drop(permit);
+            return Err(rejection.outcome());
+        }
+        Ok(permit)
+    }
+
     /// Runs one already-connected ordered contact through the live node actor.
     ///
-    /// Calling this method is privileged in-process roster admission: the caller
-    /// supplies the exact expected mission identity and fixed session role. The
-    /// contact's locator evidence is never promoted to peer identity, and the
-    /// authenticated mission identity must match before profile or inventory work.
+    /// Before a node installs an authorized route roster, calling this method is
+    /// privileged legacy in-process roster admission: the caller supplies the
+    /// exact expected mission identity and fixed session role. Once a roster is
+    /// installed, legacy ingress fails closed and adapters must submit through
+    /// [`AuthorizedEventAdapterPort::run_contact`]. The contact's locator evidence
+    /// is never promoted to peer identity, and the authenticated mission identity
+    /// must match before profile or inventory work.
     /// The contact is closed if admission or the caller's response wait is
     /// cancelled. Once admitted, cancellation is observed by the actor and
     /// aborts the in-flight session before the handle returns.
@@ -4397,20 +5362,53 @@ impl OrderedEventContactHandle {
         contact: Arc<dyn OrderedContact>,
         peer: MissionPeerExpectation,
     ) -> Result<PeerReceipt, ContactOutcome> {
-        if !self.admission.is_open() {
-            contact.close();
-            return Err(ContactOutcome::admission_closed());
-        }
-        let session_permit = self
-            .session_permit
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
+        {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *self
+                .route_authority
+                .routes_authorized
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            {
                 contact.close();
-                ContactOutcome::admission_busy()
-            })?;
-        let (response, completed) = oneshot::channel();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            }
+        }
+        self.run_legacy_internal(role, contact, peer, true).await
+    }
+
+    async fn run_legacy_internal(
+        &self,
+        role: OrderedEventContactRole,
+        contact: Arc<dyn OrderedContact>,
+        peer: MissionPeerExpectation,
+        require_legacy_mode: bool,
+    ) -> Result<PeerReceipt, ContactOutcome> {
         let mut pending = OrderedEventContactCloseGuard(Some(contact.clone()));
+        let session_permit = self.reserve_event_session().await?;
+        let lifecycle = require_legacy_mode.then(|| {
+            self.lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        if require_legacy_mode
+            && *self
+                .route_authority
+                .routes_authorized
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            drop(session_permit);
+            return Err(ContactOutcome::authority_changed(
+                self.route_authority.startup_generation,
+            ));
+        }
+        let (response, completed) = oneshot::channel();
         self.sender
             .try_send(OrderedEventContactCommand {
                 role,
@@ -4420,6 +5418,7 @@ impl OrderedEventContactHandle {
                 _session_permit: session_permit,
             })
             .map_err(|_| ContactOutcome::actor_unavailable())?;
+        drop(lifecycle);
         match completed.await {
             Ok(result) => {
                 pending.disarm();
@@ -4427,6 +5426,95 @@ impl OrderedEventContactHandle {
             }
             Err(_) => Err(ContactOutcome::actor_stopped()),
         }
+    }
+
+    async fn run_authorized_route(
+        &self,
+        port: &AuthorizedEventAdapterPort,
+        role: OrderedEventContactRole,
+        contact: Arc<dyn OrderedContact>,
+    ) -> Result<PeerReceipt, ContactOutcome> {
+        let expectation = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&self.route_authority, &port.authority)
+                || self.route_authority.startup_generation != port.startup_generation
+                || !self.admission.allows_composition()
+                || self.admission.epoch() != port.admission_epoch
+            {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            }
+            let Some(attached) = self
+                .route_authority
+                .attached_route(port.peer_admission.peer, port.transport)
+            else {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            };
+            let evidence = contact.peer_evidence();
+            if !Arc::ptr_eq(&attached, &port.route)
+                || !event_route_carrier_matches(attached.carrier, &evidence)
+            {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            }
+            MissionPeerExpectation::new(evidence, attached.peer_admission.peer)
+        };
+        self.run_legacy_internal(role, contact, expectation, false)
+            .await
+    }
+
+    async fn run_authorized_automatic(
+        &self,
+        route_authority: Arc<NodeEventRouteAuthority>,
+        peer: NodeId,
+        transport: EventTransportKind,
+        contact: Arc<dyn OrderedContact>,
+    ) -> Result<PeerReceipt, ContactOutcome> {
+        let expectation = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&self.route_authority, &route_authority)
+                || !self.admission.allows_composition()
+            {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            }
+            let Some(route) = self.route_authority.attached_route(peer, transport) else {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            };
+            let evidence = contact.peer_evidence();
+            if !event_route_carrier_matches(route.carrier, &evidence) {
+                contact.close();
+                return Err(ContactOutcome::authority_changed(
+                    self.route_authority.startup_generation,
+                ));
+            }
+            MissionPeerExpectation::new(evidence, route.peer_admission.peer)
+        };
+        self.run_legacy_internal(
+            OrderedEventContactRole::Initiator,
+            contact,
+            expectation,
+            false,
+        )
+        .await
     }
 }
 
@@ -4438,6 +5526,9 @@ struct ContactActivitySnapshot {
     completed: u64,
     failed: u64,
     transport_blocked: u64,
+    automatic_event_attempts_parked: u64,
+    automatic_event_admission_entries: u64,
+    event_admission_waits: u64,
 }
 
 #[cfg(test)]
@@ -4448,6 +5539,10 @@ struct ContactActivityProbe {
     completed: AtomicU64,
     failed: AtomicU64,
     transport_blocked: AtomicU64,
+    automatic_event_attempts_parked: AtomicU64,
+    automatic_event_admission_entries: AtomicU64,
+    event_admission_waits: AtomicU64,
+    automatic_event_admission_gate: OnceLock<Arc<Semaphore>>,
 }
 
 #[cfg(test)]
@@ -4469,6 +5564,29 @@ impl ContactActivityProbe {
         self.transport_blocked.fetch_add(1, Ordering::Release);
     }
 
+    fn automatic_event_admission_gate(&self) -> Arc<Semaphore> {
+        self.automatic_event_admission_gate
+            .get_or_init(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+
+    fn automatic_event_attempt_parked(&self) {
+        self.automatic_event_attempts_parked
+            .fetch_add(1, Ordering::Release);
+    }
+
+    async fn wait_at_automatic_event_admission(&self) {
+        self.automatic_event_admission_entries
+            .fetch_add(1, Ordering::Release);
+        let permit = self
+            .automatic_event_admission_gate()
+            .acquire_owned()
+            .await
+            .expect("test admission gate remains open");
+        self.event_admission_waits.fetch_add(1, Ordering::Release);
+        drop(permit);
+    }
+
     fn snapshot(&self) -> ContactActivitySnapshot {
         let active = self.active.load(Ordering::Acquire);
         ContactActivitySnapshot {
@@ -4477,6 +5595,13 @@ impl ContactActivityProbe {
             completed: self.completed.load(Ordering::Acquire),
             failed: self.failed.load(Ordering::Acquire),
             transport_blocked: self.transport_blocked.load(Ordering::Acquire),
+            automatic_event_attempts_parked: self
+                .automatic_event_attempts_parked
+                .load(Ordering::Acquire),
+            automatic_event_admission_entries: self
+                .automatic_event_admission_entries
+                .load(Ordering::Acquire),
+            event_admission_waits: self.event_admission_waits.load(Ordering::Acquire),
         }
     }
 }
@@ -4591,6 +5716,19 @@ impl RunningNode {
         self.selected_events.clone()
     }
 
+    /// Reports only terminal completion of the node actor owned by this value.
+    #[cfg(any(test, feature = "transport-startup-internal"))]
+    #[doc(hidden)]
+    pub fn software_owner_is_finished(&self) -> bool {
+        self.task.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    #[cfg(any(test, feature = "transport-startup-test-support"))]
+    #[doc(hidden)]
+    pub fn inject_software_owner_exit_for_test(&self) {
+        self.task.as_ref().expect("running node actor task").abort();
+    }
+
     /// Returns a cloneable, bounded live selected-State application handle.
     pub fn selected_state(&self) -> SelectedStateHandle {
         self.selected_state.clone()
@@ -4613,8 +5751,9 @@ impl RunningNode {
 
     /// Returns the bounded adapter-neutral Event-contact admission handle.
     ///
-    /// Submitting through this handle is privileged in-process roster admission;
-    /// adapter drivers must pass an explicitly configured mission expectation.
+    /// Before authorized-route installation, submitting through this handle is
+    /// privileged legacy in-process roster admission. Secure-roster mode rejects
+    /// this ingress and requires a node-issued [`AuthorizedEventAdapterPort`].
     pub fn ordered_event_contacts(&self) -> OrderedEventContactHandle {
         self.ordered_event_contacts.clone()
     }
@@ -4623,9 +5762,193 @@ impl RunningNode {
     ///
     /// Adapters register bounded attempt mailboxes here. Eligibility replacement
     /// also wakes durable work for its exact mission peer; applications never
-    /// choose the selected transport.
+    /// choose the selected transport. After authorized-route installation, legacy
+    /// mutation, registration, and direct-attempt entry points fail closed.
     pub fn automatic_event_transports(&self) -> RunningAutomaticEventTransportHandle {
         self.automatic_event_transports.clone()
+    }
+
+    /// Installs one immutable bounded Event route roster and issues one capability per route.
+    ///
+    /// The node owns the mission peer and semantic policy. Each capability is
+    /// move-only and remains bound to this node instance, startup generation,
+    /// transport-admission epoch, transport kind, and carrier constraint.
+    pub fn authorize_event_routes(
+        &self,
+        roster: AuthorizedEventRoster,
+    ) -> Result<Vec<EventRouteCapability>, EventRouteAuthorizationError> {
+        let _lifecycle = self
+            .automatic_event_transports
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.transport_admission.is_startup_closed() {
+            return Err(EventRouteAuthorizationError::AdmissionClosed);
+        }
+        let mut routes_authorized = self
+            .event_route_authority
+            .routes_authorized
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *routes_authorized {
+            return Err(EventRouteAuthorizationError::RoutesAlreadyAuthorized);
+        }
+        if self.legacy_native_event_ingress {
+            return Err(EventRouteAuthorizationError::LegacyIngressActive);
+        }
+        if self
+            .automatic_event_transports
+            .coordinator
+            .has_any_registration()
+        {
+            return Err(EventRouteAuthorizationError::AdapterRegistrationRejected);
+        }
+        let emission = self
+            .emission_policy
+            .snapshot()
+            .map_err(|_| EventRouteAuthorizationError::RuntimeUnavailable)?
+            .policy;
+        let routes = roster.into_routes();
+        if routes.iter().any(|route| route.emission != emission) {
+            return Err(EventRouteAuthorizationError::EmissionPolicyMismatch);
+        }
+
+        let generation = self.event_route_authority.startup_generation;
+        let admission_epoch = self.transport_admission.epoch();
+        let mut peer_admissions = BTreeMap::<NodeId, Arc<AuthorizedEventPeerAdmission>>::new();
+        let capabilities = routes
+            .iter()
+            .map(|route| {
+                let peer_admission =
+                    Arc::clone(peer_admissions.entry(route.peer).or_insert_with(|| {
+                        Arc::new(AuthorizedEventPeerAdmission {
+                            peer: route.peer,
+                            emission: Arc::clone(&self.emission_policy),
+                        })
+                    }));
+                EventRouteCapability {
+                    authority: Arc::clone(&self.event_route_authority),
+                    startup_generation: generation,
+                    admission_epoch,
+                    route: Arc::new(AuthorizedEventRouteAdmission {
+                        peer_admission,
+                        transport: route.transport,
+                        carrier: route.carrier,
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+        let eligibility = routes
+            .iter()
+            .map(|route| {
+                EventPeerEligibility::provisioned_exact_peer(
+                    self.automatic_event_transports.mission,
+                    route.peer,
+                    route.transport,
+                    true,
+                    generation,
+                    0,
+                    None,
+                )
+            })
+            .collect();
+        if self
+            .automatic_event_transports
+            .replace_eligibility_locked(eligibility)
+            .is_none()
+        {
+            return Err(EventRouteAuthorizationError::EligibilityRejected);
+        }
+        *routes_authorized = true;
+        Ok(capabilities)
+    }
+
+    /// Consumes one route capability after verifying its node and carrier bindings.
+    pub fn attach_event_route(
+        &self,
+        capability: EventRouteCapability,
+        carrier: CarrierPeerEvidence,
+    ) -> Result<AuthorizedEventAdapterPort, EventRouteAuthorizationError> {
+        let _lifecycle = self
+            .automatic_event_transports
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !Arc::ptr_eq(&self.event_route_authority, &capability.authority) {
+            return Err(EventRouteAuthorizationError::NodeMismatch);
+        }
+        if self.event_route_authority.startup_generation != capability.startup_generation {
+            return Err(EventRouteAuthorizationError::StartupGenerationMismatch);
+        }
+        if !self.transport_admission.is_startup_closed()
+            || self.transport_admission.epoch() != capability.admission_epoch
+        {
+            return Err(EventRouteAuthorizationError::AdmissionClosed);
+        }
+        if !event_route_carrier_matches(capability.route.carrier, &carrier) {
+            return Err(EventRouteAuthorizationError::CarrierEvidenceMismatch);
+        }
+        self.event_route_authority.attach_route(&capability.route);
+        let expectation =
+            MissionPeerExpectation::new(carrier, capability.route.peer_admission.peer);
+        Ok(AuthorizedEventAdapterPort {
+            authority: Arc::clone(&capability.authority),
+            startup_generation: capability.startup_generation,
+            admission_epoch: capability.admission_epoch,
+            peer_admission: Arc::clone(&capability.route.peer_admission),
+            transport: capability.route.transport,
+            route: capability.route,
+            expectation,
+            automatic: self.automatic_event_transports.clone(),
+            ordered_contacts: self.ordered_event_contacts.clone(),
+        })
+    }
+
+    /// Consumes the exact Iroh route capability and installs its paired attempt lane.
+    #[cfg(any(test, feature = "transport-startup-internal"))]
+    #[doc(hidden)]
+    pub fn attach_automatic_iroh_event_route(
+        &self,
+        capability: EventRouteCapability,
+        carrier: EndpointId,
+    ) -> Result<AuthorizedEventAdapterPort, EventRouteAuthorizationError> {
+        if capability.transport_kind() != EventTransportKind::IROH_QUIC_V1
+            || self.automatic_iroh_event_peer != Some(capability.mission_peer())
+        {
+            return Err(EventRouteAuthorizationError::CarrierEvidenceMismatch);
+        }
+        let route = self.attach_event_route(
+            capability,
+            CarrierPeerEvidence::AuthenticatedCarrier {
+                stable_carrier_id: StableCarrierId::new(*carrier.as_bytes()),
+                channel_binding: ChannelBindingCapability::Derivable,
+            },
+        )?;
+        let snapshot = EventAdapterSnapshot::new(
+            EventTransportKind::IROH_QUIC_V1,
+            1,
+            if route.emission_policy().permits_contact_initiation() {
+                EventAdapterState::Available
+            } else {
+                EventAdapterState::Unavailable
+            },
+            true,
+            DEFAULT_IROH_EVENT_PRIORITY,
+        );
+        let registration = route.register_paired(snapshot)?;
+        self.automatic_iroh_event_registration
+            .as_ref()
+            .ok_or(EventRouteAuthorizationError::RuntimeUnavailable)?
+            .try_send(registration)
+            .map_err(|_| EventRouteAuthorizationError::RuntimeUnavailable)?;
+        Ok(route)
+    }
+
+    /// Returns the configured peer whose Iroh Event route shares automatic
+    /// selection authority with in-process adapters.
+    #[doc(hidden)]
+    pub const fn automatic_iroh_event_peer(&self) -> Option<NodeId> {
+        self.automatic_iroh_event_peer
     }
 
     /// Returns the exact directory authority used by this node's durable store.
@@ -4656,21 +5979,20 @@ impl RunningNode {
 
     /// Atomically replaces the live emission policy.
     ///
+    /// A differing policy requires a controlled restart while a BTLE owner is
+    /// composed; rejection leaves the policy, gate, discovery, and ownership
+    /// state unchanged.
+    ///
     /// In-flight contacts recheck this revision immediately before every
     /// application/control frame send and durable receive commit. A changed
     /// revision closes that contact so later work starts from a fresh policy.
     pub fn set_event_emission_policy(&self, policy: EventEmissionPolicy) -> Result<u64, NodeError> {
-        let update = self.emission_policy.update(policy)?;
-        #[cfg(feature = "nearby-discovery")]
-        if policy != EventEmissionPolicy::Normal
-            && let Some(stop) = &self.nearby_discovery_stop
-        {
-            // Clear the lookup registry and drop its provider before this
-            // public policy mutation returns. Once stopped, a nearby window
-            // cannot be reopened by returning to Normal.
-            stop.stop();
-        }
-        Ok(update.snapshot.revision)
+        self.automatic_event_transports.update_emission_policy(
+            self.emission_policy.as_ref(),
+            policy,
+            #[cfg(feature = "nearby-discovery")]
+            self.nearby_discovery_stop.as_ref(),
+        )
     }
 
     /// Idempotently closes contact and automatic-adapter admission without
@@ -4678,9 +6000,10 @@ impl RunningNode {
     /// work.
     ///
     /// Embeddings use this before cancelling and joining in-process transport
-    /// owners while their application server finishes draining.
+    /// owners while their application server finishes draining. Pending
+    /// automatic attempt observations complete with a shutdown outcome.
     pub fn close_transport_admission(&self) {
-        self.transport_admission.close();
+        self.automatic_event_transports.close();
     }
 
     /// Opens transport admission after supervised startup has composed every
@@ -4690,7 +6013,7 @@ impl RunningNode {
     /// Ordinary nodes are already open, and terminal closure cannot be undone.
     #[must_use]
     pub fn open_transport_admission(&self) -> bool {
-        self.transport_admission.open_initial()
+        self.automatic_event_transports.open_admission()
     }
 
     /// Idempotently closes application, contact, and automatic-adapter admission
@@ -4699,7 +6022,11 @@ impl RunningNode {
     /// Embeddings use this before cancelling and joining in-process transport
     /// owners, then consume the node through [`Self::shutdown`].
     pub fn close_admission(&self) {
-        close_node_admission(&self.application_admission, &self.transport_admission);
+        close_node_admission(
+            &self.application_admission,
+            &self.transport_admission,
+            Some(&self.automatic_event_transports),
+        );
     }
 
     /// Requests terminal software zeroization for an embedding-owned local node.
@@ -4766,8 +6093,16 @@ impl RunningNode {
     }
 }
 
-fn close_node_admission(application: &AtomicBool, transport: &TransportAdmission) {
-    transport.close();
+fn close_node_admission(
+    application: &AtomicBool,
+    transport: &TransportAdmission,
+    automatic: Option<&RunningAutomaticEventTransportHandle>,
+) {
+    if let Some(automatic) = automatic {
+        automatic.close();
+    } else {
+        transport.close();
+    }
     application.store(false, Ordering::Release);
 }
 
@@ -4935,6 +6270,24 @@ enum ApplicationPolicyLease {
 type ControlPolicyLeaseFuture =
     Pin<Box<dyn Future<Output = OwnedRwLockWriteGuard<()>> + Send + 'static>>;
 
+type ApplicationPolicyLeaseFuture =
+    Pin<Box<dyn Future<Output = ApplicationPolicyLease> + Send + 'static>>;
+
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PolicyLeaseObservation {
+    ControlQueued,
+    Application,
+    Control,
+}
+
+#[cfg(all(test, unix))]
+struct PolicyLeaseTestControl {
+    lock: Arc<RwLock<()>>,
+    application_polled: mpsc::UnboundedSender<()>,
+    observations: mpsc::UnboundedSender<PolicyLeaseObservation>,
+}
+
 async fn await_control_policy_lease(
     pending: &mut Option<ControlPolicyLeaseFuture>,
 ) -> OwnedRwLockWriteGuard<()> {
@@ -4956,6 +6309,62 @@ async fn acquire_application_policy_lease(
         ApplicationPolicyLease::Read {
             _guard: policy_lock.read_owned().await,
         }
+    }
+}
+
+fn application_policy_lease_future(
+    policy_lock: Arc<RwLock<()>>,
+    write: bool,
+    #[cfg(all(test, unix))] first_poll: Option<mpsc::UnboundedSender<()>>,
+) -> ApplicationPolicyLeaseFuture {
+    Box::pin(async move {
+        #[cfg(all(test, unix))]
+        if let Some(first_poll) = first_poll {
+            let _ = first_poll.send(());
+        }
+        acquire_application_policy_lease(policy_lock, write).await
+    })
+}
+
+async fn await_application_policy_lease(
+    pending: &mut Option<ApplicationPolicyLeaseFuture>,
+) -> ApplicationPolicyLease {
+    pending
+        .as_mut()
+        .expect("pending application command requires one policy-lease future")
+        .await
+}
+
+struct RoutedApplicationPolicyLease<'a> {
+    pending: &'a mut Option<ApplicationPolicyLeaseFuture>,
+    priority: Option<ApplicationPolicyLeaseFuture>,
+    ordinary: Option<ApplicationPolicyLeaseFuture>,
+}
+
+impl<'a> RoutedApplicationPolicyLease<'a> {
+    fn route(pending: &'a mut Option<ApplicationPolicyLeaseFuture>, priority: bool) -> Self {
+        let routed = pending.take();
+        if priority {
+            Self {
+                pending,
+                priority: routed,
+                ordinary: None,
+            }
+        } else {
+            Self {
+                pending,
+                priority: None,
+                ordinary: routed,
+            }
+        }
+    }
+}
+
+impl Drop for RoutedApplicationPolicyLease<'_> {
+    fn drop(&mut self) {
+        debug_assert!(self.pending.is_none());
+        debug_assert!(self.priority.is_none() || self.ordinary.is_none());
+        *self.pending = self.priority.take().or_else(|| self.ordinary.take());
     }
 }
 
@@ -5337,6 +6746,13 @@ pub(crate) const CONTROL_POLICY_UNSETTLED: &str =
 pub enum NodeError {
     /// Invalid operator or coordinator configuration.
     Configuration(String),
+    /// Prepared endpoint routing/trust policy differs from selected forwarding.
+    IrohBindPolicyMismatch {
+        /// Policy required by the selected node forwarding configuration.
+        expected: IrohBindPolicy,
+        /// Policy installed on the already-bound endpoint.
+        actual: IrohBindPolicy,
+    },
     /// Persisted identity failure.
     Identity(crate::IdentityError),
     /// Required mission provisioning artifact failed closed.
@@ -5357,6 +6773,8 @@ pub enum NodeError {
     Carrier(CarrierError),
     /// Live Event emission policy changed after a contact captured its revision.
     EmissionPolicyChanged,
+    /// A composed BTLE owner requires a controlled restart for policy changes.
+    EmissionPolicyRestartRequired,
     /// A custody item became routinely unsendable before carrier acquisition.
     CustodySendSkipped,
     /// Strict mechanics-frame failure.
@@ -5376,6 +6794,10 @@ impl fmt::Display for NodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Configuration(message) => write!(formatter, "node configuration: {message}"),
+            Self::IrohBindPolicyMismatch { expected, actual } => write!(
+                formatter,
+                "prepared Iroh bind policy mismatch: expected {expected:?}, actual {actual:?}"
+            ),
             Self::Identity(error) => write!(formatter, "{error}"),
             Self::MissionProvisioning(error) => write!(formatter, "{error}"),
             Self::SoftwareErasure(error) => write!(formatter, "software zeroization: {error}"),
@@ -5392,6 +6814,8 @@ impl fmt::Display for NodeError {
             Self::EmissionPolicyChanged => {
                 formatter.write_str("live Event emission policy changed; reconnect required")
             }
+            Self::EmissionPolicyRestartRequired => formatter
+                .write_str("BTLE emission policy changes require a controlled node restart"),
             Self::CustodySendSkipped => {
                 formatter.write_str("custody Event became unsendable before carrier acquisition")
             }
@@ -5418,8 +6842,10 @@ impl Error for NodeError {
             Self::Carrier(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::Configuration(_)
+            | Self::IrohBindPolicyMismatch { .. }
             | Self::Revoked(_)
             | Self::EmissionPolicyChanged
+            | Self::EmissionPolicyRestartRequired
             | Self::CustodySendSkipped
             | Self::Protocol(_)
             | Self::FatalBlobCoherence(_)
@@ -7714,7 +9140,9 @@ impl EventLaneGuard {
     }
 
     fn interest(&self) -> Result<EventInterest, NodeError> {
-        if self.policy.selectors().is_empty() {
+        if COORDINATED_IROH_MAINTENANCE.try_with(|_| ()).is_ok()
+            || self.policy.selectors().is_empty()
+        {
             return Ok(EventInterest::empty());
         }
         EventInterest::new(
@@ -17214,6 +18642,7 @@ pub async fn start_transport_neutral_node(
         false,
         true,
         InitialTransportAdmission::Open,
+        None,
     )
     .await
 }
@@ -17221,8 +18650,9 @@ pub async fn start_transport_neutral_node(
 /// Starts a transport-neutral node whose shutdown is owned by its embedding.
 ///
 /// This node binds no IP transport and does not consume process SIGINT. The
-/// embedding must stop its admitted transports before calling
-/// [`RunningNode::shutdown`].
+/// embedding must compose its transports, call
+/// [`RunningNode::open_transport_admission`], and stop admitted transports
+/// before calling [`RunningNode::shutdown`].
 pub async fn start_externally_supervised_transport_neutral_node(
     config: TransportNeutralNodeConfig,
     output_policy: NodeOperatorOutputPolicy,
@@ -17232,6 +18662,44 @@ pub async fn start_externally_supervised_transport_neutral_node(
         NodeOperatorOutput::process(output_policy),
     )
     .await
+}
+
+/// Starts a closed transport-neutral node and returns custody before readiness.
+#[cfg(feature = "transport-startup-internal")]
+#[doc(hidden)]
+pub fn begin_externally_supervised_transport_neutral_node(
+    config: TransportNeutralNodeConfig,
+    output_policy: NodeOperatorOutputPolicy,
+) -> Result<PendingNode, NodeError> {
+    begin_externally_supervised_transport_neutral_node_with_forwarding(
+        config,
+        SelectedForwardingConfig::default(),
+        output_policy,
+    )
+}
+
+/// Starts a closed transport-neutral node with explicit durable limits.
+#[cfg(feature = "transport-startup-internal")]
+#[doc(hidden)]
+pub fn begin_externally_supervised_transport_neutral_node_with_forwarding(
+    config: TransportNeutralNodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output_policy: NodeOperatorOutputPolicy,
+) -> Result<PendingNode, NodeError> {
+    spawn_node_with_shutdown_ownership(
+        config.into_node_config(),
+        forwarding,
+        NodeOperatorOutput::process(output_policy),
+        false,
+        false,
+        InitialTransportAdmission::SupervisedClosed,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
 }
 
 /// Starts an embedding-owned local node with explicit durable admission limits.
@@ -17249,6 +18717,7 @@ pub async fn start_externally_supervised_local_node(
         false,
         false,
         InitialTransportAdmission::Embedded,
+        None,
     )
     .await
 }
@@ -17263,7 +18732,8 @@ async fn start_externally_supervised_transport_neutral_node_with_output(
         output,
         false,
         false,
-        InitialTransportAdmission::Open,
+        InitialTransportAdmission::SupervisedClosed,
+        None,
     )
     .await
 }
@@ -17307,6 +18777,7 @@ async fn start_node_with_forwarding_output(
         true,
         true,
         InitialTransportAdmission::Open,
+        None,
     )
     .await
 }
@@ -17330,8 +18801,85 @@ pub async fn start_supervised_node_with_forwarding_and_output_policy(
         true,
         false,
         InitialTransportAdmission::SupervisedClosed,
+        None,
     )
     .await
+}
+
+/// Starts a supervised node whose one configured Iroh Event peer participates
+/// in the same automatic transport selection authority as in-process adapters.
+///
+/// This is an initial composition boundary for the packaged Linux agent. Other
+/// Iroh peers retain the legacy selected-stack lifecycle.
+#[doc(hidden)]
+pub async fn start_supervised_node_with_automatic_iroh_event_peer(
+    config: NodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output_policy: NodeOperatorOutputPolicy,
+    peer: NodeId,
+) -> Result<RunningNode, NodeError> {
+    start_node_with_shutdown_ownership(
+        config,
+        forwarding,
+        NodeOperatorOutput::process(output_policy),
+        true,
+        false,
+        InitialTransportAdmission::SupervisedClosed,
+        Some(peer),
+    )
+    .await
+}
+
+/// Starts a supervised selected-stack node through an already-bound Iroh port.
+///
+/// Transport admission starts closed so the embedding can finish composition
+/// before opening contacts. The endpoint owner remains entirely external: this
+/// path neither binds an endpoint nor closes it during node shutdown.
+pub async fn start_supervised_node_with_prepared_iroh_port(
+    config: NodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output_policy: NodeOperatorOutputPolicy,
+    port: IrohNodePort,
+) -> Result<RunningNode, NodeError> {
+    start_node_with_shutdown_ownership_and_prepared_iroh_port(
+        config,
+        forwarding,
+        NodeOperatorOutput::process(output_policy),
+        true,
+        false,
+        InitialTransportAdmission::SupervisedClosed,
+        None,
+        Some(port),
+    )
+    .await
+}
+
+/// Starts a closed node actor and returns concrete custody before Iroh endpoint binding.
+#[cfg(feature = "transport-startup-internal")]
+#[doc(hidden)]
+pub fn begin_supervised_node_with_pending_iroh_event_peer(
+    config: NodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output_policy: NodeOperatorOutputPolicy,
+    peer: NodeId,
+    expected_local_endpoint: EndpointId,
+) -> Result<PendingNode, NodeError> {
+    let (prebind_ready, ready_for_port) = oneshot::channel();
+    let (port_supply, deferred_port) = oneshot::channel();
+    spawn_node_with_shutdown_ownership(
+        config,
+        forwarding,
+        NodeOperatorOutput::process(output_policy),
+        true,
+        false,
+        InitialTransportAdmission::SupervisedClosed,
+        Some(peer),
+        None,
+        Some((deferred_port, expected_local_endpoint)),
+        Some(prebind_ready),
+        Some(ready_for_port),
+        Some(port_supply),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -17348,9 +18896,80 @@ async fn start_node_with_shutdown_ownership(
     iroh_transport_enabled: bool,
     handle_sigint: bool,
     initial_transport_admission: InitialTransportAdmission,
+    automatic_iroh_event_peer: Option<NodeId>,
 ) -> Result<RunningNode, NodeError> {
+    start_node_with_shutdown_ownership_and_prepared_iroh_port(
+        config,
+        forwarding,
+        output,
+        iroh_transport_enabled,
+        handle_sigint,
+        initial_transport_admission,
+        automatic_iroh_event_peer,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_node_with_shutdown_ownership_and_prepared_iroh_port(
+    config: NodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output: NodeOperatorOutput,
+    iroh_transport_enabled: bool,
+    handle_sigint: bool,
+    initial_transport_admission: InitialTransportAdmission,
+    automatic_iroh_event_peer: Option<NodeId>,
+    prepared_iroh_port: Option<IrohNodePort>,
+) -> Result<RunningNode, NodeError> {
+    spawn_node_with_shutdown_ownership(
+        config,
+        forwarding,
+        output,
+        iroh_transport_enabled,
+        handle_sigint,
+        initial_transport_admission,
+        automatic_iroh_event_peer,
+        prepared_iroh_port,
+        None,
+        None,
+        None,
+        None,
+    )?
+    .finish()
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_node_with_shutdown_ownership(
+    config: NodeConfig,
+    forwarding: SelectedForwardingConfig,
+    output: NodeOperatorOutput,
+    iroh_transport_enabled: bool,
+    handle_sigint: bool,
+    initial_transport_admission: InitialTransportAdmission,
+    automatic_iroh_event_peer: Option<NodeId>,
+    prepared_iroh_port: Option<IrohNodePort>,
+    deferred_iroh_port: Option<(oneshot::Receiver<IrohNodePort>, EndpointId)>,
+    prebind_ready_sender: Option<oneshot::Sender<()>>,
+    prebind_ready: Option<oneshot::Receiver<()>>,
+    port_supply: Option<oneshot::Sender<IrohNodePort>>,
+) -> Result<PendingNode, NodeError> {
     let identity = config.mission.identity();
     let mission_authority = config.mission.mission_authority_id();
+    let secure_automatic_iroh_event_route = automatic_iroh_event_peer.is_some()
+        && (prepared_iroh_port.is_some() || deferred_iroh_port.is_some());
+    let legacy_native_event_ingress = iroh_transport_enabled
+        && ((!secure_automatic_iroh_event_route && !config.peers.is_empty()) || {
+            #[cfg(feature = "nearby-discovery")]
+            {
+                forwarding.nearby_discovery.is_some()
+            }
+            #[cfg(not(feature = "nearby-discovery"))]
+            {
+                false
+            }
+        });
     let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
     let application_admission = Arc::new(AtomicBool::new(true));
     let transport_admission = Arc::new(match initial_transport_admission {
@@ -17359,6 +18978,10 @@ async fn start_node_with_shutdown_ownership(
         }
         InitialTransportAdmission::SupervisedClosed => TransportAdmission::startup_closed(),
     });
+    let event_route_authority = Arc::new(NodeEventRouteAuthority::new(
+        next_event_route_startup_generation()?,
+    ));
+    let transport_lifecycle = Arc::new(StdMutex::new(()));
     let selected_events = SelectedEventHandle::new(
         application_sender.clone(),
         application_admission.clone(),
@@ -17390,16 +19013,26 @@ async fn start_node_with_shutdown_ownership(
     let ordered_event_contacts = OrderedEventContactHandle {
         sender: ordered_event_contact_sender,
         admission: transport_admission.clone(),
+        lifecycle: Arc::clone(&transport_lifecycle),
+        route_authority: Arc::clone(&event_route_authority),
         session_permit: Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
     };
+    let emission_policy = Arc::new(LiveEmissionPolicy::new(forwarding.emission_policy()));
     let automatic_event_transports = RunningAutomaticEventTransportHandle::new(
         transport_admission.clone(),
         mission_authority,
         ordered_event_contacts.clone(),
+        forwarding.emission_policy().permits_contact_initiation(),
     );
     let (shutdown_sender, shutdown_receiver) = mpsc::channel(1);
+    let (automatic_iroh_event_registration, registration_receiver) =
+        if secure_automatic_iroh_event_route {
+            let (sender, receiver) = mpsc::channel(1);
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
     let (ready_sender, ready_receiver) = oneshot::channel();
-    let emission_policy = Arc::new(LiveEmissionPolicy::new(forwarding.emission_policy()));
     let mut channels = NodeActorChannels::new(
         application_receiver,
         application_admission.clone(),
@@ -17422,7 +19055,12 @@ async fn start_node_with_shutdown_ownership(
     };
     channels.handle_sigint = handle_sigint;
     channels.iroh_transport_enabled = iroh_transport_enabled;
+    channels.prepared_iroh_port = prepared_iroh_port;
+    channels.deferred_iroh_port = deferred_iroh_port;
+    channels.prebind_ready = prebind_ready_sender;
     channels.automatic_event_transports = Some(automatic_event_transports.clone());
+    channels.automatic_iroh_event_peer = automatic_iroh_event_peer;
+    channels.automatic_iroh_event_registration = registration_receiver;
     #[cfg(test)]
     let contact_activity = channels.contact_activity.clone();
     let task = tokio::spawn(inherit_node_output(run_node_actor_with_forwarding_output(
@@ -17432,43 +19070,35 @@ async fn start_node_with_shutdown_ownership(
         output,
         channels,
     )));
-    let ready = match ready_receiver.await {
-        Ok(ready) => ready,
-        Err(_) => {
-            return match task.await.map_err(node_actor_join_error)? {
-                Err(error) => Err(error),
-                Ok(_) => Err(NodeError::Protocol(
-                    "running node stopped before readiness".into(),
-                )),
-            };
-        }
-    };
-    #[cfg(not(test))]
-    let _bound_sockets = ready.bound_sockets;
-    Ok(RunningNode {
-        #[cfg(test)]
-        bound_sockets: ready.bound_sockets,
-        #[cfg(test)]
-        contact_activity,
-        selected_events,
-        selected_state,
-        selected_records,
-        selected_blobs,
-        selected_controls,
-        ordered_event_contacts,
-        automatic_event_transports,
-        state_root: ready.state_root,
-        application_admission,
-        transport_admission,
-        emission_policy,
-        #[cfg(feature = "nearby-discovery")]
-        nearby_discovery_stop: ready.nearby_discovery_stop,
-        #[cfg(test)]
-        handles_sigint: handle_sigint,
-        #[cfg(unix)]
-        embedded_zeroization,
-        shutdown: Some(shutdown_sender),
-        task: Some(task),
+    Ok(PendingNode {
+        parts: Some(PendingNodeParts {
+            #[cfg(test)]
+            contact_activity,
+            selected_events,
+            selected_state,
+            selected_records,
+            selected_blobs,
+            selected_controls,
+            ordered_event_contacts,
+            automatic_event_transports,
+            event_route_authority,
+            legacy_native_event_ingress,
+            automatic_iroh_event_peer,
+            automatic_iroh_event_registration,
+            application_admission,
+            transport_admission,
+            emission_policy,
+            #[cfg(test)]
+            handles_sigint: handle_sigint,
+            #[cfg(unix)]
+            embedded_zeroization,
+            shutdown: Some(shutdown_sender),
+            task: Some(task),
+            ready: Some(ready_receiver),
+        }),
+        prebind_ready,
+        port_supply,
+        completed_ready: None,
     })
 }
 
@@ -17597,6 +19227,7 @@ impl BlobMaintenanceTestGate {
 #[cfg(all(test, unix))]
 struct RunNodeActorTestControl {
     allow_legacy_publication_fixture: bool,
+    policy_lease: Option<PolicyLeaseTestControl>,
     event_operation_audit: Option<EventOperationAuditTestControl>,
     before_loop_ready: oneshot::Sender<()>,
     before_loop_release: oneshot::Receiver<()>,
@@ -17819,7 +19450,12 @@ struct NodeActorChannels {
     embedded_zeroization: Option<(EmbeddedZeroizationSender, EmbeddedZeroizationReceiver)>,
     handle_sigint: bool,
     iroh_transport_enabled: bool,
+    prepared_iroh_port: Option<IrohNodePort>,
+    deferred_iroh_port: Option<(oneshot::Receiver<IrohNodePort>, EndpointId)>,
+    prebind_ready: Option<oneshot::Sender<()>>,
     automatic_event_transports: Option<RunningAutomaticEventTransportHandle>,
+    automatic_iroh_event_peer: Option<NodeId>,
+    automatic_iroh_event_registration: Option<mpsc::Receiver<EventAdapterRegistration>>,
     application_receiver: mpsc::Receiver<SelectedApplicationCommand>,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
@@ -18040,7 +19676,7 @@ fn automatic_nearby_reopen_backoff(failures: u32) -> Duration {
 
 #[cfg(feature = "nearby-discovery")]
 async fn run_automatic_nearby_discovery(
-    endpoint: Endpoint,
+    endpoint: IrohNodePort,
     mut browser: aster_iroh::NearbyDiscoveryBrowser,
     window: Duration,
     ipv4_interfaces: Vec<Ipv4Addr>,
@@ -18135,9 +19771,14 @@ impl NodeActorChannels {
             application_receiver,
             handle_sigint: true,
             iroh_transport_enabled: true,
+            prepared_iroh_port: None,
+            deferred_iroh_port: None,
+            prebind_ready: None,
             automatic_event_transports: None,
             #[cfg(unix)]
             embedded_zeroization: None,
+            automatic_iroh_event_peer: None,
+            automatic_iroh_event_registration: None,
             application_admission,
             transport_admission,
             control_receiver,
@@ -18225,7 +19866,12 @@ async fn run_node_actor_inner(
         embedded_zeroization,
         handle_sigint,
         iroh_transport_enabled,
+        mut prepared_iroh_port,
+        deferred_iroh_port,
+        mut prebind_ready,
         automatic_event_transports,
+        automatic_iroh_event_peer,
+        mut automatic_iroh_event_registration,
         mut application_receiver,
         application_admission,
         transport_admission,
@@ -18277,6 +19923,19 @@ async fn run_node_actor_inner(
     }
     let (peer_missions, configured_peers) =
         configured_runtime_peers(&config, &forwarding, direct_peer_missions)?;
+    let automatic_iroh_event_peer = automatic_iroh_event_peer
+        .map(|mission_peer| {
+            configured_peers
+                .iter()
+                .copied()
+                .find(|peer| peer.mission == mission_peer)
+                .ok_or_else(|| {
+                    NodeError::Configuration(
+                        "automatic Iroh Event peer must name one configured exact peer".into(),
+                    )
+                })
+        })
+        .transpose()?;
     let allowed = peer_missions.keys().copied().collect::<BTreeSet<_>>();
     #[cfg(feature = "nearby-discovery")]
     let automatic_nearby = forwarding.automatic_nearby_discovery();
@@ -18390,6 +20049,13 @@ async fn run_node_actor_inner(
             emit_bridge_delivery("recovered", delivery);
         }
     }
+    #[cfg(all(test, unix))]
+    let policy_lock = test_control
+        .as_ref()
+        .and_then(|control| control.policy_lease.as_ref())
+        .map(|control| control.lock.clone())
+        .unwrap_or_else(|| Arc::new(RwLock::new(())));
+    #[cfg(not(all(test, unix)))]
     let policy_lock = Arc::new(RwLock::new(()));
     // Prove every retained Event/route source across both the pre-control and
     // final replayed key views before quota replacement or
@@ -18481,35 +20147,124 @@ async fn run_node_actor_inner(
     } else {
         None
     };
-    let endpoint = if iroh_transport_enabled {
-        let endpoint_config = EndpointConfig::direct(config.bind);
-        Some(match &forwarding.controlled_relay {
-            Some(routing) if routing.relay_only => {
-                Endpoint::bind_relay_only(
-                    identity.secret()?,
-                    endpoint_config,
-                    routing.relay.clone(),
-                )
-                .await?
+    if let Some((deferred_iroh_port, expected_local_endpoint)) = deferred_iroh_port {
+        if local_id != expected_local_endpoint {
+            return Err(NodeError::Configuration(
+                "prepared Iroh identity does not match the pinned node state identity".into(),
+            ));
+        }
+        prebind_ready
+            .take()
+            .ok_or_else(|| {
+                NodeError::Protocol("deferred Iroh startup omitted its pre-bind milestone".into())
+            })?
+            .send(())
+            .map_err(|_| {
+                NodeError::Protocol("pending Iroh node custody ended before endpoint bind".into())
+            })?;
+        prepared_iroh_port = Some(tokio::select! {
+            port = deferred_iroh_port => port.map_err(|_| {
+                NodeError::Protocol("pending Iroh port supply closed before attachment".into())
+            })?,
+            _ = shutdown_receiver.recv() => {
+                return Err(NodeError::Protocol(
+                    "pending Iroh node shut down before port attachment".into(),
+                ));
             }
-            Some(routing) => {
-                Endpoint::bind_with_relay(
-                    identity.secret()?,
-                    endpoint_config,
-                    routing.relay.clone(),
-                )
-                .await?
-            }
-            None => Endpoint::bind(identity.secret()?, endpoint_config).await?,
-        })
+        });
+    } else if prebind_ready.is_some() {
+        return Err(NodeError::Protocol(
+            "pre-bind milestone requires deferred Iroh port startup".into(),
+        ));
+    }
+    let (mut endpoint_owner, endpoint) = if let Some(port) = prepared_iroh_port {
+        if !iroh_transport_enabled {
+            return Err(NodeError::Configuration(
+                "prepared Iroh port requires Iroh transport startup".into(),
+            ));
+        }
+        port.validate_live()?;
+        if port.id() != local_id {
+            return Err(NodeError::Configuration(
+                "prepared Iroh port identity does not match the node state identity".into(),
+            ));
+        }
+        let expected_policy = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct(config.bind),
+            pinned_relay: forwarding
+                .controlled_relay
+                .as_ref()
+                .map(|routing| routing.relay.clone()),
+            relay_only: forwarding
+                .controlled_relay
+                .as_ref()
+                .is_some_and(|routing| routing.relay_only),
+        }
+        .bind_policy()?;
+        if port.bind_policy() != &expected_policy {
+            return Err(NodeError::IrohBindPolicyMismatch {
+                expected: expected_policy,
+                actual: port.bind_policy().clone(),
+            });
+        }
+        (None, Some(port))
+    } else if iroh_transport_enabled {
+        let (owner, port) = bind_owned(
+            identity.secret()?,
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(config.bind),
+                pinned_relay: forwarding
+                    .controlled_relay
+                    .as_ref()
+                    .map(|routing| routing.relay.clone()),
+                relay_only: forwarding
+                    .controlled_relay
+                    .as_ref()
+                    .is_some_and(|routing| routing.relay_only),
+            },
+        )
+        .await?;
+        (Some(owner), Some(port))
     } else {
-        None
+        (None, None)
+    };
+    let (mut automatic_iroh_event_control, mut automatic_iroh_event_attempts) = match (
+        automatic_iroh_event_peer,
+        automatic_iroh_event_registration.is_some(),
+    ) {
+        (Some(_), false) => {
+            let automatic = automatic_event_transports.as_ref().ok_or_else(|| {
+                NodeError::Configuration(
+                    "automatic Iroh Event peer requires transport selection".into(),
+                )
+            })?;
+            let snapshot = EventAdapterSnapshot::new(
+                EventTransportKind::IROH_QUIC_V1,
+                1,
+                if forwarding.emission_policy().permits_contact_initiation() {
+                    EventAdapterState::Available
+                } else {
+                    EventAdapterState::Unavailable
+                },
+                true,
+                DEFAULT_IROH_EVENT_PRIORITY,
+            );
+            let (control, attempts) = automatic.register(snapshot).ok_or_else(|| {
+                NodeError::Configuration(
+                    "automatic Iroh Event adapter registration is already occupied".into(),
+                )
+            })?;
+            (Some(control), Some(attempts))
+        }
+        _ => (None, None),
     };
     let relay_readiness = if let Some(endpoint) = endpoint.as_ref() {
         match &forwarding.controlled_relay {
             Some(routing) if routing.relay_only => {
                 if let Err(error) = endpoint.wait_relay_ready().await {
-                    endpoint.close().await;
+                    if let Some(owner) = endpoint_owner.take() {
+                        owner.shutdown().await?;
+                    }
                     return Err(error.into());
                 }
                 "required-ready"
@@ -18576,7 +20331,7 @@ async fn run_node_actor_inner(
     let (zeroization_sender, mut zeroization_receiver) = mpsc::channel(1);
     let bound_sockets = endpoint
         .as_ref()
-        .map_or_else(Vec::new, Endpoint::bound_sockets);
+        .map_or_else(Vec::new, IrohNodePort::bound_sockets);
     let sockets = if bound_sockets.is_empty() {
         "none".into()
     } else {
@@ -18641,6 +20396,14 @@ async fn run_node_actor_inner(
         && let Some(automatic) = &automatic_event_transports
     {
         automatic.note_durable_work();
+    }
+    if let Some(endpoint) = endpoint.as_ref()
+        && let Err(error) = endpoint.validate_live()
+    {
+        if let Some(owner) = endpoint_owner.take() {
+            owner.shutdown().await?;
+        }
+        return Err(error.into());
     }
     let provisioning_origin = config.provisioning_origin().receipt_label();
     node_stdout!(
@@ -18774,6 +20537,7 @@ async fn run_node_actor_inner(
         initial_peer_contact_activity,
         mut event_group_execution_gate,
         mut event_operation_audit_control,
+        policy_lease_test_control,
     ) = match test_control.take() {
         Some(control) => (
             Some(control.before_loop_ready),
@@ -18787,6 +20551,7 @@ async fn run_node_actor_inner(
             control.initial_peer_contact_activity,
             control.event_group_execution_gate,
             control.event_operation_audit,
+            control.policy_lease,
         ),
         None => (
             None,
@@ -18800,8 +20565,17 @@ async fn run_node_actor_inner(
             Vec::new(),
             None,
             None,
+            None,
         ),
     };
+    #[cfg(all(test, unix))]
+    let application_policy_lease_polled = policy_lease_test_control
+        .as_ref()
+        .map(|control| control.application_polled.clone());
+    #[cfg(all(test, unix))]
+    let policy_lease_observations = policy_lease_test_control
+        .as_ref()
+        .map(|control| control.observations.clone());
     #[cfg(not(all(test, unix)))]
     let blob_worker_fatal_on_shutdown = false;
     #[cfg(all(test, unix))]
@@ -18906,6 +20680,7 @@ async fn run_node_actor_inner(
         .set(Some(initial_status_metrics));
     let mut application_commands_open = true;
     let mut pending_application_command = None::<SelectedApplicationCommand>;
+    let mut pending_application_lease = None::<ApplicationPolicyLeaseFuture>;
     let mut control_commands_open = true;
     let mut pending_control_command = None::<SelectedControlCommand>;
     let mut pending_control_lease = None::<ControlPolicyLeaseFuture>;
@@ -18943,9 +20718,15 @@ async fn run_node_actor_inner(
         JoinSet::new();
     let mut outbound_peers = BTreeSet::new();
     let mut outbound_tasks = BTreeMap::<TaskId, ContactTaskMetadata>::new();
-    let mut outbound_abort_handles = BTreeMap::<EndpointId, (TaskId, AbortHandle)>::new();
+    let mut outbound_abort_handles = BTreeMap::<EndpointId, OutboundContactAbort>::new();
     let mut collision_aborted_outbound = BTreeSet::<TaskId>::new();
     let mut ordered_event_contacts: JoinSet<OrderedEventContactTaskOutput> = JoinSet::new();
+    let mut pending_automatic_iroh_attempt = None::<EventOutboundAttempt>;
+    let automatic_iroh_event_sessions = automatic_iroh_event_peer.and_then(|_| {
+        automatic_event_transports
+            .as_ref()
+            .map(|automatic| automatic.ordered_contacts.clone())
+    });
     let mut ordered_event_contacts_open = owner_ready;
     let non_preferred_fallback_delay = non_preferred_contact_fallback_delay(config.sync_interval);
     let contact_election_started = Instant::now();
@@ -19002,6 +20783,10 @@ async fn run_node_actor_inner(
                         }
                     }
                     Err(CarrierError::Timeout(_)) => {}
+                    Err(error @ CarrierError::EndpointClosed) => {
+                        let _ = accepted_sender.send(Err(error)).await;
+                        break;
+                    }
                     Err(error) => {
                         if accepted_sender.send(Err(error)).await.is_err() {
                             break;
@@ -19088,6 +20873,20 @@ async fn run_node_actor_inner(
                     }
                 }
             }
+            if pending_application_command.is_some() && pending_application_lease.is_none() {
+                pending_application_lease = Some(application_policy_lease_future(
+                    policy_lock.clone(),
+                    pending_application_command
+                        .as_ref()
+                        .is_some_and(SelectedApplicationCommand::mutates_selectors),
+                    #[cfg(all(test, unix))]
+                    application_policy_lease_polled.clone(),
+                ));
+            }
+            debug_assert_eq!(
+                pending_application_command.is_some(),
+                pending_application_lease.is_some()
+            );
             if blob_retirement_deadline_retry_pending
                 && !application_tick_pending
                 && pending_application_command.is_none()
@@ -19108,6 +20907,10 @@ async fn run_node_actor_inner(
                 && !emission_policy_yield_required
                 && !(application_tick_pending && application_tick_yield_required)
                 && network_events_since_application < NETWORK_EVENT_BUDGET;
+            let mut routed_application_lease = RoutedApplicationPolicyLease::route(
+                &mut pending_application_lease,
+                network_events_since_application >= NETWORK_EVENT_BUDGET,
+            );
             tokio::select! {
             biased;
             zeroization = zeroization_receiver.recv() => {
@@ -19118,7 +20921,11 @@ async fn run_node_actor_inner(
                         &request,
                     ) {
                         Ok(plan) => {
-                            close_node_admission(&application_admission, &transport_admission);
+                            close_node_admission(
+                                &application_admission,
+                                &transport_admission,
+                                automatic_event_transports.as_ref(),
+                            );
                             live_zeroization = Some((request, plan));
                             break;
                         }
@@ -19166,7 +20973,11 @@ async fn run_node_actor_inner(
             completion = &mut blob_worker_completion_receiver,
                 if blob_worker_completion_open => {
                 blob_worker_completion_open = false;
-                close_node_admission(&application_admission, &transport_admission);
+                close_node_admission(
+                    &application_admission,
+                    &transport_admission,
+                    automatic_event_transports.as_ref(),
+                );
                 fatal_error = Some(match completion {
                     Ok(Err(error)) => error,
                     Ok(Ok(())) => NodeError::Protocol(
@@ -19196,6 +21007,9 @@ async fn run_node_actor_inner(
                     event_contact_wake.arm_normal_contact();
                     application_tick_pending = true;
                 } else {
+                    if let Some(attempt) = pending_automatic_iroh_attempt.take() {
+                        attempt.finish_revoked();
+                    }
                     if let Some(task) = accept_task.take() {
                         task.abort();
                         let _ = task.await;
@@ -19221,6 +21035,72 @@ async fn run_node_actor_inner(
                     }
                     Err(_) => automatic_event_capacity_progress = None,
                 }
+            }
+            registration = async {
+                match automatic_iroh_event_registration.as_mut() {
+                    Some(registrations) => registrations.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if automatic_iroh_event_registration.is_some()
+                && automatic_iroh_event_control.is_none() => {
+                match registration {
+                    Some(registration) => {
+                        let (_, control, attempts) = registration.into_parts();
+                        automatic_iroh_event_control = Some(control);
+                        automatic_iroh_event_attempts = Some(attempts);
+                        automatic_iroh_event_registration = None;
+                    }
+                    None => {
+                        fatal_error = Some(NodeError::Configuration(
+                            "secure Iroh Event registration channel closed before attachment".into(),
+                        ));
+                        break;
+                    }
+                }
+            }
+            attempt = async {
+                match automatic_iroh_event_attempts.as_mut() {
+                    Some(attempts) => attempts.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if automatic_iroh_event_attempts.is_some()
+                && pending_automatic_iroh_attempt.is_none() => {
+                match attempt {
+                    Some(attempt) => {
+                        if !transport_admission.is_open() {
+                            attempt.finish_revoked();
+                            continue;
+                        }
+                        let Some(peer) = automatic_iroh_event_peer.filter(|peer| {
+                            attempt.transport_kind() == EventTransportKind::IROH_QUIC_V1
+                                && attempt.peer() == peer.mission
+                        }) else {
+                            let _ = attempt.fail_unauthenticated_carrier_open(
+                                UnauthenticatedCarrierOpenFailure::Interrupted,
+                            );
+                            continue;
+                        };
+                        pending_automatic_iroh_attempt = Some(attempt);
+                        #[cfg(test)]
+                        contact_activity.automatic_event_attempt_parked();
+                        event_contact_wake.arm_event([peer.carrier]);
+                        application_tick_pending = true;
+                    }
+                    None => automatic_iroh_event_attempts = None,
+                }
+            }
+            _ = async {
+                pending_automatic_iroh_attempt
+                    .as_mut()
+                    .expect("guarded parked Iroh attempt")
+                    .revocation_outcome()
+                    .await
+            }, if pending_automatic_iroh_attempt.is_some() => {
+                pending_automatic_iroh_attempt
+                    .take()
+                    .expect("revoked parked Iroh attempt")
+                    .finish_revoked();
+                application_tick_pending = true;
             }
             command = ordered_event_contact_receiver.recv(),
                 if ordered_event_contacts_open
@@ -19330,7 +21210,7 @@ async fn run_node_actor_inner(
                                     )
                                 })?
                             };
-                            let session = ORDERED_CONTACT_EXACT_AUTHENTICATED
+                            let session = EVENT_CONTACT_EXACT_AUTHENTICATED
                                 .scope(authenticated.clone(), session);
                             let (response, result) = await_ordered_contact_response(
                                 response,
@@ -19650,6 +21530,10 @@ async fn run_node_actor_inner(
                         pending_control_command = Some(command);
                         pending_control_lease =
                             Some(Box::pin(policy_lock.clone().write_owned()));
+                        #[cfg(all(test, unix))]
+                        if let Some(observer) = policy_lease_observations.as_ref() {
+                            let _ = observer.send(PolicyLeaseObservation::ControlQueued);
+                        }
                     }
                     None => control_commands_open = false,
                 }
@@ -19658,6 +21542,10 @@ async fn run_node_actor_inner(
                 if pending_control_command.is_some() && !control_yield_required => {
                 discovery_yield_required = false;
                 let _lease = lease;
+                #[cfg(all(test, unix))]
+                if let Some(observer) = policy_lease_observations.as_ref() {
+                    let _ = observer.send(PolicyLeaseObservation::Control);
+                }
                 pending_control_lease.take();
                 let command = pending_control_command
                     .take()
@@ -19860,6 +21748,12 @@ async fn run_node_actor_inner(
                     configured_peers
                         .iter()
                         .copied()
+                        .filter(|peer| {
+                            Some(peer.mission)
+                                != automatic_iroh_event_peer.map(|peer| peer.mission)
+                                || matches!(contact_cause, EventContactCause::Normal)
+                                || pending_automatic_iroh_attempt.is_some()
+                        })
                         .map(ContactPeer::Configured)
                         .collect::<Vec<_>>()
                 };
@@ -19867,6 +21761,11 @@ async fn run_node_actor_inner(
                 let contact_peers = configured_peers
                     .iter()
                     .copied()
+                    .filter(|peer| {
+                        Some(peer.mission) != automatic_iroh_event_peer.map(|peer| peer.mission)
+                            || matches!(contact_cause, EventContactCause::Normal)
+                            || pending_automatic_iroh_attempt.is_some()
+                    })
                     .map(ContactPeer::Configured)
                     .collect::<Vec<_>>();
                 let peer_count = contact_peers.len();
@@ -19915,6 +21814,17 @@ async fn run_node_actor_inner(
                         continue;
                     }
                     let launched_forced = event_contact_wake.launched(peer_id, contact_cause);
+                    let coordinated_iroh =
+                        Some(peer) == automatic_iroh_event_peer.map(ContactPeer::Configured);
+                    let automatic_iroh_attempt = coordinated_iroh
+                        .then(|| pending_automatic_iroh_attempt.take())
+                        .flatten();
+                    let coordinated_iroh_event_sessions = coordinated_iroh.then(|| {
+                            automatic_iroh_event_sessions
+                                .as_ref()
+                                .expect("automatic Iroh Event peer has shared admission")
+                                .clone()
+                        });
                     #[cfg(all(test, unix))]
                     let previous_activity = *last_activity;
                     *last_activity = election_now;
@@ -19939,6 +21849,10 @@ async fn run_node_actor_inner(
                     let contact_lifecycle_test_hook = contact_lifecycle_test_hook.clone();
                     let event_inserted = Arc::new(AtomicBool::new(false));
                     let task_event_inserted = event_inserted.clone();
+                    let cancellation = NativeIrohCancellation::default();
+                    let task_cancellation = cancellation.clone();
+                    #[cfg(test)]
+                    let task_contact_activity = contact_activity.clone();
                     let task = outbound.spawn(inherit_node_output(CONTACT_EVENT_INSERTED.scope(
                         task_event_inserted,
                         async move {
@@ -19970,28 +21884,51 @@ async fn run_node_actor_inner(
                                     hook.contact(peer_id, previous_activity, election_now).await,
                                 );
                             }
-                            (
+                            let contact = OutboundContact {
+                                store,
+                                mission,
                                 peer,
-                                sync_once_with_forwarding(
-                                    &endpoint,
-                                    OutboundContact {
-                                        store,
-                                        mission,
-                                        peer,
-                                        #[cfg(feature = "nearby-discovery")]
-                                        automatic_admission,
-                                        policy_lock,
-                                        emission_policy,
-                                        emission_snapshot,
-                                        custody_clock,
-                                        event_route_cache,
-                                        event_bridge,
-                                        mutable_interests,
-                                        controlled_relay,
-                                    },
-                                )
-                                .await,
-                            )
+                                #[cfg(feature = "nearby-discovery")]
+                                automatic_admission,
+                                policy_lock,
+                                emission_policy,
+                                emission_snapshot,
+                                custody_clock,
+                                event_route_cache,
+                                event_bridge,
+                                mutable_interests,
+                                controlled_relay,
+                            };
+                            let result = match (
+                                automatic_iroh_attempt,
+                                coordinated_iroh_event_sessions,
+                            ) {
+                                (Some(attempt), Some(event_sessions)) => {
+                                    sync_automatic_iroh_with_forwarding(
+                                        &endpoint,
+                                        contact,
+                                        attempt,
+                                        event_sessions,
+                                        task_cancellation,
+                                        #[cfg(test)]
+                                        task_contact_activity,
+                                    )
+                                    .await
+                                }
+                                (None, Some(event_sessions)) => {
+                                    sync_coordinated_iroh_maintenance_with_forwarding(
+                                        &endpoint,
+                                        contact,
+                                        event_sessions,
+                                    )
+                                    .await
+                                }
+                                (None, None) => sync_once_with_forwarding(&endpoint, contact).await,
+                                (Some(_), None) => unreachable!(
+                                    "automatic Iroh attempt retains shared admission"
+                                ),
+                            };
+                            (peer, result)
                         },
                     )));
                     let task_id = task.id();
@@ -19999,21 +21936,29 @@ async fn run_node_actor_inner(
                         task_id,
                         ContactTaskMetadata::outbound(peer, launched_forced, event_inserted),
                     );
-                    outbound_abort_handles.insert(peer_id, (task_id, task));
+                    outbound_abort_handles.insert(
+                        peer_id,
+                        OutboundContactAbort {
+                            task: task_id,
+                            abort: task,
+                            cancellation,
+                        },
+                    );
                     #[cfg(test)]
                     contact_activity.launched();
                 }
             }
-            lease = acquire_application_policy_lease(
-                policy_lock.clone(),
-                pending_application_command
-                    .as_ref()
-                    .is_some_and(SelectedApplicationCommand::mutates_selectors),
-            ), if pending_application_command.is_some()
+            lease = await_application_policy_lease(&mut routed_application_lease.priority),
+                if pending_application_command.is_some()
                 && network_events_since_application >= NETWORK_EVENT_BUDGET => {
                 control_yield_required = false;
                 discovery_yield_required = false;
                 let _lease = lease;
+                routed_application_lease.priority.take();
+                #[cfg(all(test, unix))]
+                if let Some(observer) = policy_lease_observations.as_ref() {
+                    let _ = observer.send(PolicyLeaseObservation::Application);
+                }
                 let command = pending_application_command
                     .take()
                     .expect("application policy lease requires a pending command");
@@ -20083,9 +22028,16 @@ async fn run_node_actor_inner(
                             }
                             continue;
                         }
-                        if let Some((task, abort)) = outbound_abort_handles
+                        let mut yielded_outbound = false;
+                        if let Some((task, abort, cancellation)) = outbound_abort_handles
                             .get(&peer)
-                            .map(|(task, abort)| (*task, abort.clone()))
+                            .map(|contact| {
+                                (
+                                    contact.task,
+                                    contact.abort.clone(),
+                                    contact.cancellation.clone(),
+                                )
+                            })
                         {
                             match inbound_contact_collision(local_id, peer) {
                                 InboundContactCollision::KeepPreferredOutbound => {
@@ -20097,12 +22049,25 @@ async fn run_node_actor_inner(
                                     continue;
                                 }
                                 InboundContactCollision::YieldFallbackOutbound => {
+                                    yielded_outbound = true;
+                                    cancellation.cancel_for_collision();
                                     collision_aborted_outbound.insert(task);
                                     abort.abort();
                                     println!("CONTACT direction=out carrier_peer={peer} status=collision-resolved resolution=yield-fallback-to-preferred-inbound");
                                 }
                             }
                         }
+                        let automatic_iroh_session = automatic_iroh_event_peer
+                            .filter(|configured| configured.carrier == peer)
+                            .map(|_| {
+                                (
+                                    automatic_iroh_event_sessions
+                                        .as_ref()
+                                        .expect("automatic Iroh Event peer has shared admission")
+                                        .clone(),
+                                    yielded_outbound,
+                                )
+                            });
                         let inserted = inbound_peers.insert(peer);
                         let store = store.clone();
                         let policy_lock = policy_lock.clone();
@@ -20129,6 +22094,34 @@ async fn run_node_actor_inner(
                         let task = inbound.spawn(inherit_node_output(CONTACT_EVENT_INSERTED.scope(
                             task_event_inserted,
                             async move {
+                                let _close_on_cancel =
+                                    IrohConnectionCloseGuard(Some(connection.clone()));
+                                let coordinated_iroh = automatic_iroh_session.is_some();
+                                let _automatic_iroh_permit =
+                                    if let Some((sessions, wait_for_collision)) =
+                                        automatic_iroh_session
+                                    {
+                                        let permit = if wait_for_collision {
+                                            sessions.reserve_event_session().await
+                                        } else {
+                                            sessions.try_reserve_native_iroh()
+                                        };
+                                        match permit {
+                                            Ok(permit) => Some(permit),
+                                            Err(_) => {
+                                                connection.close();
+                                                return (
+                                                    peer,
+                                                    Err(NodeError::Protocol(
+                                                        "shared Event contact admission is busy"
+                                                            .into(),
+                                                    )),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    };
                                 #[cfg(all(test, unix))]
                                 if let Some(hook) = contact_lifecycle_test_hook
                                     && hook.handles(ActorContactDirection::Inbound, peer)
@@ -20147,9 +22140,7 @@ async fn run_node_actor_inner(
                                         .await,
                                     );
                                 }
-                                (
-                                    peer,
-                                    serve_connection_with_forwarding(InboundContact {
+                                let session = serve_connection_with_forwarding(InboundContact {
                                         store,
                                         connection,
                                         mission,
@@ -20162,9 +22153,13 @@ async fn run_node_actor_inner(
                                         event_route_cache,
                                         event_bridge,
                                         mutable_interests,
-                                    })
-                                    .await,
-                                )
+                                    });
+                                let result = if coordinated_iroh {
+                                    COORDINATED_IROH_EVENT_V9.scope((), session).await
+                                } else {
+                                    session.await
+                                };
+                                (peer, result)
                             },
                         )));
                         let previous = inbound_abort_handles.insert(
@@ -20183,8 +22178,12 @@ async fn run_node_actor_inner(
                         contact_activity.launched();
                     }
                     Some(Err(error)) => {
+                        let terminal = matches!(error, CarrierError::EndpointClosed);
                         receipt.contact_errors += 1;
                         node_stderr!("CONTACT direction=in status=error error={}", format_receipt_field(&error.to_string()));
+                        if terminal && let Some(task) = accept_task.take() {
+                            let _ = task.await;
+                        }
                     }
                     None => {
                         // Disable this select arm permanently. A closed channel
@@ -20580,16 +22579,17 @@ async fn run_node_actor_inner(
                     None => application_commands_open = false,
                 }
             }
-            lease = acquire_application_policy_lease(
-                policy_lock.clone(),
-                pending_application_command
-                    .as_ref()
-                    .is_some_and(SelectedApplicationCommand::mutates_selectors),
-            ), if pending_application_command.is_some()
+            lease = await_application_policy_lease(&mut routed_application_lease.ordinary),
+                if pending_application_command.is_some()
                 && network_events_since_application < NETWORK_EVENT_BUDGET => {
                 control_yield_required = false;
                 discovery_yield_required = false;
                 let _lease = lease;
+                routed_application_lease.ordinary.take();
+                #[cfg(all(test, unix))]
+                if let Some(observer) = policy_lease_observations.as_ref() {
+                    let _ = observer.send(PolicyLeaseObservation::Application);
+                }
                 let command = pending_application_command
                     .take()
                     .expect("application policy lease requires a pending command");
@@ -20647,10 +22647,15 @@ async fn run_node_actor_inner(
                 application_tick_yield_required = false;
             }
             }
+            drop(routed_application_lease);
         }
     }
 
-    close_node_admission(&application_admission, &transport_admission);
+    close_node_admission(
+        &application_admission,
+        &transport_admission,
+        automatic_event_transports.as_ref(),
+    );
     // Closing progress unblocks blocking_send and cancels at the next bounded
     // page checkpoint. Join before zeroization or releasing the store owner.
     audit_progress_receiver.close();
@@ -20658,6 +22663,7 @@ async fn run_node_actor_inner(
     control_receiver.close();
     ordered_event_contact_receiver.close();
     pending_control_lease.take();
+    pending_application_lease.take();
     if let Some(command) = pending_application_command.take() {
         command.reject();
     }
@@ -20675,6 +22681,9 @@ async fn run_node_actor_inner(
         let _ = command
             .response
             .send(Err(ContactOutcome::admission_closed()));
+    }
+    if let Some(attempt) = pending_automatic_iroh_attempt.take() {
+        attempt.finish_revoked();
     }
     if let Some(task) = audit_task.take() {
         let _ = task.await;
@@ -20704,11 +22713,13 @@ async fn run_node_actor_inner(
         let _ = task.await;
     }
     drop(accepted_receiver);
+    drop(automatic_iroh_event_control);
     inbound.shutdown().await;
     outbound.shutdown().await;
     ordered_event_contacts.shutdown().await;
-    if let Some(endpoint) = endpoint {
-        endpoint.close().await;
+    drop(endpoint);
+    if let Some(owner) = endpoint_owner {
+        owner.shutdown().await?;
     }
     drop(application);
     drop(state_application);
@@ -20920,7 +22931,7 @@ async fn run_node_actor_inner(
 #[cfg(test)]
 async fn sync_once(
     store: Arc<Store>,
-    endpoint: &Endpoint,
+    endpoint: &IrohNodePort,
     mission: UnprotectedReferenceMission,
     peer: MissionExpectedPeer,
 ) -> Result<PeerReceipt, NodeError> {
@@ -20939,7 +22950,7 @@ async fn sync_once(
 #[cfg(test)]
 async fn sync_once_with_policy(
     store: Arc<Store>,
-    endpoint: &Endpoint,
+    endpoint: &IrohNodePort,
     mission: UnprotectedReferenceMission,
     peer: MissionExpectedPeer,
     policy_lock: Arc<RwLock<()>>,
@@ -20990,9 +23001,21 @@ struct OutboundContact {
 }
 
 async fn sync_once_with_forwarding(
-    endpoint: &Endpoint,
+    endpoint: &IrohNodePort,
     contact: OutboundContact,
 ) -> Result<CompletedPeerContact, NodeError> {
+    with_authenticated_contact_progress_deadline(async {
+        prepare_outbound_iroh_contact(&contact)?;
+        let connection = open_outbound_iroh_contact(endpoint, &contact).await?;
+        sync_opened_iroh_session(connection, contact).await
+    })
+    .await
+    .map_err(|()| {
+        NodeError::Protocol("contact exceeded its authenticated-progress deadline".into())
+    })?
+}
+
+fn prepare_outbound_iroh_contact(contact: &OutboundContact) -> Result<(), NodeError> {
     contact.emission_policy.require(contact.emission_snapshot)?;
     if !contact
         .emission_snapshot
@@ -21003,15 +23026,263 @@ async fn sync_once_with_forwarding(
             "receive-only policy cannot initiate a carrier contact".into(),
         ));
     }
-    with_authenticated_contact_progress_deadline(sync_session(endpoint, contact))
+    drive_custody_maintenance(&contact.store, &contact.custody_clock, &[])?;
+    Ok(())
+}
+
+async fn sync_automatic_iroh_with_forwarding(
+    endpoint: &IrohNodePort,
+    contact: OutboundContact,
+    attempt: EventOutboundAttempt,
+    event_sessions: OrderedEventContactHandle,
+    cancellation: NativeIrohCancellation,
+    #[cfg(test)] contact_activity: Arc<ContactActivityProbe>,
+) -> Result<CompletedPeerContact, NodeError> {
+    let authenticated = Arc::new(AtomicBool::new(false));
+    let mut attempt = NativeIrohAttemptGuard {
+        attempt: Some(attempt),
+        authenticated: authenticated.clone(),
+        cancellation,
+    };
+    prepare_outbound_iroh_contact(&contact)?;
+
+    let connection = {
+        let open = open_outbound_iroh_contact(endpoint, &contact);
+        tokio::pin!(open);
+        tokio::select! {
+            biased;
+            _ = attempt.current().revocation_outcome() => {
+                attempt.take().finish_revoked();
+                return Err(NodeError::Carrier(CarrierError::Transport(
+                    "automatic Iroh attempt revoked during carrier open".into(),
+                )));
+            }
+            result = &mut open => match result {
+                Ok(connection) => connection,
+                Err(error) => {
+                    let outcome = native_iroh_carrier_open_outcome(&error);
+                    let _ = attempt.take().finish_native(Err(outcome));
+                    return Err(error);
+                }
+            }
+        }
+    };
+
+    let mut close_on_cancel = IrohConnectionCloseGuard(Some(connection.clone()));
+    let _session_permit = {
+        #[cfg(test)]
+        contact_activity.wait_at_automatic_event_admission().await;
+        let reservation = event_sessions.reserve_event_session();
+        tokio::pin!(reservation);
+        tokio::select! {
+            biased;
+            _ = attempt.current().revocation_outcome() => {
+                attempt.take().finish_revoked();
+                return Err(NodeError::Carrier(CarrierError::Transport(
+                    "automatic Iroh attempt revoked while waiting for Event admission".into(),
+                )));
+            }
+            result = &mut reservation => match result {
+                Ok(permit) => permit,
+                Err(outcome) => {
+                    let _ = attempt.take().finish_native(Err(outcome));
+                    return Err(NodeError::Protocol(
+                        "shared Event contact admission closed while waiting".into(),
+                    ));
+                }
+            }
+        }
+    };
+    let session = COORDINATED_IROH_EVENT_V9.scope(
+        (),
+        EVENT_CONTACT_EXACT_AUTHENTICATED.scope(
+            authenticated.clone(),
+            with_authenticated_contact_progress_deadline(sync_opened_iroh_session(
+                connection, contact,
+            )),
+        ),
+    );
+    tokio::pin!(session);
+    let result = tokio::select! {
+        biased;
+        _ = attempt.current().revocation_outcome() => {
+            attempt.take().finish_revoked();
+            return Err(NodeError::Carrier(CarrierError::Transport(
+                "automatic Iroh attempt revoked during native session".into(),
+            )));
+        }
+        result = &mut session => result.map_err(|()| {
+            NodeError::Protocol("contact exceeded its authenticated-progress deadline".into())
+        })?,
+    };
+
+    match result {
+        Ok(completed) => match attempt.take().finish_native(Ok(())) {
+            Ok(()) => {
+                close_on_cancel.disarm();
+                Ok(completed)
+            }
+            Err(_) => Err(NodeError::Carrier(CarrierError::Transport(
+                "automatic Iroh attempt revoked at native-session completion".into(),
+            ))),
+        },
+        Err(error) => {
+            let failure = ordered_contact_failure_after_transition(error, &authenticated);
+            let _ = attempt.take().finish_native(Err(failure.outcome));
+            Err(failure
+                .error
+                .expect("native Iroh failure retains its node error"))
+        }
+    }
+}
+
+async fn sync_coordinated_iroh_maintenance_with_forwarding(
+    endpoint: &IrohNodePort,
+    contact: OutboundContact,
+    event_sessions: OrderedEventContactHandle,
+) -> Result<CompletedPeerContact, NodeError> {
+    prepare_outbound_iroh_contact(&contact)?;
+    let connection = open_outbound_iroh_contact(endpoint, &contact).await?;
+    let mut close_on_cancel = IrohConnectionCloseGuard(Some(connection.clone()));
+    let _session_permit = event_sessions.reserve_event_session().await.map_err(|_| {
+        NodeError::Protocol("shared Event contact admission closed during maintenance".into())
+    })?;
+    let result = COORDINATED_IROH_MAINTENANCE
+        .scope(
+            (),
+            COORDINATED_IROH_EVENT_V9.scope(
+                (),
+                with_authenticated_contact_progress_deadline(sync_opened_iroh_session(
+                    connection, contact,
+                )),
+            ),
+        )
         .await
         .map_err(|()| {
             NodeError::Protocol("contact exceeded its authenticated-progress deadline".into())
-        })?
+        })?;
+    if result.is_ok() {
+        close_on_cancel.disarm();
+    }
+    result
 }
 
-async fn sync_session(
-    endpoint: &Endpoint,
+fn native_iroh_carrier_open_outcome(error: &NodeError) -> ContactOutcome {
+    match error {
+        NodeError::Carrier(error) => match error {
+            CarrierError::Configuration(_)
+            | CarrierError::Invariant(_)
+            | CarrierError::FrameTooLarge { .. }
+            | CarrierError::TurnTooLarge { .. } => {
+                ContactOutcome::local_invariant(ContactStage::CarrierOpen)
+            }
+            CarrierError::Protocol(_)
+            | CarrierError::RemoteFrameTooLarge { .. }
+            | CarrierError::RemoteTurnTooLarge { .. } => {
+                ContactOutcome::rejected_carrier_open(ContactReason::ProtocolViolation)
+            }
+            CarrierError::Transport(_) => {
+                ContactOutcome::unauthenticated_carrier_open(ContactReason::TransportInterrupted)
+            }
+            CarrierError::Timeout(_) => {
+                ContactOutcome::unauthenticated_carrier_open(ContactReason::TransportTimeout)
+            }
+            CarrierError::UnauthorizedPeer(_) => {
+                ContactOutcome::rejected_carrier_open(ContactReason::IdentityMismatch)
+            }
+            CarrierError::EndpointClosed => {
+                ContactOutcome::unauthenticated_carrier_open(ContactReason::CarrierUnavailable)
+            }
+        },
+        NodeError::Configuration(_) => ContactOutcome::local_invariant(ContactStage::CarrierOpen),
+        _ => ContactOutcome::local_invariant(ContactStage::CarrierOpen),
+    }
+}
+
+struct NativeIrohAttemptGuard {
+    attempt: Option<EventOutboundAttempt>,
+    authenticated: Arc<AtomicBool>,
+    cancellation: NativeIrohCancellation,
+}
+
+impl NativeIrohAttemptGuard {
+    fn current(&mut self) -> &mut EventOutboundAttempt {
+        self.attempt
+            .as_mut()
+            .expect("native Iroh attempt is current")
+    }
+
+    fn take(&mut self) -> EventOutboundAttempt {
+        self.attempt.take().expect("native Iroh attempt is current")
+    }
+}
+
+impl Drop for NativeIrohAttemptGuard {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            if self.cancellation.was_collision_cancelled() {
+                let _ = attempt.finish_native(Err(ContactOutcome::caller_cancelled(
+                    if self.authenticated.load(Ordering::Acquire) {
+                        ContactStage::AuthenticatedSession
+                    } else {
+                        ContactStage::CarrierOpen
+                    },
+                )));
+            } else if self.authenticated.load(Ordering::Acquire) {
+                let _ = attempt.finish_native(Err(ordered_contact_transport_outcome(
+                    ContactErrorKind::Transport,
+                    true,
+                )));
+            } else {
+                let _ = attempt.fail_unauthenticated_carrier_open(
+                    UnauthenticatedCarrierOpenFailure::Interrupted,
+                );
+            }
+        }
+    }
+}
+
+async fn open_outbound_iroh_contact(
+    endpoint: &IrohNodePort,
+    contact: &OutboundContact,
+) -> Result<aster_iroh::Connection, NodeError> {
+    match contact.peer {
+        ContactPeer::Configured(peer) => {
+            open_configured_iroh_contact(endpoint, contact.controlled_relay.as_ref(), peer).await
+        }
+        #[cfg(feature = "nearby-discovery")]
+        ContactPeer::Discovered(carrier) => {
+            if contact.controlled_relay.is_some() {
+                return Err(NodeError::Configuration(
+                    "nearby discovery cannot use a controlled relay".into(),
+                ));
+            }
+            endpoint
+                .connect_discovered(carrier)
+                .await
+                .map_err(Into::into)
+        }
+    }
+}
+
+struct IrohConnectionCloseGuard(Option<aster_iroh::Connection>);
+
+impl IrohConnectionCloseGuard {
+    fn disarm(&mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for IrohConnectionCloseGuard {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            connection.close();
+        }
+    }
+}
+
+async fn sync_opened_iroh_session(
+    connection: aster_iroh::Connection,
     contact: OutboundContact,
 ) -> Result<CompletedPeerContact, NodeError> {
     let OutboundContact {
@@ -21027,66 +23298,8 @@ async fn sync_session(
         event_route_cache,
         event_bridge,
         mutable_interests,
-        controlled_relay,
+        controlled_relay: _,
     } = contact;
-    emission_policy.require(emission_snapshot)?;
-    drive_custody_maintenance(&store, &custody_clock, &[])?;
-    let connection = match (controlled_relay, peer) {
-        (
-            Some(routing),
-            ContactPeer::Configured(ConfiguredPeer {
-                carrier,
-                locator: PeerLocator::Direct(address),
-                ..
-            }),
-        ) => {
-            let direct_addresses = if routing.relay_only {
-                Vec::new()
-            } else {
-                vec![address]
-            };
-            let route = PeerRoute::new(carrier, direct_addresses, routing.relay.url().clone())?;
-            endpoint.connect_route(&route).await?
-        }
-        (
-            None,
-            ContactPeer::Configured(ConfiguredPeer {
-                carrier,
-                locator: PeerLocator::Direct(address),
-                ..
-            }),
-        ) => {
-            endpoint
-                .connect(ExpectedPeer {
-                    id: carrier,
-                    address,
-                })
-                .await?
-        }
-        #[cfg(feature = "nearby-discovery")]
-        (
-            None,
-            ContactPeer::Configured(ConfiguredPeer {
-                carrier,
-                locator: PeerLocator::Nearby,
-                ..
-            }),
-        )
-        | (None, ContactPeer::Discovered(carrier)) => endpoint.connect_discovered(carrier).await?,
-        #[cfg(feature = "nearby-discovery")]
-        (
-            Some(_),
-            ContactPeer::Configured(ConfiguredPeer {
-                locator: PeerLocator::Nearby,
-                ..
-            }),
-        )
-        | (Some(_), ContactPeer::Discovered(_)) => {
-            return Err(NodeError::Configuration(
-                "nearby discovery cannot use a controlled relay".into(),
-            ));
-        }
-    };
     emission_policy.require(emission_snapshot)?;
     let guard = ContactEmissionGuard {
         live: emission_policy,
@@ -21118,6 +23331,41 @@ async fn sync_session(
         connection.close();
     }
     result
+}
+
+async fn open_configured_iroh_contact(
+    endpoint: &IrohNodePort,
+    controlled_relay: Option<&ControlledRelayRouting>,
+    peer: ConfiguredPeer,
+) -> Result<aster_iroh::Connection, NodeError> {
+    match (controlled_relay, peer.locator) {
+        (Some(routing), PeerLocator::Direct(address)) => {
+            let direct_addresses = if routing.relay_only {
+                Vec::new()
+            } else {
+                vec![address]
+            };
+            let route =
+                PeerRoute::new(peer.carrier, direct_addresses, routing.relay.url().clone())?;
+            endpoint.connect_route(&route).await.map_err(Into::into)
+        }
+        (None, PeerLocator::Direct(address)) => endpoint
+            .connect(ExpectedPeer {
+                id: peer.carrier,
+                address,
+            })
+            .await
+            .map_err(Into::into),
+        #[cfg(feature = "nearby-discovery")]
+        (None, PeerLocator::Nearby) => endpoint
+            .connect_discovered(peer.carrier)
+            .await
+            .map_err(Into::into),
+        #[cfg(feature = "nearby-discovery")]
+        (Some(_), PeerLocator::Nearby) => Err(NodeError::Configuration(
+            "nearby discovery cannot use a controlled relay".into(),
+        )),
+    }
 }
 
 async fn sync_control_lane(
@@ -21487,6 +23735,9 @@ fn reconciliation_exchange_preserves_defer(
     maximum_response_plaintext_bytes: usize,
     post_event_semantic: Option<u16>,
 ) -> Result<bool, NodeError> {
+    if COORDINATED_IROH_MAINTENANCE.try_with(|_| ()).is_ok() {
+        return Ok(false);
+    }
     let post_event = post_event_semantic.and_then(post_event_reserve);
     #[cfg(test)]
     if TEST_RECONCILIATION_EXCHANGES_BEFORE_DEFER
@@ -30020,14 +32271,8 @@ async fn sync_authenticated_event_session(
             (mission, handshake, None)
         }
     };
-    if contact.iroh().is_none() {
-        mark_ordered_contact_authenticated();
-    }
-    if contact.iroh().is_none() && mission.semantic_version() != SEMANTIC_PROTOCOL_V9 {
-        return Err(NodeError::Protocol(
-            "ordered Event contacts require semantic protocol v9".into(),
-        ));
-    }
+    mark_event_contact_authenticated();
+    require_event_contact_semantic_v9(contact.iroh().is_some(), mission.semantic_version())?;
     reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&contact, &mission, handshake)?;
     #[cfg(test)]
@@ -32500,14 +34745,11 @@ async fn serve_selected_event_session(
             (mission, handshake, None)
         }
     };
-    if selected_contact.iroh().is_none() {
-        mark_ordered_contact_authenticated();
-    }
-    if selected_contact.iroh().is_none() && mission.semantic_version() != SEMANTIC_PROTOCOL_V9 {
-        return Err(NodeError::Protocol(
-            "ordered Event contacts require semantic protocol v9".into(),
-        ));
-    }
+    mark_event_contact_authenticated();
+    require_event_contact_semantic_v9(
+        selected_contact.iroh().is_some(),
+        mission.semantic_version(),
+    )?;
     reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&selected_contact, &mission, handshake)?;
     #[cfg(test)]
@@ -35364,9 +37606,56 @@ mod tests {
     use std::sync::{Barrier, mpsc as std_mpsc};
 
     use super::*;
+    use crate::{
+        AuthorizedEventRoster, AuthorizedEventRoute, EventAdapterState, EventCarrierConstraint,
+        EventRouteAuthorizationError, EventTransportKind,
+    };
     use aster_ble_l2cap::BleL2capContact;
-    use aster_contact::{CarrierPeerEvidence, TransientLocator};
+    use aster_contact::{
+        CarrierPeerEvidence, ChannelBindingCapability, StableCarrierId, TransientLocator,
+    };
     use tokio::io::duplex;
+
+    fn test_ordered_event_contact_handle(
+        sender: mpsc::Sender<OrderedEventContactCommand>,
+        admission: Arc<TransportAdmission>,
+        session_permit: Arc<Semaphore>,
+    ) -> OrderedEventContactHandle {
+        OrderedEventContactHandle {
+            sender,
+            admission,
+            lifecycle: Arc::new(StdMutex::new(())),
+            route_authority: Arc::new(NodeEventRouteAuthority::new(1)),
+            session_permit,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_actor_join_wait_keeps_the_exact_join_handle() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let task_release = release.clone();
+        let mut task = tokio::spawn(async move {
+            task_release.notified().await;
+            Err(NodeError::Protocol("injected actor failure".into()))
+        });
+
+        assert!(
+            timeout(Duration::from_millis(1), await_node_actor_task(&mut task))
+                .await
+                .is_err(),
+            "the first join wait must be cancelled"
+        );
+        assert!(
+            !task.is_finished(),
+            "cancellation must not detach the actor"
+        );
+
+        release.notify_one();
+        assert!(matches!(
+            await_node_actor_task(&mut task).await,
+            Err(NodeError::Protocol(message)) if message == "injected actor failure"
+        ));
+    }
 
     #[test]
     fn profile5_blob_error_boundary_does_not_expose_internal_detail() {
@@ -36014,9 +38303,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -36027,6 +38321,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: Some(EventOperationAuditTestControl {
                         page_size: 1_024,
                         on_progress: Box::new(|_| {}),
@@ -36263,9 +38558,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -36276,6 +38576,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -36362,9 +38663,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -36375,6 +38681,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -40668,9 +42975,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -40681,6 +42993,7 @@ mod tests {
                 contact_activity,
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -40915,9 +43228,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -40928,6 +43246,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -42121,62 +44440,145 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordered_contact_closed_is_typed() {
-        let (sender, receiver) = mpsc::channel(1);
-        drop(receiver);
-        let handle = OrderedEventContactHandle {
+    async fn ordered_contact_startup_and_terminal_rejections_are_distinct() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let admission = Arc::new(TransportAdmission::startup_closed());
+        let handle = test_ordered_event_contact_handle(
             sender,
-            admission: Arc::new(TransportAdmission::startup_closed()),
-            session_permit: Arc::new(Semaphore::new(1)),
-        };
+            admission.clone(),
+            Arc::new(Semaphore::new(1)),
+        );
         let peer = issue_missions(1).remove(0);
-        let contact = Arc::new(StalledOrderedContact::default());
+        let (startup_stream, mut startup_remote) = duplex(64);
+        let startup_contact = Arc::new(
+            BleL2capContact::new(
+                startup_stream,
+                TransientLocator::new(b"startup-closed-contact".to_vec()).unwrap(),
+                1024,
+                Duration::from_secs(1),
+            )
+            .unwrap(),
+        );
 
-        let error = handle
+        let startup = handle
             .run(
                 OrderedEventContactRole::Initiator,
-                contact.clone(),
-                MissionPeerExpectation::new(contact.peer_evidence(), peer.identity),
+                startup_contact.clone(),
+                MissionPeerExpectation::new(startup_contact.peer_evidence(), peer.identity),
             )
             .await
-            .expect_err("closed admission must reject the ordered contact");
+            .expect_err("startup-closed admission must reject the ordered contact");
 
-        assert_eq!(error.stage(), ContactStage::Candidate);
-        assert_eq!(error.scope(), ContactScope::Attempt);
-        assert_eq!(error.provenance(), ContactProvenance::Local);
-        assert_eq!(error.disposition(), ContactDisposition::Terminal);
-        assert_eq!(error.reason(), ContactReason::AdmissionClosed);
-        assert!(!error.permits_reselection());
-        assert_eq!(contact.operations(), 0);
-        assert_eq!(contact.closes(), 1);
+        assert_eq!(startup.stage(), ContactStage::Candidate);
+        assert_eq!(startup.scope(), ContactScope::Attempt);
+        assert_eq!(startup.provenance(), ContactProvenance::Local);
+        assert_eq!(startup.disposition(), ContactDisposition::RetryLater);
+        assert_eq!(startup.reason(), ContactReason::AdmissionBusy);
+        assert!(!startup.permits_reselection());
+        let mut startup_byte = [0; 1];
+        assert_eq!(
+            timeout(
+                Duration::from_secs(1),
+                startup_remote.read(&mut startup_byte)
+            )
+            .await
+            .expect("startup-closed carrier close deadline")
+            .expect("startup-closed carrier read"),
+            0,
+            "startup rejection closes the remote carrier"
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        assert!(admission.open_initial());
+        admission.close();
+        assert!(
+            !admission.open_initial(),
+            "terminal transport admission cannot be reopened"
+        );
+        let (terminal_stream, mut terminal_remote) = duplex(64);
+        let terminal_contact = Arc::new(
+            BleL2capContact::new(
+                terminal_stream,
+                TransientLocator::new(b"terminal-closed-contact".to_vec()).unwrap(),
+                1024,
+                Duration::from_secs(1),
+            )
+            .unwrap(),
+        );
+
+        let terminal = handle
+            .run(
+                OrderedEventContactRole::Initiator,
+                terminal_contact.clone(),
+                MissionPeerExpectation::new(terminal_contact.peer_evidence(), peer.identity),
+            )
+            .await
+            .expect_err("terminal admission must reject the ordered contact");
+
+        assert_eq!(terminal.stage(), ContactStage::Candidate);
+        assert_eq!(terminal.scope(), ContactScope::Attempt);
+        assert_eq!(terminal.provenance(), ContactProvenance::Local);
+        assert_eq!(terminal.disposition(), ContactDisposition::Terminal);
+        assert_eq!(terminal.reason(), ContactReason::AdmissionClosed);
+        assert!(!terminal.permits_reselection());
+        let mut terminal_byte = [0; 1];
+        assert_eq!(
+            timeout(
+                Duration::from_secs(1),
+                terminal_remote.read(&mut terminal_byte)
+            )
+            .await
+            .expect("terminal carrier close deadline")
+            .expect("terminal carrier read"),
+            0,
+            "terminal rejection closes the remote carrier"
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]
-    async fn ordered_contact_busy_is_typed() {
+    async fn ordered_contact_waits_fairly_for_the_shared_session() {
         let (sender, receiver) = mpsc::channel(1);
         drop(receiver);
-        let handle = OrderedEventContactHandle {
+        let session_permit = Arc::new(Semaphore::new(0));
+        let handle = test_ordered_event_contact_handle(
             sender,
-            admission: Arc::new(TransportAdmission::open()),
-            session_permit: Arc::new(Semaphore::new(0)),
-        };
+            Arc::new(TransportAdmission::open()),
+            session_permit.clone(),
+        );
         let peer = issue_missions(1).remove(0);
         let contact = Arc::new(StalledOrderedContact::default());
 
-        let error = handle
-            .run(
-                OrderedEventContactRole::Initiator,
-                contact.clone(),
-                MissionPeerExpectation::new(contact.peer_evidence(), peer.identity),
-            )
+        let mut waiting = Box::pin(handle.run(
+            OrderedEventContactRole::Initiator,
+            contact.clone(),
+            MissionPeerExpectation::new(contact.peer_evidence(), peer.identity),
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(waiting.as_mut(), &mut context).is_pending(),
+            "an established contact queues fairly"
+        );
+        assert_eq!(contact.operations(), 0);
+        assert_eq!(contact.closes(), 0);
+
+        session_permit.add_permits(1);
+        let error = timeout(Duration::from_secs(1), &mut waiting)
             .await
-            .expect_err("exhausted admission must reject the ordered contact");
+            .expect("released admission wakes the ordered contact")
+            .expect_err("stopped actor rejects the admitted contact");
 
         assert_eq!(error.stage(), ContactStage::Candidate);
         assert_eq!(error.scope(), ContactScope::Attempt);
         assert_eq!(error.provenance(), ContactProvenance::Local);
         assert_eq!(error.disposition(), ContactDisposition::RetryLater);
-        assert_eq!(error.reason(), ContactReason::AdmissionBusy);
+        assert_eq!(error.reason(), ContactReason::ActorUnavailable);
         assert!(!error.permits_reselection());
         assert_eq!(contact.operations(), 0);
         assert_eq!(contact.closes(), 1);
@@ -42188,11 +44590,11 @@ mod tests {
         let unavailable_contact = Arc::new(StalledOrderedContact::default());
         let (sender, receiver) = mpsc::channel(1);
         drop(receiver);
-        let unavailable = OrderedEventContactHandle {
+        let unavailable = test_ordered_event_contact_handle(
             sender,
-            admission: Arc::new(TransportAdmission::open()),
-            session_permit: Arc::new(Semaphore::new(1)),
-        };
+            Arc::new(TransportAdmission::open()),
+            Arc::new(Semaphore::new(1)),
+        );
         let error = unavailable
             .run(
                 OrderedEventContactRole::Initiator,
@@ -42212,11 +44614,11 @@ mod tests {
 
         let stopped_contact = Arc::new(StalledOrderedContact::default());
         let (sender, mut receiver) = mpsc::channel(1);
-        let stopped = OrderedEventContactHandle {
+        let stopped = test_ordered_event_contact_handle(
             sender,
-            admission: Arc::new(TransportAdmission::open()),
-            session_permit: Arc::new(Semaphore::new(1)),
-        };
+            Arc::new(TransportAdmission::open()),
+            Arc::new(Semaphore::new(1)),
+        );
         let actor = tokio::spawn(async move {
             let command = receiver.recv().await.expect("ordered contact command");
             drop(command);
@@ -42243,11 +44645,11 @@ mod tests {
     #[tokio::test]
     async fn ordered_contact_caller_cancellation_stays_cancelled() {
         let (sender, mut receiver) = mpsc::channel(1);
-        let handle = OrderedEventContactHandle {
+        let handle = test_ordered_event_contact_handle(
             sender,
-            admission: Arc::new(TransportAdmission::open()),
-            session_permit: Arc::new(Semaphore::new(1)),
-        };
+            Arc::new(TransportAdmission::open()),
+            Arc::new(Semaphore::new(1)),
+        );
         let peer = issue_missions(1).remove(0);
         let contact = Arc::new(StalledOrderedContact::default());
         let run_contact = contact.clone();
@@ -42279,25 +44681,6 @@ mod tests {
         assert_eq!(outcome.disposition(), ContactDisposition::Cancelled);
         assert_eq!(outcome.reason(), ContactReason::CallerCancelled);
         assert!(!outcome.permits_reselection());
-    }
-
-    #[tokio::test]
-    async fn ordered_contact_carrier_open_unavailability_permits_reselection() {
-        let open = async {
-            Err::<(), _>(ContactError::new(
-                ContactErrorKind::Unavailable,
-                "synthetic locally observed adapter-open failure",
-            ))
-        };
-        let outcome = classify_ordered_contact_carrier_open(open.await)
-            .expect_err("adapter-open failure must be classified at carrier-open");
-
-        assert_eq!(outcome.stage(), ContactStage::CarrierOpen);
-        assert_eq!(outcome.scope(), ContactScope::AdapterEpoch);
-        assert_eq!(outcome.provenance(), ContactProvenance::Adapter);
-        assert_eq!(outcome.disposition(), ContactDisposition::Reselect);
-        assert_eq!(outcome.reason(), ContactReason::CarrierUnavailable);
-        assert!(outcome.permits_reselection());
     }
 
     #[test]
@@ -42377,7 +44760,7 @@ mod tests {
         );
         let authenticated = Arc::new(AtomicBool::new(false));
 
-        ORDERED_CONTACT_EXACT_AUTHENTICATED
+        EVENT_CONTACT_EXACT_AUTHENTICATED
             .scope(
                 authenticated.clone(),
                 ordered_test_event_contact_pair(
@@ -42449,6 +44832,7 @@ mod tests {
         )
         .await
         .expect("start typed failure node");
+        assert!(node.open_transport_admission());
         assert!(node.bound_sockets.is_empty());
         assert!(!node.handles_sigint);
         let contact = Arc::new(FailingOrderedContact {
@@ -42515,6 +44899,7 @@ mod tests {
             )
             .await
             .expect("start typed failure node");
+            assert!(node.open_transport_admission());
             let contact = Arc::new(TypedFailingOrderedContact::new(kind));
 
             let error = node
@@ -42830,7 +45215,7 @@ mod tests {
             let responder_credentials = responder.credentials.clone();
             let responder_authenticated = responder_authenticated.clone();
             async move {
-                ORDERED_CONTACT_EXACT_AUTHENTICATED
+                EVENT_CONTACT_EXACT_AUTHENTICATED
                     .scope(
                         responder_authenticated,
                         CONTACT_EVENT_ROUTE_CACHE.scope(
@@ -43679,8 +46064,9 @@ mod tests {
         let closed = pending_shutdown
             .run(closed_contact.clone())
             .await
-            .expect_err("shutdown closes automatic contact admission");
-        assert_eq!(closed.reason(), ContactReason::AdmissionClosed);
+            .expect_err("adapter shutdown revokes the pending automatic ticket");
+        assert_eq!(closed.reason(), ContactReason::AdapterEpochEnded);
+        assert_eq!(closed.disposition(), ContactDisposition::Reselect);
         assert_eq!(closed_contact.operations(), 0);
         assert_eq!(closed_contact.closes(), 1);
 
@@ -43692,25 +46078,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_event_transport_full_roster_schedules_each_current_peer_once() {
-        use crate::{
-            EventAdapterSnapshot, EventAdapterState, EventPeerEligibility, EventTransportKind,
-        };
-
-        let mission = [0x81; 32];
-        let first_peer = [0x82; 32];
-        let second_peer = [0x83; 32];
-        let foreign_peer = [0x84; 32];
-        let admission = Arc::new(TransportAdmission::open());
-        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+    async fn initial_receive_only_suspends_automatic_selection_before_admission_opens() {
+        let mission = [0xa1; 32];
+        let peer = [0xa2; 32];
+        let admission = Arc::new(TransportAdmission::startup_closed());
+        let (ordered_sender, _ordered) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
         let automatic = RunningAutomaticEventTransportHandle::new(
             admission.clone(),
             mission,
-            OrderedEventContactHandle {
-                sender: ordered_sender,
-                admission,
-                session_permit: Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
-            },
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission.clone(),
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            false,
         );
         automatic.note_durable_work();
         let (_control, mut attempts) = automatic
@@ -43721,10 +46102,10 @@ mod tests {
                 true,
                 10,
             ))
-            .expect("fake adapter registration");
-        let first = EventPeerEligibility::provisioned_exact_peer(
+            .expect("receive-only startup adapter");
+        let eligibility = EventPeerEligibility::provisioned_exact_peer(
             mission,
-            first_peer,
+            peer,
             EventTransportKind::BLE_L2CAP_V1,
             true,
             1,
@@ -43732,15 +46113,462 @@ mod tests {
             None,
         );
         assert_eq!(
+            automatic.replace_eligibility(vec![eligibility]),
+            Some(AutomaticEventRosterStatus::Scheduled),
+            "startup composition installs authority before transport admission opens"
+        );
+        tokio::select! {
+            _attempt = attempts.recv() => panic!("startup-closed admission selected an adapter"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(admission.open_initial());
+        tokio::select! {
+            _attempt = attempts.recv() => panic!("receive-only startup selected an outbound adapter"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn collision_wait_stops_when_transport_admission_closes() {
+        let admission = Arc::new(TransportAdmission::open());
+        let session_permit = Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY));
+        let held = session_permit
+            .clone()
+            .try_acquire_owned()
+            .expect("hold the only Event session permit");
+        let (sender, _receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let handle =
+            test_ordered_event_contact_handle(sender, admission.clone(), session_permit.clone());
+        let mut waiter = Box::pin(handle.reserve_event_session());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(waiter.as_mut(), &mut context).is_pending(),
+            "the collision waiter reaches the capacity boundary"
+        );
+
+        admission.close();
+
+        let outcome = timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("terminal admission wakes the collision waiter")
+            .expect_err("terminal admission cannot grant the shared permit");
+        assert_eq!(outcome.reason(), ContactReason::AdmissionClosed);
+        assert_eq!(session_permit.available_permits(), 0);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn queued_session_reservation_precedes_a_later_native_try() {
+        let admission = Arc::new(TransportAdmission::open());
+        let session_permit = Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY));
+        let held = session_permit
+            .clone()
+            .try_acquire_owned()
+            .expect("hold the active Event session");
+        let (sender, _receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let handle = test_ordered_event_contact_handle(sender, admission, session_permit);
+        let mut queued = Box::pin(handle.reserve_event_session());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(queued.as_mut(), &mut context).is_pending(),
+            "the fair reservation waits for capacity"
+        );
+
+        drop(held);
+        let later = handle
+            .try_reserve_native_iroh()
+            .expect_err("a later non-waiting reservation cannot jump the queue");
+        assert_eq!(later.reason(), ContactReason::AdmissionBusy);
+        let queued_permit = timeout(Duration::from_secs(1), queued)
+            .await
+            .expect("queued reservation receives released capacity")
+            .expect("queued reservation succeeds");
+        drop(queued_permit);
+    }
+
+    #[test]
+    fn native_iroh_reservation_releases_capacity_after_terminal_admission() {
+        let admission = Arc::new(TransportAdmission::open());
+        let session_permit = Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY));
+        let (sender, _receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let handle =
+            test_ordered_event_contact_handle(sender, admission.clone(), session_permit.clone());
+
+        admission.close();
+        let outcome = handle
+            .try_reserve_native_iroh()
+            .expect_err("terminal admission rejects a newly acquired native permit");
+        assert_eq!(outcome.reason(), ContactReason::AdmissionClosed);
+        assert_eq!(
+            session_permit.available_permits(),
+            ORDERED_EVENT_CONTACT_CAPACITY,
+            "terminal rejection releases the acquired session capacity"
+        );
+    }
+
+    #[tokio::test]
+    async fn btle_composition_rejects_live_policy_change_before_either_state_changes() {
+        let test_root = root("btle-live-policy-restart-required");
+        fs::create_dir_all(&test_root).expect("policy test state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only policy test state");
+        let local = issue_missions(1).remove(0);
+        let mission = local.credentials.mission_authority_id();
+        let peer = [0xb1; 32];
+        let node = start_transport_neutral_node(TransportNeutralNodeConfig {
+            state: test_root.clone(),
+            mission: local.credentials,
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_secs(60),
+            run_for: None,
+            application: NodeApplication::Relay,
+        })
+        .await
+        .expect("start policy test node");
+        let automatic = node.automatic_event_transports();
+        let (_control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                10,
+            ))
+            .expect("live BTLE registration");
+        let original = node.event_emission_policy().expect("initial policy");
+
+        assert!(matches!(
+            node.set_event_emission_policy(EventEmissionPolicy::ReceiveOnly),
+            Err(NodeError::EmissionPolicyRestartRequired)
+        ));
+        assert_eq!(
+            node.event_emission_policy().expect("unchanged policy"),
+            original
+        );
+
+        automatic.note_durable_work();
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert_eq!(
+            attempts
+                .recv()
+                .await
+                .expect("unchanged outbound gate")
+                .peer(),
+            peer
+        );
+
+        node.shutdown().await.expect("policy test shutdown");
+        fs::remove_dir_all(test_root).expect("policy test cleanup");
+    }
+
+    #[tokio::test]
+    async fn concurrent_rejected_policy_writers_leave_policy_and_transport_gate_consistent() {
+        let test_root = root("btle-concurrent-policy-restart-required");
+        fs::create_dir_all(&test_root).expect("concurrent policy state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only concurrent policy state");
+        let local = issue_missions(1).remove(0);
+        let mission = local.credentials.mission_authority_id();
+        let peer = [0xb2; 32];
+        let node = start_transport_neutral_node(TransportNeutralNodeConfig {
+            state: test_root.clone(),
+            mission: local.credentials,
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_secs(60),
+            run_for: None,
+            application: NodeApplication::Relay,
+        })
+        .await
+        .expect("start concurrent policy node");
+        let automatic = node.automatic_event_transports();
+        let (_control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                10,
+            ))
+            .expect("live BTLE registration");
+        let original = node.event_emission_policy().expect("initial policy");
+        let policies = [
+            EventEmissionPolicy::ReceiveOnly,
+            EventEmissionPolicy::at_least(Priority::Flash),
+            EventEmissionPolicy::at_least(Priority::Immediate),
+            EventEmissionPolicy::at_least(Priority::Priority),
+            EventEmissionPolicy::ReceiveOnly,
+            EventEmissionPolicy::at_least(Priority::Flash),
+        ];
+        let barrier = Arc::new(Barrier::new(policies.len()));
+        std::thread::scope(|scope| {
+            let mut writers = Vec::new();
+            for policy in policies {
+                let barrier = Arc::clone(&barrier);
+                let node = &node;
+                writers.push(scope.spawn(move || {
+                    barrier.wait();
+                    node.set_event_emission_policy(policy)
+                }));
+            }
+            for writer in writers {
+                assert!(matches!(
+                    writer.join().expect("policy writer joined"),
+                    Err(NodeError::EmissionPolicyRestartRequired)
+                ));
+            }
+        });
+        assert_eq!(
+            node.event_emission_policy().expect("stable policy"),
+            original,
+            "rejected writers must preserve both policy and revision"
+        );
+
+        automatic.note_durable_work();
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert_eq!(
+            attempts
+                .recv()
+                .await
+                .expect("original outbound gate remains open")
+                .peer(),
+            peer
+        );
+
+        node.shutdown().await.expect("concurrent policy shutdown");
+        fs::remove_dir_all(test_root).expect("concurrent policy cleanup");
+    }
+
+    #[tokio::test]
+    async fn unavailable_adapter_recovers_existing_durable_attempt_without_republish() {
+        let mission = [0xc1; 32];
+        let peer = [0xc2; 32];
+        let admission = Arc::new(TransportAdmission::open());
+        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let automatic = RunningAutomaticEventTransportHandle::new(
+            admission.clone(),
+            mission,
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission,
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
+        );
+        automatic.note_durable_work();
+        let (control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Unavailable,
+                true,
+                10,
+            ))
+            .expect("attempt observer adapter");
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        let mut observed = Box::pin(automatic.run_peer_attempt(peer));
+        tokio::select! {
+            biased;
+            result = &mut observed => panic!("observer completed before adapter availability: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(control.publish_availability(EventAdapterSnapshot::new(
+            EventTransportKind::BLE_L2CAP_V1,
+            2,
+            EventAdapterState::Available,
+            true,
+            10,
+        )));
+        let attempt = attempts.recv().await.expect("one shared durable attempt");
+        let outcome = attempt.cancel_carrier_open();
+        assert_eq!(
+            timeout(Duration::from_secs(1), &mut observed)
+                .await
+                .expect("observer completion deadline"),
+            AutomaticEventAttemptOutcome::Completed(Err(outcome))
+        );
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 0);
+        tokio::select! {
+            biased;
+            _attempt = attempts.recv() => panic!("observer created queued follow-on work"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_transport_closure_completes_waiting_peer_attempt_with_shutdown() {
+        let test_root = root("automatic-attempt-terminal-closure");
+        fs::create_dir_all(&test_root).expect("terminal closure state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only terminal closure state");
+        let local = issue_missions(1).remove(0);
+        let mission = local.credentials.mission_authority_id();
+        let peer = [0xc3; 32];
+        let node = start_transport_neutral_node(TransportNeutralNodeConfig {
+            state: test_root.clone(),
+            mission: local.credentials,
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_secs(60),
+            run_for: None,
+            application: NodeApplication::Relay,
+        })
+        .await
+        .expect("start terminal closure node");
+        let automatic = node.automatic_event_transports();
+        automatic.note_durable_work();
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        let mut observed = Box::pin(automatic.run_peer_attempt(peer));
+        tokio::select! {
+            biased;
+            result = &mut observed => panic!("attempt completed before terminal closure: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 1);
+
+        node.close_transport_admission();
+
+        let outcome = timeout(Duration::from_secs(1), &mut observed)
+            .await
+            .expect("shutdown observation deadline");
+        let AutomaticEventAttemptOutcome::Completed(Err(outcome)) = outcome else {
+            panic!("terminal closure must complete the current attempt: {outcome:?}");
+        };
+        assert_eq!(outcome.reason(), ContactReason::Shutdown);
+        assert_eq!(outcome.disposition(), ContactDisposition::Cancelled);
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 0);
+
+        node.shutdown().await.expect("terminal closure shutdown");
+        fs::remove_dir_all(test_root).expect("terminal closure cleanup");
+    }
+
+    #[tokio::test]
+    async fn eligibility_replacement_schedules_only_current_exact_peers() {
+        use crate::{
+            EventAdapterSnapshot, EventAdapterState, EventPeerEligibility, EventTransportKind,
+        };
+
+        let mission = [0x81; 32];
+        let retired_peer = [0x82; 32];
+        let current_peer = [0x83; 32];
+        let revoked_peer = [0x84; 32];
+        let expired_peer = [0x85; 32];
+        let incapable_peer = [0x86; 32];
+        let foreign_peer = [0x87; 32];
+        let admission = Arc::new(TransportAdmission::open());
+        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let automatic = RunningAutomaticEventTransportHandle::new(
+            admission.clone(),
+            mission,
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission,
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
+        );
+        automatic.note_durable_work();
+        let (control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Unavailable,
+                true,
+                10,
+            ))
+            .expect("fake adapter registration");
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                retired_peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert_eq!(
             automatic.replace_eligibility(vec![
-                first,
-                first,
                 EventPeerEligibility::provisioned_exact_peer(
                     mission,
-                    second_peer,
+                    current_peer,
                     EventTransportKind::BLE_L2CAP_V1,
                     true,
-                    1,
+                    2,
+                    0,
+                    None,
+                ),
+                EventPeerEligibility::provisioned_exact_peer(
+                    mission,
+                    revoked_peer,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    true,
+                    3,
+                    3,
+                    None,
+                ),
+                EventPeerEligibility::provisioned_exact_peer(
+                    mission,
+                    expired_peer,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    true,
+                    4,
+                    0,
+                    Some(std::time::UNIX_EPOCH),
+                ),
+                EventPeerEligibility::provisioned_exact_peer(
+                    mission,
+                    incapable_peer,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    false,
+                    5,
                     0,
                     None,
                 ),
@@ -43756,17 +46584,160 @@ mod tests {
             ]),
             Some(AutomaticEventRosterStatus::Scheduled)
         );
-
-        let first_attempt = attempts.recv().await.expect("first unique peer ticket");
-        let mut scheduled = BTreeSet::from([first_attempt.peer()]);
-        drop(first_attempt);
-        let second_attempt = attempts.recv().await.expect("second unique peer ticket");
-        assert!(scheduled.insert(second_attempt.peer()));
-        drop(second_attempt);
-        assert_eq!(scheduled, BTreeSet::from([first_peer, second_peer]));
+        {
+            let state = automatic
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(
+                state
+                    .requested_generation
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                vec![current_peer]
+            );
+        }
+        assert!(control.publish_availability(EventAdapterSnapshot::new(
+            EventTransportKind::BLE_L2CAP_V1,
+            2,
+            EventAdapterState::Available,
+            true,
+            10,
+        )));
+        let attempt = attempts.recv().await.expect("current exact-peer attempt");
+        assert_eq!(attempt.peer(), current_peer);
+        assert_eq!(
+            attempt.cancel_carrier_open().disposition(),
+            ContactDisposition::Cancelled
+        );
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 0);
         tokio::select! {
             biased;
-            _attempt = attempts.recv() => panic!("duplicate or foreign-mission peer was scheduled"),
+            _attempt = attempts.recv() => panic!("stale or foreign authority remained queued"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn running_facade_rejects_oversized_eligibility_without_replacing_roster() {
+        let mission = [0xb1; 32];
+        let peer = [0xb2; 32];
+        let admission = Arc::new(TransportAdmission::open());
+        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let automatic = RunningAutomaticEventTransportHandle::new(
+            admission.clone(),
+            mission,
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission,
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
+        );
+        automatic.note_durable_work();
+        let eligible = EventPeerEligibility::provisioned_exact_peer(
+            mission,
+            peer,
+            EventTransportKind::BLE_L2CAP_V1,
+            true,
+            1,
+            0,
+            None,
+        );
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligible]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligible; MAX_EVENT_PEER_ELIGIBILITY + 1]),
+            None
+        );
+        let state = automatic
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            state
+                .requested_generation
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![peer]
+        );
+    }
+
+    #[tokio::test]
+    async fn same_peer_authority_replacement_rearms_current_durable_generation_once() {
+        let mission = [0xd1; 32];
+        let peer = [0xd2; 32];
+        let admission = Arc::new(TransportAdmission::open());
+        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let automatic = RunningAutomaticEventTransportHandle::new(
+            admission.clone(),
+            mission,
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission,
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
+        );
+        automatic.note_durable_work();
+        let (_control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                10,
+            ))
+            .expect("authority replacement adapter");
+        let eligibility = |authority_generation| {
+            EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                authority_generation,
+                0,
+                None,
+            )
+        };
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligibility(1)]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        let mut old_attempt = attempts.recv().await.expect("old-authority attempt");
+
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligibility(2)]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 2);
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligibility(2)]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert_eq!(
+            automatic.coordinator.pending_attempt_count(),
+            2,
+            "unchanged authority replay must not duplicate admission"
+        );
+
+        let revoked = old_attempt.revocation_outcome().await;
+        assert_eq!(revoked.reason(), ContactReason::AuthorityChanged);
+        old_attempt.finish_revoked();
+        let current_attempt = attempts.recv().await.expect("current-authority attempt");
+        assert_eq!(
+            current_attempt.cancel_carrier_open().disposition(),
+            ContactDisposition::Cancelled
+        );
+        assert_eq!(automatic.coordinator.pending_attempt_count(), 0);
+        tokio::select! {
+            biased;
+            _attempt = attempts.recv() => panic!("authority replay left duplicate custody queued"),
             () = tokio::task::yield_now() => {}
         }
     }
@@ -43783,11 +46754,12 @@ mod tests {
         let automatic = RunningAutomaticEventTransportHandle::new(
             admission.clone(),
             mission,
-            OrderedEventContactHandle {
-                sender: ordered_sender,
+            test_ordered_event_contact_handle(
+                ordered_sender,
                 admission,
-                session_permit: Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
-            },
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
         );
         automatic.note_durable_work();
         let eligibility = |peer| {
@@ -43853,7 +46825,23 @@ mod tests {
         .await
         .expect("start automatic capacity node");
         let automatic = node.automatic_event_transports();
+        let eligibility = |peer| {
+            EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                1,
+                0,
+                None,
+            )
+        };
         automatic.note_durable_work();
+        assert!(
+            automatic
+                .coordinator
+                .replace_eligibility(vec![eligibility(filler_peer), eligibility(target_peer),])
+        );
         for _ in 0..MAX_PENDING_EVENT_COHORTS {
             assert_eq!(
                 automatic.coordinator.request_attempt_admission(
@@ -43873,17 +46861,6 @@ mod tests {
                 10,
             ))
             .expect("fake capacity adapter");
-        let eligibility = |peer| {
-            EventPeerEligibility::provisioned_exact_peer(
-                mission,
-                peer,
-                EventTransportKind::BLE_L2CAP_V1,
-                true,
-                1,
-                0,
-                None,
-            )
-        };
         assert_eq!(
             automatic.replace_eligibility(vec![eligibility(filler_peer), eligibility(target_peer)]),
             Some(AutomaticEventRosterStatus::PendingCapacity),
@@ -43902,8 +46879,11 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(
-                state.requested_generation.get(&target_peer),
-                Some(&state.durable_generation),
+                state
+                    .requested_generation
+                    .get(&target_peer)
+                    .map(|requested| requested.generation),
+                Some(state.durable_generation),
                 "capacity progress never admitted the retained target generation"
             );
         }
@@ -44055,6 +47035,938 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authorized_event_transport_capabilities_are_node_peer_transport_and_epoch_bound() {
+        let test_root = root("authorized-event-route-capability-binding");
+        let left_root = test_root.join("left");
+        let right_root = test_root.join("right");
+        fs::create_dir_all(&left_root).expect("left route-authority state");
+        fs::create_dir_all(&right_root).expect("right route-authority state");
+        #[cfg(unix)]
+        for state in [&left_root, &right_root] {
+            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
+                .expect("owner-only route-authority state");
+        }
+        let mut issued = issue_missions(2);
+        let left = issued.remove(0);
+        let right = issued.remove(0);
+        let left_node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: left_root,
+                mission: left.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start left route-authority node");
+        let right_node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: right_root,
+                mission: right.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start right route-authority node");
+
+        let peer = [0x71; 32];
+        let carrier = StableCarrierId::new([0x81; 32]);
+        let roster = AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+            peer,
+            transport: EventTransportKind::IROH_QUIC_V1,
+            carrier: EventCarrierConstraint::Authenticated(carrier),
+            emission: EventEmissionPolicy::Normal,
+        }])
+        .expect("valid left route roster");
+        let capability = left_node
+            .authorize_event_routes(roster)
+            .expect("left route authorization")
+            .pop()
+            .expect("left route capability");
+        let port = left_node
+            .attach_event_route(
+                capability,
+                CarrierPeerEvidence::AuthenticatedCarrier {
+                    stable_carrier_id: carrier,
+                    channel_binding: ChannelBindingCapability::Derivable,
+                },
+            )
+            .expect("attach left route");
+        assert_eq!(port.transport_kind(), EventTransportKind::IROH_QUIC_V1);
+        assert_eq!(port.mission_peer_expectation().mission_id(), peer);
+        assert_eq!(port.emission_policy(), EventEmissionPolicy::Normal);
+
+        let wrong_carrier = left_node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new(Vec::<AuthorizedEventRoute>::new())
+                    .expect("empty replacement roster is structurally valid"),
+            )
+            .err()
+            .expect("one startup cannot reuse route authorization");
+        assert_eq!(
+            wrong_carrier,
+            EventRouteAuthorizationError::RoutesAlreadyAuthorized
+        );
+
+        let right_capability = right_node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                    peer,
+                    transport: EventTransportKind::IROH_QUIC_V1,
+                    carrier: EventCarrierConstraint::Authenticated(carrier),
+                    emission: EventEmissionPolicy::Normal,
+                }])
+                .expect("valid right route roster"),
+            )
+            .expect("right route authorization")
+            .pop()
+            .expect("right route capability");
+        assert!(matches!(
+            left_node.attach_event_route(
+                right_capability,
+                CarrierPeerEvidence::AuthenticatedCarrier {
+                    stable_carrier_id: carrier,
+                    channel_binding: ChannelBindingCapability::Derivable,
+                },
+            ),
+            Err(EventRouteAuthorizationError::NodeMismatch)
+        ));
+
+        left_node.close_transport_admission();
+        drop(port);
+        left_node
+            .shutdown()
+            .await
+            .expect("left route-authority shutdown");
+        right_node
+            .shutdown()
+            .await
+            .expect("right route-authority shutdown");
+        fs::remove_dir_all(test_root).expect("route-authority cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_rejects_wrong_carrier_and_post_terminal_attachment() {
+        let test_root = root("authorized-event-route-carrier-and-terminal");
+        fs::create_dir_all(&test_root).expect("route carrier state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only route carrier state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start route carrier node");
+        let expected_carrier = StableCarrierId::new([0x82; 32]);
+        let mut capabilities = node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([
+                    AuthorizedEventRoute {
+                        peer: [0x72; 32],
+                        transport: EventTransportKind::IROH_QUIC_V1,
+                        carrier: EventCarrierConstraint::Authenticated(expected_carrier),
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                    AuthorizedEventRoute {
+                        peer: [0x73; 32],
+                        transport: EventTransportKind::BLE_L2CAP_V1,
+                        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                    AuthorizedEventRoute {
+                        peer: [0x75; 32],
+                        transport: EventTransportKind::BLE_L2CAP_V1,
+                        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                ])
+                .expect("valid carrier route roster"),
+            )
+            .expect("carrier route authorization");
+        let terminal_capability = capabilities.pop().expect("terminal route capability");
+        let transport_capability = capabilities.pop().expect("transport route capability");
+        let carrier_capability = capabilities.pop().expect("carrier route capability");
+
+        assert!(matches!(
+            node.attach_event_route(
+                carrier_capability,
+                CarrierPeerEvidence::AuthenticatedCarrier {
+                    stable_carrier_id: StableCarrierId::new([0x83; 32]),
+                    channel_binding: ChannelBindingCapability::Derivable,
+                },
+            ),
+            Err(EventRouteAuthorizationError::CarrierEvidenceMismatch)
+        ));
+        assert!(matches!(
+            node.attach_event_route(
+                transport_capability,
+                CarrierPeerEvidence::AuthenticatedCarrier {
+                    stable_carrier_id: expected_carrier,
+                    channel_binding: ChannelBindingCapability::Derivable,
+                },
+            ),
+            Err(EventRouteAuthorizationError::CarrierEvidenceMismatch)
+        ));
+
+        node.close_transport_admission();
+        assert!(matches!(
+            node.attach_event_route(
+                terminal_capability,
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x44])
+                        .expect("bounded transient locator"),
+                },
+            ),
+            Err(EventRouteAuthorizationError::AdmissionClosed)
+        ));
+
+        node.shutdown().await.expect("route carrier shutdown");
+        fs::remove_dir_all(test_root).expect("route carrier cleanup");
+    }
+
+    #[tokio::test]
+    async fn secure_event_route_composition_closes_when_admission_opens() {
+        let test_root = root("secure-event-route-open-admission");
+        fs::create_dir_all(&test_root).expect("route composition state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only route composition state");
+        let mut issued = issue_missions(2);
+        let first = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.join("first"),
+                mission: issued.remove(0).credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start first composition node");
+        assert!(first.open_transport_admission());
+        let route = |peer| {
+            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                peer,
+                transport: EventTransportKind::BLE_L2CAP_V1,
+                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                emission: EventEmissionPolicy::Normal,
+            }])
+            .expect("valid route roster")
+        };
+        assert!(matches!(
+            first.authorize_event_routes(route([0x91; 32])),
+            Err(EventRouteAuthorizationError::AdmissionClosed)
+        ));
+
+        let second = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.join("second"),
+                mission: issued.remove(0).credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start second composition node");
+        let mut capabilities = second
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([
+                    AuthorizedEventRoute {
+                        peer: [0x92; 32],
+                        transport: EventTransportKind::BLE_L2CAP_V1,
+                        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                    AuthorizedEventRoute {
+                        peer: [0x93; 32],
+                        transport: EventTransportKind::BLE_L2CAP_V1,
+                        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                ])
+                .expect("valid two-route roster"),
+            )
+            .expect("authorize second-node routes");
+        let late_capability = capabilities.pop().expect("late route capability");
+        let active_port = second
+            .attach_event_route(
+                capabilities.pop().expect("active route capability"),
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x92])
+                        .expect("bounded route locator"),
+                },
+            )
+            .expect("attach active route");
+        assert!(second.open_transport_admission());
+        assert!(matches!(
+            second.attach_event_route(
+                late_capability,
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x93])
+                        .expect("bounded late route locator"),
+                },
+            ),
+            Err(EventRouteAuthorizationError::AdmissionClosed)
+        ));
+        assert!(matches!(
+            active_port.register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                10,
+            )),
+            Err(EventRouteAuthorizationError::AdmissionClosed)
+        ));
+
+        first.shutdown().await.expect("first composition shutdown");
+        second
+            .shutdown()
+            .await
+            .expect("second composition shutdown");
+        fs::remove_dir_all(test_root).expect("route composition cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_routes_share_one_peer_admission_and_policy() {
+        let test_root = root("authorized-event-route-shared-peer-admission");
+        fs::create_dir_all(&test_root).expect("shared route state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only shared route state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start shared route node");
+        let peer = [0x74; 32];
+        let carrier = StableCarrierId::new([0x84; 32]);
+        let automatic = node.automatic_event_transports();
+        let mut capabilities = node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([
+                    AuthorizedEventRoute {
+                        peer,
+                        transport: EventTransportKind::IROH_QUIC_V1,
+                        carrier: EventCarrierConstraint::Authenticated(carrier),
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                    AuthorizedEventRoute {
+                        peer,
+                        transport: EventTransportKind::BLE_L2CAP_V1,
+                        carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                        emission: EventEmissionPolicy::Normal,
+                    },
+                ])
+                .expect("same-policy multi-transport roster"),
+            )
+            .expect("shared peer route authorization");
+        assert_eq!(capabilities.len(), 2);
+        let ble_port = node
+            .attach_event_route(
+                capabilities.pop().expect("BLE route capability"),
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x85])
+                        .expect("bounded BLE locator"),
+                },
+            )
+            .expect("attach BLE route");
+        let iroh_port = node
+            .attach_event_route(
+                capabilities.pop().expect("Iroh route capability"),
+                CarrierPeerEvidence::AuthenticatedCarrier {
+                    stable_carrier_id: carrier,
+                    channel_binding: ChannelBindingCapability::Derivable,
+                },
+            )
+            .expect("attach Iroh route");
+        assert_eq!(ble_port.mission_peer_expectation().mission_id(), peer);
+        assert_eq!(iroh_port.mission_peer_expectation().mission_id(), peer);
+        assert_eq!(ble_port.emission_policy(), EventEmissionPolicy::Normal);
+        assert_eq!(iroh_port.emission_policy(), EventEmissionPolicy::Normal);
+        let iroh = iroh_port
+            .register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::IROH_QUIC_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                20,
+            ))
+            .expect("register authorized Iroh route adapter");
+        let ble = ble_port
+            .register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                10,
+            ))
+            .expect("register authorized BLE route adapter");
+        let (_iroh_snapshot, _iroh_control, mut iroh_attempts) = iroh.into_parts();
+        let (_ble_snapshot, _ble_control, mut ble_attempts) = ble.into_parts();
+        automatic.note_durable_work();
+        assert!(node.open_transport_admission());
+
+        let attempt = timeout(Duration::from_secs(1), iroh_attempts.recv())
+            .await
+            .expect("shared peer attempt deadline")
+            .expect("higher-priority shared peer attempt");
+        assert_eq!(attempt.peer(), peer);
+        assert_eq!(attempt.transport_kind(), EventTransportKind::IROH_QUIC_V1);
+        assert!(
+            timeout(Duration::from_millis(20), ble_attempts.recv())
+                .await
+                .is_err(),
+            "one semantic peer admission must select only one authorized transport"
+        );
+
+        drop((attempt, iroh_port, ble_port));
+        node.shutdown().await.expect("shared route shutdown");
+        fs::remove_dir_all(test_root).expect("shared route cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_secure_roster_rejects_legacy_authority_and_contact_ingress()
+    {
+        let test_root = root("authorized-event-route-legacy-ingress");
+        fs::create_dir_all(&test_root).expect("legacy-ingress state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only legacy-ingress state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start legacy-ingress node");
+        let automatic = node.automatic_event_transports();
+        let ordered = node.ordered_event_contacts();
+        let peer = [0x76; 32];
+        node.authorize_event_routes(
+            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                peer,
+                transport: EventTransportKind::BLE_L2CAP_V1,
+                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                emission: EventEmissionPolicy::Normal,
+            }])
+            .expect("legacy-ingress roster"),
+        )
+        .expect("authorize legacy-ingress roster");
+
+        assert!(
+            automatic
+                .replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                    automatic.mission,
+                    [0x77; 32],
+                    EventTransportKind::BLE_L2CAP_V1,
+                    true,
+                    99,
+                    0,
+                    None,
+                )])
+                .is_none(),
+            "legacy eligibility replacement must close after secure roster installation"
+        );
+        assert!(
+            automatic
+                .register_paired(EventAdapterSnapshot::new(
+                    EventTransportKind::BLE_L2CAP_V1,
+                    1,
+                    EventAdapterState::Available,
+                    true,
+                    1,
+                ))
+                .is_none(),
+            "legacy adapter registration must not enter secure-roster mode"
+        );
+        assert_eq!(
+            automatic.run_peer_attempt(peer).await,
+            AutomaticEventAttemptOutcome::SecureRosterRequired
+        );
+
+        let contact = Arc::new(StalledOrderedContact::default());
+        let error = ordered
+            .run(
+                OrderedEventContactRole::Initiator,
+                contact.clone(),
+                MissionPeerExpectation::new(contact.peer_evidence(), [0x78; 32]),
+            )
+            .await
+            .expect_err("legacy ordered ingress must close in secure-roster mode");
+        assert_eq!(error.reason(), ContactReason::AuthorityChanged);
+        assert_eq!(contact.operations(), 0);
+
+        node.shutdown().await.expect("legacy-ingress shutdown");
+        fs::remove_dir_all(test_root).expect("legacy-ingress cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_rejects_preexisting_legacy_adapter_lease() {
+        let test_root = root("authorized-event-route-preexisting-legacy-adapter");
+        fs::create_dir_all(&test_root).expect("preexisting-adapter state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only preexisting-adapter state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start preexisting-adapter node");
+        let automatic = node.automatic_event_transports();
+        let legacy = automatic
+            .register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                1,
+            ))
+            .expect("legacy adapter before secure roster");
+        let peer = [0x7c; 32];
+        let roster = || {
+            AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                peer,
+                transport: EventTransportKind::BLE_L2CAP_V1,
+                carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                emission: EventEmissionPolicy::Normal,
+            }])
+            .expect("preexisting-adapter roster")
+        };
+        assert!(matches!(
+            node.authorize_event_routes(roster()),
+            Err(EventRouteAuthorizationError::AdapterRegistrationRejected)
+        ));
+        drop(legacy);
+        assert_eq!(
+            node.authorize_event_routes(roster())
+                .expect("authorization succeeds after legacy lease drops")
+                .len(),
+            1
+        );
+
+        node.shutdown().await.expect("preexisting-adapter shutdown");
+        fs::remove_dir_all(test_root).expect("preexisting-adapter cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_rejects_native_selected_stack_without_selector_mutation() {
+        let test_root = root("authorized-event-route-native-selected-stack");
+        fs::create_dir_all(&test_root).expect("native selected-stack state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only native selected-stack state");
+        let mut issued = issue_missions(2);
+        let local = issued.remove(0);
+        let configured_peer = issued.remove(0);
+        let mission = local.credentials.mission_authority_id();
+        let peer_carrier = aster_iroh::SecretKey::generate().public();
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            NodeConfig {
+                state: test_root.clone(),
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                mission: local.credentials,
+                peers: vec![MissionExpectedPeer {
+                    carrier: ExpectedPeer {
+                        id: peer_carrier,
+                        address: SocketAddr::from(([127, 0, 0, 1], 9)),
+                    },
+                    mission: configured_peer.identity,
+                }],
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start native selected-stack node");
+        let automatic = node.automatic_event_transports();
+        let legacy_peer = [0x7d; 32];
+        assert_eq!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                legacy_peer,
+                EventTransportKind::BLE_L2CAP_V1,
+                true,
+                41,
+                0,
+                None,
+            ),]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+
+        assert!(matches!(
+            node.authorize_event_routes(
+                AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                    peer: [0x7e; 32],
+                    transport: EventTransportKind::BLE_L2CAP_V1,
+                    carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                    emission: EventEmissionPolicy::Normal,
+                }])
+                .expect("native selected-stack secure roster"),
+            ),
+            Err(EventRouteAuthorizationError::LegacyIngressActive)
+        ));
+
+        let registration = automatic
+            .register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                1,
+            ))
+            .expect("legacy registration remains available after rejected transition");
+        let (_snapshot, _control, mut attempts) = registration.into_parts();
+        assert!(node.open_transport_admission());
+        let observing_automatic = automatic.clone();
+        let observed =
+            tokio::spawn(async move { observing_automatic.run_peer_attempt(legacy_peer).await });
+        let attempt = timeout(Duration::from_secs(1), attempts.recv())
+            .await
+            .expect("preserved legacy selector deadline")
+            .expect("preserved legacy selector attempt");
+        assert_eq!(attempt.peer(), legacy_peer);
+        let outcome = attempt.cancel_carrier_open();
+        assert_eq!(
+            timeout(Duration::from_secs(1), observed)
+                .await
+                .expect("legacy attempt observation deadline")
+                .expect("join legacy attempt observation"),
+            AutomaticEventAttemptOutcome::Completed(Err(outcome))
+        );
+        node.shutdown()
+            .await
+            .expect("native selected-stack shutdown");
+        fs::remove_dir_all(test_root).expect("native selected-stack cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_port_controls_registration_and_real_contact_execution() {
+        let test_root = root("authorized-event-route-operational-port");
+        fs::create_dir_all(&test_root).expect("operational-port state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only operational-port state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start operational-port node");
+        let peer = [0x79; 32];
+        let capability = node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                    peer,
+                    transport: EventTransportKind::BLE_L2CAP_V1,
+                    carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                    emission: EventEmissionPolicy::Normal,
+                }])
+                .expect("operational-port roster"),
+            )
+            .expect("authorize operational-port roster")
+            .pop()
+            .expect("operational-port capability");
+        assert!(
+            node.automatic_event_transports()
+                .register_paired(EventAdapterSnapshot::new(
+                    EventTransportKind::BLE_L2CAP_V1,
+                    1,
+                    EventAdapterState::Available,
+                    true,
+                    5,
+                ))
+                .is_none(),
+            "an unattached legacy adapter cannot register"
+        );
+        let port = node
+            .attach_event_route(
+                capability,
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x51])
+                        .expect("operational-port locator"),
+                },
+            )
+            .expect("attach operational port");
+        assert!(matches!(
+            port.register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::IROH_QUIC_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                5,
+            )),
+            Err(EventRouteAuthorizationError::TransportMismatch)
+        ));
+        let registration = port
+            .register_paired(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                5,
+            ))
+            .expect("authorized adapter registration");
+        let (_snapshot, _control, mut attempts) = registration.into_parts();
+        assert!(node.open_transport_admission());
+
+        let direct = Arc::new(TypedFailingOrderedContact::new(ContactErrorKind::Transport));
+        let direct_error = port
+            .run_contact(OrderedEventContactRole::Responder, direct.clone())
+            .await
+            .expect_err("synthetic authorized direct contact fails after entering mission path");
+        assert_eq!(direct_error.reason(), ContactReason::TransportInterrupted);
+        assert_eq!(direct.operations.load(Ordering::SeqCst), 1);
+
+        node.automatic_event_transports().note_durable_work();
+        let attempt = timeout(Duration::from_secs(1), attempts.recv())
+            .await
+            .expect("authorized attempt deadline")
+            .expect("authorized attempt");
+        assert_eq!(attempt.peer(), peer);
+        assert_eq!(attempt.transport_kind(), EventTransportKind::BLE_L2CAP_V1);
+        let automatic = Arc::new(TypedFailingOrderedContact::new(ContactErrorKind::Transport));
+        let automatic_error = attempt
+            .run(automatic.clone())
+            .await
+            .expect_err("synthetic authorized automatic contact fails after mission admission");
+        assert_eq!(
+            automatic_error.reason(),
+            ContactReason::TransportInterrupted
+        );
+        assert_eq!(automatic.operations.load(Ordering::SeqCst), 1);
+
+        drop(port);
+        node.shutdown().await.expect("operational-port shutdown");
+        fs::remove_dir_all(test_root).expect("operational-port cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_close_race_has_one_atomic_authority_result() {
+        let test_root = root("authorized-event-route-close-race");
+        fs::create_dir_all(&test_root).expect("close-race state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only close-race state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start close-race node");
+        let peer = [0x7a; 32];
+        let roster = AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+            peer,
+            transport: EventTransportKind::BLE_L2CAP_V1,
+            carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+            emission: EventEmissionPolicy::Normal,
+        }])
+        .expect("close-race roster");
+        let started = Arc::new(Barrier::new(2));
+        let authorization = std::thread::scope(|scope| {
+            let started_in_authorization = Arc::clone(&started);
+            let authorizing_node = &node;
+            let authorize = scope.spawn(move || {
+                started_in_authorization.wait();
+                authorizing_node.authorize_event_routes(roster)
+            });
+            let closing_node = &node;
+            let started_in_close = Arc::clone(&started);
+            let close = scope.spawn(move || {
+                started_in_close.wait();
+                closing_node.close_transport_admission();
+            });
+            let authorization = authorize.join().expect("join authorization race");
+            close.join().expect("join close race");
+            authorization
+        });
+        match authorization {
+            Ok(mut capabilities) => {
+                let capability = capabilities.pop().expect("authorized race capability");
+                assert!(matches!(
+                    node.attach_event_route(
+                        capability,
+                        CarrierPeerEvidence::UnauthenticatedLocator {
+                            transient_locator: TransientLocator::new(vec![0x53])
+                                .expect("close-race locator"),
+                        },
+                    ),
+                    Err(EventRouteAuthorizationError::AdmissionClosed)
+                ));
+                assert_eq!(
+                    node.automatic_event_transports()
+                        .run_peer_attempt(peer)
+                        .await,
+                    AutomaticEventAttemptOutcome::SecureRosterRequired,
+                    "successful authorization linearizes before close"
+                );
+            }
+            Err(EventRouteAuthorizationError::AdmissionClosed) => {
+                assert_eq!(
+                    node.automatic_event_transports()
+                        .run_peer_attempt(peer)
+                        .await,
+                    AutomaticEventAttemptOutcome::AdmissionClosed,
+                    "terminal close linearizes before an uncommitted authorization"
+                );
+            }
+            Err(error) => panic!("unexpected close-race authorization result: {error}"),
+        }
+
+        node.shutdown().await.expect("close-race shutdown");
+        fs::remove_dir_all(test_root).expect("close-race cleanup");
+    }
+
+    #[tokio::test]
+    async fn authorized_event_transport_freezes_live_policy_for_ports() {
+        let test_root = root("authorized-event-route-policy-freeze");
+        fs::create_dir_all(&test_root).expect("policy-freeze state");
+        #[cfg(unix)]
+        fs::set_permissions(&test_root, fs::Permissions::from_mode(0o700))
+            .expect("owner-only policy-freeze state");
+        let local = issue_missions(1).remove(0);
+        let node = start_supervised_node_with_forwarding_and_output_policy(
+            TransportNeutralNodeConfig {
+                state: test_root.clone(),
+                mission: local.credentials,
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            }
+            .into_node_config(),
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::CustomerSafe,
+        )
+        .await
+        .expect("start policy-freeze node");
+        let capability = node
+            .authorize_event_routes(
+                AuthorizedEventRoster::try_new([AuthorizedEventRoute {
+                    peer: [0x7b; 32],
+                    transport: EventTransportKind::BLE_L2CAP_V1,
+                    carrier: EventCarrierConstraint::MissionAuthenticatedLocator,
+                    emission: EventEmissionPolicy::Normal,
+                }])
+                .expect("policy-freeze roster"),
+            )
+            .expect("authorize policy-freeze roster")
+            .pop()
+            .expect("policy-freeze capability");
+        let port = node
+            .attach_event_route(
+                capability,
+                CarrierPeerEvidence::UnauthenticatedLocator {
+                    transient_locator: TransientLocator::new(vec![0x52])
+                        .expect("policy-freeze locator"),
+                },
+            )
+            .expect("attach policy-freeze port");
+        assert_eq!(port.emission_policy(), EventEmissionPolicy::Normal);
+        assert!(matches!(
+            node.set_event_emission_policy(EventEmissionPolicy::ReceiveOnly),
+            Err(NodeError::EmissionPolicyRestartRequired)
+        ));
+        assert_eq!(
+            node.event_emission_policy()
+                .expect("current frozen policy")
+                .0,
+            EventEmissionPolicy::Normal
+        );
+        assert_eq!(port.emission_policy(), EventEmissionPolicy::Normal);
+
+        drop(port);
+        node.shutdown().await.expect("policy-freeze shutdown");
+        fs::remove_dir_all(test_root).expect("policy-freeze cleanup");
+    }
+
+    #[tokio::test]
     async fn supervised_node_opens_initial_transport_admission_once() {
         // Break caught: supervised startup must not let Iroh or an in-process
         // adapter become selectable before the embedding has composed every
@@ -44109,19 +48021,22 @@ mod tests {
             .register_paired(available())
             .expect("startup admission permits authorized adapter composition");
         automatic.note_durable_work();
-        assert!(automatic.replace_eligibility(vec![eligibility()]).is_none());
+        assert_eq!(
+            automatic.replace_eligibility(vec![eligibility()]),
+            Some(AutomaticEventRosterStatus::Scheduled),
+            "complete authority is installed while supervised admission remains closed"
+        );
+        let (_, _adapter, mut attempts) = registration.into_parts();
+        tokio::select! {
+            _attempt = attempts.recv() => panic!("startup-closed admission selected an adapter"),
+            () = tokio::task::yield_now() => {}
+        }
         node.selected_events()
             .status()
             .await
             .expect("startup transport gate preserves application admission");
 
         assert!(node.open_transport_admission());
-        assert_eq!(
-            automatic.replace_eligibility(vec![eligibility()]),
-            Some(AutomaticEventRosterStatus::Scheduled),
-            "transport selection begins only after the supervisor opens admission"
-        );
-        let (_, _adapter, mut attempts) = registration.into_parts();
         assert_eq!(
             timeout(Duration::from_secs(1), attempts.recv())
                 .await
@@ -44212,6 +48127,719 @@ mod tests {
 
         node.shutdown().await.expect("supervised Iroh shutdown");
         fs::remove_dir_all(test_root).expect("supervised Iroh cleanup");
+    }
+
+    #[tokio::test]
+    async fn published_event_wakes_coordinated_iroh_before_periodic_tick() {
+        use crate::application::EventSubscriptionRequest;
+
+        let test_root = root("automatic-iroh-event-peer");
+        let mut local_state = test_root.join("local");
+        let mut peer_state = test_root.join("peer");
+        for state in [&local_state, &peer_state] {
+            fs::create_dir_all(state).expect("automatic Iroh state");
+            #[cfg(unix)]
+            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
+                .expect("owner-only automatic Iroh state");
+        }
+        let mut local_carrier = NodeIdentity::load_or_create(&local_state)
+            .expect("automatic Iroh local carrier")
+            .id();
+        let mut peer_carrier = NodeIdentity::load_or_create(&peer_state)
+            .expect("automatic Iroh peer carrier")
+            .id();
+        // The lower carrier initiates the ordinary startup contact.
+        if peer_carrier < local_carrier {
+            std::mem::swap(&mut local_state, &mut peer_state);
+            std::mem::swap(&mut local_carrier, &mut peer_carrier);
+        }
+        let placeholder = SocketAddr::from(([127, 0, 0, 1], 9));
+        let mut issued = issue_missions(2);
+        let local = issued.remove(0);
+        let peer = issued.remove(0);
+        let peer_identity = peer.identity;
+        let peer_node = start_supervised_node_with_forwarding_and_output_policy(
+            NodeConfig {
+                state: peer_state,
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                mission: peer.credentials,
+                peers: vec![MissionExpectedPeer {
+                    carrier: ExpectedPeer {
+                        id: local_carrier,
+                        address: placeholder,
+                    },
+                    mission: local.identity,
+                }],
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default()
+                .with_emission_policy(EventEmissionPolicy::ReceiveOnly),
+            NodeOperatorOutputPolicy::default(),
+        )
+        .await
+        .expect("start automatic Iroh peer node");
+        let peer_address = peer_node
+            .bound_sockets
+            .iter()
+            .copied()
+            .find(SocketAddr::is_ipv4)
+            .expect("automatic Iroh peer IPv4 socket");
+        let node = start_supervised_node_with_automatic_iroh_event_peer(
+            NodeConfig {
+                state: local_state,
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                mission: local.credentials,
+                peers: vec![MissionExpectedPeer {
+                    carrier: ExpectedPeer {
+                        id: peer_carrier,
+                        address: peer_address,
+                    },
+                    mission: peer.identity,
+                }],
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::default(),
+            peer_identity,
+        )
+        .await
+        .expect("start automatic Iroh node");
+
+        assert_eq!(node.automatic_iroh_event_peer(), Some(peer_identity));
+        assert!(
+            node.automatic_event_transports()
+                .register(EventAdapterSnapshot::new(
+                    EventTransportKind::IROH_QUIC_V1,
+                    1,
+                    EventAdapterState::Available,
+                    true,
+                    DEFAULT_IROH_EVENT_PRIORITY,
+                ))
+                .is_none(),
+            "the node actor owns the sole Iroh selector registration"
+        );
+        let automatic = node.automatic_event_transports();
+        let (_btle_control, _btle_attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Unavailable,
+                true,
+                DEFAULT_IROH_EVENT_PRIORITY + 1,
+            ))
+            .expect("register unavailable BTLE adapter");
+        let held_automatic_admission = node
+            .contact_activity
+            .automatic_event_admission_gate()
+            .try_acquire_owned()
+            .expect("hold automatic Iroh before shared Event admission");
+        assert_eq!(
+            automatic.replace_eligibility(vec![
+                EventPeerEligibility::provisioned_exact_peer(
+                    node.selected_events().mission_authority(),
+                    peer_identity,
+                    EventTransportKind::IROH_QUIC_V1,
+                    true,
+                    1,
+                    0,
+                    None,
+                ),
+                EventPeerEligibility::provisioned_exact_peer(
+                    node.selected_events().mission_authority(),
+                    peer_identity,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    true,
+                    1,
+                    0,
+                    None,
+                ),
+            ]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        let events = node.selected_events();
+        let client = subscription_fixture_client(&events).await;
+        let peer_events = peer_node.selected_events();
+        peer_events
+            .subscribe(EventSubscriptionRequest {
+                client: subscription_fixture_client(&peer_events).await,
+                operation_key: b"automatic-iroh-peer-subscription".to_vec(),
+                topic: Topic::new("opaque").expect("automatic Iroh peer topic"),
+                scope: Scope::new("test/runtime-contact").expect("automatic Iroh peer scope"),
+                include_descendant_scopes: false,
+            })
+            .await
+            .expect("subscribe peer before coordinated Iroh contact");
+        // Consume the immediate interval tick with admission closed, then let
+        // the ordinary contact triggered by opening admission finish.
+        timeout(Duration::from_secs(2), async {
+            while node.contact_activity_snapshot().transport_blocked == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup interval tick reaches the closed transport gate");
+        assert!(peer_node.open_transport_admission());
+        assert!(node.open_transport_admission());
+        wait_for_authenticated_contacts(&events, 1, "startup Iroh local").await;
+        wait_for_authenticated_contacts(&peer_events, 1, "startup Iroh peer").await;
+        assert_eq!(
+            node.contact_activity_snapshot()
+                .automatic_event_attempts_parked,
+            0,
+            "transport admission without durable Event work must not select Iroh"
+        );
+
+        events
+            .publish_numbered(
+                NumberedEventPublishRequest {
+                    client_id: client.client_id,
+                    session: client.session,
+                    sequence: aster_redb_store::EventOperationSequence::new(1).unwrap(),
+                    predecessor: None,
+                    topic: Topic::new("opaque").expect("automatic Iroh Event topic"),
+                    scope: Scope::new("test/runtime-contact").expect("automatic Iroh Event scope"),
+                    priority: Priority::Priority,
+                    logical_key: b"automatic-iroh-publish-wake".to_vec(),
+                    payload: b"wake coordinated Iroh before the periodic tick".to_vec(),
+                    tombstone: false,
+                },
+                EventPublishOptions::durable(),
+            )
+            .await
+            .expect("publish durable Event for coordinated Iroh");
+        timeout(Duration::from_secs(2), async {
+            while node
+                .contact_activity_snapshot()
+                .automatic_event_attempts_parked
+                == 0
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("published Event must select Iroh before the 60-second periodic tick");
+        timeout(Duration::from_secs(5), async {
+            while node
+                .contact_activity_snapshot()
+                .automatic_event_admission_entries
+                == 0
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("automatic Iroh attempt opens its carrier");
+        let held_event_session = node
+            .ordered_event_contacts
+            .session_permit
+            .clone()
+            .try_acquire_owned()
+            .expect("hold shared Event session permit");
+        drop(held_automatic_admission);
+        timeout(Duration::from_secs(2), async {
+            while node.contact_activity_snapshot().event_admission_waits == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("automatic Iroh attempt reaches Event admission");
+        assert_eq!(
+            peer_events
+                .status()
+                .await
+                .expect("peer contact status")
+                .authenticated_contacts,
+            1,
+            "only the startup contact can authenticate before shared Event admission"
+        );
+
+        drop(held_event_session);
+        let later = node
+            .ordered_event_contacts
+            .try_reserve_native_iroh()
+            .expect_err("the queued automatic reservation owns released Event capacity");
+        assert_eq!(later.reason(), ContactReason::AdmissionBusy);
+        wait_for_authenticated_contacts(&events, 2, "automatic Iroh local").await;
+        wait_for_authenticated_contacts(&peer_events, 2, "automatic Iroh peer").await;
+        assert_eq!(
+            node.contact_activity_snapshot()
+                .automatic_event_admission_entries,
+            1,
+            "capacity contention must retain one automatic Event attempt"
+        );
+
+        let (node_receipt, peer_receipt) = tokio::join!(node.shutdown(), peer_node.shutdown());
+        node_receipt.expect("automatic Iroh shutdown");
+        assert_eq!(
+            peer_receipt.expect("automatic Iroh peer shutdown").events,
+            1,
+            "the selected Iroh attempt transfers the durable Event"
+        );
+        fs::remove_dir_all(test_root).expect("automatic Iroh cleanup");
+    }
+
+    #[tokio::test]
+    async fn cancelled_authenticated_native_iroh_attempt_retains_authenticated_outcome() {
+        use crate::event_transport::AutomaticEventTransportHandle;
+
+        let mission = [0x31; 32];
+        let peer = [0x32; 32];
+        let automatic = AutomaticEventTransportHandle::new();
+        assert!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::IROH_QUIC_V1,
+                true,
+                1,
+                0,
+                None,
+            ),])
+        );
+        let (_control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::IROH_QUIC_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                DEFAULT_IROH_EVENT_PRIORITY,
+            ))
+            .expect("native Iroh registration");
+        let (admission, observation) =
+            automatic.request_observed_attempt(mission, peer, |_contact| async { Ok(()) });
+        assert_eq!(admission, EventAttemptAdmission::Accepted);
+        let attempt = attempts.recv().await.expect("native Iroh attempt");
+        drop(NativeIrohAttemptGuard {
+            attempt: Some(attempt),
+            authenticated: Arc::new(AtomicBool::new(true)),
+            cancellation: NativeIrohCancellation::default(),
+        });
+
+        let outcome = observation
+            .wait()
+            .await
+            .expect_err("authenticated cancellation must not report success");
+        assert_eq!(outcome.stage(), ContactStage::AuthenticatedSession);
+        assert_eq!(
+            outcome.provenance(),
+            ContactProvenance::AuthenticatedMission
+        );
+        assert_eq!(outcome.disposition(), ContactDisposition::Reselect);
+        assert_eq!(outcome.reason(), ContactReason::TransportInterrupted);
+    }
+
+    #[tokio::test]
+    async fn collision_cancelled_native_iroh_attempt_stays_cancelled() {
+        use crate::event_transport::AutomaticEventTransportHandle;
+
+        let mission = [0x33; 32];
+        let peer = [0x34; 32];
+        let automatic = AutomaticEventTransportHandle::new();
+        assert!(
+            automatic.replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
+                mission,
+                peer,
+                EventTransportKind::IROH_QUIC_V1,
+                true,
+                1,
+                0,
+                None,
+            ),])
+        );
+        let (_control, mut attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::IROH_QUIC_V1,
+                1,
+                EventAdapterState::Available,
+                true,
+                DEFAULT_IROH_EVENT_PRIORITY,
+            ))
+            .expect("native Iroh registration");
+        let (admission, observation) =
+            automatic.request_observed_attempt(mission, peer, |_contact| async { Ok(()) });
+        assert_eq!(admission, EventAttemptAdmission::Accepted);
+        let attempt = attempts.recv().await.expect("native Iroh attempt");
+        let cancellation = NativeIrohCancellation::default();
+        cancellation.cancel_for_collision();
+        drop(NativeIrohAttemptGuard {
+            attempt: Some(attempt),
+            authenticated: Arc::new(AtomicBool::new(true)),
+            cancellation,
+        });
+
+        let outcome = observation
+            .wait()
+            .await
+            .expect_err("collision arbitration must remain cancellation");
+        assert_eq!(outcome.stage(), ContactStage::AuthenticatedSession);
+        assert_eq!(outcome.provenance(), ContactProvenance::Local);
+        assert_eq!(outcome.disposition(), ContactDisposition::Cancelled);
+        assert_eq!(outcome.reason(), ContactReason::CallerCancelled);
+        assert_eq!(automatic.pending_attempt_count(), 0);
+    }
+
+    #[test]
+    fn native_iroh_carrier_open_errors_keep_typed_authority_outcomes() {
+        let local = native_iroh_carrier_open_outcome(&NodeError::Carrier(
+            CarrierError::Configuration("invalid local relay".into()),
+        ));
+        assert_eq!(local.stage(), ContactStage::CarrierOpen);
+        assert_eq!(local.provenance(), ContactProvenance::Local);
+        assert_eq!(local.disposition(), ContactDisposition::Terminal);
+        assert_eq!(local.reason(), ContactReason::LocalInvariant);
+
+        let unauthorized = native_iroh_carrier_open_outcome(&NodeError::Carrier(
+            CarrierError::UnauthorizedPeer(aster_iroh::SecretKey::generate().public()),
+        ));
+        assert_eq!(unauthorized.stage(), ContactStage::CarrierOpen);
+        assert_eq!(
+            unauthorized.provenance(),
+            ContactProvenance::UnauthenticatedRemote
+        );
+        assert_eq!(unauthorized.disposition(), ContactDisposition::RetryLater);
+        assert_eq!(unauthorized.reason(), ContactReason::IdentityMismatch);
+
+        let interrupted = native_iroh_carrier_open_outcome(&NodeError::Carrier(
+            CarrierError::Transport("connect interrupted".into()),
+        ));
+        assert_eq!(interrupted.disposition(), ContactDisposition::RetryLater);
+        assert_eq!(interrupted.reason(), ContactReason::TransportInterrupted);
+
+        let timed_out =
+            native_iroh_carrier_open_outcome(&NodeError::Carrier(CarrierError::Timeout("connect")));
+        assert_eq!(timed_out.disposition(), ContactDisposition::RetryLater);
+        assert_eq!(timed_out.reason(), ContactReason::TransportTimeout);
+
+        for error in [
+            CarrierError::Protocol("invalid peer preamble".into()),
+            CarrierError::RemoteFrameTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+            CarrierError::RemoteTurnTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+        ] {
+            let outcome = native_iroh_carrier_open_outcome(&NodeError::Carrier(error));
+            assert_eq!(outcome.stage(), ContactStage::CarrierOpen);
+            assert_eq!(
+                outcome.provenance(),
+                ContactProvenance::UnauthenticatedRemote
+            );
+            assert_eq!(outcome.disposition(), ContactDisposition::RetryLater);
+            assert_eq!(outcome.reason(), ContactReason::ProtocolViolation);
+            assert!(!outcome.permits_reselection());
+        }
+    }
+
+    #[test]
+    fn authenticated_iroh_carrier_errors_only_reselect_link_loss_or_timeout() {
+        for error in [
+            CarrierError::Configuration("invalid local bound".into()),
+            CarrierError::Invariant("invalid local stream state".into()),
+            CarrierError::FrameTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+            CarrierError::TurnTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+        ] {
+            let failure = ordered_contact_failure(NodeError::Carrier(error), true);
+            assert!(!failure.outcome.permits_reselection());
+            assert_eq!(failure.outcome.provenance(), ContactProvenance::Local);
+            assert_eq!(failure.outcome.disposition(), ContactDisposition::Terminal);
+            assert_eq!(failure.outcome.reason(), ContactReason::LocalInvariant);
+        }
+
+        for error in [
+            CarrierError::Protocol("truncated authenticated frame".into()),
+            CarrierError::RemoteFrameTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+            CarrierError::RemoteTurnTooLarge {
+                actual: 2,
+                maximum: 1,
+            },
+        ] {
+            let failure = ordered_contact_failure(NodeError::Carrier(error), true);
+            assert!(!failure.outcome.permits_reselection());
+            assert_eq!(
+                failure.outcome.provenance(),
+                ContactProvenance::AuthenticatedMission
+            );
+            assert_eq!(failure.outcome.disposition(), ContactDisposition::Suppress);
+            assert_eq!(failure.outcome.reason(), ContactReason::ProtocolViolation);
+        }
+
+        for error in [
+            CarrierError::Transport("authenticated link closed".into()),
+            CarrierError::Timeout("authenticated turn"),
+        ] {
+            let failure = ordered_contact_failure(NodeError::Carrier(error), true);
+            assert!(failure.outcome.permits_reselection());
+        }
+    }
+
+    #[test]
+    fn ordered_contact_outcomes_preserve_local_and_remote_provenance() {
+        for kind in [
+            ContactErrorKind::Configuration,
+            ContactErrorKind::Invariant,
+            ContactErrorKind::Bounds,
+            ContactErrorKind::Unsupported,
+        ] {
+            let outcome = ordered_contact_transport_outcome(kind, true);
+            assert_eq!(outcome.provenance(), ContactProvenance::Local);
+            assert_eq!(outcome.disposition(), ContactDisposition::Terminal);
+            assert_eq!(outcome.reason(), ContactReason::LocalInvariant);
+        }
+
+        let outcome = ordered_contact_transport_outcome(ContactErrorKind::RemoteBounds, true);
+        assert_eq!(
+            outcome.provenance(),
+            ContactProvenance::AuthenticatedMission
+        );
+        assert_eq!(outcome.disposition(), ContactDisposition::Suppress);
+        assert_eq!(outcome.reason(), ContactReason::ProtocolViolation);
+        assert!(!outcome.permits_reselection());
+    }
+
+    async fn assert_uncoordinated_iroh_contact_completes(
+        semantic_version: u16,
+        version_label: &str,
+    ) {
+        let test_root = root(&format!("uncoordinated-iroh-{version_label}"));
+        let left_state = test_root.join("left");
+        let right_state = test_root.join("right");
+        for state in [&left_state, &right_state] {
+            fs::create_dir_all(state).expect("uncoordinated Iroh state");
+            #[cfg(unix)]
+            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
+                .expect("owner-only uncoordinated Iroh state");
+        }
+        let left_carrier = NodeIdentity::load_or_create(&left_state)
+            .expect("uncoordinated Iroh left carrier")
+            .id();
+        let right_carrier = NodeIdentity::load_or_create(&right_state)
+            .expect("uncoordinated Iroh right carrier")
+            .id();
+        let mut issued = issue_missions(2);
+        let left = issued.remove(0);
+        let right = issued.remove(0);
+        let placeholder = SocketAddr::from(([127, 0, 0, 1], 0));
+        let left_config = NodeConfig {
+            state: left_state,
+            bind: placeholder,
+            mission: left.credentials,
+            peers: vec![MissionExpectedPeer {
+                carrier: ExpectedPeer {
+                    id: right_carrier,
+                    address: placeholder,
+                },
+                mission: right.identity,
+            }],
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_millis(20),
+            run_for: None,
+            application: NodeApplication::Relay,
+        };
+        let right_config = NodeConfig {
+            state: right_state,
+            bind: placeholder,
+            mission: right.credentials,
+            peers: vec![MissionExpectedPeer {
+                carrier: ExpectedPeer {
+                    id: left_carrier,
+                    address: placeholder,
+                },
+                mission: left.identity,
+            }],
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_millis(20),
+            run_for: None,
+            application: NodeApplication::Relay,
+        };
+
+        let (left_node, right_node) = with_test_semantic_version(
+            semantic_version,
+            start_test_pair(left_config, right_config, left_carrier, right_carrier),
+        )
+        .await;
+        wait_for_authenticated_contacts(&left_node.selected_events(), 1, "Iroh left").await;
+        wait_for_authenticated_contacts(&right_node.selected_events(), 1, "Iroh right").await;
+
+        let (left_receipt, right_receipt) =
+            tokio::join!(left_node.shutdown(), right_node.shutdown());
+        assert_direct_contact_receipt(left_receipt, "uncoordinated Iroh left");
+        assert_direct_contact_receipt(right_receipt, "uncoordinated Iroh right");
+        fs::remove_dir_all(test_root).expect("uncoordinated Iroh cleanup");
+    }
+
+    #[tokio::test]
+    async fn uncoordinated_iroh_v7_contact_completes() {
+        assert_uncoordinated_iroh_contact_completes(SEMANTIC_PROTOCOL_V7, "v7").await;
+    }
+
+    #[tokio::test]
+    async fn uncoordinated_iroh_v8_contact_completes() {
+        assert_uncoordinated_iroh_contact_completes(SEMANTIC_PROTOCOL_V8, "v8").await;
+    }
+
+    #[tokio::test]
+    async fn coordinated_iroh_v8_is_rejected_by_the_actor_contact_path() {
+        let local_state = root("coordinated-iroh-v8-local");
+        let peer_state = root("coordinated-iroh-v8-peer");
+        let local_cleanup = local_state.clone();
+        let peer_cleanup = peer_state.clone();
+        for state in [&local_state, &peer_state] {
+            fs::create_dir_all(state).expect("coordinated v8 state");
+            #[cfg(unix)]
+            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
+                .expect("owner-only coordinated v8 state");
+        }
+        let local_carrier = NodeIdentity::load_or_create(&local_state)
+            .expect("coordinated v8 local carrier")
+            .id();
+        let peer_carrier = NodeIdentity::load_or_create(&peer_state)
+            .expect("coordinated v8 peer carrier")
+            .id();
+        let mut issued = issue_missions(2);
+        let local = issued.remove(0);
+        let peer = issued.remove(0);
+        let local_identity = local.identity;
+        let peer_identity = peer.identity;
+
+        let (peer_node, local_node) =
+            with_test_semantic_version(SEMANTIC_PROTOCOL_V8, async move {
+                let peer_node = start_supervised_node_with_forwarding_and_output_policy(
+                    NodeConfig {
+                        state: peer_state,
+                        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                        mission: peer.credentials,
+                        peers: vec![MissionExpectedPeer {
+                            carrier: ExpectedPeer {
+                                id: local_carrier,
+                                address: SocketAddr::from(([127, 0, 0, 1], 9)),
+                            },
+                            mission: local_identity,
+                        }],
+                        mutable_interests: MutableSourceInterests::default(),
+                        sync_interval: Duration::from_secs(60),
+                        run_for: None,
+                        application: NodeApplication::Relay,
+                    },
+                    SelectedForwardingConfig::default()
+                        .with_emission_policy(EventEmissionPolicy::ReceiveOnly),
+                    NodeOperatorOutputPolicy::default(),
+                )
+                .await
+                .expect("start coordinated v8 peer");
+                let peer_address = peer_node
+                    .bound_sockets
+                    .iter()
+                    .copied()
+                    .find(SocketAddr::is_ipv4)
+                    .expect("coordinated v8 peer IPv4 socket");
+                let local_node = start_supervised_node_with_automatic_iroh_event_peer(
+                    NodeConfig {
+                        state: local_state,
+                        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                        mission: local.credentials,
+                        peers: vec![MissionExpectedPeer {
+                            carrier: ExpectedPeer {
+                                id: peer_carrier,
+                                address: peer_address,
+                            },
+                            mission: peer_identity,
+                        }],
+                        mutable_interests: MutableSourceInterests::default(),
+                        sync_interval: Duration::from_secs(60),
+                        run_for: None,
+                        application: NodeApplication::Relay,
+                    },
+                    SelectedForwardingConfig::default(),
+                    NodeOperatorOutputPolicy::default(),
+                    peer_identity,
+                )
+                .await
+                .expect("start coordinated v8 local node");
+                (peer_node, local_node)
+            })
+            .await;
+
+        assert!(peer_node.open_transport_admission());
+        let automatic = local_node.automatic_event_transports();
+        let (_btle_control, _btle_attempts) = automatic
+            .register(EventAdapterSnapshot::new(
+                EventTransportKind::BLE_L2CAP_V1,
+                1,
+                EventAdapterState::Unavailable,
+                true,
+                DEFAULT_IROH_EVENT_PRIORITY + 1,
+            ))
+            .expect("register unavailable coordinated v8 BTLE adapter");
+        assert_eq!(
+            automatic.replace_eligibility(vec![
+                EventPeerEligibility::provisioned_exact_peer(
+                    local_node.selected_events().mission_authority(),
+                    peer_identity,
+                    EventTransportKind::IROH_QUIC_V1,
+                    true,
+                    1,
+                    0,
+                    None,
+                ),
+                EventPeerEligibility::provisioned_exact_peer(
+                    local_node.selected_events().mission_authority(),
+                    peer_identity,
+                    EventTransportKind::BLE_L2CAP_V1,
+                    true,
+                    1,
+                    0,
+                    None,
+                ),
+            ]),
+            Some(AutomaticEventRosterStatus::Scheduled)
+        );
+        assert!(local_node.open_transport_admission());
+
+        let outcome = timeout(
+            Duration::from_secs(5),
+            automatic.run_peer_attempt(peer_identity),
+        )
+        .await
+        .expect("coordinated v8 actor contact deadline");
+        let AutomaticEventAttemptOutcome::Completed(Err(outcome)) = outcome else {
+            panic!("coordinated v8 must fail through the production actor path: {outcome:?}")
+        };
+        assert_eq!(outcome.stage(), ContactStage::AuthenticatedSession);
+        assert_eq!(
+            outcome.provenance(),
+            ContactProvenance::AuthenticatedMission
+        );
+        assert_eq!(outcome.disposition(), ContactDisposition::Suppress);
+        assert_eq!(outcome.reason(), ContactReason::ProtocolViolation);
+
+        local_node
+            .shutdown()
+            .await
+            .expect("coordinated v8 local shutdown");
+        peer_node
+            .shutdown()
+            .await
+            .expect("coordinated v8 peer shutdown");
+        fs::remove_dir_all(local_cleanup).expect("coordinated v8 local cleanup");
+        fs::remove_dir_all(peer_cleanup).expect("coordinated v8 peer cleanup");
     }
 
     #[tokio::test]
@@ -44483,7 +49111,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordered_contact_overlap_fails_closed_without_queueing() {
+    async fn ordered_contact_overlap_waits_until_terminal_admission() {
         let test_root = root("ordered-overlap");
         fs::create_dir_all(&test_root).expect("overlap state");
         #[cfg(unix)]
@@ -44528,25 +49156,29 @@ mod tests {
         .await
         .expect("first ordered contact becomes active");
 
-        let rejected = Arc::new(StalledOrderedContact::default());
-        let error = timeout(
-            Duration::from_millis(100),
-            handle.run(
-                OrderedEventContactRole::Responder,
-                rejected.clone(),
-                expectation,
-            ),
-        )
-        .await
-        .expect("overlap must fail without waiting")
-        .expect_err("overlap must be rejected");
-        assert_eq!(error.reason(), ContactReason::AdmissionBusy);
-        assert!(!error.permits_reselection());
-        assert_eq!(rejected.operations(), 0);
-        assert_eq!(rejected.closes(), 1);
+        let waiting = Arc::new(StalledOrderedContact::default());
+        let mut waiting_task = Box::pin(handle.run(
+            OrderedEventContactRole::Responder,
+            waiting.clone(),
+            expectation,
+        ));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(waiting_task.as_mut(), &mut context).is_pending(),
+            "the overlap queues fairly"
+        );
+        assert_eq!(waiting.operations(), 0);
+        assert_eq!(waiting.closes(), 0);
 
         node.shutdown().await.expect("overlap shutdown");
         assert!(active_task.await.expect("active ordered caller").is_err());
+        let error = waiting_task
+            .await
+            .expect_err("terminal admission rejects the queued overlap");
+        assert_eq!(error.reason(), ContactReason::AdmissionClosed);
+        assert!(!error.permits_reselection());
+        assert_eq!(waiting.operations(), 0);
+        assert_eq!(waiting.closes(), 1);
         fs::remove_dir_all(test_root).expect("overlap cleanup");
     }
 
@@ -45034,6 +49666,29 @@ mod tests {
             .expect("IPv4 loopback binding")
     }
 
+    fn port_loopback(endpoint: &IrohNodePort) -> SocketAddr {
+        endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("IPv4 loopback binding")
+    }
+
+    async fn bind_owned_direct_test_endpoint() -> (aster_iroh::IrohEndpointOwner, IrohNodePort) {
+        bind_owned(
+            aster_iroh::SecretKey::generate(),
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(
+                    "127.0.0.1:0".parse().expect("owned endpoint address"),
+                ),
+                pinned_relay: None,
+                relay_only: false,
+            },
+        )
+        .await
+        .expect("owned direct endpoint")
+    }
+
     async fn run_test_mutable_contact_tracked(
         client_store: Arc<Store>,
         server_store: Arc<Store>,
@@ -45041,18 +49696,8 @@ mod tests {
         server_mission: &IssuedMission,
         interests: MutableSourceInterests,
     ) -> (PeerReceipt, PeerReceipt, bool, bool) {
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
+        let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+        let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_event_inserted = Arc::new(AtomicBool::new(false));
         let task_server_event_inserted = server_event_inserted.clone();
         let server_task = tokio::spawn({
@@ -45089,7 +49734,7 @@ mod tests {
                     MissionExpectedPeer {
                         carrier: ExpectedPeer {
                             id: server.id(),
-                            address: loopback(&server),
+                            address: port_loopback(&server),
                         },
                         mission: server_mission.identity,
                     },
@@ -45104,8 +49749,14 @@ mod tests {
             .await
             .expect("server task")
             .expect("real Iroh mutable server contact");
-        client.close().await;
-        server.close().await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         (
             client_contact.receipt,
             server_contact.receipt,
@@ -45436,18 +50087,8 @@ mod tests {
             )
             .expect("commit server Record");
 
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
+        let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+        let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_task = tokio::spawn({
             let server = server.clone();
             let store = server_store.clone();
@@ -45475,7 +50116,7 @@ mod tests {
             MissionExpectedPeer {
                 carrier: ExpectedPeer {
                     id: server.id(),
-                    address: loopback(&server),
+                    address: port_loopback(&server),
                 },
                 mission: server_mission.identity,
             },
@@ -45511,8 +50152,14 @@ mod tests {
             );
         }
 
-        client.close().await;
-        server.close().await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         drop(client_store);
         drop(server_store);
 
@@ -47396,9 +52043,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: true,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -47409,6 +52061,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     before_loop_ready: before_loop_ready_sender,
                     before_loop_release: before_loop_release_receiver,
                     zeroization_queued: zeroization_queued_sender,
@@ -47546,9 +52199,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: true,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -47559,6 +52217,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
                     zeroization_queued,
@@ -48115,9 +52774,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -48128,6 +52792,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -48280,9 +52945,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -48293,6 +52963,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -48447,9 +53118,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -48460,6 +53136,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     event_operation_audit: None,
                     before_loop_ready,
                     before_loop_release: release_loop,
@@ -49922,9 +54599,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: false,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver: receiver,
                 application_admission: admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -49935,6 +54617,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: true,
+                    policy_lease: None,
                     before_loop_ready,
                     before_loop_release,
                     zeroization_queued,
@@ -51114,6 +55797,762 @@ mod tests {
             receipt.blob_committed_chunks
         );
         fs::remove_dir_all(root).expect("cleanup Blob rekey actor state");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn prepared_iroh_port_requires_exact_bind_policy() {
+        // Break caught: prepared startup must not describe one relay/direct
+        // policy while the already-bound endpoint enforces another.
+        async fn bind_case(
+            name: &str,
+            startup: IrohEndpointStartupConfig,
+        ) -> (
+            PathBuf,
+            NodeConfig,
+            aster_iroh::IrohEndpointOwner,
+            IrohNodePort,
+        ) {
+            let state = root(name);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&state)
+                .expect("prepared policy state");
+            let identity = NodeIdentity::load_or_create(&state).expect("prepared policy identity");
+            let (owner, port) =
+                bind_owned(identity.secret().expect("prepared policy secret"), startup)
+                    .await
+                    .expect("prepared policy endpoint");
+            let bind = port
+                .bound_sockets()
+                .into_iter()
+                .find(SocketAddr::is_ipv4)
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+            (
+                state.clone(),
+                NodeConfig {
+                    state,
+                    bind,
+                    mission: test_mission(),
+                    peers: Vec::new(),
+                    mutable_interests: MutableSourceInterests::default(),
+                    sync_interval: Duration::from_millis(20),
+                    run_for: None,
+                    application: NodeApplication::Relay,
+                },
+                owner,
+                port,
+            )
+        }
+
+        async fn assert_match(
+            name: &str,
+            startup: IrohEndpointStartupConfig,
+            forwarding: SelectedForwardingConfig,
+        ) {
+            let (state, config, owner, port) = bind_case(name, startup).await;
+            let running = start_supervised_node_with_prepared_iroh_port(
+                config,
+                forwarding,
+                NodeOperatorOutputPolicy::default(),
+                port,
+            )
+            .await
+            .expect("matching prepared bind policy");
+            running.shutdown().await.expect("matching node shutdown");
+            owner.shutdown().await.expect("matching owner shutdown");
+            fs::remove_dir_all(state).expect("matching policy cleanup");
+        }
+
+        async fn assert_mismatch(
+            name: &str,
+            startup: IrohEndpointStartupConfig,
+            forwarding: SelectedForwardingConfig,
+            expected: aster_iroh::IrohBindPolicy,
+        ) {
+            let actual = startup.bind_policy().expect("actual bind policy");
+            let (state, config, owner, port) = bind_case(name, startup).await;
+            let error = match start_supervised_node_with_prepared_iroh_port(
+                config,
+                forwarding,
+                NodeOperatorOutputPolicy::default(),
+                port,
+            )
+            .await
+            {
+                Ok(running) => {
+                    running
+                        .shutdown()
+                        .await
+                        .expect("unexpected matching node shutdown");
+                    panic!("mismatched prepared bind policy reached readiness")
+                }
+                Err(error) => error,
+            };
+            assert!(matches!(
+                error,
+                NodeError::IrohBindPolicyMismatch {
+                    expected: observed_expected,
+                    actual: observed_actual,
+                } if observed_expected == expected && observed_actual == actual
+            ));
+            owner.shutdown().await.expect("mismatch owner shutdown");
+            fs::remove_dir_all(state).expect("mismatch policy cleanup");
+        }
+
+        let relay = aster_iroh::test_utils::RelayFixture::spawn()
+            .await
+            .expect("first policy relay");
+        let other_relay = aster_iroh::test_utils::RelayFixture::spawn()
+            .await
+            .expect("second policy relay");
+        let endpoint = || EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0)));
+        let direct = || IrohEndpointStartupConfig {
+            endpoint: endpoint(),
+            pinned_relay: None,
+            relay_only: false,
+        };
+        let relay_enabled = |pin: PinnedRelay| IrohEndpointStartupConfig {
+            endpoint: endpoint(),
+            pinned_relay: Some(pin),
+            relay_only: false,
+        };
+        let relay_only = |pin: PinnedRelay| IrohEndpointStartupConfig {
+            endpoint: endpoint(),
+            pinned_relay: Some(pin),
+            relay_only: true,
+        };
+
+        assert_match(
+            "prepared-policy-direct-match",
+            direct(),
+            SelectedForwardingConfig::default(),
+        )
+        .await;
+        assert_match(
+            "prepared-policy-relay-match",
+            relay_enabled(relay.pinned_relay()),
+            SelectedForwardingConfig::default().with_controlled_relay(relay.pinned_relay()),
+        )
+        .await;
+        assert_match(
+            "prepared-policy-relay-only-match",
+            relay_only(relay.pinned_relay()),
+            SelectedForwardingConfig::default().with_controlled_relay_only(relay.pinned_relay()),
+        )
+        .await;
+
+        let expected_relay = relay_enabled(relay.pinned_relay())
+            .bind_policy()
+            .expect("relay expected policy");
+        assert_mismatch(
+            "prepared-policy-direct-mismatch",
+            direct(),
+            SelectedForwardingConfig::default().with_controlled_relay(relay.pinned_relay()),
+            expected_relay.clone(),
+        )
+        .await;
+        let expected_direct = direct().bind_policy().expect("direct expected policy");
+        assert_mismatch(
+            "prepared-policy-relay-mismatch",
+            relay_enabled(relay.pinned_relay()),
+            SelectedForwardingConfig::default(),
+            expected_direct,
+        )
+        .await;
+        assert_mismatch(
+            "prepared-policy-relay-only-mismatch",
+            relay_only(relay.pinned_relay()),
+            SelectedForwardingConfig::default().with_controlled_relay(relay.pinned_relay()),
+            expected_relay,
+        )
+        .await;
+
+        let other_expected = relay_enabled(other_relay.pinned_relay())
+            .bind_policy()
+            .expect("other URL expected policy");
+        assert_mismatch(
+            "prepared-policy-wrong-relay-url",
+            relay_enabled(relay.pinned_relay()),
+            SelectedForwardingConfig::default().with_controlled_relay(other_relay.pinned_relay()),
+            other_expected,
+        )
+        .await;
+        let same_url_other_roots = PinnedRelay::with_ca_roots(
+            relay.relay_url().clone(),
+            other_relay.ca_roots_der().to_vec(),
+        )
+        .expect("same URL with other trust roots");
+        let other_roots_expected = relay_enabled(same_url_other_roots.clone())
+            .bind_policy()
+            .expect("other roots expected policy");
+        assert_mismatch(
+            "prepared-policy-wrong-relay-roots",
+            relay_enabled(relay.pinned_relay()),
+            SelectedForwardingConfig::default().with_controlled_relay(same_url_other_roots),
+            other_roots_expected,
+        )
+        .await;
+
+        relay.shutdown().await.expect("first relay shutdown");
+        other_relay.shutdown().await.expect("second relay shutdown");
+    }
+
+    #[cfg(unix)]
+    async fn assert_dead_prepared_iroh_port_rejected_before_ready(
+        name: &str,
+        explicit_shutdown: bool,
+    ) {
+        let state = root(name);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&state)
+            .expect("dead prepared-port state");
+        let identity = NodeIdentity::load_or_create(&state).expect("dead prepared-port identity");
+        let (owner, port) = bind_owned(
+            identity.secret().expect("dead prepared-port secret"),
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0))),
+                pinned_relay: None,
+                relay_only: false,
+            },
+        )
+        .await
+        .expect("dead prepared endpoint");
+        let bind = port
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("dead prepared-port socket");
+        drop(identity);
+        if explicit_shutdown {
+            owner.shutdown().await.expect("pre-start owner shutdown");
+        } else {
+            drop(owner);
+        }
+
+        let (output, captured) = captured_node_output(NodeOperatorOutputPolicy::Legacy);
+        let outcome = start_node_with_shutdown_ownership_and_prepared_iroh_port(
+            NodeConfig {
+                state: state.clone(),
+                bind,
+                mission: test_mission(),
+                peers: Vec::new(),
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_millis(20),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default(),
+            output,
+            true,
+            false,
+            InitialTransportAdmission::SupervisedClosed,
+            None,
+            Some(port),
+        )
+        .await;
+        let error = match outcome {
+            Ok(running) => {
+                running
+                    .shutdown()
+                    .await
+                    .expect("unexpected dead-port node shutdown");
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let emitted_ready = captured.records().into_iter().any(|(stream, record)| {
+            stream == NodeOutputStream::Stdout && record.starts_with("READY ")
+        });
+        fs::remove_dir_all(state).expect("dead prepared-port cleanup");
+
+        assert!(!emitted_ready, "dead prepared port emitted READY");
+        assert!(matches!(
+            error,
+            Some(NodeError::Carrier(CarrierError::EndpointClosed))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropped_owner_prevents_prepared_port_readiness() {
+        // Break caught: cached port identity/policy/socket metadata must not
+        // let an already-dropped endpoint cross the READY handoff.
+        assert_dead_prepared_iroh_port_rejected_before_ready(
+            "prepared-port-owner-dropped-before-start",
+            false,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn explicitly_shutdown_owner_prevents_prepared_port_readiness() {
+        // Break caught: a prepared direct port invalidated by orderly owner
+        // shutdown must fail with the same typed pre-readiness result.
+        assert_dead_prepared_iroh_port_rejected_before_ready(
+            "prepared-port-owner-shutdown-before-start",
+            true,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn iroh_bind_policy_mismatch_diagnostics_are_bounded_and_redacted() {
+        // Break caught: normal error/debug formatting must not disclose relay
+        // topology or expand raw certificate bytes into an oversized record.
+        let relay = aster_iroh::test_utils::RelayFixture::spawn()
+            .await
+            .expect("diagnostic relay fixture");
+        let pinned = relay.pinned_relay();
+        let relay_host = pinned
+            .url()
+            .host_str()
+            .expect("diagnostic relay host")
+            .to_owned();
+        let raw_root_prefix = format!("{:?}", &pinned.ca_roots_der()[0][..16]);
+        let expected = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0))),
+            pinned_relay: None,
+            relay_only: false,
+        }
+        .bind_policy()
+        .expect("direct diagnostic policy");
+        let actual = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0))),
+            pinned_relay: Some(pinned),
+            relay_only: false,
+        }
+        .bind_policy()
+        .expect("relay diagnostic policy");
+        let error = NodeError::IrohBindPolicyMismatch { expected, actual };
+        for rendered in [format!("{error}"), format!("{error:?}")] {
+            assert!(rendered.len() < 1_024, "oversized policy diagnostic");
+            assert!(!rendered.contains(&relay_host), "relay host disclosed");
+            assert!(
+                !rendered.contains(&raw_root_prefix),
+                "raw CA root bytes disclosed"
+            );
+        }
+        relay.shutdown().await.expect("diagnostic relay shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn external_iroh_owner_shutdown_stops_accept_worker_once() {
+        // Break caught: endpoint closure is terminal, not a retryable inbound
+        // error that may consume CPU and flood operator output.
+        let state = root("prepared-owner-first-shutdown");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&state)
+            .expect("owner-first state");
+        let identity = NodeIdentity::load_or_create(&state).expect("owner-first identity");
+        let local_id = identity.id();
+        let (owner, port) = bind_owned(
+            identity.secret().expect("owner-first secret"),
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0))),
+                pinned_relay: None,
+                relay_only: false,
+            },
+        )
+        .await
+        .expect("owner-first endpoint");
+        drop(identity);
+        let peer_secret = (0u64..)
+            .find_map(|counter| {
+                let mut bytes = [0u8; 32];
+                bytes[..8].copy_from_slice(&counter.to_be_bytes());
+                let secret = aster_iroh::SecretKey::from_bytes(&bytes);
+                (secret.public() < local_id).then_some(secret)
+            })
+            .expect("lower carrier identity");
+        let peer_mission = issue_missions(1).remove(0);
+        let bind = port
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("owner-first socket");
+        let (output, captured) = captured_node_output(NodeOperatorOutputPolicy::Legacy);
+        let running = start_node_with_shutdown_ownership_and_prepared_iroh_port(
+            NodeConfig {
+                state: state.clone(),
+                bind,
+                mission: test_mission(),
+                peers: vec![MissionExpectedPeer {
+                    carrier: ExpectedPeer {
+                        id: peer_secret.public(),
+                        address: SocketAddr::from(([127, 0, 0, 1], 9)),
+                    },
+                    mission: peer_mission.identity,
+                }],
+                mutable_interests: MutableSourceInterests::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default(),
+            output,
+            true,
+            false,
+            InitialTransportAdmission::SupervisedClosed,
+            None,
+            Some(port),
+        )
+        .await
+        .expect("owner-first prepared readiness");
+        assert!(running.open_transport_admission());
+        sleep(Duration::from_millis(50)).await;
+        timeout(Duration::from_secs(2), owner.shutdown())
+            .await
+            .expect("external owner shutdown deadline")
+            .expect("external owner shutdown");
+        for _ in 0..3 {
+            running
+                .selected_events()
+                .status()
+                .await
+                .expect("node remains responsive after endpoint closure");
+            sleep(Duration::from_millis(25)).await;
+        }
+        let receipt = timeout(Duration::from_secs(2), running.shutdown())
+            .await
+            .expect("owner-first node shutdown deadline")
+            .expect("owner-first node shutdown");
+        assert_eq!(receipt.contact_errors, 1);
+        let inbound_error_records = captured
+            .records()
+            .into_iter()
+            .filter(|(stream, record)| {
+                *stream == NodeOutputStream::Stderr
+                    && record.starts_with("CONTACT direction=in status=error ")
+            })
+            .count();
+        assert_eq!(inbound_error_records, 1);
+        fs::remove_dir_all(state).expect("owner-first cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn prepared_iroh_port_preserves_event_state_record_and_blob_sessions() {
+        // Break caught: the prepared-port path must use the already-bound
+        // endpoint for every selected semantic lane, begin with admission
+        // closed, and leave endpoint shutdown with the external owner.
+        use crate::application::{
+            BlobReadPageRequest, BlobReadRequest, EventPollRequest, EventPublishRequest,
+            EventSubscriptionRequest, RecordPublishRequest, RecordQuery, StatePublishRequest,
+            StateQuery,
+        };
+
+        let test_root = root("prepared-iroh-port-all-classes");
+        let source_state = test_root.join("source");
+        let receiver_state = test_root.join("receiver");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&source_state)
+            .expect("source state");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&receiver_state)
+            .expect("receiver state");
+        let blob_path = test_root.join("prepared-port-blob.bin");
+        let blob_bytes = b"prepared Iroh port carries selected Blob bytes".to_vec();
+        fs::write(&blob_path, &blob_bytes).expect("prepared-port Blob source");
+
+        let source_identity = NodeIdentity::load_or_create(&source_state).expect("source identity");
+        let receiver_identity =
+            NodeIdentity::load_or_create(&receiver_state).expect("receiver identity");
+        let source_id = source_identity.id();
+        let receiver_id = receiver_identity.id();
+        let endpoint_config = || aster_iroh::IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct(SocketAddr::from(([127, 0, 0, 1], 0))),
+            pinned_relay: None,
+            relay_only: false,
+        };
+        let (source_owner, source_port) = aster_iroh::bind_owned(
+            source_identity.secret().expect("source secret"),
+            endpoint_config(),
+        )
+        .await
+        .expect("source owner and port");
+        let (receiver_owner, receiver_port) = aster_iroh::bind_owned(
+            receiver_identity.secret().expect("receiver secret"),
+            endpoint_config(),
+        )
+        .await
+        .expect("receiver owner and port");
+        drop((source_identity, receiver_identity));
+        let source_address = source_port
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("source IPv4 socket");
+        let receiver_address = receiver_port
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("receiver IPv4 socket");
+
+        let mut missions = issue_missions(2);
+        let source_mission = missions.remove(0);
+        let receiver_mission = missions.remove(0);
+        let topic = Topic::new("opaque").expect("topic");
+        let scope = Scope::new("test/runtime-contact").expect("scope");
+        let selector = SourceInterestSelector::new(topic.clone(), scope.clone(), false);
+        let receiver_interests =
+            MutableSourceInterests::new(vec![selector.clone()], vec![selector.clone()])
+                .with_blob(vec![selector]);
+        let source_config = NodeConfig {
+            state: source_state,
+            bind: source_address,
+            mission: source_mission.credentials,
+            peers: vec![MissionExpectedPeer {
+                carrier: ExpectedPeer {
+                    id: receiver_id,
+                    address: receiver_address,
+                },
+                mission: receiver_mission.identity,
+            }],
+            mutable_interests: MutableSourceInterests::default(),
+            sync_interval: Duration::from_millis(20),
+            run_for: None,
+            application: NodeApplication::Relay,
+        };
+        let receiver_config = NodeConfig {
+            state: receiver_state,
+            bind: receiver_address,
+            mission: receiver_mission.credentials,
+            peers: vec![MissionExpectedPeer {
+                carrier: ExpectedPeer {
+                    id: source_id,
+                    address: source_address,
+                },
+                mission: source_mission.identity,
+            }],
+            mutable_interests: receiver_interests,
+            sync_interval: Duration::from_millis(20),
+            run_for: None,
+            application: NodeApplication::Relay,
+        };
+        let source = with_test_semantic_version(
+            SEMANTIC_PROTOCOL_V9,
+            Box::pin(start_supervised_node_with_prepared_iroh_port(
+                source_config,
+                SelectedForwardingConfig::default(),
+                NodeOperatorOutputPolicy::default(),
+                source_port.clone(),
+            )),
+        )
+        .await
+        .expect("source prepared-port readiness");
+        let receiver = with_test_semantic_version(
+            SEMANTIC_PROTOCOL_V9,
+            Box::pin(start_supervised_node_with_prepared_iroh_port(
+                receiver_config,
+                SelectedForwardingConfig::default(),
+                NodeOperatorOutputPolicy::default(),
+                receiver_port.clone(),
+            )),
+        )
+        .await
+        .expect("receiver prepared-port readiness");
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            source
+                .selected_events()
+                .status()
+                .await
+                .expect("source closed-admission status")
+                .authenticated_contacts,
+            0
+        );
+        assert_eq!(
+            receiver
+                .selected_events()
+                .status()
+                .await
+                .expect("receiver closed-admission status")
+                .authenticated_contacts,
+            0
+        );
+
+        let receiver_events = receiver.selected_events();
+        let event_client = subscription_fixture_client(&receiver_events).await;
+        let event_subscription = receiver_events
+            .subscribe(EventSubscriptionRequest {
+                client: event_client.clone(),
+                operation_key: b"prepared-port-event-subscription".to_vec(),
+                topic: topic.clone(),
+                scope: scope.clone(),
+                include_descendant_scopes: false,
+            })
+            .await
+            .expect("Event subscription before admission");
+        let published_event = source
+            .selected_events()
+            .publish(EventPublishRequest {
+                operation_key: b"prepared-port-event".to_vec(),
+                predecessor: None,
+                topic: topic.clone(),
+                scope: scope.clone(),
+                priority: Priority::Priority,
+                logical_key: b"prepared-event".to_vec(),
+                payload: b"prepared Event payload".to_vec(),
+                tombstone: false,
+            })
+            .await
+            .expect("publish Event before admission");
+        let published_state = source
+            .selected_state()
+            .publish(StatePublishRequest {
+                operation_key: b"prepared-port-state".to_vec(),
+                topic: topic.clone(),
+                scope: scope.clone(),
+                priority: Priority::Priority,
+                logical_key: b"prepared-state".to_vec(),
+                payload: b"prepared State payload".to_vec(),
+                tombstone: false,
+            })
+            .await
+            .expect("publish State before admission");
+        let published_record = source
+            .selected_records()
+            .publish(RecordPublishRequest {
+                operation_key: b"prepared-port-record".to_vec(),
+                topic: topic.clone(),
+                scope: scope.clone(),
+                priority: Priority::Priority,
+                logical_key: b"prepared-record".to_vec(),
+                payload: b"prepared Record payload".to_vec(),
+                tombstone: false,
+            })
+            .await
+            .expect("publish Record before admission");
+        let published_blob = source
+            .selected_blobs()
+            .publish(
+                live_blob_request(b"prepared-port-blob", &topic, &scope),
+                File::open(&blob_path).expect("open prepared-port Blob"),
+            )
+            .await
+            .expect("publish Blob before admission");
+
+        assert!(source.open_transport_admission());
+        assert!(receiver.open_transport_admission());
+        let receiver_state_handle = receiver.selected_state();
+        let receiver_records = receiver.selected_records();
+        let receiver_blobs = receiver.selected_blobs();
+        let state_query = StateQuery {
+            topic: topic.clone(),
+            scope: scope.clone(),
+            logical_key: b"prepared-state".to_vec(),
+            include_recoverable_versions: false,
+        };
+        let record_query = RecordQuery {
+            topic: topic.clone(),
+            scope: scope.clone(),
+            logical_key: b"prepared-record".to_vec(),
+            include_superseded_versions: false,
+        };
+        let blob_read = BlobReadRequest {
+            id: published_blob.id,
+            topic: topic.clone(),
+            scope: scope.clone(),
+        };
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let event_ready = receiver_events
+                    .poll(EventPollRequest {
+                        client: event_client.clone(),
+                        subscription: event_subscription.id,
+                        delivery_limit: 8,
+                        scan_limit: 8,
+                    })
+                    .await
+                    .is_ok_and(|page| {
+                        page.deliveries
+                            .iter()
+                            .any(|delivery| delivery.event.id == published_event.id)
+                    });
+                let state_ready = receiver_state_handle
+                    .query(state_query.clone())
+                    .await
+                    .ok()
+                    .and_then(|projection| projection.current)
+                    .is_some_and(|state| state.id == published_state.id);
+                let record_ready = receiver_records
+                    .query(record_query.clone())
+                    .await
+                    .ok()
+                    .and_then(|projection| projection.current)
+                    .is_some_and(|record| record.id == published_record.id);
+                let blob_ready = receiver_blobs
+                    .read_page(BlobReadPageRequest {
+                        blob: blob_read.clone(),
+                        offset: 0,
+                        max_bytes: 1,
+                    })
+                    .await
+                    .is_ok_and(|page| page.as_bytes() == &blob_bytes[..1]);
+                if event_ready && state_ready && record_ready && blob_ready {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("prepared-port all-class convergence deadline");
+        assert_eq!(
+            read_live_blob_pages(&receiver_blobs, blob_read).await,
+            blob_bytes
+        );
+
+        let (source_receipt, receiver_receipt) =
+            tokio::join!(source.shutdown(), receiver.shutdown());
+        let source_receipt = source_receipt.expect("prepared-port source shutdown");
+        let receiver_receipt = receiver_receipt.expect("prepared-port receiver shutdown");
+        for (label, receipt) in [
+            ("prepared-port source", &source_receipt),
+            ("prepared-port receiver", &receiver_receipt),
+        ] {
+            assert!(receipt.contacts > 0, "{label} observed no contacts");
+            assert_eq!(
+                receipt.direct_contacts, receipt.contacts,
+                "{label} did not use only direct transport"
+            );
+            assert_eq!(receipt.relay_contacts, 0, "{label} used relay transport");
+            assert_eq!(
+                receipt.unknown_path_contacts, 0,
+                "{label} recorded an unknown transport path"
+            );
+        }
+
+        // Node shutdown can leave an already-aborted periodic dial in the
+        // externally owned endpoint's incoming QUIC queue. One-shot `accept`
+        // intentionally reports that attempt, so it is not a clean liveness
+        // probe. State-backed validation proves the actual ownership contract;
+        // fresh-endpoint port accept/connect behavior is covered in aster-iroh.
+        source_port
+            .validate_live()
+            .expect("source owner remains live after node shutdown");
+        receiver_port
+            .validate_live()
+            .expect("receiver owner remains live after node shutdown");
+        source_owner
+            .shutdown()
+            .await
+            .expect("source owner shutdown");
+        receiver_owner
+            .shutdown()
+            .await
+            .expect("receiver owner shutdown");
+        fs::remove_dir_all(test_root).expect("prepared-port test cleanup");
     }
 
     // The higher identity only accepts contacts. Its configured peer address is
@@ -54028,6 +59467,333 @@ mod tests {
         fs::remove_dir_all(state).expect("cleanup pending live-control state");
     }
 
+    #[cfg(unix)]
+    async fn assert_application_policy_lease_retains_fifo_position(
+        write: bool,
+        exercise_nonterminal_exit: bool,
+        shutdown_while_blocked: bool,
+    ) {
+        use std::num::NonZeroU64;
+
+        use crate::{
+            application::{
+                EventClientContext, EventClientId, EventPublicationSession,
+                EventSubscriptionRequest,
+            },
+            control_admin::RevocationRequest,
+        };
+
+        let state = root(if shutdown_while_blocked {
+            "application-policy-lease-blocked-shutdown"
+        } else if exercise_nonterminal_exit {
+            "application-policy-lease-nonterminal-exit"
+        } else if write {
+            "application-write-policy-lease-fifo"
+        } else {
+            "application-read-policy-lease-fifo"
+        });
+        fs::create_dir_all(&state).expect("policy-lease state");
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700))
+            .expect("owner-only policy-lease state");
+        let services = control_test_services(if write { [0xd1; 32] } else { [0xd2; 32] });
+        let policy_lock = Arc::new(RwLock::new(()));
+        let blocking_lease = policy_lock.clone().write_owned().await;
+        let (application_sender, application_receiver) =
+            mpsc::channel(APPLICATION_COMMAND_CAPACITY);
+        let application_admission = Arc::new(AtomicBool::new(true));
+        let (control_sender, control_receiver) = mpsc::channel(CONTROL_COMMAND_CAPACITY);
+        let (ordered_event_contact_sender, ordered_event_contact_receiver) =
+            mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let (shutdown_sender, shutdown_receiver) = mpsc::channel(1);
+        let (ready_sender, ready_receiver) = oneshot::channel();
+        let (before_loop_ready, before_loop_reached) = oneshot::channel();
+        let (before_loop_release, release_loop) = oneshot::channel();
+        let (zeroization_queued, _zeroization_observer) = oneshot::channel();
+        let (application_polled, mut application_poll_observer) = mpsc::unbounded_channel();
+        let (lease_observations, mut lease_observer) = mpsc::unbounded_channel();
+        let mut actor = tokio::spawn(run_node_actor_inner(
+            NodeConfig {
+                state: state.clone(),
+                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+                mission: services.authority.clone(),
+                peers: Vec::new(),
+                mutable_interests: Default::default(),
+                sync_interval: Duration::from_secs(60),
+                run_for: None,
+                application: NodeApplication::Relay,
+            },
+            SelectedForwardingConfig::default(),
+            Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
+            NodeActorChannels {
+                handle_sigint: false,
+                iroh_transport_enabled: false,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
+                automatic_event_transports: None,
+                embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
+                application_receiver,
+                application_admission,
+                transport_admission: Arc::new(TransportAdmission::open()),
+                control_receiver,
+                ordered_event_contact_receiver,
+                shutdown_receiver,
+                ready: ready_sender,
+                contact_activity: Arc::new(ContactActivityProbe::default()),
+                test_control: Some(RunNodeActorTestControl {
+                    allow_legacy_publication_fixture: false,
+                    policy_lease: Some(PolicyLeaseTestControl {
+                        lock: policy_lock,
+                        application_polled,
+                        observations: lease_observations,
+                    }),
+                    event_operation_audit: None,
+                    before_loop_ready,
+                    before_loop_release: release_loop,
+                    zeroization_queued,
+                    blob_worker_fatal_on_shutdown: false,
+                    blob_maintenance_gate: None,
+                    blob_final_read_gate: None,
+                    event_group_execution_gate: None,
+                    outbound_contact: None,
+                    contact_lifecycle: None,
+                    initial_peer_contact_activity: Vec::new(),
+                }),
+            },
+        ));
+        match timeout(Duration::from_secs(10), ready_receiver).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => panic!(
+                "policy-lease actor readiness channel failed ({error}); actor={:?}",
+                (&mut actor).await
+            ),
+            Err(error) => panic!(
+                "policy-lease actor readiness timed out ({error}); actor={:?}",
+                (&mut actor).await
+            ),
+        }
+        timeout(Duration::from_secs(10), before_loop_reached)
+            .await
+            .expect("policy-lease loop gate deadline")
+            .expect("policy-lease loop gate");
+
+        let mut blocked_status_response = None;
+        let command = if write {
+            let (response, _received) = oneshot::channel();
+            SelectedApplicationCommand::Event(SelectedEventCommand::Subscribe {
+                request: EventSubscriptionRequest {
+                    client: EventClientContext {
+                        client_id: EventClientId::new(b"policy-lease-test".to_vec())
+                            .expect("bounded client id"),
+                        session: EventPublicationSession::new(1).expect("nonzero session"),
+                    },
+                    operation_key: b"policy-lease-test".to_vec(),
+                    topic: services.topic.clone(),
+                    scope: services.scope.clone(),
+                    include_descendant_scopes: false,
+                },
+                response,
+            })
+        } else {
+            let (response, received) = oneshot::channel();
+            blocked_status_response = Some(received);
+            SelectedApplicationCommand::Event(SelectedEventCommand::Status { response })
+        };
+        application_sender
+            .send(command)
+            .await
+            .expect("queue application command");
+        before_loop_release.send(()).expect("release actor loop");
+        timeout(Duration::from_secs(10), application_poll_observer.recv())
+            .await
+            .expect("application lease poll deadline")
+            .expect("application lease polled");
+
+        if exercise_nonterminal_exit {
+            let contact = Arc::new(StalledOrderedContact::default());
+            let (response, closed_response) = oneshot::channel();
+            drop(closed_response);
+            ordered_event_contact_sender
+                .send(OrderedEventContactCommand {
+                    role: OrderedEventContactRole::Responder,
+                    contact: contact.clone(),
+                    peer: MissionPeerExpectation::new(
+                        contact.peer_evidence(),
+                        services.other.identity(),
+                    ),
+                    response,
+                    _session_permit: Arc::new(Semaphore::new(1))
+                        .try_acquire_owned()
+                        .expect("reserve ordered contact session"),
+                })
+                .await
+                .expect("queue cancelled ordered contact");
+            timeout(Duration::from_secs(10), async {
+                while contact.closes() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("cancelled ordered contact closes");
+            assert!(
+                timeout(Duration::from_secs(1), application_poll_observer.recv())
+                    .await
+                    .is_err(),
+                "a nonterminal scheduler exit must not recreate the application lease future"
+            );
+        }
+
+        if shutdown_while_blocked {
+            use crate::application::ApplicationErrorKind;
+
+            shutdown_sender.send(()).await.expect("request shutdown");
+            let error = timeout(
+                Duration::from_secs(10),
+                blocked_status_response
+                    .take()
+                    .expect("blocked shutdown uses a read command"),
+            )
+            .await
+            .expect("blocked application rejection deadline")
+            .expect("blocked application response")
+            .expect_err("blocked application command must be rejected");
+            assert_eq!(error.kind(), ApplicationErrorKind::StateUnavailable);
+            timeout(Duration::from_secs(10), actor)
+                .await
+                .expect("blocked policy-lease actor shutdown deadline")
+                .expect("join blocked policy-lease actor")
+                .expect("blocked policy-lease actor result");
+            drop(blocking_lease);
+            drop(application_sender);
+            drop(control_sender);
+            fs::remove_dir_all(state).expect("blocked policy-lease cleanup");
+            return;
+        }
+
+        let (control_response, _control_received) = oneshot::channel();
+        control_sender
+            .send(SelectedControlCommand::PublishRevocation {
+                request: RevocationRequest::new(
+                    services.other.identity(),
+                    NonZeroU64::new(1).expect("nonzero revocation epoch"),
+                ),
+                response: control_response,
+            })
+            .await
+            .expect("queue later control command");
+        assert_eq!(
+            timeout(Duration::from_secs(10), lease_observer.recv())
+                .await
+                .expect("control queue observation deadline")
+                .expect("control queue observation"),
+            PolicyLeaseObservation::ControlQueued
+        );
+
+        drop(blocking_lease);
+        assert_eq!(
+            timeout(Duration::from_secs(10), lease_observer.recv())
+                .await
+                .expect("first policy lease deadline")
+                .expect("first policy lease observation"),
+            PolicyLeaseObservation::Application,
+            "the earlier application lease must remain ahead of later control work"
+        );
+
+        shutdown_sender.send(()).await.expect("request shutdown");
+        timeout(Duration::from_secs(10), actor)
+            .await
+            .expect("policy-lease actor shutdown deadline")
+            .expect("join policy-lease actor")
+            .expect("policy-lease actor result");
+        drop(application_sender);
+        drop(control_sender);
+        fs::remove_dir_all(state).expect("policy-lease cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn application_read_policy_lease_retains_fifo_position() {
+        assert_application_policy_lease_retains_fifo_position(false, false, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn application_write_policy_lease_retains_fifo_position() {
+        assert_application_policy_lease_retains_fifo_position(true, false, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn application_policy_lease_survives_nonterminal_scheduler_exit() {
+        assert_application_policy_lease_retains_fifo_position(false, true, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn application_policy_lease_shutdown_drops_blocked_waiter() {
+        assert_application_policy_lease_retains_fifo_position(false, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn application_policy_lease_route_preserves_fifo_position_across_priority_change() {
+        let policy_lock = Arc::new(RwLock::new(()));
+        let blocking_lease = policy_lock.clone().write_owned().await;
+        let mut pending = Some(application_policy_lease_future(
+            policy_lock.clone(),
+            false,
+            #[cfg(all(test, unix))]
+            None,
+        ));
+
+        let mut routed = RoutedApplicationPolicyLease::route(&mut pending, false);
+        tokio::select! {
+            biased;
+            _ = await_application_policy_lease(&mut routed.ordinary) => {
+                panic!("application lease acquired while the blocking lease was held");
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(routed);
+
+        let mut routed = RoutedApplicationPolicyLease::route(&mut pending, true);
+        tokio::select! {
+            biased;
+            _ = await_application_policy_lease(&mut routed.priority) => {
+                panic!("application lease acquired while the blocking lease was held");
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(routed);
+
+        let mut later_control = Box::pin(policy_lock.clone().write_owned());
+        tokio::select! {
+            biased;
+            _ = &mut later_control => {
+                panic!("later control lease acquired while the blocking lease was held");
+            }
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(blocking_lease);
+
+        let mut routed = RoutedApplicationPolicyLease::route(&mut pending, true);
+        let application_lease = await_application_policy_lease(&mut routed.priority).await;
+        assert!(
+            timeout(Duration::from_millis(25), &mut later_control)
+                .await
+                .is_err(),
+            "later control work must remain blocked by the earlier application lease"
+        );
+        routed.priority.take();
+        drop(application_lease);
+        timeout(Duration::from_secs(1), later_control)
+            .await
+            .expect("later control lease proceeds after application completion");
+        drop(routed);
+        assert!(pending.is_none());
+    }
+
     #[tokio::test]
     async fn saturated_cloned_live_control_retries_do_not_starve_event_status_or_publish() {
         use std::{
@@ -54226,9 +59992,14 @@ mod tests {
             NodeActorChannels {
                 handle_sigint: true,
                 iroh_transport_enabled: true,
+                prepared_iroh_port: None,
+                deferred_iroh_port: None,
+                prebind_ready: None,
                 automatic_event_transports: None,
                 #[cfg(unix)]
                 embedded_zeroization: None,
+                automatic_iroh_event_peer: None,
+                automatic_iroh_event_registration: None,
                 application_receiver,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -54239,6 +60010,7 @@ mod tests {
                 contact_activity: Arc::new(ContactActivityProbe::default()),
                 test_control: Some(RunNodeActorTestControl {
                     allow_legacy_publication_fixture: false,
+                    policy_lease: None,
                     before_loop_ready,
                     before_loop_release: release_received,
                     zeroization_queued,
@@ -58307,18 +64079,8 @@ mod tests {
         Result<CompletedPeerContact, NodeError>,
         Result<CompletedPeerContact, NodeError>,
     ) {
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
+        let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+        let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_policy = Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal));
         let client_policy = Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal));
         let server_mission_id = server_mission.identity();
@@ -58393,7 +64155,7 @@ mod tests {
                                         peer: MissionExpectedPeer {
                                             carrier: ExpectedPeer {
                                                 id: server.id(),
-                                                address: loopback(&server),
+                                                address: port_loopback(&server),
                                             },
                                             mission: server_mission_id,
                                         }
@@ -58421,12 +64183,15 @@ mod tests {
             ),
         )
         .await;
-        if client_receipt.is_err() {
-            client.close().await;
-        }
         let server_receipt = server_task.await.expect("Blob server task");
-        client.close().await;
-        server.close().await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         (client_receipt, server_receipt)
     }
 
@@ -58724,6 +64489,146 @@ mod tests {
         assert_eq!(deferred_source.bridge_offered, 1);
         assert_eq!(deferred_receiver.bridge_applied, 1);
         assert_eq!(deferred_receiver.bridge_delivered, 1);
+
+        drop(source_store);
+        drop(receiver_store);
+        fs::remove_dir_all(source_state).expect("source cleanup");
+        fs::remove_dir_all(receiver_state).expect("receiver cleanup");
+    }
+
+    #[tokio::test]
+    async fn maintenance_initiator_defers_both_event_directions_and_transfers_mutable_classes() {
+        let services = control_test_services([0xd9; 32]);
+        let source_state = root("coordinated-maintenance-source");
+        let receiver_state = root("coordinated-maintenance-receiver");
+        fs::create_dir_all(&source_state).expect("source state");
+        fs::create_dir_all(&receiver_state).expect("receiver state");
+        let authority = services.member.mission_authority_id();
+        let source_store = Arc::new(
+            Store::open_for_mission(source_state.join(STORE_FILE), authority)
+                .expect("source store"),
+        );
+        let receiver_store = Arc::new(
+            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
+                .expect("receiver store"),
+        );
+        seed_test_event_subscription(
+            &receiver_store,
+            EventSubscriptionMode::Consume,
+            &services.topic,
+            &services.scope,
+            b"coordinated-maintenance",
+        );
+        seed_test_event_subscription(
+            &source_store,
+            EventSubscriptionMode::Consume,
+            &services.topic,
+            &services.scope,
+            b"coordinated-maintenance-reverse",
+        );
+        let mut source_sealer = open_test_sealer(&services.member);
+        let event_id = publish_test_epoch_one_event(
+            &source_store,
+            &mut source_sealer,
+            &services.topic,
+            &services.scope,
+            b"event-stays-selected",
+        );
+        let mut receiver_sealer = open_test_sealer(&services.other);
+        let reverse_event_id = publish_test_epoch_one_event(
+            &receiver_store,
+            &mut receiver_sealer,
+            &services.topic,
+            &services.scope,
+            b"reverse-event-stays-selected",
+        );
+        let state_id = publish_test_state(
+            &source_store,
+            &mut source_sealer,
+            &services.topic,
+            &services.scope,
+            b"maintenance/state",
+            b"state-value",
+        );
+        let record_id = publish_test_record(
+            &source_store,
+            &mut source_sealer,
+            &services.topic,
+            &services.scope,
+            b"maintenance/record",
+            b"record-value",
+        );
+        let blob_id = publish_test_blob(
+            &source_store,
+            &mut source_sealer,
+            &services.topic,
+            &services.scope,
+            1,
+            &[0x5a; 4 * 1024],
+        );
+        let interests = || {
+            let selector = || {
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false)
+            };
+            MutableSourceInterests::new(vec![selector()], vec![selector()])
+                .with_blob(vec![selector()])
+        };
+        let source_cache = test_event_route_cache(&source_store, &services.member);
+        let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
+
+        let (receiver_receipt, source_receipt) = COORDINATED_IROH_MAINTENANCE
+            .scope(
+                (),
+                blob_contact_test_pair_with_caches(
+                    source_store.clone(),
+                    services.member.clone(),
+                    interests(),
+                    source_cache,
+                    receiver_store.clone(),
+                    services.other.clone(),
+                    interests(),
+                    receiver_cache,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                ),
+            )
+            .await;
+
+        assert_eq!(source_receipt.deferred_event_lanes, 1);
+        assert_eq!(receiver_receipt.deferred_event_lanes, 1);
+        assert!(
+            receiver_store
+                .get_event(event_id)
+                .expect("receiver Event lookup")
+                .is_none()
+        );
+        assert!(
+            source_store
+                .get_event(reverse_event_id)
+                .expect("source reverse Event lookup")
+                .is_none()
+        );
+        assert!(
+            receiver_store
+                .get_state(state_id)
+                .expect("receiver State lookup")
+                .is_some()
+        );
+        assert!(
+            receiver_store
+                .get_record(record_id)
+                .expect("receiver Record lookup")
+                .is_some()
+        );
+        assert!(
+            receiver_store
+                .get_blob(blob_id)
+                .expect("receiver Blob lookup")
+                .is_some()
+        );
 
         drop(source_store);
         drop(receiver_store);
@@ -65445,6 +71350,7 @@ mod tests {
         ];
         let missions = [services.member, services.other];
         let mut stores = Vec::new();
+        let mut endpoint_owners = Vec::new();
         let mut endpoints = Vec::new();
         for (index, state) in states.iter().enumerate() {
             fs::create_dir_all(state).expect("isolated store parent");
@@ -65463,14 +71369,9 @@ mod tests {
                 b"current-stack-consume",
             );
             stores.push(store);
-            endpoints.push(
-                Endpoint::bind(
-                    aster_iroh::SecretKey::generate(),
-                    EndpointConfig::direct("127.0.0.1:0".parse().expect("loopback")),
-                )
-                .await
-                .expect("persistent endpoint"),
-            );
+            let (owner, port) = bind_owned_direct_test_endpoint().await;
+            endpoint_owners.push(owner);
+            endpoints.push(port);
         }
         let node = |index: usize| TestForwardingNode {
             store: stores[index].clone(),
@@ -65481,7 +71382,7 @@ mod tests {
             preopen_custody_races: vec![],
         };
         let ids = [endpoints[0].id(), endpoints[1].id()];
-        let addresses = [loopback(&endpoints[0]), loopback(&endpoints[1])];
+        let addresses = [port_loopback(&endpoints[0]), port_loopback(&endpoints[1])];
         if reconnect {
             let (client, server, _, _) = contact_test_pair_on_endpoints(
                 &endpoints[0],
@@ -65598,7 +71499,7 @@ mod tests {
         }
         assert_eq!([endpoints[0].id(), endpoints[1].id()], ids);
         assert_eq!(
-            [loopback(&endpoints[0]), loopback(&endpoints[1])],
+            [port_loopback(&endpoints[0]), port_loopback(&endpoints[1]),],
             addresses
         );
         let (client, server, _, _) = contact_test_pair_on_endpoints(
@@ -65617,8 +71518,8 @@ mod tests {
                 (2 * count) as u64
             );
         }
-        for endpoint in endpoints {
-            endpoint.close().await;
+        for owner in endpoint_owners {
+            owner.shutdown().await.expect("endpoint owner shutdown");
         }
         drop(stores);
         for state in states {
@@ -65655,18 +71556,8 @@ mod tests {
         Arc<AtomicBool>,
         Arc<AtomicBool>,
     ) {
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
+        let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+        let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let expected_client = client_node.mission.identity();
         let result = contact_test_pair_on_endpoints_with_interests(
             &server,
@@ -65678,14 +71569,20 @@ mod tests {
             client_interests,
         )
         .await;
-        client.close().await;
-        server.close().await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         result
     }
 
     async fn contact_test_pair_on_endpoints(
-        server: &Endpoint,
-        client: &Endpoint,
+        server: &IrohNodePort,
+        client: &IrohNodePort,
         expected_client: NodeId,
         server_node: TestForwardingNode,
         client_node: TestForwardingNode,
@@ -65708,8 +71605,8 @@ mod tests {
     }
 
     async fn contact_test_pair_on_endpoints_with_interests(
-        server: &Endpoint,
-        client: &Endpoint,
+        server: &IrohNodePort,
+        client: &IrohNodePort,
         expected_client: NodeId,
         server_node: TestForwardingNode,
         client_node: TestForwardingNode,
@@ -65792,7 +71689,7 @@ mod tests {
                             peer: MissionExpectedPeer {
                                 carrier: ExpectedPeer {
                                     id: server.id(),
-                                    address: loopback(server),
+                                    address: port_loopback(server),
                                 },
                                 mission: server_mission.identity(),
                             }
@@ -66249,12 +72146,7 @@ mod tests {
         assert_eq!(promoted_repeat_server.inserted, 0);
         assert_eq!(promoted_repeat_server.event_page_duplicates, 1);
 
-        let endpoint = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("receive-only address")),
-        )
-        .await
-        .expect("receive-only endpoint");
+        let (endpoint_owner, endpoint) = bind_owned_direct_test_endpoint().await;
         let snapshot = server_policy.snapshot().expect("receive-only snapshot");
         let attempted_clock = NodeCustodyClock::injected(server_clock_id, 2, 0);
         let event_route_cache = test_event_route_cache(&server_store, &server_mission);
@@ -66281,7 +72173,10 @@ mod tests {
         assert!(
             matches!(error, NodeError::Protocol(message) if message.contains("cannot initiate"))
         );
-        endpoint.close().await;
+        endpoint_owner
+            .shutdown()
+            .await
+            .expect("endpoint owner shutdown");
         drop(server_store);
         drop(client_store);
         fs::remove_dir_all(server_state).expect("server cleanup");
@@ -71683,18 +77578,8 @@ mod tests {
         let client_mission = issued.remove(0);
         let server_mission = issued.remove(0);
         let wrong_expected_client = issued.remove(0);
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
+        let (server_owner, server) = bind_owned_direct_test_endpoint().await;
+        let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_root = root("wrong-mission-server");
         let client_root = root("wrong-mission-client");
         fs::create_dir_all(&server_root).expect("server root");
@@ -71750,7 +77635,7 @@ mod tests {
             MissionExpectedPeer {
                 carrier: ExpectedPeer {
                     id: server.id(),
-                    address: loopback(&server),
+                    address: port_loopback(&server),
                 },
                 mission: server_mission.identity,
             },
@@ -71774,8 +77659,14 @@ mod tests {
         );
         assert_eq!(server_store.stats().expect("server stats").items, 0);
         assert_eq!(client_store.stats().expect("client stats").items, 0);
-        client.close().await;
-        server.close().await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         fs::remove_dir_all(server_root).expect("server cleanup");
         fs::remove_dir_all(client_root).expect("client cleanup");
     }

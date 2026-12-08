@@ -129,7 +129,7 @@ impl crate::Store {
         let backing = crate::open_read_only_store_backing(&path)?;
         let before = backing.identity;
         let database = redb::Builder::new()
-            .open_read_only_with_backend(redb::backends::FileBackend::new(backing.file)?)?;
+            .open_read_only_with_backend(redb::backends::FileBackend::new(backing.file))?;
         if before != crate::open_read_only_store_backing(&path)?.identity {
             return Err(StoreError::StoreBackingInvariant(
                 "backing path changed during read-only audit",
@@ -803,7 +803,7 @@ pub(crate) fn cleanup_retired_event_operations_write(
         std::ops::Bound::Unbounded
     };
     let mut aliases = Vec::new();
-    for row in reverse.range::<&[u8]>((
+    for row in reverse.range((
         std::ops::Bound::Included(transfer_id.as_bytes().as_slice()),
         upper,
     ))? {

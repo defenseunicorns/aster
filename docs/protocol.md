@@ -65,27 +65,16 @@ carrier can reuse the same serialized objects.
 
 ## 3. Primitive types and encoding
 
-The protocol has two deterministic encodings. Replication messages use the RFC
-8949 core deterministic encoding profile:
+Replication messages use the runtime binary frame encoding. The unused CBOR
+codec and its CDDL grammar have been removed; this does not change runtime
+frame bytes.
 
-- definite-length arrays, maps, byte strings, and text only;
-- shortest-width integer and length encodings;
-- integer map keys in deterministic encoded-key order;
-- no duplicate map keys;
-- valid UTF-8 and no floating-point values in protocol-owned structures;
-- no unregistered tags;
-- maximum nesting depth 16, maximum control-message size 1 MiB, and configured
-  byte/string/collection bounds before allocation;
-- signed bytes MUST already be deterministic; a receiver MUST NOT normalize an
-  invalid representation and then verify it.
-
-[`wire.cddl`](wire.cddl) defines those maps. Security objects—credentials, source envelopes,
-handshake flights, custody wrappers, controls, and Blob manifests—use the fixed,
-length-prefixed binary structures in [envelope.md](envelope.md); the
-semantic-v2/v3/v4/v5/v6/v7/v8 batch additions use the fixed structures in §6.1. Those readers reject
-truncation, trailing bytes, nonzero reserved fields, unknown critical kinds, and
-lengths above their field-specific bound before allocation. A security object is
-never reinterpreted as a CBOR object or vice versa.
+Security objects—credentials, source envelopes, handshake flights, custody
+wrappers, controls, and Blob manifests—use the fixed, length-prefixed binary
+structures in [envelope.md](envelope.md); the semantic-v2/v3/v4/v5/v6/v7/v8 batch
+additions use the fixed structures in §6.1. Those readers reject truncation,
+trailing bytes, nonzero reserved fields, unknown critical kinds, and lengths
+above their field-specific bound before allocation.
 
 Numeric registries in §19 define meaning. The exact domain prefixes, input-length
 words, signature messages, KDF salts, labels, and contexts are normative in
@@ -390,11 +379,8 @@ receiver never silently converts the compact item to format 2.
 
 A semantic-v1 session suppresses kinds `3..5` before inventory construction and
 rejects ObjectKind 3, `ASTRENV3`, and compact authentication wherever received.
-The receive gate applies to raw bytes: a semantic-v1 deterministic-CBOR decoder
-rejects a canonical message containing a kind-3 ObjectID, and a semantic-v1
-fixed-envelope decoder rejects an `ASTRENV3` header before route or content
-dispatch.
-This rule preserves all semantic-v1 format-2 bytes and corpus vectors exactly.
+The semantic-v1 fixed-envelope decoder rejects an `ASTRENV3` header before
+route or content dispatch. This rule preserves semantic-v1 format-2 bytes.
 A semantic-v2, semantic-v3, semantic-v4, semantic-v5, semantic-v6, semantic-v7, or semantic-v8 session accepts format-2 singleton fallback as
 well as valid format-3 proof/item representations. When both representations
 are published, they share ItemID but retain distinct EnvelopeIDs, receipts,
@@ -1916,8 +1902,13 @@ must not be treated as broadcast validation.
 
 ## 16. Discovery and link profiles
 
-Every IP local-discovery packet is exactly 64 bytes and has mandatory zero
-padding. An advertisement is `type=1 u8 || nonce[16] || proof[16] || zero[31]`.
+`aster-ip` and `aster-relay` no longer ship. The IP discovery, rendezvous, and
+framing descriptions in this section are retained only as historical protocol
+rationale; they are not current implementation or conformance claims.
+
+Every retired IP local-discovery packet was exactly 64 bytes and had mandatory
+zero padding. An advertisement was
+`type=1 u8 || nonce[16] || proof[16] || zero[31]`.
 The nonce is fresh OS cryptographic randomness. The provisioned 128-bit
 discovery token is never transmitted. The proof is the 16-byte output of
 HKDF-SHA-256 with salt `"aster/ip-discovery-proof/v1"`, IKM equal to the
@@ -1971,10 +1962,11 @@ a transport for an item. The reference runtime consumes MTU and retry timing;
 the high-level host currently selects configured carriers round-robin and does
 not yet optimize for cost, bandwidth, emission, or broadcast capability.
 
-The IP adapter prefixes opaque data with `type=0 u8` and accepts UDP datagrams no
-larger than 65,507 bytes only from an explicitly registered endpoint. A DATA
-datagram from any other source is discarded before route construction or core
-delivery. Explicit registration is either direct `register_peer` provisioning or
+The retired IP adapter prefixed opaque data with `type=0 u8` and accepted UDP
+datagrams no larger than 65,507 bytes only from an explicitly registered
+endpoint. A DATA datagram from any other source is discarded before route
+construction or core delivery. Explicit registration is either direct
+`register_peer` provisioning or
 an embedding's `register_endpoint` call after it selects a discovery- or
 rendezvous-produced candidate; discovering an address does not register its DATA
 route automatically. One nonblocking receive poll examines at most 64 UDP
@@ -2080,8 +2072,8 @@ live L2CAP or GATT I/O. Core persisted object progress and the Rust host's link
 pump are link neutral; the missing controller and physical run prevent a live
 claim that a transfer survives BTLE disconnect or MTU change.
 
-Every replication message is serializable; a future file carrier can exchange
-CBOR sequences across separate physical trips without a live call stack.
+Every replication message is serializable; a future file carrier could exchange
+serialized frames across separate physical trips without a live call stack.
 
 ## 17. Versioning and extensions
 
@@ -2166,8 +2158,7 @@ source object's earlier compatibility provenance.
 Eligibility filtering occurs before page limits so incompatible early rows
 cannot starve later compatible work.
 
-Deterministic-CBOR map keys `64` and above are ignorable extensions, while
-unknown keys `0..63` fail. Fixed-binary registries are closed. The current
+Fixed-binary registries are closed. The current
 source-envelope decoder rejects unknown data classes, so opaque forwarding of a
 future class is aspirational rather than implemented behavior. New semantics,
 formats, or registry entries MUST allocate new values rather than changing
@@ -2222,7 +2213,8 @@ and fixture writers do not provide an ordinary application publishing lane.
 This local API addition allocates no semantic version, source-envelope format,
 reconciliation frame, or stable mesh registry value. Reference window,
 fairness, and session-rotation values are implementation bounds rather than
-protocol data-rate limits or supported-target performance claims.
+protocol data-rate limits or supported-target performance claims. See the
+[local agent guide](quickstart/connect-agent.md) for publication and recovery.
 
 The reference adapter and authenticated adjacency enforce these work,
 outbound, and replay limits:
@@ -2243,19 +2235,10 @@ outbound, and replay limits:
 | streamed Blob publication | zero through 8 GiB and at most 8,192 native 1-MiB `ASTRBS02` segments | one bounded map/reorder/sink pipeline writes the same authenticated pack records later carried by DATA; provisional bytes remain charged until atomic lifecycle promotion; exact operation retry recovers durable local progress |
 | live Blob plaintext page | at most 512 KiB; an empty Blob has an empty terminal page | zero or overbound requests are rejected; the returned allocation zeroizes on drop; durable/cache/depot coherence loss is actor-fatal |
 | logical sends per pump | 128 | remaining due work keeps its monotonic deadline |
-| UDP datagrams examined per adapter poll | 64 | yields `None`; a later poll may continue queued input |
 | discardable unauthenticated carrier failures per runtime pump | 64 | yields with the contact intact; subsequent valid input can progress |
 | durable/deferred WANTs | 10,000 objects by default | compact metadata remains retryable without retaining ciphertext or payload |
 | incomplete fragment transfers | 16 transfers, 4 MiB aggregate, 10-minute idle TTL | exact per-transfer routes prevent cross-route assembly; idle/least-recently-active partial route and reassembly state are evicted together |
 | completed transfer records | 1,024 entries | FIFO eviction; conflicting unauthenticated route/transfer-ID reuse is discarded within the per-pump failure budget |
-| discovery recent announcements | 128 entries, 30-second TTL | new announcement returns backpressure until an entry expires |
-| discovery pending confirmations | 256 globally, 8 per canonical source IP, 30-second TTL | exact source-socket/announcement key; excess admission is ignored |
-| discovery emitted responses | 1,024 globally, 32 per canonical source IP, 30-second TTL | exact source-socket/announcement/challenge key; excess admission is ignored |
-| rendezvous client attempts | 128 entries, 120-second TTL | zero tokens reject; responses are one-shot and bound to the attempt's server and selected peer endpoint |
-| rendezvous waiting registrations | 4,096 globally, 64 per canonical source IP, absolute 120-second TTL | at most 64 datagrams are processed per poll; duplicates cannot refresh lifetime; excess admission is ignored |
-| rendezvous global response egress | 4,096-byte burst, 1,024 bytes/second monotonic refill | both replies atomically reserve their exact combined payload bytes; exhaustion retains the first registration |
-| rendezvous per-source response egress | 1,024-byte burst, 256 bytes/second monotonic refill per distinct canonical source; 4,096 entries; 120-second idle TTL | each distinct source is charged the full pair once; IPv4-mapped IPv6 is canonicalized; shared NATs share a budget; source state is created only on successful atomic reservation |
-| relay inbound header/body | 120-second header; body is 30 seconds plus length at 1,024 bps (542 seconds maximum) | deadline closes the client link and releases queued capacity |
 | DATA production per WANT | 16 messages of at most 64 KiB payload each | each backend batch is queued before expanding the next WANT; excess returns backpressure |
 | INTEREST selectors | 256 topics, 256 scopes, 4,096 topic-by-scope work units | rejected before inventory selection |
 | live State/Record inventory | 4,096 items and 16 MiB per class | startup authenticates retained network-profile rows; admission rejects excess |
@@ -2303,13 +2286,11 @@ and visible quota/eviction policy. Evictions and conflicts surface to the app.
 | source envelope format | 2 singleton hybrid authentication; semantics 2 through 8 add 3 content-committing batch authentication |
 | batch authentication mode | 1 exact proof reference, Merkle path, and P-256 item signature |
 | suite | `0x0001` provisional hybrid reference suite |
-| map field | unknown `0..63` critical; unknown `64..2^64-1` optional |
 
 New allocations require specification text, conformance vectors, security and
 compatibility analysis, and a unique numeric value. Reusing a withdrawn value is
 forbidden. The closed fixed-binary magic, kind, and role registries are in
-[envelope.md](envelope.md) §2; the deterministic-CBOR field registry is in
-[wire.cddl](wire.cddl).
+[envelope.md](envelope.md) §2.
 
 ## 20. Known bounds
 

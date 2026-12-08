@@ -46,9 +46,9 @@ From the repository root:
 
 ```sh
 mise install
-cargo test -p aster-ble-linux --bin aster-btle-ring1 --no-fail-fast
+cargo test -p aster-transport-startup --bin aster-btle-ring1 --no-fail-fast
 cargo build --locked \
-  -p aster-node -p aster-agent -p asterctl -p aster-ble-linux \
+  -p aster-node -p aster-agent -p asterctl -p aster-transport-startup \
   --bin aster --bin aster-agent --bin asterctl --bin aster-btle-ring1
 
 ASTER_BTLE_LAB="$(mktemp -d)"

@@ -938,7 +938,7 @@ pub(crate) fn cleanup_numbered_results_write(
         );
         let next = write
             .open_table(RESULT_BY_EVENT)?
-            .range::<&[u8]>((lower, upper))?
+            .range((lower, upper))?
             .next()
             .transpose()?
             .map(|(key, value)| (key.value().to_vec(), value.value().to_vec()));

@@ -4,6 +4,7 @@
 
 mod discovery_credentials;
 
+pub use aster_crypto::btle_discovery_hmac_sha256 as zeroizing_hmac_sha256;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub use discovery_credentials::fuzz_parse_discovery_credential_artifact;

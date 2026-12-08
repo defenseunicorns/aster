@@ -14,12 +14,13 @@ use std::{
     fmt,
     net::SocketAddr,
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-#[cfg(feature = "nearby-discovery")]
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "nearby-discovery")]
 use std::{
     collections::BTreeMap,
@@ -43,6 +44,7 @@ use iroh::{
 };
 #[cfg(feature = "nearby-discovery")]
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
+use sha2::{Digest, Sha256};
 #[cfg(feature = "nearby-discovery")]
 use swarm_discovery::{
     Discoverer as SwarmDiscoverer, DropGuard as SwarmDiscoveryGuard, IpClass as SwarmIpClass,
@@ -572,6 +574,153 @@ pub struct EndpointConfig {
     pub max_exchange_bytes: usize,
 }
 
+/// Complete bind-time configuration for one externally owned Iroh endpoint.
+#[derive(Clone, Debug)]
+pub struct IrohEndpointStartupConfig {
+    /// Existing bounded carrier endpoint configuration.
+    pub endpoint: EndpointConfig,
+    /// Optional exact operator-pinned relay and trust boundary.
+    pub pinned_relay: Option<PinnedRelay>,
+    /// Disables direct IP transport and requires `pinned_relay` when true.
+    pub relay_only: bool,
+}
+
+/// Immutable bind mode of an owned Iroh endpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum IrohBindMode {
+    /// Direct IP transport with no relay configured.
+    Direct,
+    /// Direct IP transport plus one exact pinned relay.
+    DirectAndPinnedRelay,
+    /// One exact pinned relay with direct IP transport disabled.
+    PinnedRelayOnly,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum IrohRelayTrustSet {
+    EmbeddedWebPki,
+    ExplicitCaRoots(Arc<[Vec<u8>]>),
+}
+
+/// Equality-comparable bind policy carried by every owned node port.
+#[derive(Clone, Eq, PartialEq)]
+pub struct IrohBindPolicy {
+    mode: IrohBindMode,
+    relay_url: Option<RelayUrl>,
+    relay_trust: Option<IrohRelayTrustSet>,
+}
+
+impl IrohBindPolicy {
+    /// Returns the exact direct/relay mode installed at bind time.
+    pub const fn mode(&self) -> IrohBindMode {
+        self.mode
+    }
+
+    fn relay_url_fingerprint(&self) -> Option<BindPolicyFingerprint> {
+        self.relay_url.as_ref().map(|url| {
+            BindPolicyFingerprint::digest(
+                b"aster-iroh-bind-policy-relay-url-v1\0",
+                url.to_string().as_bytes(),
+            )
+        })
+    }
+
+    fn relay_trust_summary(&self) -> (usize, Option<BindPolicyFingerprint>) {
+        match self.relay_trust.as_ref() {
+            None => (0, None),
+            Some(IrohRelayTrustSet::EmbeddedWebPki) => (
+                0,
+                Some(BindPolicyFingerprint::digest(
+                    b"aster-iroh-bind-policy-relay-trust-v1\0",
+                    b"embedded-webpki",
+                )),
+            ),
+            Some(IrohRelayTrustSet::ExplicitCaRoots(roots)) => {
+                let mut digest = Sha256::new();
+                digest.update(b"aster-iroh-bind-policy-relay-trust-v1\0");
+                digest.update((roots.len() as u64).to_be_bytes());
+                for root in roots.iter() {
+                    digest.update((root.len() as u64).to_be_bytes());
+                    digest.update(root);
+                }
+                (
+                    roots.len(),
+                    Some(BindPolicyFingerprint(digest.finalize().into())),
+                )
+            }
+        }
+    }
+}
+
+struct BindPolicyFingerprint([u8; 32]);
+
+impl BindPolicyFingerprint {
+    fn digest(domain: &[u8], value: &[u8]) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(domain);
+        digest.update(value);
+        Self(digest.finalize().into())
+    }
+}
+
+impl fmt::Debug for BindPolicyFingerprint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for IrohBindPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (relay_root_count, relay_trust_fingerprint) = self.relay_trust_summary();
+        formatter
+            .debug_struct("IrohBindPolicy")
+            .field("mode", &self.mode)
+            .field("relay_url_fingerprint", &self.relay_url_fingerprint())
+            .field("relay_root_count", &relay_root_count)
+            .field("relay_trust_fingerprint", &relay_trust_fingerprint)
+            .finish()
+    }
+}
+
+impl IrohEndpointStartupConfig {
+    /// Derives the immutable, non-secret bind policy for this startup request.
+    pub fn bind_policy(&self) -> Result<IrohBindPolicy, IrohError> {
+        let Some(relay) = self.pinned_relay.as_ref() else {
+            if self.relay_only {
+                return Err(CarrierError::Configuration(
+                    "relay-only endpoint ownership requires a pinned relay".into(),
+                ));
+            }
+            return Ok(IrohBindPolicy {
+                mode: IrohBindMode::Direct,
+                relay_url: None,
+                relay_trust: None,
+            });
+        };
+        let relay_trust = if relay.ca_roots_der().is_empty() {
+            IrohRelayTrustSet::EmbeddedWebPki
+        } else {
+            let mut roots = relay.ca_roots_der().to_vec();
+            roots.sort_unstable();
+            roots.dedup();
+            IrohRelayTrustSet::ExplicitCaRoots(roots.into())
+        };
+        Ok(IrohBindPolicy {
+            mode: if self.relay_only {
+                IrohBindMode::PinnedRelayOnly
+            } else {
+                IrohBindMode::DirectAndPinnedRelay
+            },
+            relay_url: Some(relay.url().clone()),
+            relay_trust: Some(relay_trust),
+        })
+    }
+}
+
 impl EndpointConfig {
     /// Creates a loopback-friendly direct configuration with conservative bounds.
     pub fn direct(bind: SocketAddr) -> Self {
@@ -587,10 +736,16 @@ impl EndpointConfig {
 /// Carrier failure at a bounded, operator-visible stage.
 #[derive(Debug)]
 pub enum CarrierError {
-    /// Invalid local or peer configuration.
+    /// Invalid local carrier configuration.
     Configuration(String),
+    /// The authenticated peer emitted bytes that violate carrier framing.
+    Protocol(String),
+    /// The local adapter violated its own lifecycle or sequencing invariant.
+    Invariant(String),
     /// An Iroh or QUIC operation failed.
     Transport(String),
+    /// The sole endpoint owner was dropped or explicitly shut down.
+    EndpointClosed,
     /// A bounded operation made no progress before its deadline.
     Timeout(&'static str),
     /// An authenticated endpoint was not in the configured peer set.
@@ -600,13 +755,23 @@ pub enum CarrierError {
     FrameTooLarge { actual: usize, maximum: usize },
     /// One length-delimited turn exceeded the caller-owned aggregate byte bound.
     TurnTooLarge { actual: u64, maximum: u64 },
+    /// A peer-advertised frame length exceeded the local receive bound.
+    RemoteFrameTooLarge { actual: usize, maximum: usize },
+    /// Peer frames exceeded the local aggregate receive bound for one turn.
+    RemoteTurnTooLarge { actual: u64, maximum: u64 },
 }
+
+/// Iroh startup and operational failure returned by the ownership-split API.
+pub type IrohError = CarrierError;
 
 impl fmt::Display for CarrierError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Configuration(message) => write!(formatter, "carrier configuration: {message}"),
+            Self::Protocol(message) => write!(formatter, "carrier protocol: {message}"),
+            Self::Invariant(message) => write!(formatter, "carrier invariant: {message}"),
             Self::Transport(message) => write!(formatter, "carrier transport: {message}"),
+            Self::EndpointClosed => formatter.write_str("carrier endpoint is closed"),
             Self::Timeout(stage) => write!(formatter, "carrier timed out during {stage}"),
             Self::UnauthorizedPeer(peer) => write!(formatter, "unauthorized carrier peer {peer}"),
             Self::FrameTooLarge { actual, maximum } => {
@@ -621,6 +786,14 @@ impl fmt::Display for CarrierError {
                     "carrier turn is at least {actual} bytes; maximum is {maximum}"
                 )
             }
+            Self::RemoteFrameTooLarge { actual, maximum } => write!(
+                formatter,
+                "peer carrier frame is at least {actual} bytes; maximum is {maximum}"
+            ),
+            Self::RemoteTurnTooLarge { actual, maximum } => write!(
+                formatter,
+                "peer carrier turn is at least {actual} bytes; maximum is {maximum}"
+            ),
         }
     }
 }
@@ -638,6 +811,304 @@ pub struct Endpoint {
     nearby_discovery_occupied: Arc<AtomicBool>,
 }
 
+/// Sole explicit shutdown authority for one endpoint created by [`bind_owned`].
+///
+/// This owner is deliberately not cloneable and exposes no carrier operations.
+/// Operational users receive an [`IrohNodePort`] instead.
+pub struct IrohEndpointOwner {
+    state: Option<Arc<OwnedEndpointState>>,
+}
+
+/// Cloneable, non-owning operational capability for an externally owned endpoint.
+///
+/// The port exposes the concrete operations used by the selected node while
+/// withholding endpoint shutdown and ownership transfer.
+#[derive(Clone)]
+pub struct IrohNodePort {
+    state: Weak<OwnedEndpointState>,
+    id: EndpointId,
+    bound_sockets: Arc<[SocketAddr]>,
+    bind_policy: IrohBindPolicy,
+}
+
+struct OwnedEndpointState {
+    endpoint: Endpoint,
+    owner_alive: AtomicBool,
+    revoked: tokio::sync::watch::Sender<bool>,
+}
+
+impl OwnedEndpointState {
+    fn ensure_alive(&self) -> Result<(), CarrierError> {
+        if self.owner_alive.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(CarrierError::EndpointClosed)
+        }
+    }
+
+    fn revoke(&self) {
+        self.owner_alive.store(false, Ordering::Release);
+        self.revoked.send_replace(true);
+    }
+
+    fn subscribe_revocation(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.revoked.subscribe()
+    }
+}
+
+async fn wait_for_endpoint_revocation(receiver: &mut tokio::sync::watch::Receiver<bool>) {
+    if *receiver.borrow() {
+        return;
+    }
+    while receiver.changed().await.is_ok() {
+        if *receiver.borrow() {
+            return;
+        }
+    }
+}
+
+/// Binds one externally owned endpoint and separates shutdown authority from
+/// the cloneable operational node capability.
+pub async fn bind_owned(
+    secret: SecretKey,
+    config: IrohEndpointStartupConfig,
+) -> Result<(IrohEndpointOwner, IrohNodePort), IrohError> {
+    let bind_policy = config.bind_policy()?;
+    let endpoint = match (config.relay_only, config.pinned_relay) {
+        (false, None) => Endpoint::bind(secret, config.endpoint).await?,
+        (false, Some(relay)) => Endpoint::bind_with_relay(secret, config.endpoint, relay).await?,
+        (true, Some(relay)) => Endpoint::bind_relay_only(secret, config.endpoint, relay).await?,
+        (true, None) => {
+            return Err(CarrierError::Configuration(
+                "relay-only endpoint ownership requires a pinned relay".into(),
+            ));
+        }
+    };
+    let id = endpoint.id();
+    let bound_sockets = endpoint.bound_sockets().into();
+    let (revoked, _) = tokio::sync::watch::channel(false);
+    let state = Arc::new(OwnedEndpointState {
+        endpoint,
+        owner_alive: AtomicBool::new(true),
+        revoked,
+    });
+    let port = IrohNodePort {
+        state: Arc::downgrade(&state),
+        id,
+        bound_sockets,
+        bind_policy,
+    };
+    Ok((IrohEndpointOwner { state: Some(state) }, port))
+}
+
+impl IrohEndpointOwner {
+    /// Closes the endpoint and waits for its background tasks.
+    pub async fn shutdown(mut self) -> Result<(), IrohError> {
+        let state = self
+            .state
+            .take()
+            .expect("owned endpoint shutdown consumes live owner exactly once");
+        state.revoke();
+        state.endpoint.inner.close().await;
+        Ok(())
+    }
+}
+
+impl Drop for IrohEndpointOwner {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            state.revoke();
+        }
+    }
+}
+
+impl IrohNodePort {
+    fn state(&self) -> Result<Arc<OwnedEndpointState>, CarrierError> {
+        let state = self.state.upgrade().ok_or(CarrierError::EndpointClosed)?;
+        state.ensure_alive()?;
+        Ok(state)
+    }
+
+    /// Validates that the external endpoint owner is still live.
+    ///
+    /// Prepared node startup uses this state-backed check before publishing
+    /// readiness; cached identity, socket, and policy metadata are insufficient.
+    pub fn validate_live(&self) -> Result<(), CarrierError> {
+        let _state = self.state()?;
+        Ok(())
+    }
+
+    /// Returns the authenticated endpoint identity.
+    pub fn id(&self) -> EndpointId {
+        self.id
+    }
+
+    /// Returns the actual local sockets after binding.
+    pub fn bound_sockets(&self) -> Vec<SocketAddr> {
+        self.bound_sockets.to_vec()
+    }
+
+    /// Returns the immutable, non-secret endpoint bind policy.
+    pub const fn bind_policy(&self) -> &IrohBindPolicy {
+        &self.bind_policy
+    }
+
+    /// Waits for the configured pinned relay registration to become usable.
+    pub async fn wait_relay_ready(&self) -> Result<(), CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let result = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.wait_relay_ready() => result,
+        };
+        result?;
+        state.ensure_alive()
+    }
+
+    /// Connects to the exact expected identity at its explicit direct address.
+    pub async fn connect(&self, peer: ExpectedPeer) -> Result<Connection, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let connection = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.connect(peer) => result,
+        }?;
+        #[cfg(test)]
+        pause_test_owned_return_gate(&TEST_OWNED_CONNECT_RETURN_GATE).await;
+        if let Err(error) = state.ensure_alive() {
+            connection.close();
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    /// Connects using initial direct candidates and the exact pinned relay.
+    pub async fn connect_route(&self, route: &PeerRoute) -> Result<Connection, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let connection = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.connect_route(route) => result,
+        }?;
+        if let Err(error) = state.ensure_alive() {
+            connection.close();
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    /// Accepts one connection from the fixed carrier roster.
+    pub async fn accept(&self, allowed: &BTreeSet<EndpointId>) -> Result<Connection, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let connection = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.accept(allowed) => result,
+        }?;
+        #[cfg(test)]
+        pause_test_owned_return_gate(&TEST_OWNED_ACCEPT_RETURN_GATE).await;
+        if let Err(error) = state.ensure_alive() {
+            connection.close();
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    /// Creates a stateful inbound acceptor for a fixed carrier roster.
+    pub fn inbound_acceptor(&self, allowed: &BTreeSet<EndpointId>) -> InboundAcceptor {
+        InboundAcceptor::new_owned(
+            self.state.clone(),
+            InboundAuthorization::Rostered(Arc::new(allowed.clone())),
+        )
+    }
+
+    /// Creates a stateful acceptor for candidates awaiting mission authorization.
+    pub fn inbound_candidate_acceptor(&self) -> InboundAcceptor {
+        InboundAcceptor::new_owned(self.state.clone(), InboundAuthorization::Candidate)
+    }
+
+    #[cfg(feature = "nearby-discovery")]
+    /// Connects to one expected identity through installed nearby lookup.
+    pub async fn connect_discovered(
+        &self,
+        expected_id: EndpointId,
+    ) -> Result<Connection, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let connection = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.connect_discovered(expected_id) => result,
+        }?;
+        if let Err(error) = state.ensure_alive() {
+            connection.close();
+            return Err(error);
+        }
+        Ok(connection)
+    }
+
+    #[cfg(feature = "nearby-discovery")]
+    /// Starts nearby lookup on explicit local IPv4 interfaces.
+    pub fn start_nearby_discovery_on_ipv4_interfaces(
+        &self,
+        window: Duration,
+        interfaces: Vec<Ipv4Addr>,
+    ) -> Result<NearbyDiscoverySession, CarrierError> {
+        let state = self.state()?;
+        let session = state
+            .endpoint
+            .start_nearby_discovery_on_ipv4_interfaces(window, interfaces)?;
+        if let Err(error) = state.ensure_alive() {
+            session.stop();
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    #[cfg(feature = "nearby-discovery")]
+    /// Prepares an exclusive nearby browser without installing its provider.
+    pub async fn prepare_nearby_browser_on_ipv4_interfaces(
+        &self,
+        window: Duration,
+        interfaces: Vec<Ipv4Addr>,
+    ) -> Result<PreparedNearbyDiscoveryBrowser, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let prepared = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.prepare_nearby_browser_on_ipv4_interfaces(window, interfaces) => result,
+        }?;
+        state.ensure_alive()?;
+        Ok(prepared)
+    }
+
+    #[cfg(feature = "nearby-discovery")]
+    /// Starts one nearby browser on explicit local IPv4 interfaces.
+    pub async fn start_nearby_browser_on_ipv4_interfaces(
+        &self,
+        window: Duration,
+        interfaces: Vec<Ipv4Addr>,
+    ) -> Result<NearbyDiscoveryBrowser, CarrierError> {
+        let state = self.state()?;
+        let mut revoked = state.subscribe_revocation();
+        let browser = tokio::select! {
+            biased;
+            () = wait_for_endpoint_revocation(&mut revoked) => Err(CarrierError::EndpointClosed),
+            result = state.endpoint.start_nearby_browser_on_ipv4_interfaces(window, interfaces) => result,
+        }?;
+        if let Err(error) = state.ensure_alive() {
+            browser.stop();
+            return Err(error);
+        }
+        Ok(browser)
+    }
+}
+
 #[derive(Clone)]
 enum InboundAuthorization {
     Rostered(Arc<BTreeSet<EndpointId>>),
@@ -651,12 +1122,53 @@ enum InboundAuthorization {
 /// bounded slots, and the oldest pending handshake is retired when all slots
 /// are occupied so a stalled peer cannot monopolize admission indefinitely.
 pub struct InboundAcceptor {
-    endpoint: Endpoint,
+    endpoint: InboundAcceptorEndpoint,
     authorization: InboundAuthorization,
     handshakes: JoinSet<Result<Connection, CarrierError>>,
     handshake_order: VecDeque<AbortHandle>,
     #[cfg(test)]
     test_handshake_gates: VecDeque<TestHandshakeGate>,
+}
+
+enum InboundAcceptorEndpoint {
+    Legacy(Endpoint),
+    Owned(Weak<OwnedEndpointState>),
+}
+
+struct InboundEndpointLease {
+    endpoint: Endpoint,
+    state: Option<Arc<OwnedEndpointState>>,
+}
+
+impl InboundEndpointLease {
+    fn ensure_alive(&self) -> Result<(), CarrierError> {
+        match self.state.as_ref() {
+            Some(state) => state.ensure_alive(),
+            None => Ok(()),
+        }
+    }
+
+    async fn revoked(&self) {
+        match self.state.as_ref() {
+            Some(state) => {
+                let mut revoked = state.subscribe_revocation();
+                wait_for_endpoint_revocation(&mut revoked).await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    fn authorize_connection(
+        &self,
+        result: Result<Connection, CarrierError>,
+    ) -> Result<Connection, CarrierError> {
+        let connection = result?;
+        if let Err(error) = self.ensure_alive() {
+            connection.close();
+            return Err(error);
+        }
+        Ok(connection)
+    }
 }
 
 #[cfg(test)]
@@ -665,10 +1177,30 @@ struct TestHandshakeGate {
     release: tokio::sync::oneshot::Receiver<()>,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_OWNED_CONNECT_RETURN_GATE: std::cell::RefCell<Option<TestHandshakeGate>>;
+    static TEST_OWNED_ACCEPT_RETURN_GATE: std::cell::RefCell<Option<TestHandshakeGate>>;
+}
+
+#[cfg(test)]
+async fn pause_test_owned_return_gate(
+    gate: &'static tokio::task::LocalKey<std::cell::RefCell<Option<TestHandshakeGate>>>,
+) {
+    let gate = gate
+        .try_with(|slot| slot.borrow_mut().take())
+        .ok()
+        .flatten();
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        let _ = gate.release.await;
+    }
+}
+
 impl InboundAcceptor {
     fn new(endpoint: Endpoint, authorization: InboundAuthorization) -> Self {
         Self {
-            endpoint,
+            endpoint: InboundAcceptorEndpoint::Legacy(endpoint),
             authorization,
             handshakes: JoinSet::new(),
             handshake_order: VecDeque::new(),
@@ -677,24 +1209,54 @@ impl InboundAcceptor {
         }
     }
 
+    fn new_owned(endpoint: Weak<OwnedEndpointState>, authorization: InboundAuthorization) -> Self {
+        Self {
+            endpoint: InboundAcceptorEndpoint::Owned(endpoint),
+            authorization,
+            handshakes: JoinSet::new(),
+            handshake_order: VecDeque::new(),
+            #[cfg(test)]
+            test_handshake_gates: VecDeque::new(),
+        }
+    }
+
+    fn endpoint(&self) -> Result<InboundEndpointLease, CarrierError> {
+        match &self.endpoint {
+            InboundAcceptorEndpoint::Legacy(endpoint) => Ok(InboundEndpointLease {
+                endpoint: endpoint.clone(),
+                state: None,
+            }),
+            InboundAcceptorEndpoint::Owned(endpoint) => {
+                let state = endpoint.upgrade().ok_or(CarrierError::EndpointClosed)?;
+                state.ensure_alive()?;
+                Ok(InboundEndpointLease {
+                    endpoint: state.endpoint.clone(),
+                    state: Some(state),
+                })
+            }
+        }
+    }
+
     /// Returns the next carrier-authenticated connection without allowing an
     /// earlier incomplete handshake to block acceptance of later attempts.
     pub async fn accept(&mut self) -> Result<Connection, CarrierError> {
         loop {
-            let endpoint = self.endpoint.clone();
-            let accept_timeout = endpoint.config.connect_timeout;
+            let lease = self.endpoint()?;
+            let accept_timeout = lease.endpoint.config.connect_timeout;
             tokio::select! {
+                biased;
+                () = lease.revoked() => return Err(CarrierError::EndpointClosed),
                 completed = self.handshakes.join_next_with_id(), if !self.handshakes.is_empty() => {
                     if let Some(result) = self.handle_completion(
                         completed.expect("nonempty inbound handshake set has a completion"),
                     ) {
-                        return result;
+                        return lease.authorize_connection(result);
                     }
                 }
-                incoming = timeout(accept_timeout, endpoint.inner.accept()) => {
+                incoming = timeout(accept_timeout, lease.endpoint.inner.accept()) => {
                     let incoming = incoming
                         .map_err(|_| CarrierError::Timeout("accept"))?
-                        .ok_or_else(|| CarrierError::Transport("endpoint stopped accepting".into()))?;
+                        .ok_or(CarrierError::EndpointClosed)?;
                     let incoming = if incoming.remote_addr_validated() {
                         incoming
                     } else {
@@ -720,7 +1282,7 @@ impl InboundAcceptor {
                     };
                     self.spawn_handshake(incoming);
                     if let Some(result) = displaced {
-                        return result;
+                        return lease.authorize_connection(result);
                     }
                 }
             }
@@ -728,7 +1290,13 @@ impl InboundAcceptor {
     }
 
     fn spawn_handshake(&mut self, incoming: iroh::endpoint::Incoming) {
-        let endpoint = self.endpoint.clone();
+        let lease = match self.endpoint() {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.handshakes.spawn(async move { Err(error) });
+                return;
+            }
+        };
         let authorization = self.authorization.clone();
         #[cfg(test)]
         let gate = self.test_handshake_gates.pop_front();
@@ -738,7 +1306,16 @@ impl InboundAcceptor {
                 let _ = gate.entered.send(());
                 let _ = gate.release.await;
             }
-            endpoint.finish_incoming(incoming, &authorization).await
+            let connection = tokio::select! {
+                biased;
+                () = lease.revoked() => return Err(CarrierError::EndpointClosed),
+                result = lease.endpoint.finish_incoming(incoming, &authorization) => result,
+            }?;
+            if let Err(error) = lease.ensure_alive() {
+                connection.close();
+                return Err(error);
+            }
+            Ok(connection)
         });
         self.handshake_order.push_back(handle);
     }
@@ -756,7 +1333,7 @@ impl InboundAcceptor {
         match completed {
             Ok((_, result)) => Some(result),
             Err(error) if error.is_cancelled() => None,
-            Err(_) => Some(Err(CarrierError::Transport(
+            Err(_) => Some(Err(CarrierError::Invariant(
                 "inbound handshake task stopped unexpectedly".into(),
             ))),
         }
@@ -1843,7 +2420,7 @@ impl Endpoint {
         let incoming = timeout(self.config.connect_timeout, self.inner.accept())
             .await
             .map_err(|_| CarrierError::Timeout("accept"))?
-            .ok_or_else(|| CarrierError::Transport("endpoint stopped accepting".into()))?;
+            .ok_or(CarrierError::EndpointClosed)?;
         timeout(self.config.connect_timeout, incoming)
             .await
             .map_err(|_| CarrierError::Timeout("handshake"))?
@@ -1873,7 +2450,7 @@ impl Endpoint {
             return Ok(());
         }
         connection.close(1u8.into(), b"carrier profile mismatch");
-        Err(CarrierError::Transport(
+        Err(CarrierError::Protocol(
             "negotiated carrier security profile mismatch".into(),
         ))
     }
@@ -1997,7 +2574,7 @@ impl UniTurnState {
                 *self = Self::SendingSecond;
                 Ok(UniTurnPosition::Second)
             }
-            _ => Err(CarrierError::Transport(
+            _ => Err(CarrierError::Invariant(
                 "unidirectional turn send is concurrent, reordered, or extra".into(),
             )),
         }
@@ -2013,7 +2590,7 @@ impl UniTurnState {
                 *self = Self::ReceivingSecond;
                 Ok(UniTurnPosition::Second)
             }
-            _ => Err(CarrierError::Transport(
+            _ => Err(CarrierError::Invariant(
                 "unidirectional turn receive is concurrent, reordered, or extra".into(),
             )),
         }
@@ -2029,7 +2606,7 @@ impl UniTurnState {
                 *self = Self::Complete;
                 Ok(())
             }
-            _ => Err(CarrierError::Transport(
+            _ => Err(CarrierError::Invariant(
                 "unidirectional send turn completed out of phase".into(),
             )),
         }
@@ -2045,7 +2622,7 @@ impl UniTurnState {
                 *self = Self::Complete;
                 Ok(())
             }
-            _ => Err(CarrierError::Transport(
+            _ => Err(CarrierError::Invariant(
                 "unidirectional receive turn completed out of phase".into(),
             )),
         }
@@ -2065,7 +2642,7 @@ impl UniTurnState {
                 *self = Self::Complete;
                 Ok(())
             }
-            _ => Err(CarrierError::Transport(
+            _ => Err(CarrierError::Invariant(
                 "unidirectional turn skip is concurrent or extra".into(),
             )),
         }
@@ -2081,7 +2658,7 @@ fn lock_uni_turn_state(
 ) -> Result<std::sync::MutexGuard<'_, UniTurnState>, CarrierError> {
     state
         .lock()
-        .map_err(|_| CarrierError::Transport("unidirectional turn state is poisoned".into()))
+        .map_err(|_| CarrierError::Invariant("unidirectional turn state is poisoned".into()))
 }
 
 /// Owned sender for one ordered, bounded unidirectional carrier turn.
@@ -2238,16 +2815,16 @@ impl Connection {
     pub fn begin_additional_uni_pair(&self) -> Result<(), CarrierError> {
         let mut state = lock_uni_turn_state(&self.uni_turn_state)?;
         if *state != UniTurnState::Complete {
-            return Err(CarrierError::Transport(
+            return Err(CarrierError::Invariant(
                 "previous uni-turn pair is incomplete".into(),
             ));
         }
         let mut admission = self
             .additional_uni_pair
             .lock()
-            .map_err(|_| CarrierError::Transport("uni-turn pair admission lock poisoned".into()))?;
+            .map_err(|_| CarrierError::Invariant("uni-turn pair admission lock poisoned".into()))?;
         let role = admission.take().ok_or_else(|| {
-            CarrierError::Transport("additional uni-turn pair already admitted".into())
+            CarrierError::Invariant("additional uni-turn pair already admitted".into())
         })?;
         *state = UniTurnState::initial(role);
         Ok(())
@@ -2307,7 +2884,7 @@ impl Connection {
                 &exporter_context,
             )
             .map_err(|_| {
-                CarrierError::Transport("QUIC TLS channel-binding derivation failed".into())
+                CarrierError::Invariant("QUIC TLS channel-binding derivation failed".into())
             })?;
         Ok(ChannelBinding(binding))
     }
@@ -2681,7 +3258,7 @@ impl Connection {
                 .await
                 .map_err(|error| map_read_error(error, RESPONSE_CONSUMED_MARKER.len()))?;
             if marker != RESPONSE_CONSUMED_MARKER {
-                return Err(CarrierError::Transport(
+                return Err(CarrierError::Protocol(
                     "invalid session completion marker".into(),
                 ));
             }
@@ -2750,7 +3327,7 @@ impl BoundedSendStream {
         body: &[u8],
     ) -> Result<(), CarrierError> {
         if self.complete {
-            return Err(CarrierError::Transport(
+            return Err(CarrierError::Invariant(
                 "stream direction is complete".into(),
             ));
         }
@@ -2801,7 +3378,7 @@ impl BoundedSendStream {
 
     pub async fn finish(&mut self) -> Result<(), CarrierError> {
         if self.complete {
-            return Err(CarrierError::Transport(
+            return Err(CarrierError::Invariant(
                 "stream direction is complete".into(),
             ));
         }
@@ -2877,14 +3454,14 @@ impl BoundedReceiveStream {
         let mut offset = 0;
         while offset < observed.len() {
             let Some(read) = self.read_some(&mut observed[offset..]).await? else {
-                return Err(CarrierError::Transport(
+                return Err(CarrierError::Protocol(
                     "truncated stream-pair preamble".into(),
                 ));
             };
             offset += read;
         }
         if &observed != self.magic {
-            return Err(CarrierError::Transport("stream-pair role mismatch".into()));
+            return Err(CarrierError::Protocol("stream-pair role mismatch".into()));
         }
         self.started = true;
         Ok(())
@@ -2895,7 +3472,7 @@ impl BoundedReceiveStream {
             return Ok(None);
         }
         if self.complete {
-            return Err(CarrierError::Transport("stream direction failed".into()));
+            return Err(CarrierError::Invariant("stream direction failed".into()));
         }
         self.ensure_started().await?;
         let mut length = [0u8; 4];
@@ -2908,7 +3485,7 @@ impl BoundedReceiveStream {
                     return Ok(None);
                 }
                 None => {
-                    return Err(CarrierError::Transport(
+                    return Err(CarrierError::Protocol(
                         "truncated stream frame length".into(),
                     ));
                 }
@@ -2916,21 +3493,22 @@ impl BoundedReceiveStream {
             }
         }
         let frame_len = decode_uni_frame_length(length, self.max_frame_bytes)?;
-        let encoded = 4_u64
-            .checked_add(frame_len as u64)
-            .ok_or(CarrierError::TurnTooLarge {
-                actual: u64::MAX,
-                maximum: self.max_stream_bytes,
-            })?;
-        let next = self
-            .read_bytes
-            .checked_add(encoded)
-            .ok_or(CarrierError::TurnTooLarge {
-                actual: u64::MAX,
-                maximum: self.max_stream_bytes,
-            })?;
+        let encoded =
+            4_u64
+                .checked_add(frame_len as u64)
+                .ok_or(CarrierError::RemoteTurnTooLarge {
+                    actual: u64::MAX,
+                    maximum: self.max_stream_bytes,
+                })?;
+        let next =
+            self.read_bytes
+                .checked_add(encoded)
+                .ok_or(CarrierError::RemoteTurnTooLarge {
+                    actual: u64::MAX,
+                    maximum: self.max_stream_bytes,
+                })?;
         if next > self.max_stream_bytes {
-            return Err(CarrierError::TurnTooLarge {
+            return Err(CarrierError::RemoteTurnTooLarge {
                 actual: next,
                 maximum: self.max_stream_bytes,
             });
@@ -2939,9 +3517,7 @@ impl BoundedReceiveStream {
         let mut offset = 0;
         while offset < frame.len() {
             let Some(read) = self.read_some(&mut frame[offset..]).await? else {
-                return Err(CarrierError::Transport(
-                    "truncated stream frame body".into(),
-                ));
+                return Err(CarrierError::Protocol("truncated stream frame body".into()));
             };
             offset += read;
         }
@@ -2980,12 +3556,12 @@ impl SendUniTurn {
         E: From<CarrierError>,
     {
         if self.complete {
-            return Err(E::from(CarrierError::Transport(
+            return Err(E::from(CarrierError::Invariant(
                 "unidirectional send turn is already complete".into(),
             )));
         }
         if frame.is_empty() {
-            return Err(E::from(CarrierError::Transport(
+            return Err(E::from(CarrierError::Invariant(
                 "unidirectional frame must be nonempty".into(),
             )));
         }
@@ -3075,7 +3651,7 @@ impl SendUniTurn {
     /// Finishes this transport stream without waiting for a peer receipt.
     pub async fn finish(&mut self) -> Result<(), CarrierError> {
         if self.complete {
-            return Err(CarrierError::Transport(
+            return Err(CarrierError::Invariant(
                 "unidirectional send turn is already complete".into(),
             ));
         }
@@ -3118,7 +3694,7 @@ impl ReceiveUniTurn {
             match self.read_some(&mut magic[read..]).await? {
                 Some(count) => read += count,
                 None => {
-                    return Err(self.fail_with(CarrierError::Transport(
+                    return Err(self.fail_with(CarrierError::Protocol(
                         "truncated unidirectional turn preamble".into(),
                     )));
                 }
@@ -3133,7 +3709,7 @@ impl ReceiveUniTurn {
             return Ok(None);
         }
         if self.complete {
-            return Err(CarrierError::Transport(
+            return Err(CarrierError::Invariant(
                 "unidirectional receive turn failed before EOF".into(),
             ));
         }
@@ -3150,8 +3726,9 @@ impl ReceiveUniTurn {
                     return Ok(None);
                 }
                 None => {
-                    return Err(self
-                        .fail_with(CarrierError::Transport("truncated uni frame length".into())));
+                    return Err(
+                        self.fail_with(CarrierError::Protocol("truncated uni frame length".into()))
+                    );
                 }
                 Some(read) => length_read += read,
             }
@@ -3162,19 +3739,19 @@ impl ReceiveUniTurn {
         let encoded_bytes = std::mem::size_of::<u32>()
             .checked_add(frame_len)
             .ok_or_else(|| {
-                self.fail_with(CarrierError::TurnTooLarge {
+                self.fail_with(CarrierError::RemoteTurnTooLarge {
                     actual: usize::MAX as u64,
                     maximum: self.max_turn_bytes as u64,
                 })
             })?;
         let next_total = self.read_bytes.checked_add(encoded_bytes).ok_or_else(|| {
-            self.fail_with(CarrierError::TurnTooLarge {
+            self.fail_with(CarrierError::RemoteTurnTooLarge {
                 actual: usize::MAX as u64,
                 maximum: self.max_turn_bytes as u64,
             })
         })?;
         if next_total > self.max_turn_bytes {
-            return Err(self.fail_with(CarrierError::TurnTooLarge {
+            return Err(self.fail_with(CarrierError::RemoteTurnTooLarge {
                 actual: next_total as u64,
                 maximum: self.max_turn_bytes as u64,
             }));
@@ -3187,7 +3764,7 @@ impl ReceiveUniTurn {
                 Some(read) => frame_read += read,
                 None => {
                     return Err(
-                        self.fail_with(CarrierError::Transport("truncated uni frame body".into()))
+                        self.fail_with(CarrierError::Protocol("truncated uni frame body".into()))
                     );
                 }
             }
@@ -3251,7 +3828,7 @@ fn validate_uni_turn_magic(magic: &[u8; UNI_TURN_MAGIC.len()]) -> Result<(), Car
     if magic == UNI_TURN_MAGIC {
         Ok(())
     } else {
-        Err(CarrierError::Transport(
+        Err(CarrierError::Protocol(
             "invalid unidirectional turn preamble".into(),
         ))
     }
@@ -3262,13 +3839,15 @@ fn decode_uni_frame_length(
     maximum: usize,
 ) -> Result<usize, CarrierError> {
     let actual = usize::try_from(u32::from_be_bytes(encoded))
-        .map_err(|_| CarrierError::Transport("uni frame length overflows".into()))?;
+        .map_err(|_| CarrierError::Protocol("uni frame length overflows".into()))?;
     if actual == 0 {
-        return Err(CarrierError::Transport(
+        return Err(CarrierError::Protocol(
             "unidirectional frame must be nonempty".into(),
         ));
     }
-    ensure_frame_bound(actual, maximum)?;
+    if actual > maximum {
+        return Err(CarrierError::RemoteFrameTooLarge { actual, maximum });
+    }
     Ok(actual)
 }
 
@@ -3329,7 +3908,7 @@ fn ensure_frame_bound(actual: usize, maximum: usize) -> Result<(), CarrierError>
 
 fn map_read_error(error: ReadToEndError, maximum: usize) -> CarrierError {
     match error {
-        ReadToEndError::TooLong => CarrierError::FrameTooLarge {
+        ReadToEndError::TooLong => CarrierError::RemoteFrameTooLarge {
             actual: maximum.saturating_add(1),
             maximum,
         },
@@ -3476,6 +4055,348 @@ mod tests {
         (server, client, server_connection, client_connection)
     }
 
+    fn owned_startup_config() -> IrohEndpointStartupConfig {
+        IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct("127.0.0.1:0".parse().expect("address")),
+            pinned_relay: None,
+            relay_only: false,
+        }
+    }
+
+    fn port_loopback(port: &IrohNodePort) -> SocketAddr {
+        port.bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .expect("IPv4 loopback binding")
+    }
+
+    async fn assert_owned_socket_rebinds_promptly(address: SocketAddr) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let rebound = bind_owned(
+                SecretKey::generate(),
+                IrohEndpointStartupConfig {
+                    endpoint: EndpointConfig::direct(address),
+                    pinned_relay: None,
+                    relay_only: false,
+                },
+            )
+            .await;
+            match rebound {
+                Ok((owner, port)) => {
+                    assert_eq!(port_loopback(&port), address);
+                    owner.shutdown().await.expect("rebound owner shutdown");
+                    return;
+                }
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("owned socket was not released promptly: {error}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn owned_node_port_connects_and_only_owner_shutdown_closes_endpoint() {
+        // Break caught: the prepared node capability must retain real carrier
+        // operations, while endpoint shutdown remains with the separate owner.
+        let (server_owner, server) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("server owner and port");
+        let (client_owner, client) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("client owner and port");
+        let allowed = BTreeSet::from([client.id()]);
+        let accepting = tokio::spawn({
+            let server = server.clone();
+            async move { server.accept(&allowed).await.expect("accept through port") }
+        });
+        let client_connection = client
+            .connect(ExpectedPeer {
+                id: server.id(),
+                address: port_loopback(&server),
+            })
+            .await
+            .expect("connect through port");
+        let server_connection = accepting.await.expect("accept task");
+        client_connection.close();
+        server_connection.close();
+
+        server_owner.shutdown().await.expect("owner shutdown");
+        let stopped = match timeout(Duration::from_secs(1), server.accept(&BTreeSet::new()))
+            .await
+            .expect("closed endpoint reports promptly")
+        {
+            Ok(_) => panic!("owner shutdown closes endpoint while port remains"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(stopped, CarrierError::EndpointClosed),
+            "unexpected post-shutdown error: {stopped}"
+        );
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+    }
+
+    #[tokio::test]
+    async fn dropping_owner_invalidates_every_retained_port() {
+        // Break caught: a cloneable operational port must not retain endpoint
+        // lifetime after the sole owner is dropped without explicit shutdown.
+        let mut config = owned_startup_config();
+        config.endpoint.connect_timeout = Duration::from_millis(25);
+        let (owner, port) = bind_owned(SecretKey::generate(), config)
+            .await
+            .expect("owner and port");
+        let retained = port.clone();
+        drop(owner);
+
+        for candidate in [port, retained] {
+            assert!(matches!(
+                candidate.accept(&BTreeSet::new()).await,
+                Err(CarrierError::EndpointClosed)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_shutdown_releases_bound_socket_while_ports_are_retained() {
+        // Break caught: retained non-owning capabilities must not keep the UDP
+        // resource alive after explicit owner shutdown completes.
+        let (owner, port) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("owner and port");
+        let retained = port.clone();
+        let address = port_loopback(&port);
+
+        owner.shutdown().await.expect("owner shutdown");
+        assert_owned_socket_rebinds_promptly(address).await;
+        for candidate in [port, retained] {
+            assert!(matches!(
+                candidate.accept(&BTreeSet::new()).await,
+                Err(CarrierError::EndpointClosed)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_drop_revokes_connect_completed_before_authority_return() {
+        // Break caught: a connect future that upgraded the weak state before
+        // owner revocation must not return freshly minted connection authority.
+        let (server_owner, server) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("server owner and port");
+        let (client_owner, client) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("client owner and port");
+        let client_address = port_loopback(&client);
+        let allowed = BTreeSet::from([client.id()]);
+        let accepting = tokio::spawn({
+            let server = server.clone();
+            async move { server.accept(&allowed).await }
+        });
+        let (entered_send, entered_receive) = tokio::sync::oneshot::channel();
+        let (release_send, release_receive) = tokio::sync::oneshot::channel();
+        let connecting = tokio::spawn(TEST_OWNED_CONNECT_RETURN_GATE.scope(
+            std::cell::RefCell::new(Some(TestHandshakeGate {
+                entered: entered_send,
+                release: release_receive,
+            })),
+            {
+                let client = client.clone();
+                let server = server.clone();
+                async move {
+                    client
+                        .connect(ExpectedPeer {
+                            id: server.id(),
+                            address: port_loopback(&server),
+                        })
+                        .await
+                }
+            },
+        ));
+        timeout(Duration::from_secs(2), entered_receive)
+            .await
+            .expect("connect reached authority-return gate")
+            .expect("connect gate sender");
+
+        drop(client_owner);
+        release_send.send(()).expect("release connect return");
+        let result = connecting.await.expect("connect task");
+        assert!(matches!(result, Err(CarrierError::EndpointClosed)));
+
+        if let Ok(connection) = accepting.await.expect("accept task") {
+            connection.close();
+        }
+        assert_owned_socket_rebinds_promptly(client_address).await;
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
+    }
+
+    #[tokio::test]
+    async fn owner_drop_revokes_accept_completed_before_authority_return() {
+        // Break caught: a completed accept cannot escape after the sole owner
+        // is dropped while the operation still holds upgraded endpoint state.
+        let (server_owner, server) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("server owner and port");
+        let (client_owner, client) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("client owner and port");
+        let server_address = port_loopback(&server);
+        let allowed = BTreeSet::from([client.id()]);
+        let (entered_send, entered_receive) = tokio::sync::oneshot::channel();
+        let (release_send, release_receive) = tokio::sync::oneshot::channel();
+        let accepting = tokio::spawn(TEST_OWNED_ACCEPT_RETURN_GATE.scope(
+            std::cell::RefCell::new(Some(TestHandshakeGate {
+                entered: entered_send,
+                release: release_receive,
+            })),
+            {
+                let server = server.clone();
+                async move { server.accept(&allowed).await }
+            },
+        ));
+        let client_connection = client
+            .connect(ExpectedPeer {
+                id: server.id(),
+                address: server_address,
+            })
+            .await
+            .expect("client connect");
+        timeout(Duration::from_secs(2), entered_receive)
+            .await
+            .expect("accept reached authority-return gate")
+            .expect("accept gate sender");
+
+        drop(server_owner);
+        release_send.send(()).expect("release accept return");
+        let result = accepting.await.expect("accept task");
+        assert!(matches!(result, Err(CarrierError::EndpointClosed)));
+
+        client_connection.close();
+        assert_owned_socket_rebinds_promptly(server_address).await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+    }
+
+    #[tokio::test]
+    async fn owner_drop_revokes_inbound_handshake_after_upgrade() {
+        // Break caught: an inbound handshake spawned from upgraded weak state
+        // must observe owner revocation before returning a connection.
+        let (server_owner, server) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("server owner and port");
+        let (client_owner, client) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("client owner and port");
+        let server_address = port_loopback(&server);
+        let allowed = BTreeSet::from([client.id()]);
+        let mut acceptor = server.inbound_acceptor(&allowed);
+        let (entered_send, entered_receive) = tokio::sync::oneshot::channel();
+        let (release_send, release_receive) = tokio::sync::oneshot::channel();
+        acceptor.test_handshake_gates.push_back(TestHandshakeGate {
+            entered: entered_send,
+            release: release_receive,
+        });
+        let accepting = tokio::spawn(async move { acceptor.accept().await });
+        let connecting = tokio::spawn({
+            let client = client.clone();
+            let server = server.clone();
+            async move {
+                client
+                    .connect(ExpectedPeer {
+                        id: server.id(),
+                        address: server_address,
+                    })
+                    .await
+            }
+        });
+        timeout(Duration::from_secs(2), entered_receive)
+            .await
+            .expect("inbound handshake upgraded endpoint state")
+            .expect("inbound handshake gate sender");
+
+        drop(server_owner);
+        let _ = release_send.send(());
+        let result = timeout(Duration::from_secs(2), accepting)
+            .await
+            .expect("revoked inbound handshake returns promptly")
+            .expect("accept task");
+        assert!(matches!(result, Err(CarrierError::EndpointClosed)));
+
+        if let Ok(Ok(Ok(connection))) = timeout(Duration::from_secs(2), connecting).await {
+            connection.close();
+        }
+        assert_owned_socket_rebinds_promptly(server_address).await;
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+    }
+
+    #[test]
+    fn bind_policy_canonicalizes_the_explicit_ca_trust_set() {
+        // Break caught: prepared startup needs stable equality for the trust
+        // set, independent of certificate input ordering.
+        let first = unrelated_valid_ca_root();
+        let second = unrelated_valid_ca_root();
+        let relay_url: RelayUrl = "https://relay.invalid/".parse().expect("relay URL");
+        let left = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct("127.0.0.1:0".parse().expect("address")),
+            pinned_relay: Some(
+                PinnedRelay::with_ca_roots(relay_url.clone(), [first.clone(), second.clone()])
+                    .expect("left relay"),
+            ),
+            relay_only: false,
+        }
+        .bind_policy()
+        .expect("left policy");
+        let reordered = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct("127.0.0.1:0".parse().expect("address")),
+            pinned_relay: Some(
+                PinnedRelay::with_ca_roots(relay_url.clone(), [second, first])
+                    .expect("reordered relay"),
+            ),
+            relay_only: false,
+        }
+        .bind_policy()
+        .expect("reordered policy");
+        let different = IrohEndpointStartupConfig {
+            endpoint: EndpointConfig::direct("127.0.0.1:0".parse().expect("address")),
+            pinned_relay: Some(
+                PinnedRelay::with_ca_roots(relay_url, [unrelated_valid_ca_root()])
+                    .expect("different relay"),
+            ),
+            relay_only: false,
+        }
+        .bind_policy()
+        .expect("different policy");
+
+        assert_eq!(left, reordered);
+        assert_ne!(left, different);
+    }
+
+    #[cfg(feature = "nearby-discovery")]
+    #[tokio::test]
+    async fn owned_node_port_retains_nearby_discovery_capability() {
+        // Break caught: splitting endpoint ownership must not strand the
+        // selected node's nearby address-lookup operations on the owner type.
+        let (owner, port) = bind_owned(SecretKey::generate(), owned_startup_config())
+            .await
+            .expect("owner and discovery port");
+        let session = port
+            .start_nearby_discovery_on_ipv4_interfaces(MIN_NEARBY_DISCOVERY_WINDOW, Vec::new())
+            .expect("nearby discovery through port");
+        session.stop();
+        owner.shutdown().await.expect("owner shutdown");
+    }
+
     fn uni_deadline() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(2)
     }
@@ -3520,7 +4441,6 @@ mod tests {
             .to_vec()
     }
 
-    #[cfg(feature = "test-utils")]
     fn unrelated_valid_ca_root() -> Vec<u8> {
         let mut parameters =
             rcgen::CertificateParams::new(vec!["unrelated-root.invalid".to_owned()])
@@ -5456,7 +6376,7 @@ mod tests {
                 pair.data.read_bytes = prior;
                 assert!(matches!(
                     pair.data.read_frame().await,
-                    Err(CarrierError::TurnTooLarge { actual, maximum: bound })
+                    Err(CarrierError::RemoteTurnTooLarge { actual, maximum: bound })
                         if actual == expected_actual && bound == maximum
                 ));
                 assert_eq!(pair.data.read_bytes, prior);
@@ -5628,7 +6548,7 @@ mod tests {
             .expect("accept malformed turn");
         assert!(matches!(
             turn.read_frame().await,
-            Err(CarrierError::Transport(message)) if message.contains("truncated uni frame length")
+            Err(CarrierError::Protocol(message)) if message.contains("truncated uni frame length")
         ));
 
         sender_connection.close();
@@ -5657,7 +6577,7 @@ mod tests {
             .expect("accept truncated body");
         assert!(matches!(
             turn.read_frame().await,
-            Err(CarrierError::Transport(message)) if message.contains("truncated uni frame body")
+            Err(CarrierError::Protocol(message)) if message.contains("truncated uni frame body")
         ));
         sender_connection.close();
         client.close().await;
@@ -5687,7 +6607,7 @@ mod tests {
         );
         assert!(matches!(
             turn.read_frame().await,
-            Err(CarrierError::Transport(message)) if message.contains("truncated uni frame length")
+            Err(CarrierError::Protocol(message)) if message.contains("truncated uni frame length")
         ));
         sender_connection.close();
         client.close().await;
@@ -5811,7 +6731,7 @@ mod tests {
             .expect("accept oversized stream");
         assert!(matches!(
             turn.read_frame().await,
-            Err(CarrierError::FrameTooLarge {
+            Err(CarrierError::RemoteFrameTooLarge {
                 actual,
                 maximum: DEFAULT_MAX_EXCHANGE_BYTES
             }) if actual == DEFAULT_MAX_EXCHANGE_BYTES + 1
@@ -5847,7 +6767,7 @@ mod tests {
         );
         assert!(matches!(
             turn.read_frame().await,
-            Err(CarrierError::TurnTooLarge {
+            Err(CarrierError::RemoteTurnTooLarge {
                 actual: 13,
                 maximum: 8
             })
@@ -5940,7 +6860,7 @@ mod tests {
         ));
         assert!(matches!(
             map_read_error(ReadToEndError::TooLong, 8),
-            CarrierError::FrameTooLarge {
+            CarrierError::RemoteFrameTooLarge {
                 actual: 9,
                 maximum: 8
             }

@@ -79,6 +79,9 @@ fn audit_does_not_read_replacement_before_rejecting_path_change() {
 fn readers_preserve_writer_exclusion_and_error_mapping() {
     let file = TestFile::new("read-only-writer-exclusion");
     let writer = event_operation_publication::open(&file, [0xa6; 32], 10, 2_000);
+    writer
+        .require_process_exclusive_lock()
+        .expect("live writer retains its exact backing lock");
     for result in [
         Store::require_numbered_publication_compatible(&file.0),
         Store::inspect_existing(&file.0).map(|_| ()),

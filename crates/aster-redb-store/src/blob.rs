@@ -3736,7 +3736,7 @@ impl Store {
         let frontier = read.open_table(CAUSAL_FRONTIER)?;
         let mut context = VersionVector::default();
         let mut direct_publishers = 0usize;
-        for row in frontier.range::<&[u8]>((
+        for row in frontier.range((
             std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
             std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
         ))? {
@@ -3823,7 +3823,7 @@ impl Store {
         let frontier = write.open_table(CAUSAL_FRONTIER)?;
         let mut context = VersionVector::default();
         let mut direct_publishers = 0usize;
-        for row in frontier.range::<&[u8]>((
+        for row in frontier.range((
             std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
             std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
         ))? {
@@ -4152,10 +4152,8 @@ impl Store {
     ) -> Result<Option<StoredBlob>, StoreError> {
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
-        let Some(publication) = read
-            .open_table(BLOB_PUBLICATIONS)?
-            .get(transfer_id.as_bytes().as_slice())?
-        else {
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        let Some(publication) = publications.get(transfer_id.as_bytes().as_slice())? else {
             return Ok(None);
         };
         let metadata =
@@ -6646,7 +6644,7 @@ impl Store {
                 std::ops::Bound::<&[u8]>::Excluded(after.as_bytes().as_slice()),
                 std::ops::Bound::<&[u8]>::Unbounded,
             );
-            for row in pending.range::<&[u8]>(bounds)? {
+            for row in pending.range(bounds)? {
                 let (key, value) = row?;
                 if let Some(projection) =
                     current_pending_projection_read(&read, key.value(), value.value(), eligibility)?
@@ -8111,7 +8109,7 @@ impl Store {
         let content_upper = blob_content_prefix_upper_bound(&content_prefix)?;
         let mut publication_count = 0usize;
         let content = write.open_table(BLOB_CONTENT_INDEX)?;
-        for row in content.range::<&[u8]>((
+        for row in content.range((
             std::ops::Bound::<&[u8]>::Included(content_prefix.as_slice()),
             std::ops::Bound::<&[u8]>::Excluded(content_upper.as_slice()),
         ))? {
@@ -8785,7 +8783,7 @@ impl Store {
         let content_upper = blob_content_prefix_upper_bound(&content_prefix)?;
         let content = write.open_table(BLOB_CONTENT_INDEX)?;
         let mut publication_count = 0usize;
-        for row in content.range::<&[u8]>((
+        for row in content.range((
             std::ops::Bound::<&[u8]>::Included(content_prefix.as_slice()),
             std::ops::Bound::<&[u8]>::Excluded(content_upper.as_slice()),
         ))? {
@@ -10380,7 +10378,7 @@ fn append_maintenance_range<'a>(
     charge: &mut MaintenanceCharge,
 ) -> Result<bool, StoreError> {
     let table = write.open_table(definition)?;
-    let mut range = table.range::<&[u8]>((lower, upper))?;
+    let mut range = table.range((lower, upper))?;
     loop {
         if charge.rows >= charge.budget.rows
             || u64::try_from(rows.len()).map_err(|_| StoreError::ItemCountAccountingOverflow)?
@@ -10907,7 +10905,7 @@ fn capture_any_maintenance_reference_read(
         ),
         None => (std::ops::Bound::Included(start), std::ops::Bound::Unbounded),
     };
-    let Some((key, value)) = references.range::<&[u8]>(bounds)?.next().transpose()? else {
+    let Some((key, value)) = references.range(bounds)?.next().transpose()? else {
         return Ok(Ok(None));
     };
     if !charge.charge(key.value(), value.value().len())? {
@@ -11005,8 +11003,8 @@ fn append_import_maintenance_range_read<'a>(
 ) -> Result<bool, StoreError> {
     let imports = read.open_table(BLOB_IMPORTS)?;
     let packs = read.open_table(pack_lifecycle::BLOB_PROFILE5_PACKS)?;
-    let mut import_range = imports.range::<&[u8]>((lower, upper))?;
-    let mut pack_range = packs.range::<&[u8]>((lower, upper))?;
+    let mut import_range = imports.range((lower, upper))?;
+    let mut pack_range = packs.range((lower, upper))?;
     let mut next_import = import_range
         .next()
         .transpose()?
@@ -14597,7 +14595,7 @@ fn plan_blob_publication_retirement_write(
     let operations = write.open_table(BLOB_OPERATIONS)?;
     let mut operation_rows = 0u64;
     let mut operation_plans = Vec::new();
-    for row in owners.range::<&[u8]>((
+    for row in owners.range((
         std::ops::Bound::Included(start.as_slice()),
         std::ops::Bound::Included(end.as_slice()),
     ))? {
@@ -15060,7 +15058,7 @@ fn require_blob_apply_capacity_read(
     let frontier = read.open_table(CAUSAL_FRONTIER)?;
     let mut direct_publishers = 0usize;
     let mut incoming_present = false;
-    for row in frontier.range::<&[u8]>((
+    for row in frontier.range((
         std::ops::Bound::<&[u8]>::Included(frontier_prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(frontier_upper.as_slice()),
     ))? {
@@ -15098,7 +15096,7 @@ fn require_blob_apply_capacity_read(
     let content_upper = blob_content_prefix_upper_bound(&content_prefix)?;
     let content = read.open_table(BLOB_CONTENT_INDEX)?;
     let mut publication_count = 0usize;
-    for row in content.range::<&[u8]>((
+    for row in content.range((
         std::ops::Bound::<&[u8]>::Included(content_prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(content_upper.as_slice()),
     ))? {
@@ -15423,7 +15421,7 @@ fn blob_read_plan_read(
     let content = read.open_table(BLOB_CONTENT_INDEX)?;
     let mut rows = Vec::new();
     let mut saw_retired = false;
-    for row in content.range::<&[u8]>((
+    for row in content.range((
         std::ops::Bound::<&[u8]>::Included(prefix.as_slice()),
         std::ops::Bound::<&[u8]>::Excluded(upper.as_slice()),
     ))? {
@@ -44839,7 +44837,7 @@ mod tests {
             let pending = read
                 .open_table(BLOB_PENDING_SOURCES)
                 .expect("pending table")
-                .get(transfer.as_bytes().as_slice())
+                .get_owned(transfer.as_bytes().as_slice())
                 .expect("pending lookup")
                 .expect("pending row");
             let pending_bytes = maintenance_entry_bytes(transfer.as_bytes(), pending.value())
@@ -44850,13 +44848,13 @@ mod tests {
             let import = read
                 .open_table(BLOB_IMPORTS)
                 .expect("imports")
-                .get(variant.as_bytes().as_slice())
+                .get_owned(variant.as_bytes().as_slice())
                 .expect("import lookup")
                 .expect("import row");
             let lineage = read
                 .open_table(lifecycle::BLOB_LINEAGE_FENCES)
                 .expect("lineages")
-                .get(variant.as_bytes().as_slice())
+                .get_owned(variant.as_bytes().as_slice())
                 .expect("lineage lookup")
                 .expect("lineage row");
             let reference_key = variant_reference_key(
@@ -44867,7 +44865,7 @@ mod tests {
             let reference = read
                 .open_table(lifecycle::BLOB_VARIANT_REFERENCES)
                 .expect("references")
-                .get(reference_key.as_slice())
+                .get_owned(reference_key.as_slice())
                 .expect("reference lookup")
                 .expect("reference row");
             pending_bytes
@@ -45001,13 +44999,13 @@ mod tests {
                 let import = read
                     .open_table(BLOB_IMPORTS)
                     .expect("imports")
-                    .get(variant.as_bytes().as_slice())
+                    .get_owned(variant.as_bytes().as_slice())
                     .expect("import lookup")
                     .expect("import row");
                 let lineage = read
                     .open_table(lifecycle::BLOB_LINEAGE_FENCES)
                     .expect("lineages")
-                    .get(variant.as_bytes().as_slice())
+                    .get_owned(variant.as_bytes().as_slice())
                     .expect("lineage lookup")
                     .expect("lineage row");
                 let mut bytes = maintenance_entry_bytes(variant.as_bytes(), import.value())
@@ -45023,7 +45021,7 @@ mod tests {
                     let reference = read
                         .open_table(lifecycle::BLOB_VARIANT_REFERENCES)
                         .expect("references")
-                        .get(key.as_slice())
+                        .get_owned(key.as_slice())
                         .expect("reference lookup")
                         .expect("reference row");
                     bytes +=
@@ -45078,7 +45076,7 @@ mod tests {
             let cursor = read
                 .open_table(lifecycle::BLOB_MAINTENANCE_CURSORS)
                 .expect("maintenance cursors")
-                .get(class.cursor_key())
+                .get_owned(class.cursor_key())
                 .expect("import cursor lookup")
                 .expect("import cursor");
             if referenced {
@@ -45132,13 +45130,13 @@ mod tests {
             let operation_value = read
                 .open_table(BLOB_OPERATIONS)
                 .expect("operations")
-                .get(operation_storage_key.as_slice())
+                .get_owned(operation_storage_key.as_slice())
                 .expect("operation lookup")
                 .expect("operation row");
             let publication_value = read
                 .open_table(BLOB_PUBLICATIONS)
                 .expect("publications")
-                .get(publication.transfer_id.as_bytes().as_slice())
+                .get_owned(publication.transfer_id.as_bytes().as_slice())
                 .expect("publication lookup")
                 .expect("publication row");
             maintenance_entry_bytes(operation_storage_key.as_slice(), operation_value.value())
@@ -49151,7 +49149,7 @@ mod tests {
         let encoded = read
             .open_table(BLOB_PUBLICATIONS)
             .expect("pressure publication table")
-            .get(low.transfer_id.as_bytes().as_slice())
+            .get_owned(low.transfer_id.as_bytes().as_slice())
             .expect("pressure publication lookup")
             .expect("retired pressure publication");
         assert_eq!(

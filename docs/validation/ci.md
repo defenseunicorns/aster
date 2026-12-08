@@ -48,7 +48,7 @@ mandatory-access-control profile. The manual operator procedure is
 | `macOS compatibility` | `macos-15` | Compiles and links every all-feature Rust workspace test target, then runs focused macOS/non-Linux custody-clock, finite-TTL, Blob staging/read, and credential-provider contracts. |
 | `Rust 1.91 MSRV` | `ubuntu-24.04` | Checks every workspace target and feature with the declared minimum supported Rust version. |
 | `dependency policy` | `ubuntu-24.04` | Applies `deny.toml` to the root and fuzz dependency graphs, and audits both lockfiles against a freshly downloaded RustSec database. |
-| `age reference interoperability` | `ubuntu-24.04` | Installs exact `govulncheck` v1.6.0, runs `mise run age-reference-audit`, then runs `mise run age-reference-interop`: the Go oracle's reachable vulnerability and compiled-module license gates must pass before exact reference Go `filippo.io/age` v1.3.1 and the Rust provider exchange classic-X25519 artifacts in both directions, compare recovered plaintext, and agree on the recipient. |
+| `age reference interoperability` | `ubuntu-24.04` | Installs exact `govulncheck` v1.6.0, runs `mise run age-reference-audit`, then runs `mise run age-reference-interop`: the Go oracle's reachable vulnerability and compiled-module license gates must pass before exact reference Go `filippo.io/age` v1.4.0 and the Rust provider exchange classic-X25519 artifacts in both directions, compare recovered plaintext, and agree on the recipient. |
 | `bounded fuzz smoke` | `ubuntu-24.04` | Runs all nine fixed 10,000-case hostile-input campaigns with the pinned nightly toolchain and `cargo-fuzz`: semantic wire decode, fragment decode, reference-envelope inspection, selected mechanics-frame decode, selected Negentropy, classical-profile decode, systemd credential decode, systemd admin-record decode, and systemd backup decode. |
 
 The `Cargo lockfiles` lane runs `sh tools/check-cargo-lockfiles.sh` against the
@@ -1238,24 +1238,17 @@ administration, non-Linux/cross-class finite-TTL custody, protected provisioning
 zeroization assurance, admitted release cryptography, independent review, or
 physical-network acceptance.
 
-Two explicit `cargo deny` advisory ignores cover one bounded active pilot
-graph. `RUSTSEC-2026-0173` covers unmaintained build-time
-`proc-macro-error2` 2.0.1, and `RUSTSEC-2026-0374` covers unmaintained
-compile-time configuration parser `basic-toml` 0.1.10, both in the
-non-production age-provider pilot. RustSec reports no vulnerability and no
-patched release for either package; current Rust separately emits
-future-incompatibility `E0365` for `proc-macro-error2`. The ignores permit only
-those exact informational findings. They do not suppress other advisories,
-change exact package checksums, permit online execution after the acquisition
-step, or authorize the provider for production.
+The age provisioning pilot pins age and age-core to the upstream RustCrypto
+migration. That revision uses x25519-dalek 3 and lets both Cargo lockfiles
+resolve curve25519-dalek 5.1.0, which fixes RUSTSEC-2026-0620. The Git source
+check allows only the two pinned pilot packages. Replace the Git pins with
+registry versions once a release contains the migration. [Upstream migration](https://github.com/str4d/rage/commit/f7c95f4c067049085944e914ef4e7321fe03e7b9) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
 
-The companion scope gate fails if either ignored package's reverse graph
-drifts, if either appears in the separately excluded fuzz graph, or if any
-`paste` version reappears. Any change to a package chain or advisory
-disposition requires a recorded pilot review.
+The migration removes proc-macro-error2 and its old advisory exception. The
+existing RUSTSEC-2026-0374 exception still covers the pilot's unmaintained
+compile-time configuration parser, basic-toml 0.1.10.
 
-The selected Iroh graph carries five exact-coordinate license exceptions:
-`webpki-root-certs` and `webpki-roots` 1.0.10 use
+The selected Iroh graph carries five exact-coordinate license exceptions: `webpki-root-certs` and `webpki-roots` 1.0.10 use
 `CDLA-Permissive-2.0`, while all-target browser-WASM
 packages `async_io_stream` 0.3.3, `pharos` 0.5.3, and `ws_stream_wasm` 0.7.5 use
 the OSI-approved `Unlicense`. Neither license is globally allowed. Package or
@@ -1313,7 +1306,7 @@ Reachable vulnerabilities fail; imported-but-unreachable findings remain
 visible as upstream informational output and do not fail, and there is no local
 Go suppression list. Offline interoperability execution resolves with
 `-mod=readonly`, runs `go mod verify`, and fails unless the selected module is
-exactly `filippo.io/age@v1.3.1`. It also enumerates the external modules
+exactly `filippo.io/age@v1.4.0`. It also enumerates the external modules
 compiled for canonical non-CGO Linux/amd64, requires their coordinates to match
 the committed receipt set, permits only Apache/BSD/MIT-compatible expressions,
 and verifies each reviewed license file's SHA-256. Every resolved module
@@ -1321,20 +1314,13 @@ replacement is rejected before this comparison, so a local or alternate source
 cannot inherit an admitted coordinate. It does not install or discover an
 ambient age CLI.
 
-Because `deny.toml` expresses an active advisory exception at workspace scope,
-both the primary and dependency-policy gates also run
-`tools/check-dependency-exception-scope.sh`. Its exact reverse-graph assertions
-fail unless `proc-macro-error2` 2.0.1 and `basic-toml` 0.1.10 remain reachable
-only through the isolated age-provider pilot. Each ignored package must occur
-exactly once in the root lock with its reviewed version, crates.io registry
-source, and archive checksum; both must be absent from fuzz. `paste` must remain
-absent from the root lock and resolved workspace/fuzz graphs. The same gate
-proves the vulnerable raw-lock Hickory pair remains inactive while allowing
-Iroh's fixed 0.26.2 package. Adversarial checks force a fuzz graph command
-failure, an active vulnerable Hickory package, reintroduced `paste` versions,
-an expanded `basic-toml` reverse graph, `basic-toml` in fuzz, a second ignored
-package version, an alternate package source, and a changed archive checksum;
-each must fail closed.
+The primary and dependency-policy gates run
+`tools/check-dependency-exception-scope.sh`. It enforces the pinned Git source
+for age and age-core and excludes Git packages from the fuzz lockfile.
+It also checks that basic-toml 0.1.10 has the reviewed crates.io source and
+checksum, stays within the pilot's reverse dependency graph, and is absent
+from fuzz. Changes to the package chain or advisory disposition require a
+recorded pilot review.
 
 ## Security posture
 
@@ -1364,7 +1350,7 @@ The action and tool pins are:
 | Go | `1.26.7` |
 | Python | `3.13.7` |
 | ripgrep | `15.2.0` |
-| Reference Go age oracle | `filippo.io/age v1.3.1` |
+| Reference Go age oracle | `filippo.io/age v1.4.0` |
 | `govulncheck` | `golang.org/x/vuln v1.6.0` |
 | Fuzz nightly | `nightly-2026-08-18` |
 | `cargo-fuzz` | `0.13.2` |
@@ -1464,9 +1450,9 @@ mise run fuzz-smoke
 ```
 
 Mise installs the task's pinned `nightly-2026-08-18` and `cargo-fuzz` 0.13.2
-prerequisites automatically. Linux runs all nine targets; macOS runs seven
+prerequisites automatically. Linux runs all targets; macOS runs the
 portable targets and explicitly skips the two Linux-only systemd admin-record
-and backup targets. Linux CI continues to run all nine.
+and backup targets. Linux CI continues to run all targets.
 
 The target names and their exact mechanics-only claim boundaries are
 documented in [`fuzz/README.md`](../../fuzz/README.md). Fuzz success is not mission,
