@@ -2,13 +2,20 @@ use crate::{
     AsterRosterBeaconV1, AttemptKind, DiscoveryAdmission, DiscoveryCandidate, DiscoveryRecordError,
     DriverError, DriverErrorKind, FixedRole, ObservationOutcome, SupervisorError,
     ValidatedAutomaticRosteredSupervisorConfig, ValidatedRosteredSupervisorConfig,
+    automatic_carrier::{
+        AutomaticBtleCarrierBackend, AutomaticBtleCarrierReadinessPublisher,
+        AutomaticBtleCarrierRelease, OutboundCarrierRequest, ReadinessPublishError,
+        automatic_btle_carrier_channel,
+    },
+    carrier_contact::{
+        LinuxBtleCarrierContact as CarrierContact,
+        LinuxBtleCarrierContactOperation as CarrierContactOperation,
+    },
     controller_resolver::{
         ControllerEpochActivator, ControllerEpochView, OperationalControllerEpoch,
         OperationalEpochFuture, OperationalEpochOutcome, OperationalEpochState,
         spawn_linux_controller_resolver,
     },
-    discovery::{SCAN_ACTIVE_INTERVAL, SCAN_IDLE_INTERVAL},
-    lifecycle::{ContactAdmission, ContactScheduleEffect, contact_schedule_effect},
     platform::{
         discovery::{
             BluezDiscoveryPlatform, BluezOwnerLoss, DiscoveryObservation, DiscoveryPlatform,
@@ -19,18 +26,10 @@ use crate::{
             opened_rostered_contact,
         },
     },
-    policy::{CappedBackoff, LifecycleCancellation, LifecycleCancellationObserver},
+    policy::{CappedBackoff, LifecycleCancellation, LifecycleCancellationObserver, RetryJitter},
 };
 use aster_contact::OrderedContact;
-use aster_mesh::NodeId;
-use aster_node::{
-    ContactDisposition, ContactOutcome, ContactReason, EventAdapterControl,
-    EventAdapterRegistration, EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver,
-    EventOutboundAttempt, EventTransportKind, MissionPeerExpectation, OrderedEventContactHandle,
-    OrderedEventContactRole, PeerReceipt,
-};
 use std::{
-    fmt,
     future::{Future, poll_fn},
     pin::Pin,
     sync::{
@@ -81,13 +80,13 @@ enum EpochEvent {
     InboundReady(Result<(crate::SocketOpen, crate::CanonicalLocator), DriverError>),
     InboundAcceptReady,
     OutboundRetry,
-    CoordinatorAttempt(CoordinatorAttemptEvent),
+    AutomaticCarrierRequest(AutomaticCarrierRequestEvent),
     ContactFinished(ContactAttemptOutcome),
     CredentialExpired,
 }
 
 type ContactWorkFuture = Pin<Box<dyn Future<Output = ContactAttemptOutcome> + Send>>;
-type SharedContactAdmission = Arc<dyn ContactAdmission>;
+type SharedCarrierContact = Arc<dyn CarrierContact>;
 type InboundAcceptFuture = Pin<
     Box<dyn Future<Output = Result<(AcceptedSocket, crate::CanonicalLocator), DriverError>> + Send>,
 >;
@@ -97,98 +96,29 @@ type InboundReadinessFuture = Pin<
             + Send,
     >,
 >;
-type CoordinatorAttemptFuture = Pin<Box<dyn Future<Output = Result<(), ContactOutcome>> + Send>>;
-type CoordinatorRevocationFuture<'a> = Pin<Box<dyn Future<Output = ContactOutcome> + Send + 'a>>;
-type CoordinatorAttemptReceiveFuture<'a> =
-    Pin<Box<dyn Future<Output = Option<Box<dyn CoordinatorAttempt>>> + Send + 'a>>;
-
-enum CoordinatorAttemptEvent {
-    Received(Option<Box<dyn CoordinatorAttempt>>),
-    Revoked,
-}
-
-trait CoordinatorAttempt: Send {
-    fn transport_kind(&self) -> EventTransportKind;
-    fn mission(&self) -> NodeId;
-    fn peer(&self) -> NodeId;
-    fn revocation_outcome(&mut self) -> CoordinatorRevocationFuture<'_>;
-    fn finish_revoked(self: Box<Self>);
-    fn run(self: Box<Self>, contact: Arc<dyn OrderedContact>) -> CoordinatorAttemptFuture;
-    fn fail_carrier_open(self: Box<Self>);
-    fn fail_unauthenticated_carrier_open(
-        self: Box<Self>,
-        failure: aster_node::UnauthenticatedCarrierOpenFailure,
-    );
-    fn cancel_carrier_open(self: Box<Self>);
-}
-
-impl CoordinatorAttempt for EventOutboundAttempt {
-    fn transport_kind(&self) -> EventTransportKind {
-        self.transport_kind()
-    }
-
-    fn mission(&self) -> NodeId {
-        self.mission()
-    }
-
-    fn peer(&self) -> NodeId {
-        self.peer()
-    }
-
-    fn revocation_outcome(&mut self) -> CoordinatorRevocationFuture<'_> {
-        Box::pin(EventOutboundAttempt::revocation_outcome(self))
-    }
-
-    fn finish_revoked(self: Box<Self>) {
-        EventOutboundAttempt::finish_revoked(*self);
-    }
-
-    fn run(self: Box<Self>, contact: Arc<dyn OrderedContact>) -> CoordinatorAttemptFuture {
-        Box::pin(async move { EventOutboundAttempt::run(*self, contact).await })
-    }
-
-    fn fail_carrier_open(self: Box<Self>) {
-        let _ = EventOutboundAttempt::fail_carrier_open(*self);
-    }
-
-    fn fail_unauthenticated_carrier_open(
-        self: Box<Self>,
-        failure: aster_node::UnauthenticatedCarrierOpenFailure,
-    ) {
-        let _ = EventOutboundAttempt::fail_unauthenticated_carrier_open(*self, failure);
-    }
-
-    fn cancel_carrier_open(self: Box<Self>) {
-        let _ = EventOutboundAttempt::cancel_carrier_open(*self);
-    }
-}
-
-trait CoordinatorAttemptSource: Send {
-    fn recv(&mut self) -> CoordinatorAttemptReceiveFuture<'_>;
-}
-
-impl CoordinatorAttemptSource for EventAttemptReceiver {
-    fn recv(&mut self) -> CoordinatorAttemptReceiveFuture<'_> {
-        Box::pin(async move {
-            EventAttemptReceiver::recv(self)
-                .await
-                .map(|attempt| Box::new(attempt) as Box<dyn CoordinatorAttempt>)
-        })
-    }
+enum AutomaticCarrierRequestEvent {
+    Received(Option<OutboundCarrierRequest>),
+    Cancelled,
 }
 
 enum EpochContactMode {
-    FixedEvaluation,
+    FixedEvaluation {
+        contacts: SharedCarrierContact,
+    },
     Automatic {
-        attempts: Box<dyn CoordinatorAttemptSource>,
-        pending: Option<Box<dyn CoordinatorAttempt>>,
+        backend: AutomaticBtleCarrierBackend,
+        pending: Option<OutboundCarrierRequest>,
     },
 }
 
 impl EpochContactMode {
-    fn automatic(attempts: Box<dyn CoordinatorAttemptSource>) -> Self {
+    fn fixed(contacts: SharedCarrierContact) -> Self {
+        Self::FixedEvaluation { contacts }
+    }
+
+    fn automatic(backend: AutomaticBtleCarrierBackend) -> Self {
         Self::Automatic {
-            attempts,
+            backend,
             pending: None,
         }
     }
@@ -203,118 +133,147 @@ impl EpochContactMode {
 
     fn can_open_outbound(&self, config: &ValidatedRosteredSupervisorConfig) -> bool {
         match self {
-            Self::FixedEvaluation => config.role() == FixedRole::Initiator,
+            Self::FixedEvaluation { .. } => config.role() == FixedRole::Initiator,
             Self::Automatic { pending, .. } => {
                 config.role() == FixedRole::Initiator && pending.is_some()
             }
         }
     }
 
-    async fn next_coordinator_event(&mut self) -> CoordinatorAttemptEvent {
+    fn fixed_contacts(&self) -> &SharedCarrierContact {
         match self {
-            Self::FixedEvaluation => std::future::pending().await,
-            Self::Automatic {
-                pending: Some(attempt),
-                ..
-            } => {
-                attempt.revocation_outcome().await;
-                CoordinatorAttemptEvent::Revoked
+            Self::FixedEvaluation { contacts, .. } => contacts,
+            Self::Automatic { .. } => {
+                unreachable!("automatic mode never creates fixed contact work")
             }
-            Self::Automatic {
-                attempts,
-                pending: None,
-            } => CoordinatorAttemptEvent::Received(attempts.recv().await),
         }
     }
 
-    fn accept_attempt(
+    async fn next_automatic_carrier_event(&mut self) -> AutomaticCarrierRequestEvent {
+        match self {
+            Self::FixedEvaluation { .. } => std::future::pending().await,
+            Self::Automatic {
+                pending: Some(request),
+                ..
+            } => {
+                request.cancellation().cancelled().await;
+                AutomaticCarrierRequestEvent::Cancelled
+            }
+            Self::Automatic {
+                backend,
+                pending: None,
+            } => AutomaticCarrierRequestEvent::Received(backend.recv_outbound().await),
+        }
+    }
+
+    fn accept_carrier_request(
         &mut self,
         config: &ValidatedRosteredSupervisorConfig,
-        attempt: Box<dyn CoordinatorAttempt>,
+        request: OutboundCarrierRequest,
     ) -> bool {
-        let matches = attempt.transport_kind() == EventTransportKind::BLE_L2CAP_V1
-            && attempt.mission() == config.local_mission_authority_id()
-            && attempt.peer() == config.peer_mission_id();
         let Self::Automatic { pending, .. } = self else {
-            attempt.cancel_carrier_open();
+            request.complete_error(DriverError::new(
+                DriverErrorKind::Configuration,
+                "automatic carrier request reached a fixed evaluation owner",
+            ));
             return false;
         };
-        if !matches || pending.is_some() {
-            attempt.cancel_carrier_open();
+        if pending.is_some() {
+            request.complete_error(DriverError::new(
+                DriverErrorKind::Configuration,
+                "automatic carrier owner already has a pending request",
+            ));
             false
         } else if config.role() != FixedRole::Initiator {
-            attempt.fail_carrier_open();
+            request.complete_error(DriverError::owner_unavailable(
+                "automatic carrier owner is not configured to originate",
+            ));
             false
         } else {
-            *pending = Some(attempt);
+            *pending = Some(request);
             true
         }
     }
 
     fn take_outbound(&mut self) -> OutboundAttemptOwner {
         match self {
-            Self::FixedEvaluation => OutboundAttemptOwner::FixedEvaluation,
-            Self::Automatic { pending, .. } => OutboundAttemptOwner::Coordinator(
+            Self::FixedEvaluation { .. } => OutboundAttemptOwner::FixedEvaluation,
+            Self::Automatic { pending, .. } => OutboundAttemptOwner::Automatic(
                 pending
                     .take()
-                    .expect("automatic outbound requires a ticket"),
+                    .expect("automatic outbound requires a carrier request"),
             ),
         }
     }
 
     fn restore_outbound(&mut self, owner: OutboundAttemptOwner) {
-        if let (Self::Automatic { pending, .. }, OutboundAttemptOwner::Coordinator(attempt)) =
+        if let (Self::Automatic { pending, .. }, OutboundAttemptOwner::Automatic(request)) =
             (self, owner)
         {
             debug_assert!(pending.is_none());
-            *pending = Some(attempt);
+            *pending = Some(request);
         }
     }
 
     fn fail_pending_carrier_open(&mut self) {
         if let Self::Automatic { pending, .. } = self
-            && let Some(attempt) = pending.take()
+            && let Some(request) = pending.take()
         {
-            attempt.fail_carrier_open();
+            request.complete_error(DriverError::owner_unavailable(
+                "automatic carrier epoch ended before opening",
+            ));
         }
     }
 
-    fn finish_pending_revoked(&mut self) {
+    fn fail_pending_no_candidate(&mut self) {
         if let Self::Automatic { pending, .. } = self
-            && let Some(attempt) = pending.take()
+            && let Some(request) = pending.take()
         {
-            attempt.finish_revoked();
+            request.complete_error(DriverError::owner_unavailable(
+                "automatic carrier has no selectable peer candidate",
+            ));
+        }
+    }
+
+    fn finish_pending_cancelled(&mut self) {
+        if let Self::Automatic { pending, .. } = self
+            && let Some(request) = pending.take()
+        {
+            request.complete_error(DriverError::new(
+                DriverErrorKind::Cancelled,
+                "automatic carrier request was cancelled",
+            ));
         }
     }
 
     fn cancel_pending_carrier_open(&mut self) {
         if let Self::Automatic { pending, .. } = self
-            && let Some(attempt) = pending.take()
+            && let Some(request) = pending.take()
         {
-            attempt.cancel_carrier_open();
+            request.complete_error(DriverError::new(
+                DriverErrorKind::Cancelled,
+                "automatic carrier owner stopped",
+            ));
         }
+    }
+
+    fn deliver_inbound(&self, contact: OpenedContact) -> Option<AutomaticBtleCarrierRelease> {
+        let Self::Automatic { backend, .. } = self else {
+            return None;
+        };
+        backend.deliver_inbound(contact)
     }
 }
 
 enum OutboundAttemptOwner {
     FixedEvaluation,
-    Coordinator(Box<dyn CoordinatorAttempt>),
-}
-
-trait EventAvailabilityControl: Send + Sync {
-    fn publish_availability(&self, snapshot: EventAdapterSnapshot) -> bool;
+    Automatic(OutboundCarrierRequest),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AvailabilityPublishError {
-    RegistrationRejected,
-    EpochExhausted,
-}
-
-impl EventAvailabilityControl for EventAdapterControl {
-    fn publish_availability(&self, snapshot: EventAdapterSnapshot) -> bool {
-        EventAdapterControl::publish_availability(self, snapshot)
-    }
+    PortClosed,
+    GenerationExhausted,
 }
 
 struct AdapterAvailabilityPublisher {
@@ -323,10 +282,9 @@ struct AdapterAvailabilityPublisher {
 }
 
 struct AvailabilityPublication {
-    control: Option<Arc<dyn EventAvailabilityControl>>,
+    readiness: Option<AutomaticBtleCarrierReadinessPublisher>,
     updates: watch::Sender<crate::BtleAvailability>,
     output: crate::BtleOperatorOutput,
-    epoch: Mutex<u64>,
 }
 
 #[derive(Clone)]
@@ -341,27 +299,25 @@ impl AdapterAvailabilityPublisher {
     ) -> Self {
         Self {
             publication: Arc::new(AvailabilityPublication {
-                control: None,
+                readiness: None,
                 updates,
                 output,
-                epoch: Mutex::new(crate::AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH),
             }),
             selector_can_originate: false,
         }
     }
 
     fn automatic(
-        control: Arc<dyn EventAvailabilityControl>,
+        readiness: AutomaticBtleCarrierReadinessPublisher,
         updates: watch::Sender<crate::BtleAvailability>,
         output: crate::BtleOperatorOutput,
         role: FixedRole,
     ) -> Self {
         Self {
             publication: Arc::new(AvailabilityPublication {
-                control: Some(control),
+                readiness: Some(readiness),
                 updates,
                 output,
-                epoch: Mutex::new(crate::AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH),
             }),
             selector_can_originate: role == FixedRole::Initiator,
         }
@@ -387,6 +343,14 @@ impl AdapterAvailabilityPublisher {
             Ok(())
         }
     }
+
+    fn publish_selector_unavailable(&self) -> Result<(), AvailabilityPublishError> {
+        if self.selector_can_originate {
+            self.publication.publish_selector_unavailable()
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl UnavailableAvailabilityPublisher {
@@ -407,14 +371,14 @@ impl AvailabilityPublication {
         &self,
         availability: crate::BtleAvailability,
     ) -> Result<(), AvailabilityPublishError> {
-        let mut current_epoch = self
-            .epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *self.updates.borrow() == availability {
             return Ok(());
         }
-        self.publish_selector_snapshot(&mut current_epoch, EventAdapterState::Unavailable)?;
+        if matches!(availability, crate::BtleAvailability::Unavailable(_))
+            && let Some(readiness) = &self.readiness
+        {
+            publish_carrier_readiness(readiness, availability)?;
+        }
         self.updates.send_replace(availability);
         self.output
             .emit(crate::controller::availability_event(availability));
@@ -422,39 +386,39 @@ impl AvailabilityPublication {
     }
 
     fn publish_selector_available(&self) -> Result<(), AvailabilityPublishError> {
-        let mut current_epoch = self
-            .epoch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *self.updates.borrow() != crate::BtleAvailability::Available {
-            return Err(AvailabilityPublishError::RegistrationRejected);
+            return Err(AvailabilityPublishError::PortClosed);
         }
-        self.publish_selector_snapshot(&mut current_epoch, EventAdapterState::Available)
-    }
-
-    fn publish_selector_snapshot(
-        &self,
-        current_epoch: &mut u64,
-        state: EventAdapterState,
-    ) -> Result<(), AvailabilityPublishError> {
-        let Some(control) = &self.control else {
+        let Some(readiness) = &self.readiness else {
             return Ok(());
         };
-        let epoch = (*current_epoch)
-            .checked_add(1)
-            .ok_or(AvailabilityPublishError::EpochExhausted)?;
-        if !control.publish_availability(EventAdapterSnapshot::new(
-            EventTransportKind::BLE_L2CAP_V1,
-            epoch,
-            state,
-            true,
-            0,
-        )) {
-            return Err(AvailabilityPublishError::RegistrationRejected);
-        }
-        *current_epoch = epoch;
-        Ok(())
+        publish_carrier_readiness(readiness, crate::BtleAvailability::Available)
     }
+
+    fn publish_selector_unavailable(&self) -> Result<(), AvailabilityPublishError> {
+        let Some(readiness) = &self.readiness else {
+            return Ok(());
+        };
+        publish_carrier_readiness(
+            readiness,
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
+        )
+    }
+}
+
+fn publish_carrier_readiness(
+    readiness: &AutomaticBtleCarrierReadinessPublisher,
+    availability: crate::BtleAvailability,
+) -> Result<(), AvailabilityPublishError> {
+    readiness
+        .publish(availability)
+        .map(|_| ())
+        .map_err(|error| match error {
+            ReadinessPublishError::PortClosed => AvailabilityPublishError::PortClosed,
+            ReadinessPublishError::GenerationExhausted => {
+                AvailabilityPublishError::GenerationExhausted
+            }
+        })
 }
 
 #[derive(Default)]
@@ -551,6 +515,14 @@ impl EpochSignals {
         })
     }
 
+    fn publish_selector_unavailable(&self) -> Result<(), SupervisorError> {
+        self.publisher.as_ref().map_or(Ok(()), |publisher| {
+            publisher
+                .publish_selector_unavailable()
+                .map_err(|_| SupervisorError::TaskStopped)
+        })
+    }
+
     fn acquire_available_guards(&self) -> Result<AvailabilityGuards<'_>, SupervisorError> {
         let supervisor = self.supervisor_availability_fence.as_ref().map(|fence| {
             fence
@@ -577,59 +549,13 @@ impl EpochSignals {
     }
 }
 
-/// Closed reason an automatic BTLE registration was rejected before startup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AutomaticBtleRegistrationError {
-    /// The paired registration belongs to another transport kind.
-    WrongTransport,
-    /// Automatic BTLE registration must begin at the fixed initial epoch.
-    InitialEpoch,
-    /// Automatic BTLE registration must begin unavailable.
-    InitialState,
-    /// The registration does not permit Event contacts.
-    NotEventCapable,
-}
-
-impl fmt::Display for AutomaticBtleRegistrationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::WrongTransport => "automatic BTLE registration has the wrong transport kind",
-            Self::InitialEpoch => "automatic BTLE registration has the wrong initial epoch",
-            Self::InitialState => "automatic BTLE registration must begin unavailable",
-            Self::NotEventCapable => "automatic BTLE registration is not Event-capable",
-        })
-    }
-}
-
-impl std::error::Error for AutomaticBtleRegistrationError {}
-
-fn validate_automatic_registration(
-    registration: EventAdapterRegistration,
-) -> Result<(EventAdapterControl, EventAttemptReceiver), AutomaticBtleRegistrationError> {
-    let snapshot = registration.initial_snapshot();
-    if snapshot.kind() != EventTransportKind::BLE_L2CAP_V1 {
-        return Err(AutomaticBtleRegistrationError::WrongTransport);
-    }
-    if snapshot.availability_epoch() != crate::AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH {
-        return Err(AutomaticBtleRegistrationError::InitialEpoch);
-    }
-    if snapshot.state() != EventAdapterState::Unavailable {
-        return Err(AutomaticBtleRegistrationError::InitialState);
-    }
-    if !snapshot.event_capable() {
-        return Err(AutomaticBtleRegistrationError::NotEventCapable);
-    }
-    let (_, control, attempts) = registration.into_parts();
-    Ok((control, attempts))
-}
-
 enum ContactAttemptOutcome {
     Opened {
         opened: Box<OpenedContact>,
         owner: OutboundAttemptOwner,
     },
-    Completed(Box<Result<PeerReceipt, ContactOutcome>>),
-    CoordinatorCompleted(Result<(), ContactOutcome>),
+    Completed(CarrierContactOperation),
+    AutomaticCarrierReleased,
     OpenFailed(Box<ContactOpenFailure>),
     Cancelled,
 }
@@ -648,6 +574,7 @@ enum ContactPhase {
         cancellation: LifecycleCancellation,
         work: ContactWorkFuture,
     },
+    Leased(AutomaticBtleCarrierRelease),
 }
 
 #[derive(Clone, Copy)]
@@ -708,23 +635,27 @@ impl ContactPhase {
                 tokio::pin!(open);
                 let opened = match &mut owner {
                     OutboundAttemptOwner::FixedEvaluation => Ok(open.as_mut().await),
-                    OutboundAttemptOwner::Coordinator(attempt) => {
+                    OutboundAttemptOwner::Automatic(request) => {
+                        let request_cancellation = request.cancellation();
                         tokio::select! {
                             biased;
-                            outcome = attempt.revocation_outcome() => Err(outcome),
+                            () = request_cancellation.cancelled() => Err(()),
                             result = open.as_mut() => Ok(result),
                         }
                     }
                 };
                 let opened = match opened {
                     Ok(opened) => opened,
-                    Err(outcome) => {
+                    Err(()) => {
                         work_cancellation.cancel();
                         let _ = timeout(CONTACT_DRAIN_DEADLINE, open.as_mut()).await;
-                        if let OutboundAttemptOwner::Coordinator(attempt) = owner {
-                            attempt.finish_revoked();
+                        if let OutboundAttemptOwner::Automatic(request) = owner {
+                            request.complete_error(DriverError::new(
+                                DriverErrorKind::Cancelled,
+                                "automatic carrier request was cancelled during open",
+                            ));
                         }
-                        return ContactAttemptOutcome::CoordinatorCompleted(Err(outcome));
+                        return ContactAttemptOutcome::Cancelled;
                     }
                 };
                 match opened {
@@ -759,38 +690,19 @@ impl ContactPhase {
         Self::Paused(tokio::time::Instant::from_std(deadline))
     }
 
-    fn admitted(
-        config: Arc<ValidatedRosteredSupervisorConfig>,
-        contacts: SharedContactAdmission,
-        role: OrderedEventContactRole,
-        opened: OpenedContact,
-    ) -> Self {
+    fn admitted(contacts: SharedCarrierContact, role: FixedRole, opened: OpenedContact) -> Self {
         let cancellation = LifecycleCancellation::new();
         let work_cancellation = cancellation.clone();
         Self::Active {
             cancellation,
             work: Box::pin(async move {
-                run_opened_contact(
-                    config.as_ref(),
-                    contacts.as_ref(),
-                    role,
-                    opened,
-                    &work_cancellation,
-                )
-                .await
+                run_opened_contact(contacts.as_ref(), role, opened, &work_cancellation).await
             }),
         }
     }
 
-    fn admitted_coordinator(attempt: Box<dyn CoordinatorAttempt>, opened: OpenedContact) -> Self {
-        let cancellation = LifecycleCancellation::new();
-        let work_cancellation = cancellation.clone();
-        Self::Active {
-            cancellation,
-            work: Box::pin(async move {
-                run_coordinator_contact(attempt, opened, &work_cancellation).await
-            }),
-        }
+    fn leased(release: AutomaticBtleCarrierRelease) -> Self {
+        Self::Leased(release)
     }
 
     async fn next(&mut self) -> EpochEvent {
@@ -802,6 +714,10 @@ impl ContactPhase {
                 EpochEvent::InboundAcceptReady
             }
             Self::Active { work, .. } => EpochEvent::ContactFinished(work.await),
+            Self::Leased(release) => {
+                release.wait().await;
+                EpochEvent::ContactFinished(ContactAttemptOutcome::AutomaticCarrierReleased)
+            }
         }
     }
 
@@ -812,14 +728,19 @@ impl ContactPhase {
     fn cancel(&self) {
         if let Self::Active { cancellation, .. } = self {
             cancellation.cancel();
+        } else if let Self::Leased(release) = self {
+            release.close();
         }
     }
 
     async fn join(self) -> Option<ContactAttemptOutcome> {
-        if let Self::Active { mut work, .. } = self {
-            Some((&mut work).await)
-        } else {
-            None
+        match self {
+            Self::Active { mut work, .. } => Some((&mut work).await),
+            Self::Leased(mut release) => {
+                release.wait().await;
+                Some(ContactAttemptOutcome::AutomaticCarrierReleased)
+            }
+            Self::Accepting(_) | Self::AdmittingInbound(_) | Self::Paused(_) => None,
         }
     }
 }
@@ -842,18 +763,29 @@ fn complete_interrupted_contact(
         Some(ContactAttemptOutcome::OpenFailed(failure)) => Some(failure.owner),
         Some(
             ContactAttemptOutcome::Completed(_)
-            | ContactAttemptOutcome::CoordinatorCompleted(_)
+            | ContactAttemptOutcome::AutomaticCarrierReleased
             | ContactAttemptOutcome::Cancelled,
         )
         | None => None,
     };
-    let Some(OutboundAttemptOwner::Coordinator(attempt)) = owner else {
+    let Some(OutboundAttemptOwner::Automatic(request)) = owner else {
         return;
     };
-    match termination {
-        EpochContactTermination::Cancelled => attempt.cancel_carrier_open(),
-        EpochContactTermination::LocalEpochLoss => attempt.fail_carrier_open(),
-    }
+    let (kind, detail) = match termination {
+        EpochContactTermination::Cancelled => (
+            DriverErrorKind::Cancelled,
+            "automatic carrier owner stopped during open",
+        ),
+        EpochContactTermination::LocalEpochLoss => (
+            DriverErrorKind::Unavailable,
+            "automatic carrier epoch ended during open",
+        ),
+    };
+    let error = match kind {
+        DriverErrorKind::Unavailable => DriverError::owner_unavailable(detail),
+        _ => DriverError::new(kind, detail),
+    };
+    request.complete_error(error);
 }
 
 trait DiscoveryNonceSource: Send + Sync {
@@ -917,8 +849,8 @@ fn nonce_unavailable() -> DriverError {
     )
 }
 
-/// Owned unattended Linux rostered-BTLE Event lifecycle.
-pub struct LinuxRosteredBtleEventSupervisor {
+/// Owned unattended Linux rostered-BTLE lifecycle.
+pub struct LinuxRosteredBtleSupervisor {
     availability: watch::Receiver<crate::BtleAvailability>,
     completion: watch::Receiver<bool>,
     cancellation: LifecycleCancellation,
@@ -927,6 +859,94 @@ pub struct LinuxRosteredBtleEventSupervisor {
     failure_park: Option<(Arc<AvailabilityFence>, UnavailableAvailabilityPublisher)>,
     task: Option<JoinHandle<Result<(), SupervisorError>>>,
     abort_on_unconfirmed_cleanup: bool,
+}
+
+/// Completion control for a deterministic production supervisor owner.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub struct LinuxSupervisorTestTerminal {
+    terminal: Option<oneshot::Sender<Result<(), SupervisorError>>>,
+    cancellation: watch::Receiver<bool>,
+    cleanup_release: Option<oneshot::Sender<()>>,
+}
+
+#[cfg(feature = "test-support")]
+impl LinuxSupervisorTestTerminal {
+    /// Finishes the controlled production supervisor task.
+    pub fn finish(mut self, result: Result<(), SupervisorError>) -> Result<(), &'static str> {
+        self.terminal
+            .take()
+            .ok_or("supervisor completion terminal missing")?
+            .send(result)
+            .map_err(|_| "supervisor completion receiver closed")
+    }
+
+    /// Observes cancellation delivered through the production supervisor API.
+    pub fn cancellation(&self) -> watch::Receiver<bool> {
+        self.cancellation.clone()
+    }
+
+    /// Releases cleanup after a production cancellation has been observed.
+    pub fn release_cleanup(mut self) -> Result<(), &'static str> {
+        self.cleanup_release
+            .take()
+            .ok_or("supervisor cleanup release terminal missing")?
+            .send(())
+            .map_err(|_| "supervisor cleanup release receiver closed")
+    }
+}
+
+/// Creates a production supervisor owner whose task has a controlled terminal.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn controlled_linux_supervisor() -> (
+    LinuxRosteredBtleSupervisor,
+    watch::Receiver<crate::BtleCurrentStatus>,
+    LinuxSupervisorTestTerminal,
+) {
+    let initial_status = crate::BtleCurrentStatus::Unavailable {
+        reason: crate::AvailabilityReason::BluezUnavailable,
+        support: crate::BtleSupport::NotEvaluated,
+    };
+    let (output, status) = crate::BtleOperatorOutput::current_status(initial_status);
+    let initial = crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
+    let (_availability_updates, availability) = watch::channel(initial);
+    let (completion_updates, completion) = watch::channel(false);
+    let (terminal, terminal_result) = oneshot::channel();
+    let supervisor_cancellation = LifecycleCancellation::new();
+    let task_cancellation = supervisor_cancellation.clone();
+    let (cancellation_seen_updates, cancellation_seen) = watch::channel(false);
+    let (cleanup_release, cleanup_released) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let _completion = CompletionOnDrop(completion_updates);
+        tokio::select! {
+            biased;
+            result = terminal_result => result.unwrap_or(Err(SupervisorError::TaskStopped)),
+            () = task_cancellation.cancelled() => {
+                cancellation_seen_updates.send_replace(true);
+                let _ = cleanup_released.await;
+                Ok(())
+            }
+        }
+    });
+    (
+        LinuxRosteredBtleSupervisor {
+            availability,
+            completion,
+            cancellation: supervisor_cancellation,
+            platform_owner: Arc::new(PlatformOwner::default()),
+            output,
+            failure_park: None,
+            task: Some(task),
+            abort_on_unconfirmed_cleanup: true,
+        },
+        status,
+        LinuxSupervisorTestTerminal {
+            terminal: Some(terminal),
+            cancellation: cancellation_seen,
+            cleanup_release: Some(cleanup_release),
+        },
+    )
 }
 
 trait PlatformOwnerLoss: Send + Sync {
@@ -972,7 +992,7 @@ impl PlatformOwner {
     }
 }
 
-impl LinuxRosteredBtleEventSupervisor {
+impl LinuxRosteredBtleSupervisor {
     fn report_cleanup_unconfirmed(&self) {
         self.output
             .emit(crate::BtleOperatorEvent::CleanupUnconfirmed);
@@ -1025,7 +1045,19 @@ impl LinuxRosteredBtleEventSupervisor {
     }
 
     /// Consumes the supervisor and joins its owned lifecycle work.
-    pub async fn shutdown(mut self) -> Result<(), SupervisorError> {
+    pub async fn shutdown(self) -> Result<(), SupervisorError> {
+        self.shutdown_with_retained_custody(false).await
+    }
+
+    /// Joins lifecycle work without detaching it when platform cleanup remains unconfirmed.
+    pub async fn shutdown_retaining_custody(self) -> Result<(), SupervisorError> {
+        self.shutdown_with_retained_custody(true).await
+    }
+
+    async fn shutdown_with_retained_custody(
+        mut self,
+        retain_unconfirmed: bool,
+    ) -> Result<(), SupervisorError> {
         self.cancel();
         let mut task = self.task.take().expect("supervisor task retained");
         match timeout(OWNER_LOSS_AFTER, &mut task).await {
@@ -1040,6 +1072,12 @@ impl LinuxRosteredBtleEventSupervisor {
                 match timeout(OWNER_LOSS_JOIN_DEADLINE, &mut task).await {
                     Ok(result) => {
                         let result = result.map_err(|_| SupervisorError::TaskStopped)?;
+                        self.output.emit(crate::BtleOperatorEvent::Stopped);
+                        result
+                    }
+                    Err(_) if retain_unconfirmed => {
+                        self.report_cleanup_unconfirmed();
+                        let result = task.await.map_err(|_| SupervisorError::TaskStopped)?;
                         self.output.emit(crate::BtleOperatorEvent::Stopped);
                         result
                     }
@@ -1060,7 +1098,7 @@ impl LinuxRosteredBtleEventSupervisor {
     }
 }
 
-impl Drop for LinuxRosteredBtleEventSupervisor {
+impl Drop for LinuxRosteredBtleSupervisor {
     fn drop(&mut self) {
         let Some(task) = self.task.take() else {
             return;
@@ -1114,23 +1152,16 @@ impl Drop for CompletionOnDrop {
     }
 }
 
-/// Starts one unattended rostered Linux BTLE Event supervisor.
-pub fn spawn_linux_rostered_btle_event_supervisor(
+/// Starts one unattended rostered Linux BTLE carrier supervisor.
+pub fn spawn_linux_rostered_btle_carrier_supervisor(
     config: ValidatedRosteredSupervisorConfig,
-    contacts: OrderedEventContactHandle,
-) -> LinuxRosteredBtleEventSupervisor {
-    spawn_rostered_btle_event_supervisor(
-        config,
-        contacts,
-        EpochContactMode::FixedEvaluation,
-        None,
-        crate::BtleOperatorOutput::discard(),
-    )
+    contacts: Arc<dyn CarrierContact>,
+) -> LinuxRosteredBtleSupervisor {
+    spawn_rostered_btle_carrier_supervisor(config, contacts, crate::BtleOperatorOutput::discard())
 }
 
 struct RosteredEpochActivator {
     config: Arc<ValidatedAutomaticRosteredSupervisorConfig>,
-    contacts: Arc<OrderedEventContactHandle>,
     mode: Arc<AsyncMutex<EpochContactMode>>,
     publisher: Arc<AdapterAvailabilityPublisher>,
     platform_owner: Arc<PlatformOwner>,
@@ -1156,7 +1187,6 @@ impl ControllerEpochActivator for RosteredEpochActivator {
         let availability_fence = Arc::new(AvailabilityFence::default());
         let task_availability_fence = availability_fence.clone();
         let (quiesce, mut quiesce_requests) = mpsc::channel(1);
-        let contacts = self.contacts.clone();
         let mode = self.mode.clone();
         let publisher = self.publisher.clone();
         let platform_owner = self.platform_owner.clone();
@@ -1189,7 +1219,6 @@ impl ControllerEpochActivator for RosteredEpochActivator {
                     sockets,
                     Arc::new(discovery),
                     nonces,
-                    contacts,
                     &mut mode,
                     EpochSignals::operational(
                         publisher.clone(),
@@ -1235,6 +1264,7 @@ impl ControllerEpochActivator for RosteredEpochActivator {
             availability_fence,
             cancellation,
             task: Some(task),
+            task_runtime: tokio::runtime::Handle::current(),
             platform_owner: self.platform_owner.clone(),
             unavailable: self.publisher.unavailable_only(),
         }))
@@ -1247,25 +1277,22 @@ fn finish_operational_epoch_result(
 ) -> OperationalEpochOutcome {
     let terminal = match result {
         Ok(()) | Err(SupervisorError::Controller(_)) => None,
-        Err(SupervisorError::ContactSuppressed(_)) => {
+        Err(SupervisorError::ContactSuspended) => {
             platform_owner.clear();
             return OperationalEpochOutcome::Suppressed;
         }
         Err(SupervisorError::PlatformCleanupUnconfirmed) => Some(DriverError::new(
             DriverErrorKind::Transport,
-            "automatic rostered Event cleanup was not confirmed",
+            "automatic rostered carrier cleanup was not confirmed",
         )),
         Err(
             SupervisorError::Configuration
-            | SupervisorError::AdmissionClosed
-            | SupervisorError::ActorUnavailable
-            | SupervisorError::ActorStopped
-            | SupervisorError::ContactTerminal(_)
+            | SupervisorError::ContactStopped
             | SupervisorError::CredentialExpired
             | SupervisorError::TaskStopped,
         ) => Some(DriverError::new(
             DriverErrorKind::Transport,
-            "automatic rostered Event operation terminated",
+            "automatic rostered carrier operation terminated",
         )),
     };
     if let Some(error) = terminal {
@@ -1288,7 +1315,7 @@ fn acknowledge_operational_quiesce(
         .map_err(|_| {
             DriverError::new(
                 DriverErrorKind::Transport,
-                "automatic Event availability publication failed",
+                "automatic carrier readiness publication failed",
             )
         });
     updates.send_replace(OperationalEpochState::Unavailable);
@@ -1301,6 +1328,7 @@ struct RosteredOperationalEpoch {
     availability_fence: Arc<AvailabilityFence>,
     cancellation: LifecycleCancellation,
     task: Option<JoinHandle<OperationalEpochOutcome>>,
+    task_runtime: tokio::runtime::Handle,
     platform_owner: Arc<PlatformOwner>,
     unavailable: UnavailableAvailabilityPublisher,
 }
@@ -1317,19 +1345,19 @@ impl OperationalControllerEpoch for RosteredOperationalEpoch {
                 let (acknowledged, acknowledgement) = oneshot::channel();
                 self.quiesce.send(acknowledged).await.map_err(|_| {
                     self.publish_unavailable_after_failure(
-                        "automatic rostered Event epoch quiesce channel closed",
+                        "automatic rostered carrier epoch quiesce channel closed",
                     )
                 })?;
                 acknowledgement.await.map_err(|_| {
                     self.publish_unavailable_after_failure(
-                        "automatic rostered Event epoch quiesce was not acknowledged",
+                        "automatic rostered carrier epoch quiesce was not acknowledged",
                     )
                 })?
             })
             .await
             .unwrap_or_else(|_| {
                 Err(self.publish_unavailable_after_failure(
-                    "automatic rostered Event epoch quiesce exceeded its deadline",
+                    "automatic rostered carrier epoch quiesce exceeded its deadline",
                 ))
             })
         })
@@ -1370,14 +1398,9 @@ impl Drop for RosteredOperationalEpoch {
         self.cancellation.cancel();
         let platform_owner = self.platform_owner.clone();
         let unavailable = self.unavailable.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = finish_operational_epoch_task(task, platform_owner, unavailable).await;
-            });
-        } else {
-            platform_owner.force_loss();
-            task.abort();
-        }
+        self.task_runtime.spawn(async move {
+            let _ = finish_operational_epoch_task(task, platform_owner, unavailable).await;
+        });
     }
 }
 
@@ -1391,14 +1414,10 @@ async fn finish_operational_epoch_task(
         Err(_) => {
             let _ = unavailable.publish();
             platform_owner.force_loss();
-            if timeout(OWNER_LOSS_JOIN_DEADLINE, &mut task).await.is_err() {
-                task.abort();
-                let _ = task.await;
+            match timeout(OWNER_LOSS_JOIN_DEADLINE, &mut task).await {
+                Ok(result) => result,
+                Err(_) => task.await,
             }
-            return OperationalEpochOutcome::Terminal(DriverError::new(
-                DriverErrorKind::Transport,
-                "automatic rostered Event epoch cleanup exceeded its deadline",
-            ));
         }
     };
     match task_result {
@@ -1417,30 +1436,23 @@ async fn finish_operational_epoch_task(
             platform_owner.force_loss();
             OperationalEpochOutcome::Terminal(DriverError::new(
                 DriverErrorKind::Transport,
-                "automatic rostered Event epoch cleanup was not confirmed",
+                "automatic rostered carrier epoch cleanup was not confirmed",
             ))
         }
     }
 }
 
-/// Starts one automatic rostered Linux BTLE Event adapter.
+/// Starts one automatic rostered Linux BTLE carrier owner.
 ///
-/// The caller owns host policy and must first register an unavailable
-/// `BLE_L2CAP_V1` adapter snapshot at epoch zero. This owner retains the
-/// registration control and consumes the corresponding single-owner attempt
-/// receiver until shutdown.
-pub fn spawn_resolving_linux_rostered_btle_event_supervisor(
+/// The caller owns host policy. Linux returns a non-authoritative carrier port
+/// and retains only discovery, radio, socket, and carrier-lifecycle ownership.
+pub fn spawn_resolving_linux_rostered_btle_carrier_supervisor(
     config: ValidatedAutomaticRosteredSupervisorConfig,
-    contacts: OrderedEventContactHandle,
-    registration: EventAdapterRegistration,
-) -> Result<
-    (
-        LinuxRosteredBtleEventSupervisor,
-        watch::Receiver<crate::BtleCurrentStatus>,
-    ),
-    AutomaticBtleRegistrationError,
-> {
-    let (adapter_control, attempts) = validate_automatic_registration(registration)?;
+) -> (
+    LinuxRosteredBtleSupervisor,
+    watch::Receiver<crate::BtleCurrentStatus>,
+    crate::AutomaticBtleCarrierPort,
+) {
     let initial_status = crate::BtleCurrentStatus::Unavailable {
         reason: crate::AvailabilityReason::BluezUnavailable,
         support: crate::BtleSupport::NotEvaluated,
@@ -1450,9 +1462,11 @@ pub fn spawn_resolving_linux_rostered_btle_event_supervisor(
     let expires_at = config.discovery_credentials_expires_at();
     let cancellation = LifecycleCancellation::new();
     let initial = crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
+    let (backend, port) = automatic_btle_carrier_channel(initial);
+    let readiness = backend.readiness_publisher();
     let (availability_updates, availability) = watch::channel(initial);
     let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-        Arc::new(adapter_control),
+        readiness,
         availability_updates,
         output.clone(),
         config.role(),
@@ -1461,10 +1475,7 @@ pub fn spawn_resolving_linux_rostered_btle_event_supervisor(
     let supervisor_availability_fence = Arc::new(AvailabilityFence::default());
     let activator = Arc::new(RosteredEpochActivator {
         config: config.clone(),
-        contacts: Arc::new(contacts),
-        mode: Arc::new(AsyncMutex::new(EpochContactMode::automatic(Box::new(
-            attempts,
-        )))),
+        mode: Arc::new(AsyncMutex::new(EpochContactMode::automatic(backend))),
         publisher: publisher.clone(),
         platform_owner: platform_owner.clone(),
         supervisor_availability_fence: supervisor_availability_fence.clone(),
@@ -1494,8 +1505,8 @@ pub fn spawn_resolving_linux_rostered_btle_event_supervisor(
         )
         .await
     });
-    Ok((
-        LinuxRosteredBtleEventSupervisor {
+    (
+        LinuxRosteredBtleSupervisor {
             availability,
             completion,
             cancellation,
@@ -1506,7 +1517,8 @@ pub fn spawn_resolving_linux_rostered_btle_event_supervisor(
             abort_on_unconfirmed_cleanup: false,
         },
         status,
-    ))
+        port,
+    )
 }
 
 async fn run_automatic_resolver_owner<T, F>(
@@ -1568,29 +1580,21 @@ where
     }
 }
 
-fn spawn_rostered_btle_event_supervisor(
+fn spawn_rostered_btle_carrier_supervisor(
     config: ValidatedRosteredSupervisorConfig,
-    contacts: OrderedEventContactHandle,
-    mode: EpochContactMode,
-    adapter_control: Option<Arc<dyn EventAvailabilityControl>>,
+    contacts: Arc<dyn CarrierContact>,
     output: crate::BtleOperatorOutput,
-) -> LinuxRosteredBtleEventSupervisor {
-    let role = config.role();
+) -> LinuxRosteredBtleSupervisor {
     let cancellation = LifecycleCancellation::new();
     let initial = crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
     let (availability_updates, availability) = watch::channel(initial);
     output.emit(crate::BtleOperatorEvent::AdapterUnavailable(
         crate::AvailabilityReason::BluezUnavailable,
     ));
-    let publisher = Arc::new(match adapter_control {
-        Some(control) => AdapterAvailabilityPublisher::automatic(
-            control,
-            availability_updates,
-            output.clone(),
-            role,
-        ),
-        None => AdapterAvailabilityPublisher::fixed(availability_updates, output.clone()),
-    });
+    let publisher = Arc::new(AdapterAvailabilityPublisher::fixed(
+        availability_updates,
+        output.clone(),
+    ));
     let (completion_updates, completion) = watch::channel(false);
     let platform_owner = Arc::new(PlatformOwner::default());
     let task_cancellation = cancellation.clone();
@@ -1599,15 +1603,14 @@ fn spawn_rostered_btle_event_supervisor(
         let _completion = CompletionOnDrop(completion_updates);
         run_rostered_supervisor(
             Arc::new(config),
-            Arc::new(contacts),
             publisher,
             task_cancellation,
             task_platform_owner,
-            mode,
+            EpochContactMode::fixed(contacts),
         )
         .await
     });
-    LinuxRosteredBtleEventSupervisor {
+    LinuxRosteredBtleSupervisor {
         availability,
         completion,
         cancellation,
@@ -1621,7 +1624,6 @@ fn spawn_rostered_btle_event_supervisor(
 
 async fn run_rostered_supervisor(
     config: Arc<ValidatedRosteredSupervisorConfig>,
-    contacts: Arc<OrderedEventContactHandle>,
     publisher: Arc<AdapterAvailabilityPublisher>,
     cancellation: LifecycleCancellation,
     platform_owner: Arc<PlatformOwner>,
@@ -1630,6 +1632,7 @@ async fn run_rostered_supervisor(
     let sockets = Arc::new(BluezRosteredSocketFactory);
     let nonces = Arc::new(production_nonce_source());
     let mut backoff = CappedBackoff::new(INITIAL_EPOCH_RETRY, MAXIMUM_EPOCH_RETRY);
+    let mut retry_jitter = RetryJitter::random();
     loop {
         if cancellation.is_cancelled() {
             return Ok(());
@@ -1657,7 +1660,7 @@ async fn run_rostered_supervisor(
                         crate::AvailabilityReason::BluezUnavailable,
                     ))
                     .map_err(|_| SupervisorError::TaskStopped)?;
-                if wait_epoch_retry(backoff.next_delay(), &cancellation).await {
+                if wait_epoch_retry(retry_jitter.apply(backoff.next_delay()), &cancellation).await {
                     return Ok(());
                 }
                 continue;
@@ -1670,7 +1673,6 @@ async fn run_rostered_supervisor(
             sockets.clone(),
             Arc::new(discovery),
             nonces.clone(),
-            contacts.clone(),
             &mut mode,
             EpochSignals::with_publisher(publisher.clone(), available_started),
             cancellation.observer(),
@@ -1688,11 +1690,8 @@ async fn run_rostered_supervisor(
             Ok(()) => return Ok(()),
             Err(SupervisorError::Configuration) => return Err(SupervisorError::Configuration),
             Err(
-                error @ (SupervisorError::AdmissionClosed
-                | SupervisorError::ActorUnavailable
-                | SupervisorError::ActorStopped
-                | SupervisorError::ContactSuppressed(_)
-                | SupervisorError::ContactTerminal(_)
+                error @ (SupervisorError::ContactSuspended
+                | SupervisorError::ContactStopped
                 | SupervisorError::CredentialExpired
                 | SupervisorError::TaskStopped
                 | SupervisorError::PlatformCleanupUnconfirmed),
@@ -1706,7 +1705,7 @@ async fn run_rostered_supervisor(
                 if lifecycle_now() >= config.epoch_discovery_credentials().expires_at() {
                     return park_expired_adapter(config, &publisher, &cancellation).await;
                 }
-                if wait_epoch_retry(backoff.next_delay(), &cancellation).await {
+                if wait_epoch_retry(retry_jitter.apply(backoff.next_delay()), &cancellation).await {
                     return Ok(());
                 }
             }
@@ -1861,7 +1860,7 @@ async fn run_available_epoch<S, D, N>(
     sockets: Arc<S>,
     discovery: Arc<D>,
     nonces: Arc<N>,
-    contacts: SharedContactAdmission,
+    contacts: SharedCarrierContact,
     signals: EpochSignals,
     cancellation: LifecycleCancellation,
 ) -> Result<(), SupervisorError>
@@ -1870,13 +1869,12 @@ where
     D: DiscoveryPlatform,
     N: DiscoveryNonceSource,
 {
-    let mut mode = EpochContactMode::FixedEvaluation;
+    let mut mode = EpochContactMode::fixed(contacts);
     run_available_epoch_with_mode(
         config,
         sockets,
         discovery,
         nonces,
-        contacts,
         &mut mode,
         signals,
         cancellation.observer(),
@@ -1891,8 +1889,7 @@ async fn run_automatic_available_epoch<S, D, N>(
     sockets: Arc<S>,
     discovery: Arc<D>,
     nonces: Arc<N>,
-    contacts: SharedContactAdmission,
-    attempts: Box<dyn CoordinatorAttemptSource>,
+    backend: AutomaticBtleCarrierBackend,
     signals: EpochSignals,
     cancellation: LifecycleCancellation,
 ) -> Result<(), SupervisorError>
@@ -1901,13 +1898,12 @@ where
     D: DiscoveryPlatform,
     N: DiscoveryNonceSource,
 {
-    let mut mode = EpochContactMode::automatic(attempts);
+    let mut mode = EpochContactMode::automatic(backend);
     run_available_epoch_with_mode(
         config,
         sockets,
         discovery,
         nonces,
-        contacts,
         &mut mode,
         signals,
         cancellation.observer(),
@@ -1921,7 +1917,6 @@ async fn run_available_epoch_with_mode<S, D, N>(
     sockets: Arc<S>,
     discovery: Arc<D>,
     nonces: Arc<N>,
-    contacts: SharedContactAdmission,
     mode: &mut EpochContactMode,
     mut signals: EpochSignals,
     cancellation: LifecycleCancellationObserver,
@@ -2025,12 +2020,13 @@ where
     let started_at = lifecycle_now();
     let scan_start = admission.start_scan(started_at);
     debug_assert_eq!(scan_start, crate::ScanStartOutcome::Started);
+    let scan_deadline = scan_transition_deadline(&admission, started_at);
     let mut scan_phase = ScanPhase::Active {
         scan: ActiveScan {
             owner: scan,
             observations,
         },
-        deadline: tokio::time::Instant::now() + SCAN_ACTIVE_INTERVAL,
+        deadline: scan_deadline,
     };
     let advertisement_deadline = tokio::time::Instant::now() + ADVERTISEMENT_ROTATION_INTERVAL;
     let credential_deadline = tokio::time::Instant::from_std(expires_at);
@@ -2060,7 +2056,7 @@ where
             let contact_is_free = contact_phase.is_free();
             let outbound_retry_enabled =
                 contact_is_free && outbound_candidate_pending && mode.can_open_outbound(&config);
-            let coordinator_event_enabled = mode.is_automatic();
+            let automatic_request_enabled = mode.is_automatic();
             let outbound_retry_deadline =
                 tokio::time::Instant::from_std(outbound_delay.deadline(lifecycle_now()));
             let event = match &mut scan_phase {
@@ -2080,8 +2076,8 @@ where
                         },
                         () = advertisement_terminated => EpochEvent::AdvertisementTerminated,
                         reason = scan_terminated => EpochEvent::ScanTerminated(reason),
-                        event = mode.next_coordinator_event(), if coordinator_event_enabled => {
-                            EpochEvent::CoordinatorAttempt(event)
+                        event = mode.next_automatic_carrier_event(), if automatic_request_enabled => {
+                            EpochEvent::AutomaticCarrierRequest(event)
                         },
                         () = tokio::time::sleep_until(outbound_retry_deadline), if outbound_retry_enabled => {
                             EpochEvent::OutboundRetry
@@ -2106,8 +2102,8 @@ where
                             EpochEvent::AdvertisementRotation
                         },
                         () = advertisement_terminated => EpochEvent::AdvertisementTerminated,
-                        event = mode.next_coordinator_event(), if coordinator_event_enabled => {
-                            EpochEvent::CoordinatorAttempt(event)
+                        event = mode.next_automatic_carrier_event(), if automatic_request_enabled => {
+                            EpochEvent::AutomaticCarrierRequest(event)
                         },
                         () = tokio::time::sleep_until(outbound_retry_deadline), if outbound_retry_enabled => {
                             EpochEvent::OutboundRetry
@@ -2145,7 +2141,9 @@ where
                     let now = lifecycle_now();
                     let outcome =
                         admit_platform_observation(&mut admission, &config, observation, now);
-                    if outcome == ObservationOutcome::Accepted && !selector_ready {
+                    let candidate_selectable = outcome == ObservationOutcome::Accepted
+                        && admission.selected_candidate(now).is_some();
+                    if candidate_selectable && !selector_ready {
                         if let Err(error) = config
                             .controller()
                             .ensure_current()
@@ -2161,7 +2159,7 @@ where
                         {
                             break Err(error);
                         }
-                    } else if outcome == ObservationOutcome::Accepted
+                    } else if candidate_selectable
                         && (mode.is_automatic() || config.role() == FixedRole::Initiator)
                     {
                         outbound_candidate_pending = true;
@@ -2207,7 +2205,7 @@ where
                             contact_phase = ContactPhase::paused_until(deadline);
                             continue;
                         }
-                    }
+                    };
                     contact_phase = ContactPhase::admitting_inbound(
                         accepted_socket,
                         locator,
@@ -2238,12 +2236,22 @@ where
                         break Err(error);
                     }
                     admission.enter_authenticated_contact(now);
-                    contact_phase = ContactPhase::admitted(
-                        config.clone(),
-                        contacts.clone(),
-                        OrderedEventContactRole::Responder,
-                        opened,
-                    );
+                    contact_phase = if mode.is_automatic() {
+                        match mode.deliver_inbound(opened) {
+                            Some(release) => ContactPhase::leased(release),
+                            None => {
+                                admission.contact_closed(now);
+                                scan_phase = idle_scan_phase(&admission, now);
+                                ContactPhase::accepting(sockets.clone(), listener.clone())
+                            }
+                        }
+                    } else {
+                        ContactPhase::admitted(
+                            mode.fixed_contacts().clone(),
+                            FixedRole::Listener,
+                            opened,
+                        )
+                    };
                 }
                 EpochEvent::InboundAcceptReady => {
                     contact_phase = ContactPhase::accepting(sockets.clone(), listener.clone());
@@ -2265,10 +2273,10 @@ where
                         Err(error) => break Err(error),
                     }
                 }
-                EpochEvent::CoordinatorAttempt(CoordinatorAttemptEvent::Received(Some(
-                    attempt,
-                ))) => {
-                    if mode.accept_attempt(&config, attempt) {
+                EpochEvent::AutomaticCarrierRequest(AutomaticCarrierRequestEvent::Received(
+                    Some(request),
+                )) => {
+                    if mode.accept_carrier_request(&config, request) {
                         outbound_candidate_pending =
                             admission.selected_candidate(lifecycle_now()).is_some();
                         if outbound_candidate_pending && contact_phase.is_free() {
@@ -2287,14 +2295,22 @@ where
                                 Ok(None) => {}
                                 Err(error) => break Err(error),
                             }
+                        } else if !outbound_candidate_pending {
+                            mode.fail_pending_no_candidate();
+                            if selector_ready {
+                                signals.publish_selector_unavailable()?;
+                                selector_ready = false;
+                            }
                         }
                     }
                 }
-                EpochEvent::CoordinatorAttempt(CoordinatorAttemptEvent::Received(None)) => {
+                EpochEvent::AutomaticCarrierRequest(AutomaticCarrierRequestEvent::Received(
+                    None,
+                )) => {
                     break Ok(());
                 }
-                EpochEvent::CoordinatorAttempt(CoordinatorAttemptEvent::Revoked) => {
-                    mode.finish_pending_revoked();
+                EpochEvent::AutomaticCarrierRequest(AutomaticCarrierRequestEvent::Cancelled) => {
+                    mode.finish_pending_cancelled();
                     outbound_candidate_pending = false;
                 }
                 EpochEvent::ContactFinished(outcome) => {
@@ -2303,17 +2319,22 @@ where
                         ContactAttemptOutcome::Opened { opened, owner } => {
                             if now >= config.epoch_discovery_credentials().expires_at() {
                                 drop(opened);
-                                if let OutboundAttemptOwner::Coordinator(attempt) = owner {
-                                    attempt.fail_carrier_open();
+                                if let OutboundAttemptOwner::Automatic(request) = owner {
+                                    request.complete_error(DriverError::owner_unavailable(
+                                        "automatic carrier credential expired after open",
+                                    ));
                                 }
                                 break Err(SupervisorError::Controller(
                                     DriverErrorKind::Unavailable,
                                 ));
                             }
-                            if !admission.try_consume_attempt(AttemptKind::MissionHandshake, now) {
+                            if matches!(&owner, OutboundAttemptOwner::FixedEvaluation)
+                                && !admission
+                                    .try_consume_attempt(AttemptKind::MissionHandshake, now)
+                            {
                                 drop(opened);
                                 admission.contact_closed(now);
-                                scan_phase = idle_scan_phase();
+                                scan_phase = idle_scan_phase(&admission, now);
                                 outbound_candidate_pending = true;
                                 mode.restore_outbound(owner);
                                 outbound_delay = OutboundDelay::TokenRefillUntil(
@@ -2325,13 +2346,22 @@ where
                             }
                             contact_phase = match owner {
                                 OutboundAttemptOwner::FixedEvaluation => ContactPhase::admitted(
-                                    config.clone(),
-                                    contacts.clone(),
-                                    OrderedEventContactRole::Initiator,
+                                    mode.fixed_contacts().clone(),
+                                    FixedRole::Initiator,
                                     *opened,
                                 ),
-                                OutboundAttemptOwner::Coordinator(attempt) => {
-                                    ContactPhase::admitted_coordinator(attempt, *opened)
+                                OutboundAttemptOwner::Automatic(request) => {
+                                    match request.complete_contact(*opened) {
+                                        Some(release) => ContactPhase::leased(release),
+                                        None => {
+                                            admission.contact_closed(now);
+                                            scan_phase = idle_scan_phase(&admission, now);
+                                            ContactPhase::accepting(
+                                                sockets.clone(),
+                                                listener.clone(),
+                                            )
+                                        }
+                                    }
                                 }
                             };
                             continue;
@@ -2339,7 +2369,7 @@ where
                         outcome => outcome,
                     };
                     admission.contact_closed(now);
-                    scan_phase = idle_scan_phase();
+                    scan_phase = idle_scan_phase(&admission, now);
                     let mut schedule = OutboundSchedule {
                         delay: &mut outbound_delay,
                         candidate_pending: &mut outbound_candidate_pending,
@@ -2350,6 +2380,14 @@ where
                         finish_contact_attempt(&config, &mut admission, outcome, now, &mut schedule)
                     {
                         break Err(error);
+                    }
+                    if mode.is_automatic()
+                        && selector_ready
+                        && admission.selected_candidate(now).is_none()
+                    {
+                        signals.publish_selector_unavailable()?;
+                        selector_ready = false;
+                        outbound_candidate_pending = false;
                     }
                     contact_phase = ContactPhase::accepting(sockets.clone(), listener.clone());
                 }
@@ -2386,12 +2424,13 @@ where
                     let now = lifecycle_now();
                     let scan_start = admission.start_scan(now);
                     debug_assert_eq!(scan_start, crate::ScanStartOutcome::Started);
+                    let deadline = scan_transition_deadline(&admission, now);
                     scan_phase = ScanPhase::Active {
                         scan: ActiveScan {
                             owner,
                             observations,
                         },
-                        deadline: tokio::time::Instant::now() + SCAN_ACTIVE_INTERVAL,
+                        deadline,
                     };
                 }
             }
@@ -2457,9 +2496,7 @@ fn finish_contact_attempt(
         ContactAttemptOutcome::Opened { .. } => {
             unreachable!("opened contact is handled in the epoch")
         }
-        ContactAttemptOutcome::CoordinatorCompleted(result) => {
-            let _ = result;
-        }
+        ContactAttemptOutcome::AutomaticCarrierReleased => {}
         ContactAttemptOutcome::OpenFailed(failure) => {
             let ContactOpenFailure {
                 candidate,
@@ -2467,14 +2504,14 @@ fn finish_contact_attempt(
                 owner,
             } = *failure;
             if error.kind() == DriverErrorKind::Configuration {
-                if let OutboundAttemptOwner::Coordinator(attempt) = owner {
-                    attempt.cancel_carrier_open();
+                if let OutboundAttemptOwner::Automatic(request) = owner {
+                    request.complete_error(error);
                 }
                 return Err(SupervisorError::Configuration);
             }
             if error.kind() == DriverErrorKind::Cancelled {
-                if let OutboundAttemptOwner::Coordinator(attempt) = owner {
-                    attempt.cancel_carrier_open();
+                if let OutboundAttemptOwner::Automatic(request) = owner {
+                    request.complete_error(error);
                 }
                 return Ok(());
             }
@@ -2489,58 +2526,36 @@ fn finish_contact_attempt(
                         }
                     }
                 }
-                OutboundAttemptOwner::Coordinator(attempt) => {
+                OutboundAttemptOwner::Automatic(request) => {
                     *schedule.candidate_pending = false;
-                    let failure = if error.kind() == DriverErrorKind::Timeout {
-                        aster_node::UnauthenticatedCarrierOpenFailure::TimedOut
-                    } else {
-                        aster_node::UnauthenticatedCarrierOpenFailure::Interrupted
-                    };
-                    attempt.fail_unauthenticated_carrier_open(failure);
+                    request.complete_error(error);
                 }
             }
         }
         ContactAttemptOutcome::Cancelled => {}
-        ContactAttemptOutcome::Completed(result) => match *result {
-            Ok(_receipt) => {
+        ContactAttemptOutcome::Completed(operation) => match operation {
+            CarrierContactOperation::Complete => {
                 if schedule.self_schedule && config.role() == FixedRole::Initiator {
                     schedule.backoff.reset();
                     *schedule.candidate_pending = admission.selected_candidate(now).is_some();
                     *schedule.delay = OutboundDelay::CadenceUntil(now + config.contact_cadence());
                 }
             }
-            Err(outcome) if outcome.reason() == ContactReason::AdmissionClosed => {
-                return Err(SupervisorError::AdmissionClosed);
-            }
-            Err(outcome) if outcome.reason() == ContactReason::ActorUnavailable => {
-                return Err(SupervisorError::ActorUnavailable);
-            }
-            Err(outcome) if outcome.reason() == ContactReason::ActorStopped => {
-                return Err(SupervisorError::ActorStopped);
-            }
-            Err(outcome) => finish_contact_disposition(
-                config,
-                admission,
-                outcome.disposition(),
-                outcome.reason(),
-                now,
-                schedule,
-            )?,
+            operation => finish_carrier_operation(config, admission, operation, now, schedule)?,
         },
     }
     Ok(())
 }
 
-fn finish_contact_disposition(
+fn finish_carrier_operation(
     config: &ValidatedRosteredSupervisorConfig,
     admission: &mut DiscoveryAdmission,
-    disposition: ContactDisposition,
-    reason: ContactReason,
+    operation: CarrierContactOperation,
     now: Instant,
     schedule: &mut OutboundSchedule<'_>,
 ) -> Result<(), SupervisorError> {
-    match contact_schedule_effect(disposition) {
-        ContactScheduleEffect::RetryLater => {
+    match operation {
+        CarrierContactOperation::ReopenAfterBackoff => {
             if schedule.self_schedule && config.role() == FixedRole::Initiator {
                 *schedule.candidate_pending = admission.selected_candidate(now).is_some();
                 if *schedule.candidate_pending {
@@ -2550,16 +2565,16 @@ fn finish_contact_disposition(
             }
             Ok(())
         }
-        ContactScheduleEffect::Reselect => {
+        CarrierContactOperation::ReopenImmediately => {
             if schedule.self_schedule && config.role() == FixedRole::Initiator {
                 *schedule.candidate_pending = admission.selected_candidate(now).is_some();
                 *schedule.delay = OutboundDelay::Ready;
             }
             Ok(())
         }
-        ContactScheduleEffect::Suppress => Err(SupervisorError::ContactSuppressed(reason)),
-        ContactScheduleEffect::Cancelled => Ok(()),
-        ContactScheduleEffect::Terminal => Err(SupervisorError::ContactTerminal(reason)),
+        CarrierContactOperation::SuspendOwner => Err(SupervisorError::ContactSuspended),
+        CarrierContactOperation::StopOwner => Err(SupervisorError::ContactStopped),
+        CarrierContactOperation::Complete => unreachable!("completion is handled by the caller"),
     }
 }
 
@@ -2605,9 +2620,17 @@ where
     )))
 }
 
-fn idle_scan_phase() -> ScanPhase {
+fn scan_transition_deadline(admission: &DiscoveryAdmission, now: Instant) -> tokio::time::Instant {
+    let deadline = admission
+        .scan_schedule(now)
+        .transition_at()
+        .expect("active and idle portable scan states always have a transition");
+    tokio::time::Instant::from_std(deadline)
+}
+
+fn idle_scan_phase(admission: &DiscoveryAdmission, now: Instant) -> ScanPhase {
     ScanPhase::Idle {
-        deadline: tokio::time::Instant::now() + SCAN_IDLE_INTERVAL,
+        deadline: scan_transition_deadline(admission, now),
     }
 }
 
@@ -2616,14 +2639,15 @@ async fn stop_active_scan(
     admission: &mut DiscoveryAdmission,
 ) -> Result<(), SupervisorError> {
     let now = lifecycle_now();
-    let idle = ScanPhase::Idle {
-        deadline: tokio::time::Instant::now() + SCAN_IDLE_INTERVAL,
-    };
-    let ScanPhase::Active { mut scan, .. } = std::mem::replace(phase, idle) else {
+    if !matches!(phase, ScanPhase::Active { .. }) {
         return Ok(());
+    }
+    admission.stop_scan(now);
+    let idle = idle_scan_phase(admission, now);
+    let ScanPhase::Active { mut scan, .. } = std::mem::replace(phase, idle) else {
+        unreachable!("active phase checked before replacement");
     };
     let result = stop_scan(scan.owner.as_mut()).await;
-    admission.stop_scan(now);
     result.map_err(owned_cleanup_unconfirmed)
 }
 
@@ -2632,12 +2656,11 @@ fn owned_cleanup_unconfirmed(_: DriverError) -> SupervisorError {
 }
 
 fn finish_ended_scan(phase: &mut ScanPhase, admission: &mut DiscoveryAdmission) {
-    let idle = ScanPhase::Idle {
-        deadline: tokio::time::Instant::now() + SCAN_IDLE_INTERVAL,
-    };
+    let now = lifecycle_now();
+    admission.callback_queue_overflow(now);
+    let idle = idle_scan_phase(admission, now);
     let previous = std::mem::replace(phase, idle);
     debug_assert!(matches!(previous, ScanPhase::Active { .. }));
-    admission.callback_queue_overflow(lifecycle_now());
 }
 
 fn lifecycle_now() -> Instant {
@@ -2663,12 +2686,12 @@ fn admit_inbound_contact(
     {
         return InboundContactAdmission::Rejected;
     }
-    if !admission.try_consume_attempt(AttemptKind::InboundAccept, now) {
+    if !admission.admit_inbound(locator, now) {
         return InboundContactAdmission::BackoffUntil(
             admission.attempt_retry_at(AttemptKind::InboundAccept, now),
         );
     }
-    if !admission.try_consume_attempt(AttemptKind::MissionHandshake, now) {
+    if !mode.is_automatic() && !admission.try_consume_attempt(AttemptKind::MissionHandshake, now) {
         return InboundContactAdmission::BackoffUntil(
             admission.attempt_retry_at(AttemptKind::MissionHandshake, now),
         );
@@ -2708,15 +2731,13 @@ where
 }
 
 async fn run_opened_contact(
-    config: &ValidatedRosteredSupervisorConfig,
-    contacts: &dyn ContactAdmission,
-    role: OrderedEventContactRole,
+    contacts: &dyn CarrierContact,
+    role: FixedRole,
     opened: OpenedContact,
     cancellation: &LifecycleCancellation,
 ) -> ContactAttemptOutcome {
     let contact: Arc<dyn OrderedContact> = opened.into_contact();
-    let peer = MissionPeerExpectation::new(contact.peer_evidence(), config.peer_mission_id());
-    let mut admission = contacts.run(role, contact.clone(), peer);
+    let mut admission = contacts.run(role, contact.clone());
     let completion = tokio::select! {
         biased;
         () = cancellation.cancelled() => {
@@ -2726,36 +2747,12 @@ async fn run_opened_contact(
         }
         result = &mut admission => {
             contact.close();
-            ContactAttemptOutcome::Completed(Box::new(result))
+            ContactAttemptOutcome::Completed(result)
         }
     };
     drop(admission);
     drop(contact);
     completion
-}
-
-async fn run_coordinator_contact(
-    attempt: Box<dyn CoordinatorAttempt>,
-    opened: OpenedContact,
-    cancellation: &LifecycleCancellation,
-) -> ContactAttemptOutcome {
-    let contact: Arc<dyn OrderedContact> = opened.into_contact();
-    let mut completion = attempt.run(contact.clone());
-    let outcome = tokio::select! {
-        biased;
-        () = cancellation.cancelled() => {
-            contact.close();
-            let _ = timeout(CONTACT_DRAIN_DEADLINE, &mut completion).await;
-            ContactAttemptOutcome::Cancelled
-        }
-        result = &mut completion => {
-            contact.close();
-            ContactAttemptOutcome::CoordinatorCompleted(result)
-        }
-    };
-    drop(completion);
-    drop(contact);
-    outcome
 }
 
 async fn release_advertisement(
@@ -2863,25 +2860,26 @@ mod tests {
         stream::SocketOpen,
     };
     use aster_contact::OrderedContact;
-    use aster_node::{
-        AutomaticEventAttemptOutcome, AutomaticEventTransportHandle, ContactOutcome,
-        EventAdapterControl, EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver,
-        EventOutboundAttempt, EventPeerEligibility, EventTransportKind, MissionPeerExpectation,
-        MutableSourceInterests, NodeApplication, OrderedEventContactRole, PeerReceipt,
-        RunningAutomaticEventTransportHandle, RunningNode, TransportNeutralNodeConfig,
-        start_transport_neutral_node,
-    };
     use bluer::{Address, AddressType};
     use std::{
         collections::VecDeque,
-        future::pending,
+        future::{Future, pending},
         sync::{
             Arc, Mutex,
-            atomic::{AtomicU8, AtomicU64, Ordering},
+            atomic::{AtomicBool, AtomicU8, Ordering},
         },
+        task::Wake,
         time::{Duration, Instant},
     };
     use tokio::sync::{Notify, mpsc, oneshot};
+
+    const TEST_WAIT: Duration = Duration::from_secs(1);
+
+    async fn bounded<T>(future: impl Future<Output = T>) -> T {
+        timeout(TEST_WAIT, future)
+            .await
+            .expect("rostered lifecycle test wait exceeded one second")
+    }
 
     fn config() -> ValidatedRosteredSupervisorConfig {
         config_with_ids([0x11; 32], [0x22; 32])
@@ -2963,6 +2961,64 @@ mod tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn automatic_listener_rejects_outbound_request_without_opening() {
+        let (backend, port) = crate::automatic_carrier::automatic_btle_carrier_channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let (_, outbound, _) = port.into_parts();
+        let opened =
+            tokio::spawn(async move { outbound.open(crate::OpenCancellation::new()).await });
+        let mut mode = EpochContactMode::automatic(backend);
+
+        let AutomaticCarrierRequestEvent::Received(Some(request)) =
+            bounded(mode.next_automatic_carrier_event()).await
+        else {
+            panic!("automatic carrier request must reach the Linux owner");
+        };
+        let listener = config_with_ids([0x22; 32], [0x11; 32]);
+        assert_eq!(listener.role(), FixedRole::Listener);
+        assert!(!mode.accept_carrier_request(&listener, request));
+
+        let Err(error) = bounded(opened).await.unwrap() else {
+            panic!("listener must reject an outbound carrier request");
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Unavailable);
+    }
+
+    #[test]
+    fn automatic_inbound_does_not_consume_mission_handshake_budget() {
+        let config = config();
+        let now = Instant::now();
+        let locator = crate::CanonicalLocator::new(
+            Address::new([2, 0, 0, 0, 0, 0x75]),
+            AddressType::LeRandom,
+        )
+        .unwrap();
+        let record =
+            AsterRosterBeaconV1::encode(0x0083, [0x35; 16], config.discovery_credentials(), now)
+                .unwrap();
+        let mut admission = DiscoveryAdmission::new();
+        assert_eq!(admission.start_scan(now), crate::ScanStartOutcome::Started);
+        assert_eq!(
+            admission.observe(locator, &record, config.discovery_credentials(), now,),
+            ObservationOutcome::Accepted
+        );
+        for _ in 0..4 {
+            assert!(admission.try_consume_attempt(AttemptKind::MissionHandshake, now));
+        }
+        assert!(!admission.try_consume_attempt(AttemptKind::MissionHandshake, now));
+        let (backend, _port) = crate::automatic_carrier::automatic_btle_carrier_channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let mode = EpochContactMode::automatic(backend);
+
+        assert!(matches!(
+            admit_inbound_contact(&config, &mut admission, locator, now, &mode),
+            InboundContactAdmission::Admitted
+        ));
+    }
+
     struct FakeOwner {
         stop_event: &'static str,
         events: Arc<Mutex<Vec<&'static str>>>,
@@ -3007,12 +3063,6 @@ mod tests {
         scan_started: Arc<Notify>,
         observation_sender:
             Mutex<Option<mpsc::Sender<crate::platform::discovery::DiscoveryObservation>>>,
-    }
-
-    impl FakeDiscovery {
-        fn close_observations(&self) {
-            self.observation_sender.lock().unwrap().take();
-        }
     }
 
     impl DiscoveryPlatform for FakeDiscovery {
@@ -3064,24 +3114,48 @@ mod tests {
     }
 
     struct FailingConnectSockets {
-        connected: Mutex<Vec<(crate::CanonicalLocator, u16)>>,
+        connected: AtomicU8,
         kind: DriverErrorKind,
     }
 
     struct PendingConnectSockets {
-        connected: Mutex<Vec<(crate::CanonicalLocator, u16)>>,
-        started: Arc<Notify>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    struct ConnectDropProbe(Arc<AtomicBool>);
+
+    impl Drop for ConnectDropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    struct AfterConnectDropWake {
+        connect_dropped: Arc<AtomicBool>,
+        observed_after_drop: AtomicBool,
+    }
+
+    impl Wake for AfterConnectDropWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            if self.connect_dropped.load(Ordering::Acquire) {
+                self.observed_after_drop.store(true, Ordering::Release);
+            }
+        }
     }
 
     struct RecordingAdmission {
-        roles: Mutex<Vec<OrderedEventContactRole>>,
-        peers: Mutex<Vec<[u8; 32]>>,
+        roles: Mutex<Vec<FixedRole>>,
+        evidence: Mutex<Vec<aster_contact::CarrierPeerEvidence>>,
     }
 
     fn recording_admission() -> Arc<RecordingAdmission> {
         Arc::new(RecordingAdmission {
             roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
+            evidence: Mutex::new(Vec::new()),
         })
     }
 
@@ -3095,8 +3169,8 @@ mod tests {
     }
 
     struct NotifyingAdmission {
-        roles: Mutex<Vec<OrderedEventContactRole>>,
-        peers: Mutex<Vec<[u8; 32]>>,
+        roles: Mutex<Vec<FixedRole>>,
+        evidence: Mutex<Vec<aster_contact::CarrierPeerEvidence>>,
         admitted: Notify,
     }
 
@@ -3107,46 +3181,45 @@ mod tests {
         connected: AtomicU8,
     }
 
-    impl crate::lifecycle::ContactAdmission for RecordingAdmission {
+    impl CarrierContact for RecordingAdmission {
         fn run(
             &self,
-            role: OrderedEventContactRole,
-            _contact: Arc<dyn OrderedContact>,
-            peer: MissionPeerExpectation,
-        ) -> crate::lifecycle::ContactAdmissionFuture {
+            role: FixedRole,
+            contact: Arc<dyn OrderedContact>,
+        ) -> crate::LinuxBtleCarrierContactFuture {
             self.roles.lock().unwrap().push(role);
-            self.peers.lock().unwrap().push(peer.mission_id());
-            Box::pin(async { Ok(PeerReceipt::default()) })
+            self.evidence.lock().unwrap().push(contact.peer_evidence());
+            Box::pin(async { CarrierContactOperation::Complete })
         }
     }
 
-    impl crate::lifecycle::ContactAdmission for DrainingAdmission {
+    impl CarrierContact for DrainingAdmission {
         fn run(
             &self,
-            _role: OrderedEventContactRole,
+            _role: FixedRole,
             contact: Arc<dyn OrderedContact>,
-            _peer: MissionPeerExpectation,
-        ) -> crate::lifecycle::ContactAdmissionFuture {
+        ) -> crate::LinuxBtleCarrierContactFuture {
             let started = self.started.clone();
             let drained = self.drained.clone();
             Box::pin(async move {
                 started.notify_one();
                 let result = contact.finish_as_initiator().await;
                 drained.store(1, Ordering::SeqCst);
-                result
-                    .map(|()| PeerReceipt::default())
-                    .map_err(|_| ContactOutcome::admission_busy())
+                if result.is_ok() {
+                    CarrierContactOperation::Complete
+                } else {
+                    CarrierContactOperation::ReopenAfterBackoff
+                }
             })
         }
     }
 
-    impl crate::lifecycle::ContactAdmission for PendingAdmission {
+    impl CarrierContact for PendingAdmission {
         fn run(
             &self,
-            _role: OrderedEventContactRole,
+            _role: FixedRole,
             _contact: Arc<dyn OrderedContact>,
-            _peer: MissionPeerExpectation,
-        ) -> crate::lifecycle::ContactAdmissionFuture {
+        ) -> crate::LinuxBtleCarrierContactFuture {
             let started = self.started.clone();
             Box::pin(async move {
                 started.notify_one();
@@ -3155,17 +3228,16 @@ mod tests {
         }
     }
 
-    impl crate::lifecycle::ContactAdmission for NotifyingAdmission {
+    impl CarrierContact for NotifyingAdmission {
         fn run(
             &self,
-            role: OrderedEventContactRole,
-            _contact: Arc<dyn OrderedContact>,
-            peer: MissionPeerExpectation,
-        ) -> crate::lifecycle::ContactAdmissionFuture {
+            role: FixedRole,
+            contact: Arc<dyn OrderedContact>,
+        ) -> crate::LinuxBtleCarrierContactFuture {
             self.roles.lock().unwrap().push(role);
-            self.peers.lock().unwrap().push(peer.mission_id());
+            self.evidence.lock().unwrap().push(contact.peer_evidence());
             self.admitted.notify_one();
-            Box::pin(async { Ok(PeerReceipt::default()) })
+            Box::pin(async { CarrierContactOperation::Complete })
         }
     }
 
@@ -3277,13 +3349,10 @@ mod tests {
         fn connect<'a>(
             &'a self,
             _controller: &'a ValidatedControllerConfig,
-            locator: crate::CanonicalLocator,
-            advertised_psm: u16,
+            _locator: crate::CanonicalLocator,
+            _advertised_psm: u16,
         ) -> crate::OpenFuture<'a> {
-            self.connected
-                .lock()
-                .unwrap()
-                .push((locator, advertised_psm));
+            self.connected.fetch_add(1, Ordering::AcqRel);
             let kind = self.kind;
             Box::pin(async move { Err(DriverError::new(kind, "test connect failure")) })
         }
@@ -3303,36 +3372,33 @@ mod tests {
             &'a self,
             _controller: &'a ValidatedControllerConfig,
         ) -> RosteredBindFuture<'a, Self::Listener> {
-            Box::pin(async { BoundRosteredListener::new((), 0x0081) })
+            unreachable!("outbound-open cleanup test does not bind")
         }
 
         fn connect<'a>(
             &'a self,
             _controller: &'a ValidatedControllerConfig,
-            locator: crate::CanonicalLocator,
-            advertised_psm: u16,
+            _locator: crate::CanonicalLocator,
+            _advertised_psm: u16,
         ) -> crate::OpenFuture<'a> {
-            self.connected
-                .lock()
-                .unwrap()
-                .push((locator, advertised_psm));
-            self.started.notify_one();
-            Box::pin(pending())
+            let dropped = self.dropped.clone();
+            Box::pin(async move {
+                let _drop_probe = ConnectDropProbe(dropped);
+                pending().await
+            })
         }
 
         fn accept<'a>(
             &'a self,
             _listener: &'a Self::Listener,
         ) -> crate::platform::socket::RosteredAcceptFuture<'a> {
-            Box::pin(pending())
+            unreachable!("outbound-open cleanup test does not accept")
         }
     }
 
     struct FailingScanDiscovery {
         events: Arc<Mutex<Vec<&'static str>>>,
     }
-
-    struct FailingAdvertisementDiscovery;
 
     struct GatedScanDiscovery {
         events: Arc<Mutex<Vec<&'static str>>>,
@@ -3468,28 +3534,6 @@ mod tests {
                     "test scan unavailable",
                 ))
             })
-        }
-    }
-
-    impl DiscoveryPlatform for FailingAdvertisementDiscovery {
-        fn start_advertisement<'a>(
-            &'a self,
-            _controller: &'a ValidatedControllerConfig,
-            _advertisement: RosterAdvertisement,
-        ) -> PlatformFuture<'a, Box<dyn OwnedAdvertisement>> {
-            Box::pin(async {
-                Err(DriverError::new(
-                    DriverErrorKind::Unavailable,
-                    "test advertisement unavailable",
-                ))
-            })
-        }
-
-        fn start_scan<'a>(
-            &'a self,
-            _controller: &'a ValidatedControllerConfig,
-        ) -> PlatformFuture<'a, StartedScan> {
-            unreachable!("advertisement denial never starts scanning")
         }
     }
 
@@ -3659,12 +3703,12 @@ mod tests {
     fn test_supervisor(
         task: JoinHandle<Result<(), SupervisorError>>,
         platform_owner: Arc<PlatformOwner>,
-    ) -> LinuxRosteredBtleEventSupervisor {
+    ) -> LinuxRosteredBtleSupervisor {
         let (_availability_updates, availability) = watch::channel(
             crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
         );
         let (_completion_updates, completion) = watch::channel(false);
-        LinuxRosteredBtleEventSupervisor {
+        LinuxRosteredBtleSupervisor {
             availability,
             completion,
             cancellation: LifecycleCancellation::new(),
@@ -3841,6 +3885,42 @@ mod tests {
         assert_eq!(drop_count.load(Ordering::Acquire), 0);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn custody_retaining_shutdown_owns_task_until_join_is_confirmed() {
+        let force_count = Arc::new(AtomicU8::new(0));
+        let drop_count = Arc::new(AtomicU8::new(0));
+        let release = Arc::new(Notify::new());
+        let task_release = release.clone();
+        let guard = RecordDrop(drop_count.clone());
+        let platform_owner = Arc::new(PlatformOwner::default());
+        platform_owner.replace(RecordingOwnerLoss {
+            force_count: force_count.clone(),
+            release: None,
+        });
+        let supervisor = test_supervisor(
+            tokio::spawn(async move {
+                let _guard = guard;
+                task_release.notified().await;
+                Ok(())
+            }),
+            platform_owner,
+        );
+        let shutdown = tokio::spawn(supervisor.shutdown_retaining_custody());
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(OWNER_LOSS_AFTER).await;
+        tokio::task::yield_now().await;
+        tokio::time::advance(OWNER_LOSS_JOIN_DEADLINE).await;
+        tokio::task::yield_now().await;
+        assert_eq!(force_count.load(Ordering::Acquire), 1);
+        assert_eq!(drop_count.load(Ordering::Acquire), 0);
+        assert!(!shutdown.is_finished());
+
+        release.notify_one();
+        assert_eq!(shutdown.await.unwrap(), Ok(()));
+        assert_eq!(drop_count.load(Ordering::Acquire), 1);
+    }
+
     #[tokio::test]
     async fn dropping_supervisor_cancels_and_retains_task_until_cleanup_finishes() {
         let cancellation = LifecycleCancellation::new();
@@ -3855,7 +3935,7 @@ mod tests {
             crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
         );
         let (_completion_updates, completion) = watch::channel(false);
-        let supervisor = LinuxRosteredBtleEventSupervisor {
+        let supervisor = LinuxRosteredBtleSupervisor {
             availability,
             completion,
             cancellation,
@@ -3914,6 +3994,7 @@ mod tests {
                     "test platform cleanup unconfirmed",
                 ))
             })),
+            task_runtime: tokio::runtime::Handle::current(),
             platform_owner,
             unavailable: test_unavailable_publisher(),
         };
@@ -3941,6 +4022,7 @@ mod tests {
             availability_fence: Arc::new(AvailabilityFence::default()),
             cancellation: LifecycleCancellation::new(),
             task: Some(tokio::spawn(async { OperationalEpochOutcome::Suppressed })),
+            task_runtime: tokio::runtime::Handle::current(),
             platform_owner: platform_owner.clone(),
             unavailable: test_unavailable_publisher(),
         };
@@ -3993,7 +4075,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn dropping_operational_epoch_bounds_credential_config_custody() {
+    async fn dropping_operational_epoch_retains_credential_config_until_task_finishes() {
         let force_count = Arc::new(AtomicU8::new(0));
         let platform_owner = Arc::new(PlatformOwner::default());
         platform_owner.replace(RecordingOwnerLoss {
@@ -4014,6 +4096,8 @@ mod tests {
                 .unwrap(),
         );
         let config_weak = Arc::downgrade(&config);
+        let release = Arc::new(Notify::new());
+        let task_release = release.clone();
         let (availability_updates, availability) =
             watch::channel(crate::BtleAvailability::Available);
         let publisher = AdapterAvailabilityPublisher::fixed(
@@ -4029,8 +4113,10 @@ mod tests {
             cancellation: epoch_cancellation,
             task: Some(tokio::spawn(async move {
                 let _config = config;
-                pending::<OperationalEpochOutcome>().await
+                task_release.notified().await;
+                OperationalEpochOutcome::Retryable
             })),
+            task_runtime: tokio::runtime::Handle::current(),
             platform_owner,
             unavailable: publisher.unavailable_only(),
         };
@@ -4057,17 +4143,21 @@ mod tests {
         assert!(config_weak.upgrade().is_some());
 
         tokio::time::advance(OWNER_LOSS_JOIN_DEADLINE).await;
+        tokio::task::yield_now().await;
+        assert!(config_weak.upgrade().is_some());
+
+        release.notify_one();
         tokio::time::timeout(Duration::from_secs(1), async {
             while config_weak.upgrade().is_some() {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("abortable operational cleanup must release credential custody after the bound");
+        .expect("cleanup must release credential custody after task completion");
     }
 
     #[test]
-    fn dropping_operational_epoch_without_an_entered_runtime_fails_closed() {
+    fn dropping_operational_epoch_without_an_entered_runtime_retains_task_custody() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4088,12 +4178,21 @@ mod tests {
         );
         let (_updates, status) = watch::channel(OperationalEpochState::Available);
         let (quiesce, _requests) = mpsc::channel(1);
+        let release = Arc::new(Notify::new());
+        let task_release = release.clone();
+        let retained = Arc::new(());
+        let retained_weak = Arc::downgrade(&retained);
         let epoch = RosteredOperationalEpoch {
             status,
             quiesce,
             availability_fence: Arc::new(AvailabilityFence::default()),
             cancellation,
-            task: Some(runtime.spawn(pending::<OperationalEpochOutcome>())),
+            task: Some(runtime.spawn(async move {
+                let _retained = retained;
+                task_release.notified().await;
+                OperationalEpochOutcome::Retryable
+            })),
+            task_runtime: runtime.handle().clone(),
             platform_owner,
             unavailable: publisher.unavailable_only(),
         };
@@ -4105,8 +4204,19 @@ mod tests {
             *availability.borrow(),
             crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
         );
-        assert_eq!(force_count.load(Ordering::Acquire), 1);
         runtime.block_on(tokio::task::yield_now());
+        assert!(retained_weak.upgrade().is_some());
+
+        release.notify_one();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while retained_weak.upgrade().is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("cleanup must release task custody after completion");
+        });
     }
 
     #[tokio::test]
@@ -4133,10 +4243,10 @@ mod tests {
         });
 
         drop(status_updates);
-        completion.changed().await.unwrap();
+        bounded(completion.changed()).await.unwrap();
         assert!(*completion.borrow_and_update());
         assert_eq!(
-            task.await.unwrap(),
+            bounded(task).await.unwrap(),
             Err(SupervisorError::PlatformCleanupUnconfirmed)
         );
     }
@@ -4204,17 +4314,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn expiry_publication_rejection_still_completes_resolver_shutdown() {
+    async fn expiry_readiness_port_loss_still_completes_resolver_shutdown() {
         let cancellation = LifecycleCancellation::new();
         let (_status_updates, status) = watch::channel(OperationalEpochState::Starting);
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: false,
-        });
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Unavailable(
+            crate::AvailabilityReason::Activating,
+        ));
+        let readiness = backend.readiness_publisher();
+        drop(port);
         let (availability_updates, _availability) =
             watch::channel(crate::BtleAvailability::Available);
         let unavailable = AdapterAvailabilityPublisher::automatic(
-            control,
+            readiness,
             availability_updates,
             crate::BtleOperatorOutput::discard(),
             FixedRole::Initiator,
@@ -4240,13 +4351,16 @@ mod tests {
 
         tokio::time::advance(Duration::from_secs(5)).await;
 
-        assert_eq!(task.await.unwrap(), Err(SupervisorError::TaskStopped));
+        assert_eq!(
+            bounded(task).await.unwrap(),
+            Err(SupervisorError::TaskStopped)
+        );
         assert_eq!(shutdown_completed.load(Ordering::Acquire), 1);
         assert_eq!(secret_drops.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn operational_join_bounds_hung_task_and_releases_credential_custody() {
+    async fn operational_join_retains_task_until_completion() {
         let force_count = Arc::new(AtomicU8::new(0));
         let platform_owner = Arc::new(PlatformOwner::default());
         platform_owner.replace(RecordingOwnerLoss {
@@ -4259,6 +4373,8 @@ mod tests {
         let (quiesce, _requests) = mpsc::channel(1);
         let secret_drops = Arc::new(AtomicU8::new(0));
         let secret_owner = RecordDrop(secret_drops.clone());
+        let release = Arc::new(Notify::new());
+        let task_release = release.clone();
         let epoch = RosteredOperationalEpoch {
             status,
             cancellation,
@@ -4266,8 +4382,10 @@ mod tests {
             availability_fence: Arc::new(AvailabilityFence::default()),
             task: Some(tokio::spawn(async move {
                 let _secret_owner = secret_owner;
-                pending::<OperationalEpochOutcome>().await
+                task_release.notified().await;
+                OperationalEpochOutcome::Retryable
             })),
+            task_runtime: tokio::runtime::Handle::current(),
             platform_owner,
             unavailable: test_unavailable_publisher(),
         };
@@ -4283,10 +4401,13 @@ mod tests {
 
         tokio::time::advance(OWNER_LOSS_JOIN_DEADLINE + Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
+        assert!(!join.is_finished());
+        assert_eq!(secret_drops.load(Ordering::Acquire), 0);
 
+        release.notify_one();
         assert!(matches!(
             join.await.unwrap(),
-            OperationalEpochOutcome::Terminal(_)
+            OperationalEpochOutcome::Retryable
         ));
         assert_eq!(secret_drops.load(Ordering::Acquire), 1);
     }
@@ -4399,23 +4520,19 @@ mod tests {
     }
 
     #[test]
-    fn terminal_contact_admission_errors_remain_terminal_supervisor_errors() {
+    fn carrier_owner_commands_remain_terminal_supervisor_errors() {
         let cases = [
             (
-                ContactOutcome::admission_closed(),
-                SupervisorError::AdmissionClosed,
+                CarrierContactOperation::SuspendOwner,
+                SupervisorError::ContactSuspended,
             ),
             (
-                ContactOutcome::actor_unavailable(),
-                SupervisorError::ActorUnavailable,
-            ),
-            (
-                ContactOutcome::actor_stopped(),
-                SupervisorError::ActorStopped,
+                CarrierContactOperation::StopOwner,
+                SupervisorError::ContactStopped,
             ),
         ];
 
-        for (contact_error, expected) in cases {
+        for (operation, expected) in cases {
             let now = Instant::now();
             let mut admission = DiscoveryAdmission::new();
             let mut outbound_delay = OutboundDelay::Ready;
@@ -4430,7 +4547,7 @@ mod tests {
             let error = finish_contact_attempt(
                 &config(),
                 &mut admission,
-                ContactAttemptOutcome::Completed(Box::new(Err(contact_error))),
+                ContactAttemptOutcome::Completed(operation),
                 now,
                 &mut schedule,
             )
@@ -4441,8 +4558,8 @@ mod tests {
     }
 
     #[test]
-    fn rostered_contact_dispositions_drive_distinct_scheduler_effects() {
-        let config = config();
+    fn rostered_carrier_operations_drive_distinct_platform_effects() {
+        let config = Arc::new(config());
         let now = Instant::now();
         let admission_with_candidate = || {
             let record = AsterRosterBeaconV1::encode(
@@ -4469,7 +4586,7 @@ mod tests {
             admission
         };
 
-        let run = |disposition| {
+        let run = |operation| {
             let mut admission = admission_with_candidate();
             let mut delay = OutboundDelay::Ready;
             let mut pending = false;
@@ -4480,43 +4597,30 @@ mod tests {
                 backoff: &mut backoff,
                 self_schedule: true,
             };
-            let result = finish_contact_disposition(
-                &config,
-                &mut admission,
-                disposition,
-                ContactReason::ProtocolViolation,
-                now,
-                &mut schedule,
-            );
+            let result =
+                finish_carrier_operation(&config, &mut admission, operation, now, &mut schedule);
             (result, pending, delay.deadline(now))
         };
 
-        let (retry, retry_pending, retry_deadline) = run(ContactDisposition::RetryLater);
+        let (retry, retry_pending, retry_deadline) =
+            run(CarrierContactOperation::ReopenAfterBackoff);
         assert_eq!(retry, Ok(()));
         assert!(retry_pending);
         assert!(retry_deadline > now);
 
-        let (reselect, reselect_pending, reselect_deadline) = run(ContactDisposition::Reselect);
+        let (reselect, reselect_pending, reselect_deadline) =
+            run(CarrierContactOperation::ReopenImmediately);
         assert_eq!(reselect, Ok(()));
         assert!(reselect_pending);
         assert_eq!(reselect_deadline, now);
 
-        let (cancelled, cancelled_pending, cancelled_deadline) = run(ContactDisposition::Cancelled);
-        assert_eq!(cancelled, Ok(()));
-        assert!(!cancelled_pending);
-        assert_eq!(cancelled_deadline, now);
-
         assert!(matches!(
-            run(ContactDisposition::Suppress).0,
-            Err(SupervisorError::ContactSuppressed(
-                ContactReason::ProtocolViolation
-            ))
+            run(CarrierContactOperation::SuspendOwner).0,
+            Err(SupervisorError::ContactSuspended)
         ));
         assert!(matches!(
-            run(ContactDisposition::Terminal).0,
-            Err(SupervisorError::ContactTerminal(
-                ContactReason::ProtocolViolation
-            ))
+            run(CarrierContactOperation::StopOwner).0,
+            Err(SupervisorError::ContactStopped)
         ));
     }
 
@@ -4871,9 +4975,18 @@ mod tests {
             LifecycleCancellation::new(),
         ));
         tokio::task::yield_now().await;
-        tokio::time::advance(SCAN_ACTIVE_INTERVAL).await;
+        let policy_now = lifecycle_now();
+        let mut policy = DiscoveryAdmission::new();
+        assert_eq!(
+            policy.start_scan(policy_now),
+            crate::ScanStartOutcome::Started
+        );
+        let active_until = policy.scan_schedule(policy_now).transition_at().unwrap();
+        policy.stop_scan(active_until);
+        let idle_until = policy.scan_schedule(active_until).transition_at().unwrap();
+        tokio::time::advance(active_until.duration_since(policy_now)).await;
         tokio::task::yield_now().await;
-        tokio::time::advance(SCAN_IDLE_INTERVAL).await;
+        tokio::time::advance(idle_until.duration_since(active_until)).await;
         assert!(
             tokio::time::timeout(Duration::from_secs(1), restart_started.notified())
                 .await
@@ -5048,8 +5161,79 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn automatic_open_cancellation_drains_linux_connect_before_replying() {
+        let config = Arc::new(config());
+        let now = Instant::now();
+        let locator =
+            crate::CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom)
+                .unwrap();
+        let record =
+            AsterRosterBeaconV1::encode(0x0083, [0x42; 16], config.discovery_credentials(), now)
+                .unwrap();
+        let mut candidates = DiscoveryAdmission::new();
+        assert_eq!(candidates.start_scan(now), crate::ScanStartOutcome::Started);
+        assert_eq!(
+            candidates.observe(locator, &record, config.discovery_credentials(), now),
+            ObservationOutcome::Accepted
+        );
+        let candidate = candidates.selected_candidate(now).unwrap();
+
+        let (mut backend, port) = crate::automatic_carrier::automatic_btle_carrier_channel(
+            crate::BtleAvailability::Available,
+        );
+        let (_, outbound, _) = port.into_parts();
+        let request_cancellation = crate::OpenCancellation::new();
+        let mut agent_open = Box::pin(outbound.open(request_cancellation.clone()));
+        assert!(futures::poll!(agent_open.as_mut()).is_pending());
+        let request = timeout(Duration::from_secs(1), backend.recv_outbound())
+            .await
+            .expect("automatic request must reach Linux")
+            .unwrap();
+
+        let connect_dropped = Arc::new(AtomicBool::new(false));
+        let sockets = Arc::new(PendingConnectSockets {
+            dropped: connect_dropped.clone(),
+        });
+        let ContactPhase::Active { mut work, .. } = ContactPhase::opening(
+            config,
+            sockets,
+            candidate,
+            OutboundAttemptOwner::Automatic(request),
+        ) else {
+            unreachable!("outbound opens are active phases");
+        };
+        assert!(futures::poll!(work.as_mut()).is_pending());
+
+        let reply_wake = Arc::new(AfterConnectDropWake {
+            connect_dropped: connect_dropped.clone(),
+            observed_after_drop: AtomicBool::new(false),
+        });
+        let reply_waker = std::task::Waker::from(reply_wake.clone());
+        let mut reply_context = std::task::Context::from_waker(&reply_waker);
+        assert!(agent_open.as_mut().poll(&mut reply_context).is_pending());
+
+        request_cancellation.cancel();
+        let cleanup_outcome = timeout(
+            CONTACT_DRAIN_DEADLINE + Duration::from_secs(1),
+            work.as_mut(),
+        )
+        .await
+        .expect("cancelled Linux open cleanup must be bounded");
+        assert!(matches!(cleanup_outcome, ContactAttemptOutcome::Cancelled));
+        assert!(connect_dropped.load(Ordering::Acquire));
+        assert!(reply_wake.observed_after_drop.load(Ordering::Acquire));
+        let Err(error) = timeout(Duration::from_secs(1), agent_open)
+            .await
+            .expect("automatic cancellation reply must be bounded")
+        else {
+            panic!("cancelled Linux open must fail");
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Cancelled);
+    }
+
     #[tokio::test]
-    async fn opened_outbound_contact_runs_initiator_with_the_exact_rostered_mission_peer() {
+    async fn opened_outbound_contact_exposes_initiator_role_and_carrier_evidence() {
         let config = config();
         let locator =
             crate::CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom)
@@ -5063,13 +5247,12 @@ mod tests {
         .unwrap();
         let contacts = RecordingAdmission {
             roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
+            evidence: Mutex::new(Vec::new()),
         };
 
         let outcome = run_opened_contact(
-            &config,
             &contacts,
-            OrderedEventContactRole::Initiator,
+            FixedRole::Initiator,
             opened,
             &LifecycleCancellation::new(),
         )
@@ -5077,13 +5260,13 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            ContactAttemptOutcome::Completed(result) if result.is_ok()
+            ContactAttemptOutcome::Completed(CarrierContactOperation::Complete)
         ));
-        assert_eq!(
-            *contacts.roles.lock().unwrap(),
-            [OrderedEventContactRole::Initiator]
-        );
-        assert_eq!(*contacts.peers.lock().unwrap(), [config.peer_mission_id()]);
+        assert_eq!(*contacts.roles.lock().unwrap(), [FixedRole::Initiator]);
+        assert!(matches!(
+            contacts.evidence.lock().unwrap().as_slice(),
+            [aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. }]
+        ));
     }
 
     #[tokio::test]
@@ -5110,35 +5293,33 @@ mod tests {
         let task_contacts = contacts.clone();
         let task = tokio::spawn(async move {
             run_opened_contact(
-                &config,
                 task_contacts.as_ref(),
-                OrderedEventContactRole::Initiator,
+                FixedRole::Initiator,
                 opened,
                 &task_cancellation,
             )
             .await
         });
 
-        started.notified().await;
+        bounded(started.notified()).await;
         cancellation.cancel();
 
         assert!(matches!(
-            task.await.unwrap(),
+            bounded(task).await.unwrap(),
             ContactAttemptOutcome::Cancelled
         ));
         assert_eq!(drained.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn cancelling_a_stuck_admission_releases_secret_bearing_config() {
-        let config = Arc::new(config());
-        let config_weak = Arc::downgrade(&config);
+    async fn cancelling_a_stuck_admission_is_bounded() {
+        let config = config();
         let locator =
             crate::CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom)
                 .unwrap();
         let (stream, _peer) = tokio::io::duplex(4096);
         let opened = crate::platform::socket::opened_rostered_contact(
-            config.as_ref(),
+            &config,
             locator,
             SocketOpen::with_observed_mtu(Box::new(stream), 128, 96).unwrap(),
         )
@@ -5151,16 +5332,15 @@ mod tests {
         let task_cancellation = cancellation.clone();
         let task = tokio::spawn(async move {
             run_opened_contact(
-                config.as_ref(),
                 contacts.as_ref(),
-                OrderedEventContactRole::Initiator,
+                FixedRole::Initiator,
                 opened,
                 &task_cancellation,
             )
             .await
         });
 
-        started.notified().await;
+        bounded(started.notified()).await;
         cancellation.cancel();
         let outcome = timeout(Duration::from_secs(6), task)
             .await
@@ -5168,7 +5348,6 @@ mod tests {
             .unwrap();
 
         assert!(matches!(outcome, ContactAttemptOutcome::Cancelled));
-        assert!(config_weak.upgrade().is_none());
     }
 
     #[tokio::test]
@@ -5196,7 +5375,7 @@ mod tests {
         });
         let contacts = Arc::new(NotifyingAdmission {
             roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
+            evidence: Mutex::new(Vec::new()),
             admitted: Notify::new(),
         });
         let cancellation = LifecycleCancellation::new();
@@ -5240,11 +5419,11 @@ mod tests {
         task.await.unwrap().unwrap();
 
         assert_eq!(*sockets.connected.lock().unwrap(), [(locator, 0x0083)]);
-        assert_eq!(
-            *contacts.roles.lock().unwrap(),
-            [OrderedEventContactRole::Initiator]
-        );
-        assert_eq!(*contacts.peers.lock().unwrap(), [[0x22; 32]]);
+        assert_eq!(*contacts.roles.lock().unwrap(), [FixedRole::Initiator]);
+        assert!(matches!(
+            contacts.evidence.lock().unwrap().as_slice(),
+            [aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. }]
+        ));
     }
 
     #[tokio::test]
@@ -5274,7 +5453,7 @@ mod tests {
         });
         let contacts = Arc::new(NotifyingAdmission {
             roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
+            evidence: Mutex::new(Vec::new()),
             admitted: Notify::new(),
         });
         let cancellation = LifecycleCancellation::new();
@@ -5330,11 +5509,11 @@ mod tests {
         cancellation.cancel();
         task.await.unwrap().unwrap();
 
-        assert_eq!(
-            *contacts.roles.lock().unwrap(),
-            [OrderedEventContactRole::Responder]
-        );
-        assert_eq!(*contacts.peers.lock().unwrap(), [[0x11; 32]]);
+        assert_eq!(*contacts.roles.lock().unwrap(), [FixedRole::Listener]);
+        assert!(matches!(
+            contacts.evidence.lock().unwrap().as_slice(),
+            [aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. }]
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -5725,745 +5904,23 @@ mod tests {
         );
     }
 
-    struct TestCoordinatorAttempt {
-        mission: [u8; 32],
-        peer: [u8; 32],
-        kind: aster_node::EventTransportKind,
-        runs: Arc<AtomicU8>,
-        carrier_failures: Arc<AtomicU8>,
-        ambiguous_failures: Arc<AtomicU8>,
-        cancellations: Arc<AtomicU8>,
-        started: Option<Arc<Notify>>,
-        release: Option<Arc<Notify>>,
-        completed: Arc<AtomicU8>,
-        completion: Arc<Notify>,
-        revocation: Option<watch::Receiver<Option<ContactOutcome>>>,
-        run_result: Result<(), ContactOutcome>,
-        finished_revocation: Arc<Mutex<Option<ContactOutcome>>>,
-    }
-
-    impl CoordinatorAttempt for TestCoordinatorAttempt {
-        fn transport_kind(&self) -> aster_node::EventTransportKind {
-            self.kind
-        }
-
-        fn mission(&self) -> [u8; 32] {
-            self.mission
-        }
-
-        fn peer(&self) -> [u8; 32] {
-            self.peer
-        }
-
-        fn revocation_outcome(&mut self) -> CoordinatorRevocationFuture<'_> {
-            Box::pin(async move {
-                let Some(revocation) = self.revocation.as_mut() else {
-                    return pending().await;
-                };
-                loop {
-                    if let Some(outcome) = *revocation.borrow() {
-                        *self.finished_revocation.lock().unwrap() = Some(outcome);
-                        return outcome;
-                    }
-                    revocation
-                        .changed()
-                        .await
-                        .expect("test revocation source remains live");
-                }
-            })
-        }
-
-        fn finish_revoked(self: Box<Self>) {
-            self.completed.store(1, Ordering::Release);
-            self.completion.notify_one();
-        }
-
-        fn run(self: Box<Self>, _contact: Arc<dyn OrderedContact>) -> CoordinatorAttemptFuture {
-            Box::pin(async move {
-                self.runs.fetch_add(1, Ordering::AcqRel);
-                if let Some(started) = &self.started {
-                    started.notify_one();
-                }
-                if let Some(release) = &self.release {
-                    release.notified().await;
-                }
-                self.completed.store(1, Ordering::Release);
-                self.completion.notify_one();
-                self.run_result
-            })
-        }
-
-        fn fail_carrier_open(self: Box<Self>) {
-            self.carrier_failures.fetch_add(1, Ordering::AcqRel);
-            self.completion.notify_one();
-        }
-
-        fn fail_unauthenticated_carrier_open(
-            self: Box<Self>,
-            _failure: aster_node::UnauthenticatedCarrierOpenFailure,
-        ) {
-            self.ambiguous_failures.fetch_add(1, Ordering::AcqRel);
-            self.completion.notify_one();
-        }
-
-        fn cancel_carrier_open(self: Box<Self>) {
-            self.cancellations.fetch_add(1, Ordering::AcqRel);
-            self.completion.notify_one();
-        }
-    }
-
-    struct TestCoordinatorAttemptSource {
-        attempts: mpsc::Receiver<Box<dyn CoordinatorAttempt>>,
-        received: Option<Arc<Notify>>,
-    }
-
-    impl CoordinatorAttemptSource for TestCoordinatorAttemptSource {
-        fn recv(&mut self) -> CoordinatorAttemptReceiveFuture<'_> {
-            Box::pin(async move {
-                let attempt = self.attempts.recv().await;
-                if attempt.is_some()
-                    && let Some(received) = &self.received
-                {
-                    received.notify_one();
-                }
-                attempt
-            })
-        }
-    }
-
-    #[derive(Default)]
-    struct TestAttemptCounters {
-        runs: Arc<AtomicU8>,
-        carrier_failures: Arc<AtomicU8>,
-        ambiguous_failures: Arc<AtomicU8>,
-        cancellations: Arc<AtomicU8>,
-        completed: Arc<AtomicU8>,
-        completion: Arc<Notify>,
-        finished_revocation: Arc<Mutex<Option<ContactOutcome>>>,
-    }
-
-    impl TestAttemptCounters {
-        async fn wait_for_completion(&self) {
-            tokio::time::timeout(Duration::from_secs(1), self.completion.notified())
-                .await
-                .expect("coordinator attempt must complete");
-        }
-    }
-
-    async fn wait_for_test_signal(signal: &Notify, message: &'static str) {
-        wait_for_test_signal_within(signal, Duration::from_secs(1), message).await;
-    }
-
-    async fn wait_for_test_signal_within(
-        signal: &Notify,
-        deadline: Duration,
-        message: &'static str,
-    ) {
-        tokio::time::timeout(deadline, signal.notified())
-            .await
-            .expect(message);
-    }
-
-    fn instrumented_attempt(
-        mission: [u8; 32],
-        peer: [u8; 32],
-        counters: &TestAttemptCounters,
-    ) -> Box<dyn CoordinatorAttempt> {
-        Box::new(TestCoordinatorAttempt {
-            mission,
-            peer,
-            kind: aster_node::EventTransportKind::BLE_L2CAP_V1,
-            runs: counters.runs.clone(),
-            carrier_failures: counters.carrier_failures.clone(),
-            ambiguous_failures: counters.ambiguous_failures.clone(),
-            cancellations: counters.cancellations.clone(),
-            started: None,
-            release: None,
-            completed: counters.completed.clone(),
-            completion: counters.completion.clone(),
-            revocation: None,
-            run_result: Ok(()),
-            finished_revocation: counters.finished_revocation.clone(),
-        })
-    }
-
-    fn revocable_attempt(
-        mission: [u8; 32],
-        peer: [u8; 32],
-        counters: &TestAttemptCounters,
-        revocation: watch::Receiver<Option<ContactOutcome>>,
-    ) -> Box<dyn CoordinatorAttempt> {
-        Box::new(TestCoordinatorAttempt {
-            mission,
-            peer,
-            kind: EventTransportKind::BLE_L2CAP_V1,
-            runs: counters.runs.clone(),
-            carrier_failures: counters.carrier_failures.clone(),
-            ambiguous_failures: counters.ambiguous_failures.clone(),
-            cancellations: counters.cancellations.clone(),
-            started: None,
-            release: None,
-            completed: counters.completed.clone(),
-            completion: counters.completion.clone(),
-            revocation: Some(revocation),
-            run_result: Ok(()),
-            finished_revocation: counters.finished_revocation.clone(),
-        })
-    }
-
-    fn outcome_attempt(
-        mission: [u8; 32],
-        peer: [u8; 32],
-        counters: &TestAttemptCounters,
-        outcome: ContactOutcome,
-    ) -> Box<dyn CoordinatorAttempt> {
-        Box::new(TestCoordinatorAttempt {
-            mission,
-            peer,
-            kind: EventTransportKind::BLE_L2CAP_V1,
-            runs: counters.runs.clone(),
-            carrier_failures: counters.carrier_failures.clone(),
-            ambiguous_failures: counters.ambiguous_failures.clone(),
-            cancellations: counters.cancellations.clone(),
-            started: None,
-            release: None,
-            completed: counters.completed.clone(),
-            completion: counters.completion.clone(),
-            revocation: None,
-            run_result: Err(outcome),
-            finished_revocation: counters.finished_revocation.clone(),
-        })
-    }
-
-    struct ProductionAttemptFixture {
-        state: std::path::PathBuf,
-        node: RunningNode,
-        automatic: RunningAutomaticEventTransportHandle,
-        control: EventAdapterControl,
-        attempts: EventAttemptReceiver,
-        mission: [u8; 32],
-        peer: [u8; 32],
-    }
-
-    impl ProductionAttemptFixture {
-        async fn new() -> Self {
-            static NEXT_STATE: AtomicU64 = AtomicU64::new(1);
-            let state = std::env::temp_dir().join(format!(
-                "aster-ble-linux-attempt-{}-{}",
-                std::process::id(),
-                NEXT_STATE.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&state).expect("test state root");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
-                    .expect("owner-only test state root");
-            }
-            let mission_bundle = aster_node::mission::UnprotectedReferenceMission::from_bytes(
-                include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle")
-                    .to_vec(),
-            )
-            .expect("test mission");
-            let mission = mission_bundle.mission_authority_id();
-            let node = start_transport_neutral_node(TransportNeutralNodeConfig {
-                state: state.clone(),
-                mission: mission_bundle,
-                mutable_interests: MutableSourceInterests::default(),
-                sync_interval: Duration::from_secs(60),
-                run_for: None,
-                application: NodeApplication::Relay,
-            })
-            .await
-            .expect("transport-neutral node");
-            let automatic = node.automatic_event_transports();
-            let (control, attempts) = automatic
-                .register(EventAdapterSnapshot::new(
-                    EventTransportKind::BLE_L2CAP_V1,
-                    1,
-                    EventAdapterState::Available,
-                    true,
-                    10,
-                ))
-                .expect("test adapter");
-            let peer = [0xff; 32];
-            assert!(
-                automatic
-                    .replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
-                        mission,
-                        peer,
-                        EventTransportKind::BLE_L2CAP_V1,
-                        true,
-                        1,
-                        0,
-                        None,
-                    )])
-                    .is_some()
-            );
-            Self {
-                state,
-                node,
-                automatic,
-                control,
-                attempts,
-                mission,
-                peer,
-            }
-        }
-
-        async fn issue(
-            &mut self,
-        ) -> (
-            EventOutboundAttempt,
-            JoinHandle<AutomaticEventAttemptOutcome>,
-        ) {
-            let automatic = self.automatic.clone();
-            let peer = self.peer;
-            let observer = tokio::spawn(async move { automatic.run_peer_attempt(peer).await });
-            let attempt = timeout(Duration::from_secs(1), self.attempts.recv())
-                .await
-                .expect("issued test attempt deadline")
-                .expect("issued test attempt");
-            (attempt, observer)
-        }
-
-        async fn adapter_epoch_outcome(&mut self) -> ContactOutcome {
-            let (mut attempt, observer) = self.issue().await;
-            assert!(self.control.publish_availability(EventAdapterSnapshot::new(
-                EventTransportKind::BLE_L2CAP_V1,
-                2,
-                EventAdapterState::Unavailable,
-                true,
-                10,
-            )));
-            let outcome = timeout(Duration::from_secs(1), attempt.revocation_outcome())
-                .await
-                .expect("adapter revocation deadline");
-            attempt.finish_revoked();
-            assert_eq!(
-                timeout(Duration::from_secs(1), observer)
-                    .await
-                    .expect("adapter revocation observer deadline")
-                    .unwrap(),
-                AutomaticEventAttemptOutcome::Completed(Err(outcome))
-            );
-            outcome
-        }
-
-        async fn authority_change_outcome(&mut self) -> ContactOutcome {
-            let (mut attempt, observer) = self.issue().await;
-            assert!(
-                self.automatic
-                    .replace_eligibility(vec![EventPeerEligibility::provisioned_exact_peer(
-                        self.mission,
-                        self.peer,
-                        EventTransportKind::BLE_L2CAP_V1,
-                        true,
-                        2,
-                        0,
-                        None,
-                    )])
-                    .is_some()
-            );
-            let outcome = timeout(Duration::from_secs(1), attempt.revocation_outcome())
-                .await
-                .expect("authority revocation deadline");
-            attempt.finish_revoked();
-            assert_eq!(
-                timeout(Duration::from_secs(1), observer)
-                    .await
-                    .expect("authority revocation observer deadline")
-                    .unwrap(),
-                AutomaticEventAttemptOutcome::Completed(Err(outcome))
-            );
-            outcome
-        }
-
-        async fn shutdown(self) {
-            let Self {
-                state,
-                node,
-                automatic,
-                control,
-                attempts,
-                ..
-            } = self;
-            drop(attempts);
-            drop(control);
-            drop(automatic);
-            timeout(Duration::from_secs(1), node.shutdown())
-                .await
-                .expect("test node shutdown deadline")
-                .expect("test node shutdown");
-            std::fs::remove_dir_all(state).expect("test state cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn pending_ticket_revocation_completes_without_discovery_candidate() {
-        let mut production = ProductionAttemptFixture::new().await;
-        let revoked = production.adapter_epoch_outcome().await;
-        assert_eq!(revoked.disposition(), ContactDisposition::Reselect);
-        assert_eq!(revoked.reason(), ContactReason::AdapterEpochEnded);
-        production.shutdown().await;
-
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempt_receiver) = mpsc::channel(1);
-        let received = Arc::new(Notify::new());
-        let attempts: Box<dyn CoordinatorAttemptSource> = Box::new(TestCoordinatorAttemptSource {
-            attempts: attempt_receiver,
-            received: Some(received.clone()),
-        });
-        let counters = TestAttemptCounters::default();
-        let (_revocation_guard, revocation) = watch::channel(Some(revoked));
-        attempt_sender
-            .send(revocable_attempt(
-                [0x11; 32], [0x22; 32], &counters, revocation,
-            ))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x41; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        discovery.scan_started.notified().await;
-        received.notified().await;
-        timeout(Duration::from_secs(1), counters.completion.notified())
-            .await
-            .expect("pending revocation completion deadline");
-        assert_eq!(*counters.finished_revocation.lock().unwrap(), Some(revoked));
-        assert_eq!(counters.runs.load(Ordering::Acquire), 0);
-        assert!(sockets.connected.lock().unwrap().is_empty());
-
-        let replacement = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &replacement))
-            .await
-            .unwrap();
-        received.notified().await;
-        assert!(!task.is_finished());
-
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn adapter_epoch_loss_reports_reselect_and_keeps_supervisor_recoverable() {
-        let mut production = ProductionAttemptFixture::new().await;
-        let revoked = production.adapter_epoch_outcome().await;
-        assert_eq!(revoked.disposition(), ContactDisposition::Reselect);
-        assert_eq!(revoked.reason(), ContactReason::AdapterEpochEnded);
-        production.shutdown().await;
-
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x42]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let connect_started = Arc::new(Notify::new());
-        let sockets = Arc::new(PendingConnectSockets {
-            connected: Mutex::new(Vec::new()),
-            started: connect_started.clone(),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let first = TestAttemptCounters::default();
-        let (revoke, revocation) = watch::channel(None);
-        attempt_sender
-            .send(revocable_attempt(
-                [0x11; 32], [0x22; 32], &first, revocation,
-            ))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x42; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        wait_for_test_signal(&discovery.scan_started, "automatic scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-        connect_started.notified().await;
-        revoke.send(Some(revoked)).unwrap();
-        timeout(Duration::from_secs(1), first.completion.notified())
-            .await
-            .expect("active revocation completion deadline");
-        assert_eq!(*first.finished_revocation.lock().unwrap(), Some(revoked));
-        assert_eq!(first.runs.load(Ordering::Acquire), 0);
-
-        let replacement = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &replacement))
-            .await
-            .unwrap();
-        connect_started.notified().await;
-        assert_eq!(sockets.connected.lock().unwrap().len(), 2);
-        assert!(!task.is_finished());
-
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn authority_change_never_opens_a_carrier_or_pins_the_attempt_lane() {
-        let mut production = ProductionAttemptFixture::new().await;
-        let revoked = production.authority_change_outcome().await;
-        assert_eq!(revoked.disposition(), ContactDisposition::Suppress);
-        assert_eq!(revoked.reason(), ContactReason::AuthorityChanged);
-        production.shutdown().await;
-
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x43]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let first = TestAttemptCounters::default();
-        let (_revocation_guard, revocation) = watch::channel(Some(revoked));
-        attempt_sender
-            .send(revocable_attempt(
-                [0x11; 32], [0x22; 32], &first, revocation,
-            ))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x43; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        wait_for_test_signal(&discovery.scan_started, "automatic scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-        timeout(Duration::from_secs(1), first.completion.notified())
-            .await
-            .expect("authority revocation completion deadline");
-        assert_eq!(*first.finished_revocation.lock().unwrap(), Some(revoked));
-        assert!(sockets.connected.lock().unwrap().is_empty());
-
-        let replacement = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &replacement))
-            .await
-            .unwrap();
-        timeout(Duration::from_secs(1), replacement.completion.notified())
-            .await
-            .expect("replacement attempt completion deadline");
-        assert_eq!(replacement.runs.load(Ordering::Acquire), 1);
-        assert_eq!(sockets.connected.lock().unwrap().len(), 1);
-        assert!(!task.is_finished());
-
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn authenticated_suppression_parks_external_schedule_without_terminating_epoch() {
-        let mut production = ProductionAttemptFixture::new().await;
-        let suppressed = production.authority_change_outcome().await;
-        assert_eq!(suppressed.disposition(), ContactDisposition::Suppress);
-        production.shutdown().await;
-
-        assert_coordinator_outcome_is_contained(suppressed).await;
-    }
-
-    #[tokio::test]
-    async fn terminal_contact_outcome_does_not_terminate_transport_neutral_service() {
-        let terminal = ContactOutcome::admission_closed();
-        assert_eq!(terminal.disposition(), ContactDisposition::Terminal);
-
-        assert_coordinator_outcome_is_contained(terminal).await;
-
-        let now = Instant::now();
-        let mut admission = DiscoveryAdmission::new();
-        let mut delay = OutboundDelay::Ready;
-        let mut pending = false;
-        let mut backoff = CappedBackoff::new(INITIAL_EPOCH_RETRY, MAXIMUM_EPOCH_RETRY);
-        let mut schedule = OutboundSchedule {
-            delay: &mut delay,
-            candidate_pending: &mut pending,
-            backoff: &mut backoff,
-            self_schedule: false,
-        };
-
-        assert_eq!(
-            finish_contact_attempt(
-                &config(),
-                &mut admission,
-                ContactAttemptOutcome::Completed(Box::new(Err(terminal))),
-                now,
-                &mut schedule,
-            ),
-            Err(SupervisorError::AdmissionClosed)
-        );
-    }
-
-    async fn assert_coordinator_outcome_is_contained(outcome: ContactOutcome) {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x44]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let (stream, _peer) = tokio::io::duplex(4096);
-        let opened = crate::platform::socket::opened_rostered_contact(
-            &config(),
-            locator,
-            SocketOpen::with_observed_mtu(Box::new(stream), 128, 96).unwrap(),
-        )
-        .unwrap();
-        let direct = TestAttemptCounters::default();
-        let mut contact = ContactPhase::admitted_coordinator(
-            outcome_attempt([0x11; 32], [0x22; 32], &direct, outcome),
-            opened,
-        );
-        assert!(matches!(
-            contact.next().await,
-            EpochEvent::ContactFinished(ContactAttemptOutcome::CoordinatorCompleted(Err(actual)))
-                if actual == outcome
-        ));
-
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let first = TestAttemptCounters::default();
-        attempt_sender
-            .send(outcome_attempt([0x11; 32], [0x22; 32], &first, outcome))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x44; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        wait_for_test_signal(&discovery.scan_started, "automatic scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-        timeout(Duration::from_secs(1), first.completion.notified())
-            .await
-            .expect("coordinator outcome completion deadline");
-        assert_eq!(first.runs.load(Ordering::Acquire), 1);
-        assert!(!task.is_finished());
-
-        let replacement = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &replacement))
-            .await
-            .unwrap();
-        timeout(Duration::from_secs(1), replacement.completion.notified())
-            .await
-            .expect("replacement coordinator attempt completion deadline");
-        assert_eq!(replacement.runs.load(Ordering::Acquire), 1);
-        assert_eq!(sockets.connected.lock().unwrap().len(), 2);
-        assert!(!task.is_finished());
-
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    fn coordinator_attempt_channel() -> (
-        mpsc::Sender<Box<dyn CoordinatorAttempt>>,
-        Box<dyn CoordinatorAttemptSource>,
-    ) {
-        let (sender, attempts) = mpsc::channel(1);
-        (
-            sender,
-            Box::new(TestCoordinatorAttemptSource {
-                attempts,
-                received: None,
-            }),
-        )
-    }
-
-    async fn send_observation(
+    async fn send_automatic_observation(
         discovery: &FakeDiscovery,
         config: &ValidatedRosteredSupervisorConfig,
         locator: crate::CanonicalLocator,
     ) {
-        let record = AsterRosterBeaconV1::encode(
-            0x0083,
-            [0x73; 16],
-            config.discovery_credentials(),
-            Instant::now(),
-        )
-        .unwrap();
-        let sender = discovery
-            .observation_sender
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .clone();
-        sender
-            .send(
-                DiscoveryObservation::new(locator.address(), locator.address_type(), &record)
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        send_automatic_observation_with_nonce(discovery, config, locator, [0x73; 16]).await;
     }
 
-    async fn send_observation_to_barrier(
-        discovery: &BarrierDiscovery,
+    async fn send_automatic_observation_with_nonce(
+        discovery: &FakeDiscovery,
         config: &ValidatedRosteredSupervisorConfig,
         locator: crate::CanonicalLocator,
+        nonce: [u8; 16],
     ) {
         let record = AsterRosterBeaconV1::encode(
             0x0083,
-            [0x74; 16],
+            nonce,
             config.discovery_credentials(),
             Instant::now(),
         )
@@ -6484,111 +5941,22 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn automatic_inbound_listening_is_independently_bounded_without_a_ticket() {
-        let config = config_with_ids([0x11; 32], [0x22; 32]);
-        assert_eq!(config.role(), FixedRole::Initiator);
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x71]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let (accept_sender, accept_receiver) = mpsc::channel(2);
-        let sockets = Arc::new(InboundSockets {
-            accepted: tokio::sync::Mutex::new(accept_receiver),
-            connected: AtomicU8::new(0),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let contacts = Arc::new(NotifyingAdmission {
-            roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
-            admitted: Notify::new(),
-        });
-        let (_attempt_sender, attempts) = coordinator_attempt_channel();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config),
-            sockets,
-            discovery.clone(),
-            Arc::new(FixedNonce([0x31; 16])),
-            contacts.clone(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        discovery.scan_started.notified().await;
-        let config = config_with_ids([0x11; 32], [0x22; 32]);
-        send_observation(&discovery, &config, locator).await;
-        let (stream, _peer) = tokio::io::duplex(4096);
-        accept_sender
-            .send(
-                SocketOpen::with_observed_mtu(Box::new(stream), 128, 96)
-                    .map(|opened| (AcceptedSocket::ready(opened), locator)),
-            )
-            .await
-            .unwrap();
-
-        contacts.admitted.notified().await;
-        assert_eq!(
-            *contacts.roles.lock().unwrap(),
-            [OrderedEventContactRole::Responder]
-        );
-        assert_eq!(*contacts.peers.lock().unwrap(), [[0x22; 32]]);
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[test]
-    fn automatic_inbound_admission_exhausts_its_bound_without_a_ticket() {
-        let config = config();
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x76]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let now = Instant::now();
+    fn portable_scan_idle_interval() -> Duration {
+        let now = lifecycle_now();
         let mut admission = DiscoveryAdmission::new();
         assert_eq!(admission.start_scan(now), crate::ScanStartOutcome::Started);
-        let record =
-            AsterRosterBeaconV1::encode(0x0083, [0x76; 16], config.discovery_credentials(), now)
-                .unwrap();
-        assert_eq!(
-            admit_platform_observation(
-                &mut admission,
-                &config,
-                DiscoveryObservation::new(locator.address(), locator.address_type(), &record)
-                    .unwrap(),
-                now,
-            ),
-            ObservationOutcome::Accepted
-        );
-        let (_attempt_sender, attempts) = coordinator_attempt_channel();
-        let mode = EpochContactMode::automatic(attempts);
-
-        for _ in 0..4 {
-            assert!(matches!(
-                admit_inbound_contact(&config, &mut admission, locator, now, &mode),
-                InboundContactAdmission::Admitted
-            ));
-        }
-        assert!(matches!(
-            admit_inbound_contact(&config, &mut admission, locator, now, &mode),
-            InboundContactAdmission::BackoffUntil(_)
-        ));
+        let active_until = admission.scan_schedule(now).transition_at().unwrap();
+        admission.stop_scan(active_until);
+        admission
+            .scan_schedule(active_until)
+            .transition_at()
+            .unwrap()
+            .duration_since(active_until)
     }
 
     #[tokio::test]
-    async fn automatic_outbound_open_requires_matching_authority_and_peer() {
-        let local_member = [0x11; 32];
-        let local_authority = [0x33; 32];
-        let configured_peer = [0x22; 32];
-        let wrong_peer = [0x44; 32];
+    async fn automatic_outbound_waits_for_the_leased_contact_to_close() {
+        let config = Arc::new(config());
         let locator = crate::CanonicalLocator::new(
             Address::new([2, 0, 0, 0, 0, 0x72]),
             AddressType::LeRandom,
@@ -6603,1170 +5971,74 @@ mod tests {
             scan_started: Arc::new(Notify::new()),
             observation_sender: Mutex::new(None),
         });
-        let (attempt_sender, attempt_receiver) = mpsc::channel(1);
-        let attempt_received = Arc::new(Notify::new());
-        let attempts: Box<dyn CoordinatorAttemptSource> = Box::new(TestCoordinatorAttemptSource {
-            attempts: attempt_receiver,
-            received: Some(attempt_received.clone()),
-        });
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(
-                automatic_config()
-                    .for_controller(
-                        "hci7".to_owned(),
-                        Address::new([2, 0, 0, 0, 0, 1]),
-                        AddressType::LeRandom,
-                        1,
-                        cancellation.observer(),
-                    )
-                    .unwrap(),
-            ),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x32; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Unavailable(
+            crate::AvailabilityReason::Activating,
         ));
-
-        wait_for_test_signal(&discovery.scan_started, "automatic scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-
-        let wrong_mission = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt(
-                local_member,
-                configured_peer,
-                &wrong_mission,
-            ))
-            .await
-            .unwrap();
-        wait_for_test_signal(
-            &attempt_received,
-            "coordinator must receive wrong-mission attempt",
-        )
-        .await;
-        wrong_mission.wait_for_completion().await;
-        assert!(sockets.connected.lock().unwrap().is_empty());
-
-        let wrong_peer_attempt = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt(
-                local_authority,
-                wrong_peer,
-                &wrong_peer_attempt,
-            ))
-            .await
-            .unwrap();
-        wait_for_test_signal(
-            &attempt_received,
-            "coordinator must receive wrong-peer attempt",
-        )
-        .await;
-        wrong_peer_attempt.wait_for_completion().await;
-        assert!(sockets.connected.lock().unwrap().is_empty());
-
-        let accepted = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt(
-                local_authority,
-                configured_peer,
-                &accepted,
-            ))
-            .await
-            .unwrap();
-        wait_for_test_signal(
-            &attempt_received,
-            "coordinator must receive admitted attempt",
-        )
-        .await;
-        accepted.wait_for_completion().await;
-
-        assert_eq!(*sockets.connected.lock().unwrap(), [(locator, 0x0083)]);
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn roster_discovery_never_creates_outbound_peer_eligibility() {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x73]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (_attempt_sender, attempts) = coordinator_attempt_channel();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x33; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        discovery.scan_started.notified().await;
-        send_observation(&discovery, &config(), locator).await;
-        discovery.close_observations();
-        assert!(matches!(
-            task.await.unwrap(),
-            Err(SupervisorError::Controller(DriverErrorKind::Transport))
-        ));
-
-        assert!(sockets.connected.lock().unwrap().is_empty());
-        assert!(!cancellation.is_cancelled());
-    }
-
-    struct RecordingEventAdapterControl {
-        snapshots: Mutex<Vec<aster_node::EventAdapterSnapshot>>,
-        accepts: bool,
-    }
-
-    #[test]
-    fn authenticated_terminal_operational_result_remains_terminal() {
-        let platform_owner = PlatformOwner::default();
-
-        assert!(matches!(
-            finish_operational_epoch_result(
-                Err(SupervisorError::ContactTerminal(
-                    ContactReason::ProtocolViolation,
-                )),
-                &platform_owner,
-            ),
-            OperationalEpochOutcome::Terminal(_)
-        ));
-        assert!(matches!(
-            finish_operational_epoch_result(Err(SupervisorError::AdmissionClosed), &platform_owner),
-            OperationalEpochOutcome::Terminal(_)
-        ));
-    }
-
-    #[test]
-    fn authenticated_suppression_is_a_distinct_operational_outcome() {
-        let platform_owner = PlatformOwner::default();
-        let force_count = Arc::new(AtomicU8::new(0));
-        platform_owner.replace(RecordingOwnerLoss {
-            force_count: force_count.clone(),
-            release: None,
-        });
-
-        assert!(matches!(
-            finish_operational_epoch_result(
-                Err(SupervisorError::ContactSuppressed(
-                    ContactReason::PolicyRejected,
-                )),
-                &platform_owner,
-            ),
-            OperationalEpochOutcome::Suppressed
-        ));
-        assert!(!platform_owner.force_loss());
-        assert_eq!(force_count.load(Ordering::Acquire), 0);
-    }
-
-    impl EventAvailabilityControl for RecordingEventAdapterControl {
-        fn publish_availability(&self, snapshot: aster_node::EventAdapterSnapshot) -> bool {
-            self.snapshots.lock().unwrap().push(snapshot);
-            self.accepts
-        }
-    }
-
-    struct BlockingFirstAvailabilityControl {
-        snapshots: Mutex<Vec<EventAdapterSnapshot>>,
-        entered: std::sync::mpsc::Sender<()>,
-        release_first: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    }
-
-    impl EventAvailabilityControl for BlockingFirstAvailabilityControl {
-        fn publish_availability(&self, snapshot: EventAdapterSnapshot) -> bool {
-            let release = self.release_first.lock().unwrap().take();
-            self.entered.send(()).unwrap();
-            if let Some(release) = release {
-                release.recv().unwrap();
-            }
-            let mut snapshots = self.snapshots.lock().unwrap();
-            if snapshots
-                .iter()
-                .any(|current| current.availability_epoch() == snapshot.availability_epoch())
-            {
-                return false;
-            }
-            snapshots.push(snapshot);
-            true
-        }
-    }
-
-    #[test]
-    fn expiry_waits_for_an_in_flight_available_transaction_before_publishing_unavailable() {
-        let (entered_send, entered) = std::sync::mpsc::channel();
-        let (release_send, release) = std::sync::mpsc::channel();
-        let control = Arc::new(BlockingFirstAvailabilityControl {
-            snapshots: Mutex::new(Vec::new()),
-            entered: entered_send,
-            release_first: Mutex::new(Some(release)),
-        });
-        let (updates, availability) = watch::channel(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::ControllerUnpowered,
-        ));
+        let readiness_publisher = backend.readiness_publisher();
+        let (availability_updates, _availability) = watch::channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
         let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-            control.clone(),
-            updates,
+            readiness_publisher,
+            availability_updates,
             crate::BtleOperatorOutput::discard(),
             FixedRole::Initiator,
         ));
-        let supervisor_fence = Arc::new(AvailabilityFence::default());
-        let (operational, _operational_status) = watch::channel(OperationalEpochState::Starting);
-        let signals = EpochSignals::operational(
-            publisher.clone(),
-            operational,
-            Arc::new(AvailabilityFence::default()),
-            supervisor_fence.clone(),
-        );
-
-        let available =
-            std::thread::spawn(move || signals.publish(crate::BtleAvailability::Available));
-        entered.recv().unwrap();
-        assert!(matches!(
-            supervisor_fence.0.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
+        let (available_started, _available_observed) = oneshot::channel();
+        let (mut readiness, outbound, _inbound) = port.into_parts();
+        let outbound = Arc::new(outbound);
+        let cancellation = LifecycleCancellation::new();
+        let task = tokio::spawn(run_automatic_available_epoch(
+            config.clone(),
+            sockets.clone(),
+            discovery.clone(),
+            Arc::new(FixedNonce([0x32; 16])),
+            backend,
+            EpochSignals::with_publisher(publisher, available_started),
+            cancellation.clone(),
         ));
 
-        let (expiry_started_send, expiry_started) = std::sync::mpsc::channel();
-        let (expiry_finished_send, expiry_finished) = std::sync::mpsc::channel();
-        let expiry_fence = supervisor_fence.clone();
-        let unavailable = publisher.unavailable_only();
-        let expiry = std::thread::spawn(move || {
-            expiry_started_send.send(()).unwrap();
-            expiry_fence.quiesce();
-            expiry_finished_send.send(unavailable.publish()).unwrap();
-        });
-        expiry_started.recv().unwrap();
-        assert!(matches!(
-            expiry_finished.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Empty)
-        ));
-        assert!(control.snapshots.lock().unwrap().is_empty());
+        bounded(discovery.scan_started.notified()).await;
+        bounded(send_automatic_observation(
+            &discovery,
+            config.as_ref(),
+            locator,
+        ))
+        .await;
         assert_eq!(
-            *availability.borrow(),
-            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::ControllerUnpowered)
+            bounded(readiness.changed()).await.unwrap().availability(),
+            crate::BtleAvailability::Available
         );
-
-        release_send.send(()).unwrap();
-
-        assert_eq!(available.join().unwrap(), Ok(()));
-        expiry.join().unwrap();
-        entered.recv().unwrap();
-        assert_eq!(expiry_finished.recv().unwrap(), Ok(()));
-        let snapshots = control.snapshots.lock().unwrap();
-        assert_eq!(snapshots.len(), 2);
-        assert_eq!(
-            snapshots[0].availability_epoch(),
-            crate::AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH + 1
-        );
-        assert_eq!(snapshots[0].state(), EventAdapterState::Unavailable);
-        assert_eq!(
-            snapshots[1].availability_epoch(),
-            crate::AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH + 2
-        );
-        assert_eq!(snapshots[1].state(), EventAdapterState::Unavailable);
-        assert_eq!(
-            *availability.borrow(),
-            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-        );
-    }
-
-    #[test]
-    fn automatic_registration_validation_rejects_unpaired_initial_state_and_unregisters() {
-        let cases = [
-            (
-                EventAdapterSnapshot::new(
-                    EventTransportKind::IROH_QUIC_V1,
-                    0,
-                    EventAdapterState::Unavailable,
-                    true,
-                    7,
-                ),
-                AutomaticBtleRegistrationError::WrongTransport,
-            ),
-            (
-                EventAdapterSnapshot::new(
-                    EventTransportKind::BLE_L2CAP_V1,
-                    1,
-                    EventAdapterState::Unavailable,
-                    true,
-                    7,
-                ),
-                AutomaticBtleRegistrationError::InitialEpoch,
-            ),
-            (
-                EventAdapterSnapshot::new(
-                    EventTransportKind::BLE_L2CAP_V1,
-                    0,
-                    EventAdapterState::Available,
-                    true,
-                    7,
-                ),
-                AutomaticBtleRegistrationError::InitialState,
-            ),
-            (
-                EventAdapterSnapshot::new(
-                    EventTransportKind::BLE_L2CAP_V1,
-                    0,
-                    EventAdapterState::Unavailable,
-                    false,
-                    7,
-                ),
-                AutomaticBtleRegistrationError::NotEventCapable,
-            ),
-        ];
-
-        for (snapshot, expected) in cases {
-            let handle = AutomaticEventTransportHandle::new();
-            let registration = handle.register_paired(snapshot).unwrap();
-
-            assert_eq!(
-                validate_automatic_registration(registration).err(),
-                Some(expected)
-            );
-            assert!(
-                handle.register_paired(snapshot).is_some(),
-                "rejected registration must release its lease"
-            );
-        }
-    }
-
-    #[test]
-    fn controller_loss_publishes_a_new_unavailable_adapter_epoch() {
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: true,
-        });
-        let output = crate::BtleOperatorOutput::discard();
-        let (updates, _availability) = watch::channel(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ));
-        let publisher = AdapterAvailabilityPublisher::automatic(
-            control.clone(),
-            updates,
-            output,
-            FixedRole::Initiator,
-        );
-
-        publisher
-            .publish(crate::BtleAvailability::Available)
-            .unwrap();
-        publisher.publish_selector_available().unwrap();
-        publisher
-            .publish(crate::BtleAvailability::Unavailable(
-                crate::AvailabilityReason::ControllerAbsent,
-            ))
-            .unwrap();
-
-        let snapshots = control.snapshots.lock().unwrap();
-        assert_eq!(snapshots.len(), 3);
-        assert_eq!(snapshots[0].availability_epoch(), 1);
-        assert_eq!(
-            snapshots[0].state(),
-            aster_node::EventAdapterState::Unavailable
-        );
-        assert_eq!(snapshots[1].availability_epoch(), 2);
-        assert_eq!(
-            snapshots[1].state(),
-            aster_node::EventAdapterState::Available
-        );
-        assert_eq!(snapshots[2].availability_epoch(), 3);
-        assert_eq!(
-            snapshots[2].state(),
-            aster_node::EventAdapterState::Unavailable
-        );
-    }
-
-    #[test]
-    fn rejected_or_exhausted_availability_epoch_fails_closed_without_divergence() {
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: false,
-        });
-        let output = crate::BtleOperatorOutput::discard();
-        let (updates, availability) = watch::channel(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ));
-        let publisher =
-            AdapterAvailabilityPublisher::automatic(control, updates, output, FixedRole::Initiator);
-
-        assert_eq!(
-            publisher.publish(crate::BtleAvailability::Available),
-            Err(AvailabilityPublishError::RegistrationRejected)
-        );
-        assert_eq!(
-            *availability.borrow(),
-            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-        );
-
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: true,
-        });
-        let (updates, availability) = watch::channel(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ));
-        let publisher = AdapterAvailabilityPublisher {
-            publication: Arc::new(AvailabilityPublication {
-                control: Some(control.clone()),
-                updates,
-                output: crate::BtleOperatorOutput::discard(),
-                epoch: Mutex::new(u64::MAX),
-            }),
-            selector_can_originate: true,
-        };
-
-        assert_eq!(
-            publisher.publish(crate::BtleAvailability::Available),
-            Err(AvailabilityPublishError::EpochExhausted)
-        );
-        assert!(control.snapshots.lock().unwrap().is_empty());
-        assert_eq!(
-            *availability.borrow(),
-            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-        );
-    }
-
-    mod automatic_controller {
-        use super::*;
-
-        struct OrderedAvailabilityControl {
-            events: Arc<Mutex<Vec<&'static str>>>,
-        }
-
-        impl EventAvailabilityControl for OrderedAvailabilityControl {
-            fn publish_availability(&self, snapshot: EventAdapterSnapshot) -> bool {
-                self.events.lock().unwrap().push(match snapshot.state() {
-                    EventAdapterState::Available => "available",
-                    EventAdapterState::Unavailable => "unavailable",
-                });
-                true
-            }
-        }
-
-        struct OrderedOwnerLoss {
-            events: Arc<Mutex<Vec<&'static str>>>,
-        }
-
-        impl PlatformOwnerLoss for OrderedOwnerLoss {
-            fn force(&self) {
-                self.events.lock().unwrap().push("force");
-            }
-        }
-
-        #[tokio::test]
-        async fn operational_panic_publishes_unavailable_before_forcing_owner_loss() {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let control = Arc::new(OrderedAvailabilityControl {
-                events: events.clone(),
-            });
-            let (updates, availability) = watch::channel(crate::BtleAvailability::Unavailable(
-                crate::AvailabilityReason::BluezUnavailable,
-            ));
-            let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-                control,
-                updates,
-                crate::BtleOperatorOutput::discard(),
-                FixedRole::Initiator,
-            ));
-            publisher
-                .publish(crate::BtleAvailability::Available)
-                .unwrap();
-            publisher.publish_selector_available().unwrap();
-            let platform_owner = Arc::new(PlatformOwner::default());
-            platform_owner.replace(OrderedOwnerLoss {
-                events: events.clone(),
-            });
-            let (_updates, status) = watch::channel(OperationalEpochState::Available);
-            let (quiesce, _requests) = mpsc::channel(1);
-            let epoch = RosteredOperationalEpoch {
-                status,
-                quiesce,
-                availability_fence: Arc::new(AvailabilityFence::default()),
-                cancellation: LifecycleCancellation::new(),
-                task: Some(tokio::spawn(async { panic!("test operational panic") })),
-                platform_owner,
-                unavailable: publisher.unavailable_only(),
-            };
-
-            assert!(matches!(
-                Box::new(epoch).join().await,
-                OperationalEpochOutcome::Terminal(_)
-            ));
-            assert_eq!(
-                *availability.borrow(),
-                crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable,)
-            );
-            assert_eq!(
-                *events.lock().unwrap(),
-                ["unavailable", "available", "unavailable", "force"]
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn operational_wrapper_retains_force_loss_after_owned_cleanup_timeout() {
-            let discovery = Arc::new(BarrierDiscovery {
-                events: Arc::new(Mutex::new(Vec::new())),
-                advertisement_release_completed: None,
-                advertisement_terminated: Arc::new(Notify::new()),
-                scan_started: Arc::new(Notify::new()),
-                owner_loss_forced: Arc::new(AtomicU8::new(0)),
-                observation_sender: Mutex::new(None),
-            });
-            let (control, publisher, availability, available_started) = publisher();
-            let force_count = Arc::new(AtomicU8::new(0));
-            let platform_owner = Arc::new(PlatformOwner::default());
-            platform_owner.replace(RecordingOwnerLoss {
-                force_count: force_count.clone(),
-                release: None,
-            });
-            let cancellation = LifecycleCancellation::new();
-            let task_cancellation = cancellation.clone();
-            let task_owner = platform_owner.clone();
-            let task_publisher = publisher.clone();
-            let task_discovery = discovery.clone();
-            let (_attempt_sender, attempts) = coordinator_attempt_channel();
-            let task = tokio::spawn(async move {
-                let result = run_automatic_available_epoch(
-                    Arc::new(config()),
-                    Arc::new(FakeSockets {
-                        events: Arc::new(Mutex::new(Vec::new())),
-                    }),
-                    task_discovery,
-                    Arc::new(FixedNonce([0x5d; 16])),
-                    recording_admission(),
-                    attempts,
-                    EpochSignals::with_publisher(task_publisher, available_started),
-                    task_cancellation,
-                )
-                .await;
-                finish_operational_epoch_result(result, task_owner.as_ref())
-            });
-            let (_updates, status) = watch::channel(OperationalEpochState::Available);
-            let (quiesce, _requests) = mpsc::channel(1);
-            let epoch = RosteredOperationalEpoch {
-                status,
-                quiesce,
-                availability_fence: Arc::new(AvailabilityFence::default()),
-                cancellation: cancellation.clone(),
-                task: Some(task),
-                platform_owner,
-                unavailable: publisher.unavailable_only(),
-            };
-
-            discovery.scan_started.notified().await;
-            let locator = crate::CanonicalLocator::new(
-                Address::new([2, 0, 0, 0, 0, 0x5d]),
-                AddressType::LeRandom,
-            )
-            .unwrap();
-            send_observation_to_barrier(&discovery, &config(), locator).await;
-            for _ in 0..64 {
-                if control.snapshots.lock().unwrap().len() >= 2 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(control.snapshots.lock().unwrap().len(), 2);
-            cancellation.cancel();
-            tokio::task::yield_now().await;
-            tokio::time::advance(OWNED_STOP_DEADLINE + Duration::from_millis(1)).await;
-
-            assert!(matches!(
-                Box::new(epoch).join().await,
-                OperationalEpochOutcome::Terminal(_)
-            ));
-            assert_eq!(force_count.load(Ordering::Acquire), 1);
-            assert_eq!(
-                *availability.borrow(),
-                crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable,)
-            );
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(EventAdapterSnapshot::state)
-                    .collect::<Vec<_>>(),
-                [
-                    EventAdapterState::Unavailable,
-                    EventAdapterState::Available,
-                    EventAdapterState::Unavailable
-                ]
-            );
-        }
-
-        fn publisher() -> (
-            Arc<RecordingEventAdapterControl>,
-            Arc<AdapterAvailabilityPublisher>,
-            watch::Receiver<crate::BtleAvailability>,
-            oneshot::Sender<Instant>,
-        ) {
-            let control = Arc::new(RecordingEventAdapterControl {
-                snapshots: Mutex::new(Vec::new()),
-                accepts: true,
-            });
-            let (updates, availability) = watch::channel(crate::BtleAvailability::Unavailable(
-                crate::AvailabilityReason::BluezUnavailable,
-            ));
-            let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-                control.clone(),
-                updates,
-                crate::BtleOperatorOutput::discard(),
-                FixedRole::Initiator,
-            ));
-            let (available_started, _available_started_at) = oneshot::channel();
-            (control, publisher, availability, available_started)
-        }
-
-        async fn assert_startup_denial_stays_unavailable<D>(discovery: Arc<D>)
-        where
-            D: DiscoveryPlatform,
-        {
-            let (control, publisher, availability, available_started) = publisher();
-            let result = run_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery,
-                Arc::new(FixedNonce([0x52; 16])),
-                recording_admission(),
-                EpochSignals::with_publisher(publisher, available_started),
-                LifecycleCancellation::new(),
-            )
-            .await;
-
-            assert_eq!(
-                result,
-                Err(SupervisorError::Controller(DriverErrorKind::Unavailable))
-            );
-            assert!(control.snapshots.lock().unwrap().is_empty());
-            assert_eq!(
-                *availability.borrow(),
-                crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-            );
-        }
-
-        #[tokio::test]
-        async fn probe_pass_stays_unavailable_until_required_owners_start() {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let scan_entered = Arc::new(Notify::new());
-            let allow_scan = Arc::new(Notify::new());
-            let discovery = Arc::new(GatedScanDiscovery {
-                events,
-                scan_entered: scan_entered.clone(),
-                allow_scan: allow_scan.clone(),
-                observation_sender: Mutex::new(None),
-            });
-            let (control, publisher, mut availability, available_started) = publisher();
-            let cancellation = LifecycleCancellation::new();
-            let task = tokio::spawn(run_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery,
-                Arc::new(FixedNonce([0x51; 16])),
-                recording_admission(),
-                EpochSignals::with_publisher(publisher, available_started),
-                cancellation.clone(),
-            ));
-
-            scan_entered.notified().await;
-            assert!(control.snapshots.lock().unwrap().is_empty());
-            assert_eq!(
-                *availability.borrow(),
-                crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-            );
-
-            allow_scan.notify_one();
-            availability.changed().await.unwrap();
-            assert_eq!(*availability.borrow(), crate::BtleAvailability::Available);
-            cancellation.cancel();
-            task.await.unwrap().unwrap();
-        }
-
-        #[tokio::test]
-        async fn authenticated_beacon_opens_private_selector_without_changing_local_availability() {
-            let discovery = Arc::new(FakeDiscovery {
-                events: Arc::new(Mutex::new(Vec::new())),
-                advertisements: Arc::new(Mutex::new(Vec::new())),
-                scan_started: Arc::new(Notify::new()),
-                observation_sender: Mutex::new(None),
-            });
-            let (control, publisher, mut availability, available_started) = publisher();
-            let (_attempt_sender, attempts) = coordinator_attempt_channel();
-            let cancellation = LifecycleCancellation::new();
-            let task = tokio::spawn(run_automatic_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery.clone(),
-                Arc::new(FixedNonce([0x51; 16])),
-                recording_admission(),
-                attempts,
-                EpochSignals::with_publisher(publisher, available_started),
-                cancellation.clone(),
-            ));
-
-            discovery.scan_started.notified().await;
-            availability.changed().await.unwrap();
-            assert_eq!(*availability.borrow(), crate::BtleAvailability::Available);
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(EventAdapterSnapshot::state)
-                    .collect::<Vec<_>>(),
-                [EventAdapterState::Unavailable]
-            );
-
-            let locator = crate::CanonicalLocator::new(
-                Address::new([2, 0, 0, 0, 0, 0x51]),
-                AddressType::LeRandom,
-            )
-            .unwrap();
-            send_observation(&discovery, &config(), locator).await;
-            tokio::time::timeout(Duration::from_secs(1), async {
-                while control.snapshots.lock().unwrap().len() < 2 {
-                    tokio::task::yield_now().await;
-                }
-            })
+        let first = bounded(outbound.open(crate::OpenCancellation::new()))
             .await
-            .expect("authenticated beacon must release private selector gate");
+            .unwrap()
+            .into_contact();
+        assert_eq!(sockets.connected.lock().unwrap().len(), 1);
 
-            assert_eq!(*availability.borrow(), crate::BtleAvailability::Available);
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(EventAdapterSnapshot::state)
-                    .collect::<Vec<_>>(),
-                [EventAdapterState::Unavailable, EventAdapterState::Available]
-            );
+        let second = outbound.open(crate::OpenCancellation::new());
+        tokio::pin!(second);
+        assert!(futures::poll!(&mut second).is_pending());
+        assert_eq!(sockets.connected.lock().unwrap().len(), 1);
 
-            cancellation.cancel();
-            task.await.unwrap().unwrap();
-        }
+        first.close();
+        let second = bounded(second.as_mut()).await.unwrap().into_contact();
+        assert_eq!(sockets.connected.lock().unwrap().len(), 2);
+        second.close();
 
-        #[tokio::test]
-        async fn invalid_beacon_never_opens_private_selector() {
-            let discovery = Arc::new(FakeDiscovery {
-                events: Arc::new(Mutex::new(Vec::new())),
-                advertisements: Arc::new(Mutex::new(Vec::new())),
-                scan_started: Arc::new(Notify::new()),
-                observation_sender: Mutex::new(None),
-            });
-            let (control, publisher, mut availability, available_started) = publisher();
-            let (_attempt_sender, attempts) = coordinator_attempt_channel();
-            let cancellation = LifecycleCancellation::new();
-            let task = tokio::spawn(run_automatic_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery.clone(),
-                Arc::new(FixedNonce([0x52; 16])),
-                recording_admission(),
-                attempts,
-                EpochSignals::with_publisher(publisher, available_started),
-                cancellation,
-            ));
-
-            discovery.scan_started.notified().await;
-            availability.changed().await.unwrap();
-            let locator = crate::CanonicalLocator::new(
-                Address::new([2, 0, 0, 0, 0, 0x52]),
-                AddressType::LeRandom,
-            )
-            .unwrap();
-            let mut record = AsterRosterBeaconV1::encode(
-                0x0083,
-                [0x52; 16],
-                config().discovery_credentials(),
-                Instant::now(),
-            )
-            .unwrap();
-            let last = record.last_mut().unwrap();
-            *last ^= 1;
-            let sender = discovery
-                .observation_sender
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .clone();
-            sender
-                .send(
-                    DiscoveryObservation::new(locator.address(), locator.address_type(), &record)
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            drop(sender);
-            discovery.close_observations();
-
-            assert_eq!(
-                task.await.unwrap(),
-                Err(SupervisorError::Controller(DriverErrorKind::Transport))
-            );
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(EventAdapterSnapshot::state)
-                    .collect::<Vec<_>>(),
-                [
-                    EventAdapterState::Unavailable,
-                    EventAdapterState::Unavailable
-                ]
-            );
-        }
-
-        #[tokio::test]
-        async fn scan_denial_stays_unavailable() {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            assert_startup_denial_stays_unavailable(Arc::new(FailingScanDiscovery { events }))
-                .await;
-        }
-
-        #[tokio::test]
-        async fn advertisement_denial_stays_unavailable() {
-            assert_startup_denial_stays_unavailable(Arc::new(FailingAdvertisementDiscovery)).await;
-        }
-
-        #[tokio::test]
-        async fn acknowledged_quiesce_fences_available_after_startup_resolves() {
-            let (control, publisher, availability, _available_started) = publisher();
-            let (updates, status) = watch::channel(OperationalEpochState::Starting);
-            let fence = Arc::new(AvailabilityFence::default());
-            let signals = EpochSignals::operational(
-                publisher.clone(),
-                updates.clone(),
-                fence.clone(),
-                Arc::new(AvailabilityFence::default()),
-            );
-            let cancellation = LifecycleCancellation::new();
-            let task_cancellation = cancellation.clone();
-            let (quiesce, mut requests) = mpsc::channel(1);
-            let task_publisher = publisher.clone();
-            let task_updates = updates.clone();
-            let task = tokio::spawn(async move {
-                let Some(acknowledged) = requests.recv().await else {
-                    return OperationalEpochOutcome::Retryable;
-                };
-                acknowledge_operational_quiesce(&task_publisher, &task_updates, acknowledged);
-                task_cancellation.cancel();
-                OperationalEpochOutcome::Retryable
-            });
-            let mut epoch = RosteredOperationalEpoch {
-                status,
-                quiesce,
-                availability_fence: fence,
-                cancellation,
-                task: Some(task),
-                platform_owner: Arc::new(PlatformOwner::default()),
-                unavailable: publisher.unavailable_only(),
-            };
-
-            epoch.quiesce().await.unwrap();
-            assert_eq!(
-                signals.publish(crate::BtleAvailability::Available),
-                Err(SupervisorError::TaskStopped)
-            );
-            assert!(control.snapshots.lock().unwrap().is_empty());
-            assert_eq!(*epoch.status.borrow(), OperationalEpochState::Unavailable);
-            assert_eq!(
-                *availability.borrow(),
-                crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
-            );
-            epoch.cancel();
-            assert!(matches!(
-                Box::new(epoch).join().await,
-                OperationalEpochOutcome::Retryable
-            ));
-        }
-
-        #[test]
-        fn quiesced_epoch_fences_private_selector_available() {
-            let (control, publisher, availability, _available_started) = publisher();
-            let (updates, _status) = watch::channel(OperationalEpochState::Starting);
-            let fence = Arc::new(AvailabilityFence::default());
-            let signals = EpochSignals::operational(
-                publisher,
-                updates,
-                fence.clone(),
-                Arc::new(AvailabilityFence::default()),
-            );
-
-            signals.publish(crate::BtleAvailability::Available).unwrap();
-            assert_eq!(*availability.borrow(), crate::BtleAvailability::Available);
-            fence.quiesce();
-
-            assert_eq!(
-                signals.publish_selector_available(),
-                Err(SupervisorError::TaskStopped)
-            );
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(EventAdapterSnapshot::state)
-                    .collect::<Vec<_>>(),
-                [EventAdapterState::Unavailable]
-            );
-        }
-
-        #[tokio::test]
-        async fn operational_owner_start_keeps_private_selector_unavailable() {
-            let discovery = Arc::new(FakeDiscovery {
-                events: Arc::new(Mutex::new(Vec::new())),
-                advertisements: Arc::new(Mutex::new(Vec::new())),
-                scan_started: Arc::new(Notify::new()),
-                observation_sender: Mutex::new(None),
-            });
-            let (control, publisher, mut availability, available_started) = publisher();
-            let cancellation = LifecycleCancellation::new();
-            let task = tokio::spawn(run_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery.clone(),
-                Arc::new(FixedNonce([0x53; 16])),
-                recording_admission(),
-                EpochSignals::with_publisher(publisher, available_started),
-                cancellation.clone(),
-            ));
-
-            discovery.scan_started.notified().await;
-            availability.changed().await.unwrap();
-            assert_eq!(*availability.borrow(), crate::BtleAvailability::Available);
-            assert_eq!(
-                control
-                    .snapshots
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|snapshot| snapshot.state() == EventAdapterState::Available)
-                    .count(),
-                0
-            );
-            cancellation.cancel();
-            task.await.unwrap().unwrap();
-        }
-
-        #[tokio::test]
-        async fn selected_loss_publishes_unavailable_before_child_drain() {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let advertisement_terminated = Arc::new(Notify::new());
-            let discovery = Arc::new(BarrierDiscovery {
-                events: events.clone(),
-                advertisement_release_completed: None,
-                advertisement_terminated: advertisement_terminated.clone(),
-                scan_started: Arc::new(Notify::new()),
-                owner_loss_forced: Arc::new(AtomicU8::new(0)),
-                observation_sender: Mutex::new(None),
-            });
-            let (updates, mut availability) = watch::channel(crate::BtleAvailability::Unavailable(
-                crate::AvailabilityReason::BluezUnavailable,
-            ));
-            let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-                Arc::new(OrderedAvailabilityControl {
-                    events: events.clone(),
-                }),
-                updates,
-                crate::BtleOperatorOutput::discard(),
-                FixedRole::Initiator,
-            ));
-            let (available_started, _available_started_at) = oneshot::channel();
-            let task = tokio::spawn(run_available_epoch(
-                Arc::new(config()),
-                Arc::new(FakeSockets {
-                    events: Arc::new(Mutex::new(Vec::new())),
-                }),
-                discovery.clone(),
-                Arc::new(FixedNonce([0x54; 16])),
-                recording_admission(),
-                EpochSignals::with_publisher(publisher, available_started),
-                LifecycleCancellation::new(),
-            ));
-
-            discovery.scan_started.notified().await;
-            availability.changed().await.unwrap();
-            advertisement_terminated.notify_one();
-            let result = task.await.unwrap();
-            let events = events.lock().unwrap();
-            let unavailable = events
-                .iter()
-                .position(|event| *event == "unavailable")
-                .unwrap();
-            let child_drain = events
-                .iter()
-                .position(|event| *event == "scan-stop")
-                .unwrap_or_else(|| panic!("missing child drain event: {events:?}"));
-            assert!(unavailable < child_drain);
-            drop(events);
-
-            assert_eq!(
-                result,
-                Err(SupervisorError::Controller(DriverErrorKind::Transport))
-            );
-        }
-
-        #[test]
-        fn unrelated_adapter_addition_does_not_flap_availability() {
-            let (control, publisher, _availability, _available_started) = publisher();
-
-            publisher
-                .publish(crate::BtleAvailability::Available)
-                .unwrap();
-            publisher
-                .publish(crate::BtleAvailability::Available)
-                .unwrap();
-
-            assert_eq!(control.snapshots.lock().unwrap().len(), 1);
-        }
+        cancellation.cancel();
+        bounded(task).await.unwrap().unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn restarted_scan_admits_a_new_candidate_only_for_a_new_ticket() {
+    #[tokio::test]
+    async fn automatic_open_failure_revokes_readiness_when_no_candidate_remains() {
+        let config = Arc::new(config());
         let locator = crate::CanonicalLocator::new(
             Address::new([2, 0, 0, 0, 0, 0x74]),
             AddressType::LeRandom,
         )
         .unwrap();
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &counters))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x34; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        wait_for_test_signal(&discovery.scan_started, "remote pre-auth scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-        counters.wait_for_completion().await;
-        let scan_restart_deadline = config().operation_timeout() + Duration::from_secs(1);
-        wait_for_test_signal_within(
-            &discovery.scan_started,
-            scan_restart_deadline,
-            "scan must restart after remote pre-auth completion",
-        )
-        .await;
-
-        // Remote pre-auth classification belongs to the coordinator-owned
-        // runner. The adapter observes only terminal ticket completion and
-        // must not turn that completion into another carrier open.
-        assert_eq!(counters.runs.load(Ordering::Acquire), 1);
-        assert_eq!(counters.completed.load(Ordering::Acquire), 1);
-        assert_eq!(sockets.connected.lock().unwrap().len(), 1);
-
-        let replacement = TestAttemptCounters::default();
-        let replacement_locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x75]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let replacement_record = AsterRosterBeaconV1::encode(
-            0x0083,
-            [0x75; 16],
-            config().discovery_credentials(),
-            Instant::now(),
-        )
-        .unwrap();
-        let sender = discovery
-            .observation_sender
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .clone();
-        sender
-            .send(
-                DiscoveryObservation::new(
-                    replacement_locator.address(),
-                    replacement_locator.address_type(),
-                    &replacement_record,
-                )
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        // Reserving the fake's capacity-one queue is an explicit barrier: the
-        // permit becomes available only after the epoch consumes the candidate.
-        drop(sender.reserve().await.unwrap());
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &replacement))
-            .await
-            .unwrap();
-        replacement.wait_for_completion().await;
-
-        assert_eq!(replacement.runs.load(Ordering::Acquire), 1);
-        assert_eq!(replacement.completed.load(Ordering::Acquire), 1);
-        assert_eq!(
-            *sockets.connected.lock().unwrap(),
-            [(locator, 0x0083), (replacement_locator, 0x0083)]
-        );
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn remote_socket_open_error_completes_ticket_without_alternate_selection() {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x77]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
         let sockets = Arc::new(FailingConnectSockets {
-            connected: Mutex::new(Vec::new()),
+            connected: AtomicU8::new(0),
             kind: DriverErrorKind::Transport,
         });
         let discovery = Arc::new(FakeDiscovery {
@@ -7775,49 +6047,167 @@ mod tests {
             scan_started: Arc::new(Notify::new()),
             observation_sender: Mutex::new(None),
         });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &counters))
-            .await
-            .unwrap();
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Unavailable(
+            crate::AvailabilityReason::Activating,
+        ));
+        let readiness_publisher = backend.readiness_publisher();
+        let (availability_updates, _availability) = watch::channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
+            readiness_publisher,
+            availability_updates,
+            crate::BtleOperatorOutput::discard(),
+            FixedRole::Initiator,
+        ));
+        let (available_started, _available_observed) = oneshot::channel();
+        let (mut readiness, outbound, _inbound) = port.into_parts();
         let cancellation = LifecycleCancellation::new();
         let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
+            config.clone(),
             sockets.clone(),
             discovery.clone(),
-            Arc::new(FixedNonce([0x37; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
+            Arc::new(FixedNonce([0x34; 16])),
+            backend,
+            EpochSignals::with_publisher(publisher, available_started),
             cancellation.clone(),
         ));
 
-        wait_for_test_signal(&discovery.scan_started, "remote socket scan must start").await;
-        send_observation(&discovery, &config(), locator).await;
-        counters.wait_for_completion().await;
+        bounded(discovery.scan_started.notified()).await;
+        bounded(send_automatic_observation(
+            &discovery,
+            config.as_ref(),
+            locator,
+        ))
+        .await;
+        let available = bounded(readiness.changed()).await.unwrap();
+        assert_eq!(available.availability(), crate::BtleAvailability::Available);
 
-        assert_eq!(*sockets.connected.lock().unwrap(), [(locator, 0x0083)]);
-        assert_eq!(counters.ambiguous_failures.load(Ordering::Acquire), 1);
-        assert_eq!(counters.carrier_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.cancellations.load(Ordering::Acquire), 0);
-        assert_eq!(counters.runs.load(Ordering::Acquire), 0);
+        let Err(error) = bounded(outbound.open(crate::OpenCancellation::new())).await else {
+            panic!("failed candidate must not produce a carrier");
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
+        let unavailable = tokio::time::timeout(Duration::from_secs(1), readiness.changed()).await;
+
         cancellation.cancel();
-        task.await.unwrap().unwrap();
+        bounded(task).await.unwrap().unwrap();
+        assert_eq!(sockets.connected.load(Ordering::Acquire), 1);
+        assert_eq!(
+            unavailable
+                .expect("last candidate failure must revoke readiness")
+                .expect("readiness owner remains active")
+                .availability(),
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
+        );
     }
 
-    #[tokio::test]
-    async fn automatic_listener_is_locally_available_but_selector_stays_unavailable() {
-        let listener_config = Arc::new(config_with_ids([0x22; 32], [0x11; 32]));
-        assert_eq!(listener_config.role(), FixedRole::Listener);
+    #[tokio::test(start_paused = true)]
+    async fn automatic_retry_suppression_does_not_republish_readiness_or_park_open() {
+        let config = Arc::new(config());
         let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x7a]),
+            Address::new([2, 0, 0, 0, 0, 0x75]),
             AddressType::LeRandom,
         )
         .unwrap();
-        let (accept_sender, accept_receiver) = mpsc::channel(2);
+        let sockets = Arc::new(FailingConnectSockets {
+            connected: AtomicU8::new(0),
+            kind: DriverErrorKind::Transport,
+        });
+        let discovery = Arc::new(FakeDiscovery {
+            events: Arc::new(Mutex::new(Vec::new())),
+            advertisements: Arc::new(Mutex::new(Vec::new())),
+            scan_started: Arc::new(Notify::new()),
+            observation_sender: Mutex::new(None),
+        });
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Unavailable(
+            crate::AvailabilityReason::Activating,
+        ));
+        let readiness_publisher = backend.readiness_publisher();
+        let (availability_updates, _availability) = watch::channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
+            readiness_publisher,
+            availability_updates,
+            crate::BtleOperatorOutput::discard(),
+            FixedRole::Initiator,
+        ));
+        let (available_started, _available_observed) = oneshot::channel();
+        let (mut readiness, outbound, _inbound) = port.into_parts();
+        let cancellation = LifecycleCancellation::new();
+        let task = tokio::spawn(run_automatic_available_epoch(
+            config.clone(),
+            sockets.clone(),
+            discovery.clone(),
+            Arc::new(FixedNonce([0x35; 16])),
+            backend,
+            EpochSignals::with_publisher(publisher, available_started),
+            cancellation.clone(),
+        ));
+
+        bounded(discovery.scan_started.notified()).await;
+        bounded(send_automatic_observation_with_nonce(
+            &discovery,
+            config.as_ref(),
+            locator,
+            [0x74; 16],
+        ))
+        .await;
+        assert_eq!(
+            bounded(readiness.changed()).await.unwrap().availability(),
+            crate::BtleAvailability::Available
+        );
+        let Err(first_open) = bounded(outbound.open(crate::OpenCancellation::new())).await else {
+            panic!("the failing carrier must not open");
+        };
+        assert_eq!(first_open.kind(), DriverErrorKind::Transport);
+        assert!(matches!(
+            bounded(readiness.changed()).await.unwrap().availability(),
+            crate::BtleAvailability::Unavailable(_)
+        ));
+
+        tokio::time::advance(portable_scan_idle_interval()).await;
+        bounded(discovery.scan_started.notified()).await;
+        bounded(send_automatic_observation_with_nonce(
+            &discovery,
+            config.as_ref(),
+            locator,
+            [0x75; 16],
+        ))
+        .await;
+        tokio::task::yield_now().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), readiness.changed())
+                .await
+                .is_err(),
+            "a retry-suppressed candidate must not restore readiness"
+        );
+        let open = tokio::time::timeout(
+            Duration::from_millis(100),
+            outbound.open(crate::OpenCancellation::new()),
+        )
+        .await
+        .expect("an open with no selectable candidate must fail promptly");
+        let Err(open) = open else {
+            panic!("a retry-suppressed candidate must not open");
+        };
+        assert_eq!(open.kind(), DriverErrorKind::Unavailable);
+
+        cancellation.cancel();
+        bounded(task).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn automatic_inbound_delivers_a_carrier_without_linux_mission_admission() {
+        let config = Arc::new(config());
+        let locator = crate::CanonicalLocator::new(
+            Address::new([2, 0, 0, 0, 0, 0x71]),
+            AddressType::LeRandom,
+        )
+        .unwrap();
+        let (accepted, accepted_contacts) = mpsc::channel(1);
         let sockets = Arc::new(InboundSockets {
-            accepted: tokio::sync::Mutex::new(accept_receiver),
+            accepted: tokio::sync::Mutex::new(accepted_contacts),
             connected: AtomicU8::new(0),
         });
         let discovery = Arc::new(FakeDiscovery {
@@ -7826,379 +6216,42 @@ mod tests {
             scan_started: Arc::new(Notify::new()),
             observation_sender: Mutex::new(None),
         });
-        let contacts = Arc::new(NotifyingAdmission {
-            roles: Mutex::new(Vec::new()),
-            peers: Mutex::new(Vec::new()),
-            admitted: Notify::new(),
-        });
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: true,
-        });
-        let (updates, mut local_availability) = watch::channel(
-            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
-        );
-        let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-            control.clone(),
-            updates,
-            crate::BtleOperatorOutput::discard(),
-            listener_config.role(),
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Unavailable(
+            crate::AvailabilityReason::Activating,
         ));
-        let (_attempt_sender, attempts) = coordinator_attempt_channel();
+        let (_readiness, _outbound, mut inbound) = port.into_parts();
         let cancellation = LifecycleCancellation::new();
-        let (available_started, _available_started_at) = oneshot::channel();
         let task = tokio::spawn(run_automatic_available_epoch(
-            listener_config.clone(),
-            sockets.clone(),
+            config.clone(),
+            sockets,
             discovery.clone(),
-            Arc::new(FixedNonce([0x3a; 16])),
-            contacts.clone(),
-            attempts,
-            EpochSignals::with_publisher(publisher, available_started),
+            Arc::new(FixedNonce([0x31; 16])),
+            backend,
+            EpochSignals::default(),
             cancellation.clone(),
         ));
 
-        discovery.scan_started.notified().await;
-        local_availability.changed().await.unwrap();
-        assert_eq!(
-            *local_availability.borrow_and_update(),
-            crate::BtleAvailability::Available
-        );
-        send_observation(&discovery, &listener_config, locator).await;
+        bounded(discovery.scan_started.notified()).await;
+        bounded(send_automatic_observation(
+            &discovery,
+            config.as_ref(),
+            locator,
+        ))
+        .await;
         let (stream, _peer) = tokio::io::duplex(4096);
-        accept_sender
-            .send(
+        bounded(
+            accepted.send(
                 SocketOpen::with_observed_mtu(Box::new(stream), 128, 96)
                     .map(|opened| (AcceptedSocket::ready(opened), locator)),
-            )
-            .await
-            .unwrap();
-        contacts.admitted.notified().await;
-
-        assert_eq!(sockets.connected.load(Ordering::Acquire), 0);
-        assert_eq!(
-            *contacts.roles.lock().unwrap(),
-            [OrderedEventContactRole::Responder]
-        );
-        assert!(
-            control
-                .snapshots
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|snapshot| snapshot.state() == EventAdapterState::Unavailable)
-        );
-
-        cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn listener_rejects_matching_outbound_ticket_without_opening_or_spinning() {
-        let listener_config = Arc::new(config_with_ids([0x22; 32], [0x11; 32]));
-        assert_eq!(listener_config.role(), FixedRole::Listener);
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x78]),
-            AddressType::LeRandom,
+            ),
         )
+        .await
         .unwrap();
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x22; 32], [0x11; 32], &counters))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            listener_config.clone(),
-            sockets.clone(),
-            discovery.clone(),
-            Arc::new(FixedNonce([0x38; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
 
-        wait_for_test_signal(&discovery.scan_started, "listener scan must start").await;
-        send_observation(&discovery, &listener_config, locator).await;
-        counters.wait_for_completion().await;
-
-        assert!(sockets.connected.lock().unwrap().is_empty());
-        assert_eq!(counters.carrier_failures.load(Ordering::Acquire), 1);
-        assert_eq!(counters.ambiguous_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.runs.load(Ordering::Acquire), 0);
+        let contact = bounded(inbound.recv()).await.unwrap().into_contact();
+        assert_eq!(contact.peer_evidence().stable_carrier_id(), None);
+        contact.close();
         cancellation.cancel();
-        task.await.unwrap().unwrap();
-    }
-
-    #[tokio::test]
-    async fn controller_loss_mid_open_completes_ticket_as_local_carrier_loss() {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x79]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let connect_started = Arc::new(Notify::new());
-        let sockets = Arc::new(PendingConnectSockets {
-            connected: Mutex::new(Vec::new()),
-            started: connect_started.clone(),
-        });
-        let advertisement_release_completed = Arc::new(Notify::new());
-        let advertisement_terminated = Arc::new(Notify::new());
-        let discovery = Arc::new(BarrierDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisement_release_completed: Some(advertisement_release_completed.clone()),
-            advertisement_terminated: advertisement_terminated.clone(),
-            scan_started: Arc::new(Notify::new()),
-            owner_loss_forced: Arc::new(AtomicU8::new(0)),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &counters))
-            .await
-            .unwrap();
-        let control = Arc::new(RecordingEventAdapterControl {
-            snapshots: Mutex::new(Vec::new()),
-            accepts: true,
-        });
-        let (updates, _availability) = watch::channel(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ));
-        let publisher = Arc::new(AdapterAvailabilityPublisher::automatic(
-            control.clone(),
-            updates,
-            crate::BtleOperatorOutput::discard(),
-            FixedRole::Initiator,
-        ));
-        let (available_started, _available) = oneshot::channel();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets,
-            discovery.clone(),
-            Arc::new(FixedNonce([0x39; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::with_publisher(publisher, available_started),
-            LifecycleCancellation::new(),
-        ));
-
-        discovery.scan_started.notified().await;
-        send_observation_to_barrier(&discovery, &config(), locator).await;
-        connect_started.notified().await;
-        advertisement_terminated.notify_one();
-        advertisement_release_completed.notify_one();
-
-        assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            SupervisorError::Controller(DriverErrorKind::Transport)
-        );
-        assert_eq!(counters.carrier_failures.load(Ordering::Acquire), 1);
-        assert_eq!(counters.ambiguous_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.cancellations.load(Ordering::Acquire), 0);
-        let snapshots = control.snapshots.lock().unwrap();
-        assert_eq!(snapshots.len(), 3);
-        assert_eq!(snapshots[0].availability_epoch(), 1);
-        assert_eq!(snapshots[0].state(), EventAdapterState::Unavailable);
-        assert_eq!(snapshots[1].availability_epoch(), 2);
-        assert_eq!(snapshots[1].state(), EventAdapterState::Available);
-        assert_eq!(snapshots[2].availability_epoch(), 3);
-        assert_eq!(snapshots[2].state(), EventAdapterState::Unavailable);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn owned_cleanup_timeout_overrides_cancellation_as_unconfirmed() {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x7a]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let connect_started = Arc::new(Notify::new());
-        let sockets = Arc::new(PendingConnectSockets {
-            connected: Mutex::new(Vec::new()),
-            started: connect_started.clone(),
-        });
-        let discovery = Arc::new(BarrierDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisement_release_completed: None,
-            advertisement_terminated: Arc::new(Notify::new()),
-            scan_started: Arc::new(Notify::new()),
-            owner_loss_forced: Arc::new(AtomicU8::new(0)),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &counters))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets,
-            discovery.clone(),
-            Arc::new(FixedNonce([0x3a; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        discovery.scan_started.notified().await;
-        send_observation_to_barrier(&discovery, &config(), locator).await;
-        connect_started.notified().await;
-        cancellation.cancel();
-        tokio::task::yield_now().await;
-        tokio::time::advance(OWNED_STOP_DEADLINE + Duration::from_millis(1)).await;
-
-        assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            SupervisorError::PlatformCleanupUnconfirmed
-        );
-        assert_eq!(counters.cancellations.load(Ordering::Acquire), 1);
-        assert_eq!(counters.carrier_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.ambiguous_failures.load(Ordering::Acquire), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn pending_ticket_cancellation_survives_cleanup_failure() {
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(BarrierDiscovery {
-            events: Arc::new(Mutex::new(Vec::new())),
-            advertisement_release_completed: None,
-            advertisement_terminated: Arc::new(Notify::new()),
-            scan_started: Arc::new(Notify::new()),
-            owner_loss_forced: Arc::new(AtomicU8::new(0)),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = mpsc::channel(1);
-        let received = Arc::new(Notify::new());
-        let counters = TestAttemptCounters::default();
-        attempt_sender
-            .send(instrumented_attempt([0x11; 32], [0x22; 32], &counters))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task_cancellation = cancellation.clone();
-        let task = tokio::spawn({
-            let sockets = sockets.clone();
-            let discovery = discovery.clone();
-            let received = received.clone();
-            async move {
-                let mut mode =
-                    EpochContactMode::automatic(Box::new(TestCoordinatorAttemptSource {
-                        attempts,
-                        received: Some(received),
-                    }));
-                let result = run_available_epoch_with_mode(
-                    Arc::new(config()),
-                    sockets,
-                    discovery,
-                    Arc::new(FixedNonce([0x3b; 16])),
-                    recording_admission(),
-                    &mut mode,
-                    EpochSignals::default(),
-                    task_cancellation.observer(),
-                )
-                .await;
-                complete_pending_after_epoch(&mut mode, &task_cancellation.observer(), &result);
-                result
-            }
-        });
-
-        discovery.scan_started.notified().await;
-        received.notified().await;
-        cancellation.cancel();
-        tokio::task::yield_now().await;
-        tokio::time::advance(OWNED_STOP_DEADLINE + Duration::from_millis(1)).await;
-
-        assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            SupervisorError::PlatformCleanupUnconfirmed
-        );
-        assert_eq!(counters.cancellations.load(Ordering::Acquire), 1);
-        assert_eq!(counters.carrier_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.ambiguous_failures.load(Ordering::Acquire), 0);
-        assert_eq!(counters.runs.load(Ordering::Acquire), 0);
-        assert!(sockets.connected.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn automatic_cancellation_joins_ticket_scan_and_advertisement_work() {
-        let locator = crate::CanonicalLocator::new(
-            Address::new([2, 0, 0, 0, 0, 0x75]),
-            AddressType::LeRandom,
-        )
-        .unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sockets = Arc::new(ConnectingSockets {
-            connected: Mutex::new(Vec::new()),
-        });
-        let discovery = Arc::new(FakeDiscovery {
-            events: events.clone(),
-            advertisements: Arc::new(Mutex::new(Vec::new())),
-            scan_started: Arc::new(Notify::new()),
-            observation_sender: Mutex::new(None),
-        });
-        let (attempt_sender, attempts) = coordinator_attempt_channel();
-        let started = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let completed = Arc::new(AtomicU8::new(0));
-        attempt_sender
-            .send(Box::new(TestCoordinatorAttempt {
-                mission: [0x11; 32],
-                peer: [0x22; 32],
-                kind: aster_node::EventTransportKind::BLE_L2CAP_V1,
-                runs: Arc::new(AtomicU8::new(0)),
-                carrier_failures: Arc::new(AtomicU8::new(0)),
-                ambiguous_failures: Arc::new(AtomicU8::new(0)),
-                cancellations: Arc::new(AtomicU8::new(0)),
-                started: Some(started.clone()),
-                release: Some(release.clone()),
-                completed: completed.clone(),
-                completion: Arc::new(Notify::new()),
-                revocation: None,
-                run_result: Ok(()),
-                finished_revocation: Arc::new(Mutex::new(None)),
-            }))
-            .await
-            .unwrap();
-        let cancellation = LifecycleCancellation::new();
-        let task = tokio::spawn(run_automatic_available_epoch(
-            Arc::new(config()),
-            sockets,
-            discovery.clone(),
-            Arc::new(FixedNonce([0x35; 16])),
-            recording_admission(),
-            attempts,
-            EpochSignals::default(),
-            cancellation.clone(),
-        ));
-
-        discovery.scan_started.notified().await;
-        send_observation(&discovery, &config(), locator).await;
-        started.notified().await;
-        cancellation.cancel();
-        tokio::task::yield_now().await;
-        assert!(!task.is_finished(), "shutdown must join the owned ticket");
-        release.notify_one();
-        task.await.unwrap().unwrap();
-
-        assert_eq!(completed.load(Ordering::Acquire), 1);
-        assert!(events.lock().unwrap().contains(&"scan-stop"));
-        assert!(events.lock().unwrap().contains(&"advertisement-release"));
+        bounded(task).await.unwrap().unwrap();
     }
 }

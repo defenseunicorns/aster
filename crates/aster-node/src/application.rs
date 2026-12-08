@@ -2526,7 +2526,9 @@ fn event_sequence(stored: &StoredEvent, operation: &'static str) -> Result<u64, 
 
 fn application_error(operation: &'static str, error: NodeError) -> ApplicationError {
     let kind = match error {
-        NodeError::Configuration(_) => ApplicationErrorKind::InvalidRequest,
+        NodeError::Configuration(_) | NodeError::IrohBindPolicyMismatch { .. } => {
+            ApplicationErrorKind::InvalidRequest
+        }
         NodeError::MissionProvisioning(_) => ApplicationErrorKind::Provisioning,
         NodeError::Revoked(_) => ApplicationErrorKind::UnauthorizedOrRevoked,
         NodeError::SourceEnvelope(_) if matches!(operation, "publish" | "publish_numbered") => {

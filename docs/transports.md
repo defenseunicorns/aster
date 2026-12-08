@@ -237,13 +237,12 @@ coordinated route leave the legacy scheduler, while Iroh keeps its bounded
 periodic all-class maintenance cadence so its State, Record, Blob, and
 receive-side work cannot be stranded by a higher-priority Event-only adapter.
 Selector-issued and periodic coordinated Iroh contacts share capacity-one
-Event-session admission with BTLE while retaining the existing Iroh ALPN,
-native unidirectional Event turns, and post-Event lanes. The periodic Iroh
-contact is the existing indivisible all-class semantic session and may also
-reconcile Event; configured priority ranks selector-issued automatic Event
-attempts, not suppression of the native Iroh cadence. A post-Event-only
-maintenance contact would require a separately designed protocol capability and
-is outside semantic v9. Other Iroh peers retain the legacy lifecycle.
+Event-session admission with BTLE while retaining the existing Iroh ALPN and
+post-Event lanes. Coordinated periodic Iroh maintenance defers Event to the
+automatic selector and continues State, Record, and Blob work. Configured
+priority ranks selector-issued automatic Event attempts; it does not suppress
+the native Iroh maintenance cadence. Other Iroh peers retain the legacy
+lifecycle.
 All hybrid Iroh routes require semantic v9, including routes not coordinated
 with BTLE. Equal
 configured priority selects the stable lower adapter kind (`IROH_QUIC_V1`), and
@@ -258,39 +257,46 @@ operational epoch admits a complete authenticated roster beacon. Public carrier
 availability still reflects local owner readiness only. BlueZ, controller, or
 transport absence leaves the node ready and local publication durable.
 
-For the one-exact-peer Event profile, only the validated lower mission member
-runs the automatic outbound schedule. It submits one contact request to the
-node coordinator and waits for the closed typed outcome; the coordinator keeps
-durable custody, selection, and admission authority. The Linux owner derives
-the fixed role once from validated local and peer mission identities; the
-agent schedule consumes that role without recomputing it. The generic node
-owns no BTLE cadence. A
-successful contact re-arms 60 seconds after completion. `RetryLater` uses
-capped, deterministically jittered backoff, while `Reselect` immediately
-submits one fresh Event request. `Suppress`, `Terminal`, and `Cancelled`
-authorize no automatic schedule retry. Authenticated `Suppress` parks only the
-affected outbound schedule while the adapter owner and transport-neutral
-service remain alive. `Terminal` ends the operation; `Cancelled` also covers
-coordinated cleanup or shutdown. Undelivered Event work remains durable.
+For the one-exact-peer Event profile, `aster-ble` owns portable roster-discovery
+authentication and bounded admission policy. The agent derives the fixed carrier
+role from validated local and peer mission identities. Only the lower mission
+member runs the automatic outbound schedule. The agent's private coordinator
+maps Linux readiness into the node's Event-adapter registration, consumes
+selector-issued outbound attempts, and hands inbound ordered contacts to the
+node. The Linux owner exposes carrier readiness plus outbound and inbound
+carrier operations. It can provide trusted owner-proven outbound-unavailability
+evidence for coordinator reselection, but has no typed Event disposition or
+final-outcome handle; the agent coordinator and node retain that authority.
+The node retains durable custody, transport selection, and contact admission,
+while the generic node owns no BTLE cadence. A successful contact re-arms 60
+seconds after completion.
+`RetryLater` uses capped, deterministically jittered backoff, while `Reselect`
+immediately submits one fresh Event request. `Suppress`, `Terminal`, and
+`Cancelled` authorize no automatic schedule retry. Authenticated `Suppress`
+parks only the affected outbound schedule while the adapter owner and
+transport-neutral service remain alive. `Terminal` ends the operation;
+`Cancelled` also covers coordinated cleanup or shutdown. Undelivered Event
+work remains durable.
 
 If no eligible transport is available, the node remains ready, publication
 remains durable, and the request waits for availability without polling. This
-schedule is Linux BTLE policy, not a wire protocol rule. The first profile
+automatic schedule is agent BTLE policy, not Linux BTLE or wire-protocol
+policy. The first profile
 accepts configured startup `Normal` and radio-inert `ReceiveOnly`; it rejects a
 live BTLE emission-policy change before either the node policy or BTLE owner
 changes. The operator must change validated configuration and restart the
 agent, rebuilding the policy, credential, radio, registry, and admission state
 together.
 
-The packaged Linux profile also treats roster-credential expiry as a controlled
-restart boundary. The adapter publishes `credential_expired`, fences new radio
-work, attempts bounded local owner cleanup, and then terminates its owner.
-Cleanup uncertainty is terminal; process and D-Bus connection exit fence the
-replacement. This does not claim BlueZ acknowledged teardown or that RF activity
-already ceased. The agent exits nonzero so the unit's existing
-`Restart=on-failure` policy can load the replacement `aster-btle-roster`
-credential and reconstruct the whole immutable epoch. This is process lifecycle
-behavior; semantic-v9 and transport selection bytes do not change.
+The packaged Linux profile treats roster-credential expiry as a controlled
+generation-reconstruction boundary. The adapter publishes
+`credential_expired`, fences new radio work, attempts bounded local owner
+cleanup, and then terminates its owner. Cleanup uncertainty is terminal for that
+generation. Process and D-Bus connection exit remain the final fence if cleanup
+cannot be confirmed. The agent retires the generation, reloads the
+`aster-btle-roster` credential, and reconstructs the immutable runtime in the
+same process with bounded backoff. This is local lifecycle behavior;
+semantic-v9 and transport-selection bytes do not change.
 
 Linux Event contacts require a kernel-reported LE L2CAP MTU of at least 23 bytes
 in both directions after socket readiness. Twenty-three bytes is the Bluetooth

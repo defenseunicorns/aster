@@ -48,7 +48,7 @@ mandatory-access-control profile. The manual operator procedure is
 | `macOS compatibility` | `macos-15` | Compiles and links every all-feature Rust workspace test target, then runs focused macOS/non-Linux custody-clock, finite-TTL, Blob staging/read, and credential-provider contracts. |
 | `Rust 1.91 MSRV` | `ubuntu-24.04` | Checks every workspace target and feature with the declared minimum supported Rust version. |
 | `dependency policy` | `ubuntu-24.04` | Applies `deny.toml` to the root and fuzz dependency graphs, and audits both lockfiles against a freshly downloaded RustSec database. |
-| `age reference interoperability` | `ubuntu-24.04` | Installs exact `govulncheck` v1.6.0, runs `mise run age-reference-audit`, then runs `mise run age-reference-interop`: the Go oracle's reachable vulnerability and compiled-module license gates must pass before exact reference Go `filippo.io/age` v1.3.1 and the Rust provider exchange classic-X25519 artifacts in both directions, compare recovered plaintext, and agree on the recipient. |
+| `age reference interoperability` | `ubuntu-24.04` | Installs exact `govulncheck` v1.6.0, runs `mise run age-reference-audit`, then runs `mise run age-reference-interop`: the Go oracle's reachable vulnerability and compiled-module license gates must pass before exact reference Go `filippo.io/age` v1.4.0 and the Rust provider exchange classic-X25519 artifacts in both directions, compare recovered plaintext, and agree on the recipient. |
 | `bounded fuzz smoke` | `ubuntu-24.04` | Runs all nine fixed 10,000-case hostile-input campaigns with the pinned nightly toolchain and `cargo-fuzz`: semantic wire decode, fragment decode, reference-envelope inspection, selected mechanics-frame decode, selected Negentropy, classical-profile decode, systemd credential decode, systemd admin-record decode, and systemd backup decode. |
 
 The `Cargo lockfiles` lane runs `sh tools/check-cargo-lockfiles.sh` against the
@@ -1641,7 +1641,7 @@ Reachable vulnerabilities fail; imported-but-unreachable findings remain
 visible as upstream informational output and do not fail, and there is no local
 Go suppression list. Offline interoperability execution resolves with
 `-mod=readonly`, runs `go mod verify`, and fails unless the selected module is
-exactly `filippo.io/age@v1.3.1`. It also enumerates the external modules
+exactly `filippo.io/age@v1.4.0`. It also enumerates the external modules
 compiled for canonical non-CGO Linux/amd64, requires their coordinates to match
 the committed receipt set, permits only Apache/BSD/MIT-compatible expressions,
 and verifies each reviewed license file's SHA-256. Every resolved module
@@ -1685,7 +1685,7 @@ The action and tool pins are:
 | Go | `1.26.7` |
 | Python | `3.13.7` |
 | ripgrep | `15.2.0` |
-| Reference Go age oracle | `filippo.io/age v1.3.1` |
+| Reference Go age oracle | `filippo.io/age v1.4.0` |
 | `govulncheck` | `golang.org/x/vuln v1.6.0` |
 | Fuzz nightly | `nightly-2026-08-18` |
 | `cargo-fuzz` | `0.13.2` |

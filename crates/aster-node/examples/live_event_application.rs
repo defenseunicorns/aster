@@ -9,8 +9,13 @@ use aster_node::{
     mission::UnprotectedReferenceMission,
     start_node,
 };
+use redb::Database;
 
 use aster_node::publication_journal as numbered;
+
+#[path = "support/event_inbox.rs"]
+mod event_inbox;
+use event_inbox::import_into_inbox;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -49,6 +54,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let scope = Scope::new(scope)?;
     let topic = Topic::new(topic)?;
     let mission = UnprotectedReferenceMission::load(mission_bundle)?;
+    let inbox = Database::create(state.join("live_event_application-inbox.redb"))?;
+    #[cfg(unix)]
+    std::fs::File::open(&state)?.sync_all()?;
     let running = start_node(NodeConfig {
         state,
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -114,6 +122,13 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         })
         .await?;
     for delivery in &deliveries.deliveries {
+        if import_into_inbox(&inbox, &delivery.event)? {
+            println!(
+                "INBOX_IMPORTED id={} message={:?}",
+                delivery.event.id,
+                String::from_utf8_lossy(&delivery.event.payload),
+            );
+        }
         events
             .acknowledge(
                 journal.client_context()?,

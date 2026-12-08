@@ -1,0 +1,49 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM-NODE 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm-node \- manage local node state
+.SH SYNOPSIS
+.SY "asteradm node"
+.RI [ OPTIONS ]
+.I COMMAND
+.YS
+.SH DESCRIPTION
+.B asteradm node
+manages local node state.
+.SH COMMANDS
+.TP 4
+.BI "init \-\-state " PATH " \fR[\fB\-\-force\fR]"
+Create the node keys and API token in the specified directory.
+Use
+.B \-\-force
+to replace existing key and token files.
+.IP
+.BI \-\-state " PATH"
+specifies the node directory to create or use. Its parent directory must exist.
+.IP
+.B \-\-force
+replaces the private key, public key and API token.
+Without this option, init fails if any of these files exists.
+.IP
+The command creates:
+.TS
+allbox tab(|);
+lb lb
+l l.
+File|Description
+PATH/identity.key|Private node key
+PATH/identity.key.pub|Public node key
+PATH/api-token|API access token
+.TE
+.SH OPTIONS
+See
+.BR asteradm (1)
+for the shared
+.B \-\-help
+and
+.B \-\-json
+options.
+.SH SEE ALSO
+.BR asteradm (1)

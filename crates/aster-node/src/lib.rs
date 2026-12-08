@@ -71,6 +71,7 @@ mod stream_transport;
 #[cfg(feature = "device-validation")]
 pub mod stream_validation;
 
+pub use aster_contact::{CarrierPeerEvidence, StableCarrierId};
 pub use aster_redb_store::{BlobDepotLimits, CustodyQuota, StoreLimits};
 pub use control_admin::{
     ControlAdminError, ControlAdminErrorKind, MAX_SELECTED_REKEY_RECIPIENTS,
@@ -78,9 +79,10 @@ pub use control_admin::{
     RevocationRequest, ScopeRekeyRequest, SelectedControlAdmin, SelectedControlHandle,
 };
 pub use event_transport::{
+    AuthorizedEventRoster, AuthorizedEventRosterError, AuthorizedEventRoute,
     AutomaticEventTransportHandle, EventAdapterControl, EventAdapterRegistration,
-    EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver, EventOutboundAttempt,
-    EventPeerEligibility, EventTransportKind, MAX_EVENT_PEER_ELIGIBILITY,
+    EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver, EventCarrierConstraint,
+    EventOutboundAttempt, EventPeerEligibility, EventTransportKind, MAX_EVENT_PEER_ELIGIBILITY,
     MAX_PENDING_EVENT_COHORTS, UnauthenticatedCarrierOpenFailure,
 };
 pub use event_transport::{
@@ -96,8 +98,9 @@ pub use mission::{
     respond_classical_over_iroh, respond_over_contact,
 };
 pub use runtime::{
-    AutomaticEventAttemptOutcome, AutomaticEventRosterStatus, ControlPublicationReceipt,
-    DemoScenario, EventEmissionPolicy, MAX_CUSTODY_FINALIZATION_CHARGE_MS, MissionExpectedPeer,
+    AuthorizedEventAdapterPort, AutomaticEventAttemptOutcome, AutomaticEventRosterStatus,
+    ControlPublicationReceipt, DemoScenario, EventEmissionPolicy, EventRouteAuthorizationError,
+    EventRouteCapability, MAX_CUSTODY_FINALIZATION_CHARGE_MS, MissionExpectedPeer,
     MutableSourceInterests, NodeApplication, NodeBootstrapError, NodeBootstrapErrorKind,
     NodeConfig, NodeConfigOptions, NodeError, NodeOperatorOutputPolicy, NodeReceipt,
     OrderedEventContactHandle, OrderedEventContactRole, PeerReceipt,
@@ -109,12 +112,19 @@ pub use runtime::{
     start_externally_supervised_transport_neutral_node, start_node, start_node_with_forwarding,
     start_node_with_forwarding_and_output_policy,
     start_supervised_node_with_automatic_iroh_event_peer,
-    start_supervised_node_with_forwarding_and_output_policy, start_transport_neutral_node,
-    zeroize_node,
+    start_supervised_node_with_forwarding_and_output_policy,
+    start_supervised_node_with_prepared_iroh_port, start_transport_neutral_node, zeroize_node,
 };
 #[cfg(feature = "nearby-discovery")]
 pub use runtime::{
     MAX_NEARBY_DISCOVERY_IPV4_INTERFACES, MAX_NEARBY_DISCOVERY_WINDOW, MissionNearbyPeer,
+};
+#[cfg(feature = "transport-startup-internal")]
+#[doc(hidden)]
+pub use runtime::{
+    PendingNode, begin_externally_supervised_transport_neutral_node,
+    begin_externally_supervised_transport_neutral_node_with_forwarding,
+    begin_supervised_node_with_pending_iroh_event_peer,
 };
 
 use aster_mesh::NodeId;
