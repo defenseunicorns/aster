@@ -45,11 +45,15 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(test, unix))]
+mod atomic_initialization_tests;
+
 mod blob;
 mod blob_subscription;
 mod bridge_event;
 mod custody;
 mod event_operation;
+mod new_store;
 mod numbered_event_operation;
 mod record_subscription;
 mod state_subscription;
@@ -77,6 +81,7 @@ use aster_mesh::{
     VerifiedControlPrincipal, VerifiedCustodyClaims, VersionVector,
 };
 use aster_profile::{InventorySnapshot, ItemId};
+use new_store::NewStorePublication;
 use redb::backends::FileBackend;
 use redb::{
     Database, Durability, MultimapTableHandle, ReadableDatabase, ReadableTable,
@@ -4940,6 +4945,13 @@ struct SecurityProfilePolicyExpectation {
 /// synchronize the retained parent directory before returning a usable handle.
 /// Other platforms make neither backing-identity nor parent-directory durability
 /// claims.
+///
+/// New stores are initialized privately in the same directory, then published
+/// with an atomic no-replace rename and a parent-directory durability barrier.
+/// Creation requires Linux/Android or Apple no-replace rename support from the
+/// operating system and filesystem; other platforms fail closed for creation.
+/// Existing-store admission is unchanged. Interrupted unpublished stages may
+/// remain private on disk; they are never adopted by a subsequent open.
 pub struct Store {
     database: Database,
     _process_writer_lock: ProcessWriterLock,
@@ -4981,6 +4993,7 @@ pub struct ZeroizationStore {
 }
 
 struct OpenedStoreBacking {
+    publication: Option<NewStorePublication>,
     file: std::fs::File,
     #[cfg(unix)]
     parent_directory: std::fs::File,
@@ -5026,18 +5039,10 @@ fn open_store_backing_file(
     create_new: bool,
     read_only: bool,
 ) -> Result<OpenedStoreBacking, StoreError> {
-    use std::os::unix::fs::MetadataExt as _;
-
     let parent_path = path.parent().ok_or_else(|| {
         StoreError::StorePath(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "store path has no parent directory",
-        ))
-    })?;
-    let file_name = path.file_name().ok_or_else(|| {
-        StoreError::StorePath(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "store path has no final component",
         ))
     })?;
     let parent_descriptor = rustix::fs::open(
@@ -5046,6 +5051,24 @@ fn open_store_backing_file(
         rustix::fs::Mode::empty(),
     )
     .map_err(|error| StoreError::StorePath(error.into()))?;
+    open_store_backing_file_at(path, parent_descriptor.into(), create_new, read_only)
+}
+
+#[cfg(unix)]
+fn open_store_backing_file_at(
+    path: &Path,
+    parent_directory: std::fs::File,
+    create_new: bool,
+    read_only: bool,
+) -> Result<OpenedStoreBacking, StoreError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let file_name = path.file_name().ok_or_else(|| {
+        StoreError::StorePath(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "store path has no final component",
+        ))
+    })?;
     let access = if read_only {
         rustix::fs::OFlags::RDONLY
     } else {
@@ -5061,10 +5084,9 @@ fn open_store_backing_file(
     } else {
         rustix::fs::Mode::empty()
     };
-    let descriptor = rustix::fs::openat(&parent_descriptor, file_name, flags, mode)
+    let descriptor = rustix::fs::openat(&parent_directory, file_name, flags, mode)
         .map_err(|error| StoreError::StorePath(error.into()))?;
     let file = std::fs::File::from(descriptor);
-    let parent_directory = std::fs::File::from(parent_descriptor);
     let metadata = file.metadata().map_err(StoreError::StorePath)?;
     if !metadata.is_file() {
         return Err(StoreError::StoreBackingInvariant(
@@ -5087,6 +5109,7 @@ fn open_store_backing_file(
         ));
     }
     Ok(OpenedStoreBacking {
+        publication: None,
         parent_directory,
         path: path.to_path_buf(),
         identity: StoreBackingIdentity {
@@ -5114,6 +5137,7 @@ fn open_store_backing_file(
         ));
     }
     Ok(OpenedStoreBacking {
+        publication: None,
         identity: StoreBackingIdentity {
             unix_device_inode: None,
         },
@@ -5234,15 +5258,9 @@ fn open_or_create_store_backing(path: &Path) -> Result<OpenedStoreBacking, Store
     let backing = match open_store_backing_file(path, false, false) {
         Ok(backing) => backing,
         Err(StoreError::StorePath(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            match open_store_backing_file(path, true, false) {
-                Ok(backing) => backing,
-                Err(StoreError::StorePath(error))
-                    if error.kind() == std::io::ErrorKind::AlreadyExists =>
-                {
-                    open_store_backing_file(path, false, false)?
-                }
-                Err(error) => return Err(error),
-            }
+            let (mut backing, publication) = NewStorePublication::create(path)?;
+            backing.publication = Some(publication);
+            return Ok(backing);
         }
         Err(error) => return Err(error),
     };
@@ -5296,6 +5314,11 @@ fn sync_store_parent(parent: &std::fs::File, path: &Path) -> std::io::Result<()>
             }
         }
     }
+    #[cfg(test)]
+    atomic_initialization_tests::at_boundary("parent-sync").map_err(|error| match error {
+        StoreError::StorePath(error) => error,
+        error => std::io::Error::other(error.to_string()),
+    })?;
     parent.sync_all()
 }
 
@@ -5458,11 +5481,9 @@ fn database_from_store_backing(
     #[cfg(any(target_os = "linux", target_os = "android"))]
     lock_process_writer_file(&process_writer_lock.file)?;
     #[cfg(unix)]
-    {
-        if let Err(error) = sync_store_parent(&parent_directory, &path) {
-            drop(database);
-            return Err(StoreError::StorePath(error));
-        }
+    if !newly_created && let Err(error) = sync_store_parent(&parent_directory, &path) {
+        drop(database);
+        return Err(StoreError::StorePath(error));
     }
     Ok((database, identity, process_writer_lock, newly_created))
 }
@@ -5471,13 +5492,6 @@ fn open_existing_store_database(
     path: &Path,
 ) -> Result<(Database, StoreBackingIdentity, ProcessWriterLock, bool), StoreError> {
     database_from_store_backing(open_existing_store_backing(path)?, |_| Ok(()))
-}
-
-fn open_or_create_store_database(
-    path: &Path,
-    check: impl Fn(&redb::ReadTransaction) -> Result<(), StoreError>,
-) -> Result<(Database, StoreBackingIdentity, ProcessWriterLock, bool), StoreError> {
-    database_from_store_backing(open_or_create_store_backing(path)?, check)
 }
 
 fn require_exact_writer_exclusion(
@@ -6161,8 +6175,14 @@ impl Store {
         if let Some(hook) = WRITER_ADMISSION_TEST_HOOK.take() {
             hook();
         }
+        let mut backing = open_or_create_store_backing(&path)?;
+        let publication = backing.publication.take();
+        #[cfg(all(test, unix))]
+        if publication.is_some() {
+            atomic_initialization_tests::at_boundary("backing-created")?;
+        }
         let (database, backing_identity, process_writer_lock, newly_created) =
-            open_or_create_store_database(&path, check)?;
+            database_from_store_backing(backing, check)?;
 
         let write = database.begin_write()?;
         // Existing stores were admitted from this exact descriptor before redb recovery.
@@ -6173,9 +6193,9 @@ impl Store {
         if let Some(expected) = expected_security_profile_policy {
             bind_security_profile_policy_write(&write, expected)?;
         }
-        // Resolve the database side of the Blob depot binding before any
-        // additive Blob migration. A foreign/pre-marker physical root blocks
-        // migration while this exact writer transaction can still roll back.
+        // Resolve depot ownership using the final pathname and exact backing
+        // inode, never the staging name. A new image has no upload rows, and
+        // these checks refuse a preexisting root without creating/reclaiming it.
         blob::depot::prepare_depot_owner_token_write(&write, &path)?;
         blob::depot::recover_upload_pack_transitions_write(&write, &path, backing_identity)?;
         let (mut blob_stats, blob_deletion_migration) = audit_semantic_tables(&write, limits)?;
@@ -6188,6 +6208,9 @@ impl Store {
             backing_identity,
             blob_depot_owner_token,
             blob_stats,
+            publication
+                .as_ref()
+                .map(NewStorePublication::canonical_path),
         )?;
         let blob_lifecycle_migration = blob::lifecycle::stage_blob_lifecycle_migration_write(
             &write,
@@ -6250,7 +6273,7 @@ impl Store {
         }
         custody::audit_custody_tables_write(&write, limits, mission_authority)?;
         numbered_event_operation::audit_numbered_result_authority_write(&write)?;
-        if blob_lifecycle_migration.is_some() || blob_deletion_migration {
+        if !newly_created && (blob_lifecycle_migration.is_some() || blob_deletion_migration) {
             // A failed physical audit must not leave a committed database
             // migration behind. Keep all fallible depot validation/reclaim in
             // this same transaction for the bounded conversions. The
@@ -6277,19 +6300,36 @@ impl Store {
                 .open_table(METADATA)?
                 .insert(STORE_FORMAT_VERSION_KEY, STORE_FORMAT_VERSION)?;
         }
+        #[cfg(all(test, unix))]
+        if newly_created {
+            atomic_initialization_tests::at_boundary("before-commit")?;
+        }
         write.commit()?;
 
-        // Opens without either database migration retain the separate physical
+        #[cfg(all(test, unix))]
+        if newly_created {
+            atomic_initialization_tests::at_boundary("committed")?;
+        }
+        if let Some(publication) = publication {
+            publication.publish(&path)?;
+        }
+
+        // Fresh images have an empty depot and do not touch physical roots
+        // before winning publication. Audit again under the published identity.
+        // Existing opens without either database migration retain the separate physical
         // audit after persisting their database owner token. The second exact
         // writer transaction rechecks terminal and mission truth before depot
         // effects. A migration already completed this audit before its commit.
-        if blob_lifecycle_migration.is_none()
-            && !blob_deletion_migration
-            && let Some(authority) = mission_authority
+        if newly_created
+            || (blob_lifecycle_migration.is_none()
+                && !blob_deletion_migration
+                && mission_authority.is_some())
         {
             let physical = database.begin_write()?;
             enforce_live_write(&physical)?;
-            check_expected_mission_binding(&physical, authority)?;
+            if let Some(authority) = mission_authority {
+                check_expected_mission_binding(&physical, authority)?;
+            }
             blob::depot::audit_depot_write(
                 &physical,
                 &path,
@@ -23437,7 +23477,7 @@ mod tests {
     #[test]
     fn process_writer_lock_rejects_second_exact_backing_before_redb_open() {
         let file = TestFile::new("process-writer-lock");
-        let first = open_or_create_store_backing(&file.0).expect("first exact backing");
+        let first = open_store_backing_file(&file.0, true, false).expect("first exact backing");
         let _lock = acquire_process_writer_lock(&first.file).expect("first process writer lock");
         first.file.set_len(1).expect("nonempty exact backing");
         let second = open_existing_store_backing(&file.0).expect("second exact backing");
@@ -34424,24 +34464,9 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(hook.as_ref().expect("failure hook").invocations, 1);
         }
-        let database = redb::Builder::new()
-            .open_read_only(&failed.0)
-            .expect("initialized redb after rejected parent barrier");
-        let read = database.begin_read().expect("read rejected creation");
-        assert_eq!(
-            read.list_tables().expect("regular tables").count(),
-            0,
-            "parent-sync failure must precede every Aster application table"
-        );
-        assert_eq!(
-            read.list_multimap_tables()
-                .expect("multimap tables")
-                .count(),
-            0,
-            "parent-sync failure must precede every Aster application table"
-        );
-        drop(read);
-        drop(database);
+        // Publication precedes the directory barrier: a failed barrier leaves a
+        // complete current image, never an unversioned partial initialization.
+        Store::inspect_existing(&failed.0).expect("complete published store after failed barrier");
         {
             let mut hook = PARENT_SYNC_TEST_HOOK
                 .lock()

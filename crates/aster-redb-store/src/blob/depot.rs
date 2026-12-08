@@ -2855,8 +2855,16 @@ pub(crate) fn bind_depot_owner_write(
     backing_identity: StoreBackingIdentity,
     owner_token: [u8; 32],
     stats: BlobStoreStats,
+    new_store_path: Option<&Path>,
 ) -> Result<[u8; 32], StoreError> {
-    let expected = depot_owner_binding(store_path, backing_identity, owner_token)?;
+    let expected = if let Some(canonical_path) = new_store_path {
+        // Only the exclusively created unpublished image may derive a binding
+        // before the final name exists. Never relax existing-store identity checks.
+        crate::require_new_store_write(write)?;
+        depot_owner_binding_for_canonical_path(canonical_path, backing_identity, owner_token)?
+    } else {
+        depot_owner_binding(store_path, backing_identity, owner_token)?
+    };
     let mut depot = write.open_table(BLOB_DEPOT_METADATA)?;
     let fields = depot_owner_binding_fields();
     let values = fields
@@ -5676,10 +5684,18 @@ fn depot_owner_binding(
     let canonical =
         std::fs::canonicalize(store_path).map_err(|error| blob_error(BlobStoreError::Io(error)))?;
     validate_canonical_store_identity(&canonical, backing_identity)?;
+    depot_owner_binding_for_canonical_path(&canonical, backing_identity, owner_token)
+}
+
+fn depot_owner_binding_for_canonical_path(
+    canonical: &Path,
+    backing_identity: StoreBackingIdentity,
+    owner_token: [u8; 32],
+) -> Result<[u8; 32], StoreError> {
     let mut digest = Sha256::new();
     digest.update(DEPOT_OWNER_DOMAIN);
     digest.update(owner_token);
-    update_owner_path_digest(&mut digest, &canonical)?;
+    update_owner_path_digest(&mut digest, canonical)?;
     match backing_identity.unix_device_inode() {
         Some((device, inode)) => {
             digest.update([1]);
