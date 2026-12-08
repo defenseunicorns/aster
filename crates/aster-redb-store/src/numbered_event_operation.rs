@@ -19,6 +19,10 @@ use crate::{
     event_operation::{ACTIVE_OPERATION_BY_EVENT_V1, EVENT_OPERATION_LEDGER_V3},
 };
 
+#[cfg(test)]
+#[path = "numbered_accounting_tests.rs"]
+mod accounting_tests;
+
 const APPLICATION_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.application-publication-checkpoints.v1");
 
@@ -1196,7 +1200,7 @@ pub(crate) fn audit_numbered_tables_write(
     );
     drop(metadata);
     match stored {
-        (None, None, None, None) => write_stats(write, stats)?,
+        (None, None, None, None) if present == 0 => write_stats(write, stats)?,
         (Some(clients), Some(results), Some(reverse), Some(bytes)) => {
             let persisted = NumberedEventOperationStats {
                 clients,
@@ -1440,7 +1444,6 @@ pub(crate) fn audit_numbered_tables_read(
         metadata.get(LOGICAL_BYTES)?.map(|value| value.value()),
     );
     match stored {
-        (None, None, None, None) => {}
         (Some(clients), Some(results), Some(reverse), Some(bytes)) => {
             let persisted = NumberedEventOperationStats {
                 clients,
