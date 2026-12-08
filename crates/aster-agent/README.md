@@ -40,11 +40,6 @@ Unrelated transfers, serving, and stored data remain available. A dropped client
 waiter does not undo an admitted update; read the list or retry the complete
 replacement to resolve an uncertain result. The list survives restart.
 
-These interests do not grant mission authorization or create application
-subscriptions. State/Record startup interests and application subscriptions are
-unchanged. `storage.blob_depot` remains optional with its existing defaults;
-changing depot limits still requires restart. `mesh.blob_interests` and the
-startup `--blob-interest` flag have been removed, with no migration or fallback.
 
 ### Connect client and borrowed response
 

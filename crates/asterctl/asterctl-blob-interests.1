@@ -18,22 +18,39 @@ asterctl-blob-interests \- read or replace Blob receive interests
 .RI [ GLOBAL-OPTIONS ]
 .B blob interests clear
 .SH DESCRIPTION
-The policy is the complete list of exact topic/scope pairs the node receives.
-An empty list receives no Blobs. The list survives restart and is loaded before
-mesh startup. Set requires between 1 and 256 unique selectors; clear stores an
-empty list. Set replaces the entire list atomically.
+Blob receive interests specify the topic/scope pairs from which the node
+can download Blobs. Use them to limit traffic on nodes with limited bandwidth
+or to restrict downloads for security reasons.
+Receive interests do not restrict uploads to other nodes.
+The node saves the list in the mission database and restores it before
+network communication starts.
 .PP
-Success means the node has saved the list in the mission database, applied it,
-and stopped removed receives, including their storage workers.
-Unrelated transfers, serving, and stored data are preserved. A dropped client waiter does not undo an admitted update.
-Read the list or retry the complete replacement after an uncertain result.
+The update completes after the node saves and applies the list and stops
+downloads that no longer match. Other transfers continue.
+.SH COMMANDS
 .PP
-Receive interests do not grant authorization or create application subscriptions.
+.B list
+.RS 4
+Show the current interest list.
+.RE
+.PP
+.B set TOPIC@SCOPE ...
+.RS 4
+Replace the complete list. Specify between 1 and 256 unique pairs.
+.RE
+.PP
+.B clear
+.RS 4
+Remove all interests and stop Blob downloads. Keep stored data.
+.RE
 .SH OPTIONS
+.TP
 .B --json
-prints the complete interest list as JSON. Global connection, authentication,
-and deadline options are documented in asterctl(1).
+Show the interest list as JSON.
+.PP
+See \fBasterctl\fR(1) for connection, authentication, and timeout options.
 .SH SEE ALSO
+.BR asterctl-blob (1),
 .BR asterctl (1),
 .BR asterctl-blob-publish (1),
 .BR asterctl-blob-read (1)
