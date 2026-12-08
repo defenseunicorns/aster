@@ -30,10 +30,10 @@ pub fn wait_for_retained_cleanup() {
     cleanup::wait_for_process_cleanup();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 pub mod btle;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, feature = "linux-btle", target_os = "linux"))]
 mod btle_tests;
 #[cfg(test)]
 mod cleanup_tests;
