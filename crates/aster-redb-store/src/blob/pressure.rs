@@ -6464,6 +6464,19 @@ mod tests {
         (path, database)
     }
 
+    fn current_pressure_database(label: &str) -> (std::path::PathBuf, redb::Database) {
+        let ordinal = NEXT_PRESSURE_DATABASE.fetch_add(1, AtomicOrdering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "aster-pressure-current-{label}-{}-{ordinal}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).expect("create owned pressure fixture directory");
+        let database_path = root.join("store.redb");
+        drop(crate::Store::open(&database_path).expect("create current pressure schema"));
+        let database = redb::Database::open(database_path).expect("open current pressure fixture");
+        (root, database)
+    }
+
     fn publication_root() -> PressurePublicationRoot {
         PressurePublicationRoot {
             variant_id: BlobVariantId::from_bytes([0x22; 32]),
@@ -7870,10 +7883,9 @@ mod tests {
     }
 
     #[test]
-    fn pressure_real_indexes_persist_expiry_without_activating_selection() {
-        // Task 3 retains authoritative finite expiry in roots and summaries,
-        // while the pre-Task-4 selector continues to use acceptance/progress.
-        let (path, database) = pressure_database("expiry-persisted-selection-inactive");
+    fn pressure_current_indexes_select_expired_before_durable() {
+        // Current indexes rank expired finite roots before older durable roots.
+        let (path, database) = current_pressure_database("current-expiry-order");
         let durable_transfer = BlobTransferId::new([0x91; 32]);
         let finite_transfer = BlobTransferId::new([0x92; 32]);
         let durable_variant = BlobVariantId::from_bytes([0xa1; 32]);
@@ -7969,16 +7981,21 @@ mod tests {
                     .unwrap();
                 publications
                     .insert(
-                        super::encode_publication_key(super::PressurePublicationKey {
-                            priority: root.priority,
-                            expiry: root.expiry,
-                            acceptance_order: root.acceptance_order,
-                            transfer_id: transfer,
-                        })
+                        super::publication_index_key_write(
+                            &write,
+                            super::PressurePublicationKey {
+                                priority: root.priority,
+                                expiry: root.expiry,
+                                acceptance_order: root.acceptance_order,
+                                transfer_id: transfer,
+                            },
+                        )
+                        .unwrap()
                         .as_slice(),
                         &[] as &[u8],
                     )
                     .unwrap();
+                super::insert_durable_publication_indexes_write(&write, root, transfer).unwrap();
             }
             for (transfer, root) in [
                 (durable_transfer, &durable_pending),
@@ -7990,25 +8007,27 @@ mod tests {
                     .unwrap();
                 pending
                     .insert(
-                        &super::encode_pending_index_key(root.clone(), transfer),
+                        &super::pending_index_key_write(&write, root.clone(), transfer).unwrap(),
                         &[] as &[u8],
                     )
                     .unwrap();
+                super::insert_durable_pending_index_write(&write, root.clone(), transfer).unwrap();
             }
             for (variant, summary) in [
                 (durable_variant, durable_summary),
                 (finite_variant, finite_summary),
             ] {
-                let encoded = super::encode_variant_summary(summary);
+                let encoded = super::encode_variant_summary_write(&write, summary).unwrap();
                 summaries
                     .insert(variant.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
                 variants
                     .insert(
-                        &super::encode_variant_index_key(summary, variant),
+                        &super::variant_index_key_write(&write, summary, variant).unwrap(),
                         &[] as &[u8],
                     )
                     .unwrap();
+                super::insert_durable_variant_index_write(&write, summary, variant).unwrap();
             }
             drop(variants);
             drop(summaries);
@@ -8020,17 +8039,20 @@ mod tests {
         }
         let budget = super::BlobPressureRecoveryBudget::new(8, 8_192, 2, 2, 1).unwrap();
         let read = database.begin_read().unwrap();
-        for (partition, expected) in [
+        for (partition, expected, durable) in [
             (
                 super::BlobCapacityPartition::AggregateItems,
+                super::PressureCandidate::Publication(finite_transfer),
                 super::PressureCandidate::Publication(durable_transfer),
             ),
             (
                 super::BlobCapacityPartition::NetworkStagingRows,
+                super::PressureCandidate::PendingSource(finite_transfer),
                 super::PressureCandidate::PendingSource(durable_transfer),
             ),
             (
                 super::BlobCapacityPartition::DepotVariants,
+                super::PressureCandidate::Variant(finite_variant),
                 super::PressureCandidate::Variant(durable_variant),
             ),
         ] {
@@ -8042,6 +8064,14 @@ mod tests {
             .unwrap();
             assert!(selected.proven());
             assert_eq!(selected.candidate(), Some(expected));
+            let selected = super::select_durable_pressure_candidate_read(
+                &read,
+                super::BlobCapacityRecoveryDemand::new(partition, Priority::Immediate, 1).unwrap(),
+                budget,
+            )
+            .unwrap();
+            assert!(selected.proven());
+            assert_eq!(selected.candidate(), Some(durable));
         }
         assert_eq!(
             super::decode_publication_root(
@@ -8071,7 +8101,7 @@ mod tests {
         );
         drop(read);
         drop(database);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -8205,7 +8235,7 @@ mod tests {
 
     #[test]
     fn pressure_real_pending_and_variant_indexes_obey_progress_order_and_exact_ties() {
-        let (path, database) = pressure_database("real-progress-and-ties");
+        let (path, database) = current_pressure_database("real-progress-and-ties");
         let topic = Topic::new("progress-order").unwrap();
         let scope = Scope::new("mission/progress-order").unwrap();
         let blob_id = BlobId::from_bytes([0xd1; 32]);
@@ -8249,7 +8279,7 @@ mod tests {
                     .unwrap();
                 pending_index
                     .insert(
-                        &super::encode_pending_index_key(root, transfer),
+                        &super::pending_index_key_write(&write, root, transfer).unwrap(),
                         &[] as &[u8],
                     )
                     .unwrap();
@@ -8276,7 +8306,7 @@ mod tests {
                     .unwrap();
                 variant_index
                     .insert(
-                        &super::encode_variant_index_key(summary, variant),
+                        &super::variant_index_key_write(&write, summary, variant).unwrap(),
                         &[] as &[u8],
                     )
                     .unwrap();
@@ -8323,7 +8353,7 @@ mod tests {
             write
                 .open_table(super::BLOB_PRESSURE_PENDING_SOURCES)
                 .unwrap()
-                .remove(&super::encode_pending_index_key(root, transfer))
+                .remove(&super::pending_index_key_write(&write, root, transfer).unwrap())
                 .unwrap()
                 .unwrap();
             write.commit().unwrap();
@@ -8363,12 +8393,12 @@ mod tests {
             write
                 .open_table(super::BLOB_PRESSURE_VARIANTS)
                 .unwrap()
-                .remove(&super::encode_variant_index_key(summary, variant))
+                .remove(&super::variant_index_key_write(&write, summary, variant).unwrap())
                 .unwrap()
                 .unwrap();
             write.commit().unwrap();
         }
         drop(database);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

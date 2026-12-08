@@ -4511,37 +4511,16 @@ mod tests {
     }
 
     #[test]
-    fn blob_deletion_schema_migrates_empty_without_inventing_work() {
-        let file = DeletionTestFile::new("empty-migration");
+    fn blob_deletion_schema_initializes_empty_without_inventing_work() {
+        let file = DeletionTestFile::new("empty-current-schema");
         drop(Store::open(&file.0).expect("create current store"));
-
-        {
-            let database = Database::open(&file.0).expect("open deletion predecessor");
-            let write = database.begin_write().expect("begin deletion predecessor");
-            write
-                .delete_table(BLOB_DELETION_METADATA)
-                .expect("delete deletion metadata");
-            write
-                .delete_table(BLOB_DELETION_MANIFESTS)
-                .expect("delete deletion manifests");
-            write
-                .delete_table(BLOB_DELETION_CHUNKS)
-                .expect("delete deletion chunks");
-            write
-                .delete_table(BLOB_DELETION_CONTINUITY)
-                .expect("delete deletion continuity");
-            write.commit().expect("commit whole-absent predecessor");
-        }
-
-        Store::inspect_existing(&file.0).expect("whole-absent deletion schema is inspectable");
-        drop(Store::open(&file.0).expect("migrate empty deletion schema"));
+        Store::inspect_existing(&file.0).expect("inspect current deletion schema");
+        drop(Store::open(&file.0).expect("reopen current deletion schema"));
 
         let database = redb::Builder::new()
             .open_read_only(&file.0)
-            .expect("inspect migrated deletion schema");
-        let read = database
-            .begin_read()
-            .expect("read migrated deletion schema");
+            .expect("inspect current deletion schema");
+        let read = database.begin_read().expect("read current deletion schema");
         let metadata = read
             .open_table(BLOB_DELETION_METADATA)
             .expect("deletion metadata");

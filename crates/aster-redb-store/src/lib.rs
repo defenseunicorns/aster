@@ -23328,7 +23328,7 @@ mod tests {
     }
 
     #[test]
-    fn numbered_startup_refuses_every_nonempty_legacy_table_without_mutation() {
+    fn startup_refuses_unversioned_ledgers_without_mutation() {
         for definition in [
             ITEMS,
             EVENT_OPERATIONS,
@@ -23349,9 +23349,7 @@ mod tests {
             let before = std::fs::read(&file.0).unwrap();
             assert!(matches!(
                 Store::require_numbered_publication_compatible(&file.0),
-                Err(StoreError::NumberedEventOperation(
-                    NumberedEventOperationError::LegacyStoreRequiresFreshState
-                ))
+                Err(StoreError::MissingStoreFormatVersion)
             ));
             assert!(matches!(
                 Store::open_numbered_for_mission(
@@ -23361,9 +23359,7 @@ mod tests {
                     EventOperationLimits::DEFAULT,
                     [1; 32]
                 ),
-                Err(StoreError::NumberedEventOperation(
-                    NumberedEventOperationError::LegacyStoreRequiresFreshState
-                ))
+                Err(StoreError::MissingStoreFormatVersion)
             ));
             assert!(matches!(
                 Store::open_numbered_with_all_limits_and_blob_lease_limits_for_mission(
@@ -23375,20 +23371,13 @@ mod tests {
                     BlobLeaseLimits::new(2, 3, 4).unwrap(),
                     [1; 32]
                 ),
-                Err(StoreError::NumberedEventOperation(
-                    NumberedEventOperationError::LegacyStoreRequiresFreshState
-                ))
+                Err(StoreError::MissingStoreFormatVersion)
             ));
             for result in [
                 Store::open(&file.0),
                 Store::open_for_mission(&file.0, [1; 32]),
             ] {
-                assert!(matches!(
-                    result,
-                    Err(StoreError::NumberedEventOperation(
-                        NumberedEventOperationError::LegacyStoreRequiresFreshState
-                    ))
-                ));
+                assert!(matches!(result, Err(StoreError::MissingStoreFormatVersion)));
                 assert_eq!(std::fs::read(&file.0).unwrap(), before);
             }
             assert_eq!(std::fs::read(&file.0).unwrap(), before);
@@ -23406,9 +23395,7 @@ mod tests {
         let before = std::fs::read(&marker_only.0).unwrap();
         assert!(matches!(
             Store::open(&marker_only.0),
-            Err(StoreError::NumberedEventOperation(
-                NumberedEventOperationError::LegacyStoreRequiresFreshState
-            ))
+            Err(StoreError::MissingStoreFormatVersion)
         ));
         assert_eq!(std::fs::read(&marker_only.0).unwrap(), before);
         let absent = TestFile::new("absent-numbered-startup-preflight");
@@ -27164,8 +27151,8 @@ mod tests {
     }
 
     #[test]
-    fn event_subscription_schema_migrates_absent_and_exact_legacy_groups_only() {
-        let file = TestFile::new("event-subscription-migration");
+    fn event_subscription_schema_reopens_and_rejects_partial_or_wrong_kind() {
+        let file = TestFile::new("event-subscription-schema");
         let services = event_services(0x48);
         {
             let store =
@@ -27176,109 +27163,40 @@ mod tests {
             );
         }
         {
-            let database = Database::open(&file.0).expect("open legacy simulation");
-            let write = database.begin_write().expect("begin legacy simulation");
-            write
-                .delete_table(EVENT_SUBSCRIPTIONS)
-                .expect("remove selector table");
-            write
-                .delete_table(EVENT_SUBSCRIPTION_PENDING)
-                .expect("remove pending table");
-            write
-                .delete_table(EVENT_DELIVERY_ACKNOWLEDGEMENTS)
-                .expect("remove acknowledgement table");
-            {
-                let mut metadata = write.open_table(METADATA).expect("metadata");
-                metadata
-                    .remove(EVENT_SUBSCRIPTION_COUNT)
-                    .expect("remove selector counter");
-                metadata
-                    .remove(EVENT_PENDING_DELIVERY_COUNT)
-                    .expect("remove pending counter");
-                metadata
-                    .remove(EVENT_SELECTOR_REVISION)
-                    .expect("remove selector revision");
-                metadata
-                    .remove(EVENT_ACKNOWLEDGEMENT_COUNT)
-                    .expect("remove acknowledgement counter");
-            }
-            write.commit().expect("commit wholly absent legacy group");
-        }
-        assert_eq!(
-            Store::inspect_existing(&file.0)
-                .expect("legacy read-only inspection")
-                .event_subscription_stats,
-            EventSubscriptionStats::default()
-        );
-        {
-            let migrated = Store::open_for_mission(&file.0, services.authority)
-                .expect("all-absent group migrates");
-            assert_eq!(
-                migrated.event_subscription_stats().expect("migrated stats"),
-                EventSubscriptionStats::default()
-            );
-            let policy = migrated
-                .control_policy_snapshot()
-                .expect("legacy setup policy");
+            let reopened = Store::open_for_mission(&file.0, services.authority)
+                .expect("reopen current subscription schema");
+            let policy = reopened.control_policy_snapshot().expect("policy");
+            let client = reopened
+                .test_event_client_context()
+                .expect("subscription client");
             for (key, mode) in [
-                (b"legacy/carry".as_slice(), EventSubscriptionMode::Carry),
-                (b"legacy/consume".as_slice(), EventSubscriptionMode::Consume),
+                (b"current/carry".as_slice(), EventSubscriptionMode::Carry),
+                (
+                    b"current/consume".as_slice(),
+                    EventSubscriptionMode::Consume,
+                ),
             ] {
-                migrated
+                reopened
                     .create_event_subscription_with_policy(
-                        &migrated
-                            .test_event_client_context()
-                            .expect("recovered subscription fixture"),
+                        &client,
                         &policy,
-                        &EventSubscriptionKey::new(key.to_vec()).expect("legacy key"),
+                        &EventSubscriptionKey::new(key.to_vec()).expect("subscription key"),
                         subscription_spec(mode),
                     )
-                    .expect("legacy duplicate projection");
+                    .expect("create current subscription");
             }
-        }
-        {
-            let database = Database::open(&file.0).expect("open exact legacy group");
-            let write = database.begin_write().expect("begin exact legacy group");
-            write
-                .delete_table(EVENT_DELIVERY_ACKNOWLEDGEMENTS)
-                .expect("remove new receipt table");
-            {
-                let mut metadata = write.open_table(METADATA).expect("legacy metadata");
-                metadata
-                    .remove(EVENT_ACKNOWLEDGEMENT_COUNT)
-                    .expect("remove new receipt counter");
-                metadata
-                    .insert(EVENT_SELECTOR_REVISION, 1)
-                    .expect("restore projection-count legacy revision");
-            }
-            write.commit().expect("commit exact legacy group");
         }
         assert_eq!(
             Store::inspect_existing(&file.0)
-                .expect("exact legacy group remains read-only inspectable")
+                .expect("inspect current subscriptions")
                 .event_subscription_stats,
             EventSubscriptionStats {
                 subscriptions: 2,
                 pending_deliveries: 0,
                 acknowledged_deliveries: 0,
-                selector_revision: 1,
+                selector_revision: 2,
             }
         );
-        {
-            let migrated = Store::open_for_mission(&file.0, services.authority)
-                .expect("exact legacy group migrates atomically");
-            assert_eq!(
-                migrated
-                    .event_subscription_stats()
-                    .expect("current grouped stats"),
-                EventSubscriptionStats {
-                    subscriptions: 2,
-                    pending_deliveries: 0,
-                    acknowledged_deliveries: 0,
-                    selector_revision: 2,
-                }
-            );
-        }
         {
             let database = Database::open(&file.0).expect("open partial simulation");
             let write = database.begin_write().expect("begin partial simulation");
@@ -27299,7 +27217,7 @@ mod tests {
                 "Event subscription schema group is incomplete"
             ))
         ));
-        let database = Database::open(&file.0).expect("inspect failed migration");
+        let database = Database::open(&file.0).expect("inspect rejected partial schema");
         let read = database.begin_read().expect("read failed migration");
         assert!(
             !read
@@ -27890,14 +27808,14 @@ mod tests {
     }
 
     #[test]
-    fn acceptance_order_migrates_legacy_live_store_reopens_and_rejects_corruption() {
-        let file = TestFile::new("event-acceptance-order-migration");
+    fn acceptance_order_persists_live_events_and_rejects_corruption() {
+        let file = TestFile::new("event-acceptance-order-reopen");
         let mut services = event_services(0x43);
         let publisher = services.publisher.identity();
         let (first, second) = {
             let store =
                 Store::open_for_mission(&file.0, services.authority).expect("fresh bound store");
-            let first_payload = b"legacy first Event";
+            let first_payload = b"first Event";
             let first = accept_event(
                 &store,
                 &mut services,
@@ -27912,7 +27830,7 @@ mod tests {
                 ),
                 first_payload,
             );
-            let second_payload = b"legacy second Event";
+            let second_payload = b"second Event";
             let second = accept_event(
                 &store,
                 &mut services,
@@ -27931,26 +27849,10 @@ mod tests {
         };
 
         {
-            let database = Database::open(&file.0).expect("open legacy simulation");
-            let write = database.begin_write().expect("legacy simulation write");
-            write
-                .delete_table(EVENT_ACCEPTANCE_ORDER)
-                .expect("remove post-legacy index");
-            write.commit().expect("commit legacy simulation");
-        }
-        assert_eq!(
-            Store::inspect_existing(&file.0)
-                .expect("legacy store remains read-only inspectable")
-                .event_stats
-                .events,
-            2
-        );
-
-        {
-            let migrated = Store::open_for_mission(&file.0, services.authority)
-                .expect("live open backfills acceptance order");
-            let policy = migrated.control_policy_snapshot().expect("migrated policy");
-            let page = migrated
+            let reopened = Store::open_for_mission(&file.0, services.authority)
+                .expect("live reopen preserves acceptance order");
+            let policy = reopened.control_policy_snapshot().expect("reopened policy");
+            let page = reopened
                 .query_event_candidates_with_policy(
                     &policy,
                     &EventQueryFilter::default(),
@@ -27958,14 +27860,14 @@ mod tests {
                     None,
                     MAX_EVENT_PAGE,
                 )
-                .expect("query migrated order");
+                .expect("query reopened order");
             assert_eq!(page.events, vec![first.clone(), second.clone()]);
             assert_eq!(page.scanned_through, 2);
             assert!(!page.has_more);
         }
         assert_eq!(
             Store::inspect_existing(&file.0)
-                .expect("persisted backfill reopens read-only")
+                .expect("persisted order reopens read-only")
                 .event_stats
                 .events,
             2
@@ -31649,15 +31551,12 @@ mod tests {
 
         let prepared = PreparedControl::from_verified(&race_verified, &race_rekey)
             .expect("prepared recipient-bearing rekey");
-        let mut legacy_without_recipients = prepared.encoded.clone();
-        legacy_without_recipients[0] = LEGACY_CONTROL_METADATA_VERSION;
-        legacy_without_recipients.truncate(
-            legacy_without_recipients.len() - (1 + 2 + 32 * race_plan.recipient_nodes().len()),
+        let record = decode_control_record(&prepared.encoded).expect("decode current scope row");
+        assert!(record.scope_rekey_recipient_metadata_authenticated);
+        assert_eq!(
+            record.scope_rekey_recipients,
+            Some(race_plan.recipient_nodes().collect::<Vec<_>>())
         );
-        let legacy_record =
-            decode_control_record(&legacy_without_recipients).expect("decode legacy scope row");
-        assert!(!legacy_record.scope_rekey_recipient_metadata_authenticated);
-        assert_eq!(legacy_record.scope_rekey_recipients, None);
 
         let raced_revocation = race_services
             .authority
@@ -33554,23 +33453,23 @@ mod tests {
     }
 
     #[test]
-    fn mutable_transfer_cursor_schema_is_additive_strict_and_mission_bound() {
+    fn mutable_transfer_cursor_schema_is_strict_and_mission_bound() {
         let services = event_services(0x73);
 
-        let legacy = TestFile::new("mutable-transfer-cursor-absent-migration");
-        drop(Store::open_for_mission(&legacy.0, services.authority).expect("legacy base"));
+        let missing = TestFile::new("mutable-transfer-cursor-absent-rejection");
+        drop(Store::open_for_mission(&missing.0, services.authority).expect("missing base"));
         {
-            let database = Database::open(&legacy.0).expect("legacy database");
-            let write = database.begin_write().expect("legacy write");
+            let database = Database::open(&missing.0).expect("missing database");
+            let write = database.begin_write().expect("missing write");
             write
                 .delete_table(MUTABLE_TRANSFER_CURSORS)
-                .expect("delete additive cursor table");
+                .expect("delete cursor table");
             write.commit().expect("commit absent cursor schema");
         }
-        Store::inspect_existing(&legacy.0).expect("whole-absent cursor schema is inspectable");
+        Store::inspect_existing(&missing.0).expect("whole-absent cursor schema is inspectable");
         {
             let database = redb::Builder::new()
-                .open_read_only(&legacy.0)
+                .open_read_only(&missing.0)
                 .expect("read absent schema");
             let read = database.begin_read().expect("read absent tables");
             assert!(
@@ -33578,21 +33477,24 @@ mod tests {
                     .list_tables()
                     .expect("list absent schema")
                     .any(|table| table.name() == MUTABLE_TRANSFER_CURSORS.name()),
-                "read-only inspection must not migrate the absent table"
+                "read-only inspection must not recreate the absent table"
             );
         }
-        drop(
-            Store::open_for_mission(&legacy.0, services.authority)
-                .expect("writable additive cursor migration"),
-        );
+        assert!(matches!(
+            Store::open_for_mission(&missing.0, services.authority),
+            Err(StoreError::SemanticInvariant(
+                "supported store is missing required schema or metadata"
+            ))
+        ));
         {
             let database = redb::Builder::new()
-                .open_read_only(&legacy.0)
-                .expect("read migrated schema");
-            let read = database.begin_read().expect("read migrated tables");
+                .open_read_only(&missing.0)
+                .expect("read rejected schema");
+            let read = database.begin_read().expect("read rejected tables");
             assert!(
-                read.list_tables()
-                    .expect("list migrated schema")
+                !read
+                    .list_tables()
+                    .expect("list rejected schema")
                     .any(|table| table.name() == MUTABLE_TRANSFER_CURSORS.name())
             );
         }
@@ -35793,7 +35695,7 @@ mod tests {
     }
 
     #[test]
-    fn state_schema_group_migrates_only_whole_absent_and_rejects_partial_or_wrong_kind() {
+    fn state_schema_group_rejects_partial_or_wrong_kind() {
         let mut services = event_services(0xb9);
         let payload = b"preserved Event ledger";
         let header = event_header(
@@ -35821,6 +35723,21 @@ mod tests {
 
         let missing_table = TestFile::new("State schema missing table");
         create_event_store(&missing_table.0);
+        {
+            let reopened = Store::open_for_mission(&missing_table.0, services.authority)
+                .expect("reopen current State schema with Event data");
+            assert_eq!(
+                reopened.state_stats().expect("State stats"),
+                StateStoreStats::default()
+            );
+            assert!(
+                reopened
+                    .get_event(event_transfer)
+                    .expect("preserved Event")
+                    .is_some()
+            );
+            assert_eq!(reopened.event_stats().expect("Event stats").events, 1);
+        }
         {
             let database = Database::open(&missing_table.0).expect("missing-table database");
             let write = database.begin_write().expect("missing-table write");
@@ -35934,125 +35851,6 @@ mod tests {
                     .expect("list normal State schema")
                     .any(|table| table.name() == STATE_OPERATIONS.name())
             );
-        }
-
-        let legacy = TestFile::new("State schema whole-absent migration");
-        create_event_store(&legacy.0);
-        {
-            let database = Database::open(&legacy.0).expect("legacy database");
-            let write = database.begin_write().expect("legacy write");
-            write.delete_table(STATES).expect("delete State metadata");
-            write.delete_table(STATE_BYTES).expect("delete State bytes");
-            write
-                .delete_table(STATE_ACCEPTANCE_MARKERS)
-                .expect("delete State markers");
-            write
-                .delete_table(STATE_SEMANTIC_ITEMS)
-                .expect("delete State semantic index");
-            write
-                .delete_table(STATE_GROUP_VERSIONS)
-                .expect("delete State group index");
-            write
-                .delete_table(STATE_OPERATIONS)
-                .expect("delete State operations");
-            write
-                .delete_table(STATE_ACCEPTANCE_ORDER)
-                .expect("delete post-legacy State acceptance order");
-            write
-                .delete_table(state_subscription::STATE_SUBSCRIPTIONS)
-                .expect("delete post-legacy State subscriptions");
-            write
-                .delete_table(state_subscription::STATE_SUBSCRIPTION_PENDING)
-                .expect("delete post-legacy State pending deliveries");
-            write
-                .delete_table(state_subscription::STATE_DELIVERY_ACKNOWLEDGEMENTS)
-                .expect("delete post-legacy State acknowledgements");
-            write
-                .delete_table(state_subscription::STATE_DELIVERY_CURSORS)
-                .expect("delete post-legacy State delivery cursors");
-            {
-                let mut metadata = write.open_table(METADATA).expect("metadata");
-                for field in [
-                    STATE_ITEM_COUNT,
-                    STATE_TOTAL_BYTES,
-                    LAST_STATE_ACCEPTANCE_MARKER,
-                    STATE_OPERATION_COUNT,
-                    STATE_OPERATION_TOTAL_BYTES,
-                    state_subscription::STATE_SUBSCRIPTION_COUNT,
-                    state_subscription::STATE_PENDING_DELIVERY_COUNT,
-                    state_subscription::STATE_ACKNOWLEDGEMENT_COUNT,
-                    state_subscription::STATE_DELIVERY_CURSOR_COUNT,
-                    state_subscription::STATE_SELECTOR_GENERATION,
-                ] {
-                    metadata.remove(field).expect("remove State counter");
-                }
-            }
-            write.commit().expect("commit whole-absent legacy group");
-        }
-        let before = Store::inspect_existing(&legacy.0).expect("inspect legacy Event store");
-        assert_eq!(before.event_stats.events, 1);
-        assert_eq!(before.state_stats, StateStoreStats::default());
-        {
-            let migrated = Store::open_for_mission(&legacy.0, services.authority)
-                .expect("atomically create State schema group");
-            assert_eq!(
-                migrated.state_stats().expect("migrated State stats"),
-                StateStoreStats::default()
-            );
-            assert!(
-                migrated
-                    .get_event(event_transfer)
-                    .expect("preserved Event lookup")
-                    .is_some()
-            );
-            assert_eq!(
-                migrated
-                    .event_stats()
-                    .expect("preserved Event stats")
-                    .events,
-                1
-            );
-        }
-        let after = Store::inspect_existing(&legacy.0).expect("inspect migrated store");
-        assert_eq!(after.event_stats, before.event_stats);
-        assert_eq!(after.state_stats, StateStoreStats::default());
-        {
-            let database = redb::Builder::new()
-                .open_read_only(&legacy.0)
-                .expect("read migrated store");
-            let read = database.begin_read().expect("migrated read");
-            let table_names = read
-                .list_tables()
-                .expect("list migrated tables")
-                .map(|table| table.name().to_owned())
-                .collect::<std::collections::BTreeSet<_>>();
-            for table in [
-                STATES.name(),
-                STATE_BYTES.name(),
-                STATE_ACCEPTANCE_MARKERS.name(),
-                STATE_SEMANTIC_ITEMS.name(),
-                STATE_GROUP_VERSIONS.name(),
-                STATE_OPERATIONS.name(),
-            ] {
-                assert!(table_names.contains(table));
-            }
-            let metadata = read.open_table(METADATA).expect("migrated metadata");
-            for field in [
-                STATE_ITEM_COUNT,
-                STATE_TOTAL_BYTES,
-                LAST_STATE_ACCEPTANCE_MARKER,
-                STATE_OPERATION_COUNT,
-                STATE_OPERATION_TOTAL_BYTES,
-            ] {
-                assert_eq!(
-                    metadata
-                        .get(field)
-                        .expect("migrated State counter")
-                        .expect("State counter present")
-                        .value(),
-                    0
-                );
-            }
         }
     }
 
@@ -36627,8 +36425,8 @@ mod tests {
     }
 
     #[test]
-    fn state_acceptance_order_migrates_exact_legacy_absence_and_rejects_corruption() {
-        let file = TestFile::new("State acceptance order migration");
+    fn state_acceptance_order_persists_and_rejects_corruption() {
+        let file = TestFile::new("State acceptance order reopen");
         let mut services = state_services(0xbc);
         let (first_stored, second_stored) = {
             let store =
@@ -36685,59 +36483,24 @@ mod tests {
                     .expect("second State row"),
             )
         };
-        {
-            let database = Database::open(&file.0).expect("open legacy simulation");
-            let write = database.begin_write().expect("legacy simulation write");
-            write
-                .delete_table(STATE_ACCEPTANCE_ORDER)
-                .expect("remove post-legacy State index");
-            write
-                .delete_table(state_subscription::STATE_SUBSCRIPTIONS)
-                .expect("remove post-legacy State subscriptions");
-            write
-                .delete_table(state_subscription::STATE_SUBSCRIPTION_PENDING)
-                .expect("remove post-legacy State pending deliveries");
-            write
-                .delete_table(state_subscription::STATE_DELIVERY_ACKNOWLEDGEMENTS)
-                .expect("remove post-legacy State acknowledgements");
-            write
-                .delete_table(state_subscription::STATE_DELIVERY_CURSORS)
-                .expect("remove post-legacy State delivery cursors");
-            {
-                let mut metadata = write.open_table(METADATA).expect("legacy metadata");
-                for field in [
-                    state_subscription::STATE_SUBSCRIPTION_COUNT,
-                    state_subscription::STATE_PENDING_DELIVERY_COUNT,
-                    state_subscription::STATE_ACKNOWLEDGEMENT_COUNT,
-                    state_subscription::STATE_DELIVERY_CURSOR_COUNT,
-                    state_subscription::STATE_SELECTOR_GENERATION,
-                ] {
-                    metadata
-                        .remove(field)
-                        .expect("remove post-legacy subscription metadata");
-                }
-            }
-            write.commit().expect("commit legacy simulation");
-        }
+        let inspection = Store::inspect_existing(&file.0).expect("inspect current State store");
+        assert_eq!(inspection.state_stats.states, 2);
         assert_eq!(
-            Store::inspect_existing(&file.0)
-                .expect("legacy State store remains read-only inspectable")
-                .state_stats
-                .states,
-            2
+            inspection.state_subscription_stats,
+            StateSubscriptionStats::default()
         );
         drop(
             Store::open_for_mission(&file.0, services.authority)
-                .expect("writable open backfills State acceptance order"),
+                .expect("reopen current State store"),
         );
         {
             let database = redb::Builder::new()
                 .open_read_only(&file.0)
-                .expect("read migrated State store");
+                .expect("read reopened State store");
             let read = database.begin_read().expect("read transaction");
             let order = read
                 .open_table(STATE_ACCEPTANCE_ORDER)
-                .expect("migrated State order");
+                .expect("reopened State order");
             assert_eq!(
                 order
                     .get(1)
@@ -36900,17 +36663,18 @@ mod tests {
             }
             write.commit().expect("commit base-schema corruption");
         }
-        for result in [
-            Store::inspect_existing(&file.0).map(|_| ()),
-            Store::open_for_mission(&file.0, services.authority).map(|_| ()),
-        ] {
-            assert!(matches!(
-                result,
-                Err(StoreError::StateInvariant(
-                    "mission-scoped State schema group is incomplete"
-                ))
-            ));
-        }
+        assert!(matches!(
+            Store::inspect_existing(&file.0),
+            Err(StoreError::StateInvariant(
+                "mission-scoped State schema group is incomplete"
+            ))
+        ));
+        assert!(matches!(
+            Store::open_for_mission(&file.0, services.authority),
+            Err(StoreError::SemanticInvariant(
+                "supported store is missing required schema or metadata"
+            ))
+        ));
     }
 
     #[test]
@@ -39030,76 +38794,8 @@ mod tests {
     }
 
     #[test]
-    fn record_schema_migrates_only_whole_absent_and_corruption_fails_reopen_and_inspection() {
-        let migrated = TestFile::new("Record whole absent migration");
+    fn record_schema_rejects_partial_or_wrong_kind_on_reopen_and_inspection() {
         let authority = state_services(0xc5).authority;
-        let store = Store::open_for_mission(&migrated.0, authority).expect("create schema");
-        drop(store);
-        let database = Database::open(&migrated.0).expect("raw migration database");
-        let write = database.begin_write().expect("raw delete transaction");
-        write.delete_table(RECORDS).expect("delete Record metadata");
-        write
-            .delete_table(RECORD_BYTES)
-            .expect("delete Record bytes");
-        write
-            .delete_table(RECORD_ACCEPTANCE_MARKERS)
-            .expect("delete Record markers");
-        write
-            .delete_table(RECORD_SEMANTIC_ITEMS)
-            .expect("delete Record semantic index");
-        write
-            .delete_table(RECORD_GROUP_VERSIONS)
-            .expect("delete Record groups");
-        write
-            .delete_table(RECORD_OPERATIONS)
-            .expect("delete Record operations");
-        write
-            .delete_table(RECORD_ACCEPTANCE_ORDER)
-            .expect("delete Record acceptance order");
-        write
-            .delete_table(record_subscription::RECORD_SUBSCRIPTIONS)
-            .expect("delete Record subscriptions");
-        write
-            .delete_table(record_subscription::RECORD_SUBSCRIPTION_PENDING)
-            .expect("delete Record pending deliveries");
-        write
-            .delete_table(record_subscription::RECORD_DELIVERY_ACKNOWLEDGEMENTS)
-            .expect("delete Record acknowledgements");
-        write
-            .delete_table(record_subscription::RECORD_DELIVERY_CURSORS)
-            .expect("delete Record delivery cursors");
-        {
-            let mut metadata = write.open_table(METADATA).expect("metadata");
-            for field in [
-                RECORD_ITEM_COUNT,
-                RECORD_TOTAL_BYTES,
-                LAST_RECORD_ACCEPTANCE_MARKER,
-                RECORD_OPERATION_COUNT,
-                RECORD_OPERATION_TOTAL_BYTES,
-                record_subscription::RECORD_SUBSCRIPTION_COUNT,
-                record_subscription::RECORD_PENDING_DELIVERY_COUNT,
-                record_subscription::RECORD_ACKNOWLEDGEMENT_COUNT,
-                record_subscription::RECORD_DELIVERY_CURSOR_COUNT,
-                record_subscription::RECORD_SELECTOR_GENERATION,
-            ] {
-                metadata.remove(field).expect("remove Record counter");
-            }
-        }
-        write.commit().expect("commit whole-absent fixture");
-        drop(database);
-        assert_eq!(
-            Store::inspect_existing(&migrated.0)
-                .expect("legacy inspection")
-                .record_stats,
-            RecordStoreStats::default()
-        );
-        let store = Store::open_for_mission(&migrated.0, authority).expect("atomic migration");
-        assert_eq!(
-            store.record_stats().expect("migrated stats"),
-            RecordStoreStats::default()
-        );
-        drop(store);
-
         let partial = TestFile::new("Record partial schema");
         let store = Store::open_for_mission(&partial.0, authority).expect("partial base");
         drop(store);
@@ -39163,12 +38859,12 @@ mod tests {
     }
 
     #[test]
-    fn record_acceptance_order_and_subscription_schema_migrate_exactly_and_reject_corruption() {
-        let migrated = TestFile::new("Record acceptance-order migration");
+    fn record_acceptance_order_persists_and_rejects_corruption() {
+        let reopened = TestFile::new("Record acceptance-order reopen");
         let mut services = state_services(0xd0);
         let (first_stored, second_stored) = {
             let store =
-                Store::open_for_mission(&migrated.0, services.authority).expect("Record store");
+                Store::open_for_mission(&reopened.0, services.authority).expect("Record store");
             let policy = store.control_policy_snapshot().expect("settled policy");
             let (first, first_sealed) = verified_record_for_remote_apply(
                 &mut services.first,
@@ -39203,57 +38899,25 @@ mod tests {
                     .expect("second Record row"),
             )
         };
-        {
-            let database = Database::open(&migrated.0).expect("open legacy simulation");
-            let write = database.begin_write().expect("legacy simulation write");
-            write
-                .delete_table(RECORD_ACCEPTANCE_ORDER)
-                .expect("remove post-legacy Record acceptance order");
-            for table in [
-                record_subscription::RECORD_SUBSCRIPTIONS,
-                record_subscription::RECORD_SUBSCRIPTION_PENDING,
-                record_subscription::RECORD_DELIVERY_ACKNOWLEDGEMENTS,
-                record_subscription::RECORD_DELIVERY_CURSORS,
-            ] {
-                write
-                    .delete_table(table)
-                    .expect("remove post-legacy Record table");
-            }
-            {
-                let mut metadata = write.open_table(METADATA).expect("legacy metadata");
-                for field in [
-                    record_subscription::RECORD_SUBSCRIPTION_COUNT,
-                    record_subscription::RECORD_PENDING_DELIVERY_COUNT,
-                    record_subscription::RECORD_ACKNOWLEDGEMENT_COUNT,
-                    record_subscription::RECORD_DELIVERY_CURSOR_COUNT,
-                    record_subscription::RECORD_SELECTOR_GENERATION,
-                ] {
-                    metadata
-                        .remove(field)
-                        .expect("remove post-legacy Record metadata");
-                }
-            }
-            write.commit().expect("commit legacy simulation");
-        }
-        let legacy = Store::inspect_existing(&migrated.0)
-            .expect("exact legacy Record schema remains inspectable");
-        assert_eq!(legacy.record_stats.records, 2);
+        let inspection =
+            Store::inspect_existing(&reopened.0).expect("inspect current Record store");
+        assert_eq!(inspection.record_stats.records, 2);
         assert_eq!(
-            legacy.record_subscription_stats,
+            inspection.record_subscription_stats,
             RecordSubscriptionStats::default()
         );
         drop(
-            Store::open_for_mission(&migrated.0, services.authority)
-                .expect("writable open atomically migrates Record extensions"),
+            Store::open_for_mission(&reopened.0, services.authority)
+                .expect("reopen current Record store"),
         );
         {
             let database = redb::Builder::new()
-                .open_read_only(&migrated.0)
-                .expect("read migrated Record store");
+                .open_read_only(&reopened.0)
+                .expect("read reopened Record store");
             let read = database.begin_read().expect("read transaction");
             let order = read
                 .open_table(RECORD_ACCEPTANCE_ORDER)
-                .expect("migrated Record order");
+                .expect("reopened Record order");
             assert_eq!(
                 order
                     .get(1)
@@ -39272,7 +38936,7 @@ mod tests {
             );
         }
         {
-            let database = Database::open(&migrated.0).expect("open corrupt Record index");
+            let database = Database::open(&reopened.0).expect("open corrupt Record index");
             let write = database.begin_write().expect("corrupt Record index write");
             write
                 .open_table(RECORD_ACCEPTANCE_ORDER)
@@ -39282,8 +38946,8 @@ mod tests {
             write.commit().expect("commit corrupt Record order");
         }
         for result in [
-            Store::inspect_existing(&migrated.0).map(|_| ()),
-            Store::open_for_mission(&migrated.0, services.authority).map(|_| ()),
+            Store::inspect_existing(&reopened.0).map(|_| ()),
+            Store::open_for_mission(&reopened.0, services.authority).map(|_| ()),
         ] {
             assert!(matches!(
                 result,
@@ -41539,7 +41203,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_lost_custody_rows_are_canonicalized_before_strict_audit() {
+    fn lost_custody_corruption_is_rejected_without_canonicalization() {
         for retain_generation in [true, false] {
             let file = TestFile::new(if retain_generation {
                 "legacy lost custody retained generation"
@@ -41559,7 +41223,6 @@ mod tests {
                     tick_ms: 1_000,
                 },
             );
-            let key = CustodyObjectKey::event(transfer);
             let mut encoded_key = [0u8; 33];
             encoded_key[0] = CustodyObjectClass::Event as u8;
             encoded_key[1..].copy_from_slice(transfer.as_bytes());
@@ -41601,43 +41264,43 @@ mod tests {
             write.commit().expect("commit legacy lost shape");
             drop(store);
 
+            let expected = if retain_generation {
+                "custody item has a noncanonical continuity generation"
+            } else {
+                "custody expiration index differs from live items"
+            };
+            let before = std::fs::read(&file.0).expect("snapshot corrupt custody store");
             assert!(matches!(
                 Store::inspect_existing(&file.0),
-                Err(ref error) if error.is_read_only_repair_required()
+                Err(StoreError::Custody(CustodyStoreError::Invariant(reason))) if reason == expected
             ));
-            let reopened = Store::open_for_mission(&file.0, services.authority)
-                .expect("canonicalize legacy lost custody row");
             assert_eq!(
-                reopened
-                    .custody_age_status(key, None)
-                    .expect("legacy lost status"),
-                Some(CustodyAgeStatus::WithheldUnknownAge)
+                std::fs::read(&file.0).expect("read after inspection"),
+                before
             );
-            drop(reopened);
-
-            Store::inspect_existing(&file.0).expect("inspect canonicalized custody row");
-            let database = Database::open(&file.0).expect("inspect canonical storage");
-            let read = database.begin_read().expect("canonical read");
-            let canonical_item = read
-                .open_table(custody::CUSTODY_ITEMS)
-                .expect("custody items")
-                .get(encoded_key.as_slice())
-                .expect("read canonical item")
-                .expect("canonical custody item")
-                .value()
-                .to_vec();
-            let expected_expiration = custody::custody_expiration_key_for_test(
-                encoded_key.as_slice(),
-                canonical_item.as_slice(),
-            )
-            .expect("derive canonical expiration")
-            .expect("canonical sentinel");
-            assert!(
+            assert!(matches!(
+                Store::open_for_mission(&file.0, services.authority),
+                Err(StoreError::Custody(CustodyStoreError::Invariant(reason))) if reason == expected
+            ));
+            let database = redb::Builder::new()
+                .open_read_only(&file.0)
+                .expect("read rejected custody store");
+            let read = database.begin_read().expect("read rejected custody rows");
+            assert_eq!(
+                read.open_table(custody::CUSTODY_ITEMS)
+                    .expect("custody items")
+                    .get(encoded_key.as_slice())
+                    .expect("read rejected item")
+                    .expect("rejected item remains")
+                    .value(),
+                legacy_item.as_slice()
+            );
+            assert_eq!(
                 read.open_table(custody::CUSTODY_EXPIRATIONS)
                     .expect("custody expirations")
-                    .get(expected_expiration.as_slice())
-                    .expect("read canonical sentinel")
-                    .is_some()
+                    .len()
+                    .expect("expiration count"),
+                0
             );
         }
     }
@@ -42852,18 +42515,11 @@ mod tests {
         ] {
             let error = result.expect_err("predecessor custody schemas require recreation");
             assert!(matches!(
-                &error,
-                StoreError::Custody(CustodyStoreError::UnsupportedSchemaVersion {
-                    found,
-                    supported: 3,
-                }) if *found == version
+                error,
+                StoreError::Custody(CustodyStoreError::Invariant(
+                    "custody schema group is incomplete"
+                ))
             ));
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "custody schema version {version} is unsupported; recreate the store for version 3"
-                )
-            );
         }
     }
 
@@ -43705,8 +43361,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_unbound_peer_receipt_is_dropped_before_revision_zero_scheduling() {
-        let file = TestFile::new("legacy unbound peer receipt");
+    fn peer_receipt_for_other_selector_does_not_suppress_revision_zero_scheduling() {
+        let file = TestFile::new("selector-bound peer receipt");
         let mut services = event_services(0xe6);
         let store = Store::open_for_mission(&file.0, services.authority).expect("store");
         let publisher = services.publisher.identity();
@@ -43718,7 +43374,7 @@ mod tests {
                 1,
                 1,
                 VersionVector::default(),
-                b"legacy-receipt",
+                b"selector-receipt",
                 b"payload",
                 None,
             ),
@@ -43740,56 +43396,28 @@ mod tests {
             .expect("seed version-two receipt");
         drop(store);
 
-        let mut receipt_key = [0u8; 65];
-        receipt_key[..32].copy_from_slice(&peer);
-        receipt_key[32] = CustodyObjectClass::Event as u8;
-        receipt_key[33..].copy_from_slice(stored.transfer_id.as_bytes());
-        {
-            let database = Database::open(&file.0).expect("raw legacy receipt database");
-            let write = database.begin_write().expect("raw legacy receipt write");
-            let mut encoded = write
-                .open_table(custody::CUSTODY_PEER_RECEIPTS)
-                .expect("receipt table")
-                .get(receipt_key.as_slice())
-                .expect("read receipt")
-                .expect("receipt row")
-                .value()
-                .to_vec();
-            assert_eq!(encoded.len(), 25);
-            encoded[0] = 1;
-            encoded.truncate(17);
-            write
-                .open_table(custody::CUSTODY_PEER_RECEIPTS)
-                .expect("receipt table")
-                .insert(receipt_key.as_slice(), encoded.as_slice())
-                .expect("replace with version-one receipt");
-            write.commit().expect("commit version-one receipt");
-        }
-
-        let stopped = Store::inspect_existing(&file.0).expect("inspect legacy receipt");
+        let stopped = Store::inspect_existing(&file.0).expect("inspect current receipt");
         assert_eq!(stopped.custody_stats.peer_receipts, 1);
         let store = Store::open_for_mission(&file.0, services.authority)
-            .expect("writable legacy receipt migration");
-        let policy = store
-            .custody_policy_revision()
-            .expect("post-migration policy");
-        drop(store);
-        let migrated = Store::inspect_existing(&file.0).expect("inspect migrated receipt");
-        assert_eq!(migrated.custody_stats.peer_receipts, 0);
-        assert_eq!(
-            migrated.custody_stats.policy_revision,
-            stopped.custody_stats.policy_revision
-        );
-        assert_eq!(
-            migrated.custody_stats.mutation_revision,
-            stopped
-                .custody_stats
-                .mutation_revision
-                .checked_add(1)
-                .expect("migration mutation revision")
-        );
-        let store = Store::open_for_mission(&file.0, services.authority)
-            .expect("reopen migrated receipt store");
+            .expect("reopen selector-bound receipt store");
+        let policy = store.custody_policy_revision().expect("reopened policy");
+        let suppressed = store
+            .next_custody_outbound_from(
+                peer,
+                &[object],
+                CustodyReconciliationSelection::new(
+                    Priority::Routine,
+                    CustodyReconciliationEvidence::Blind(selector),
+                ),
+                CustodyOutboundBudget {
+                    max_items: 1,
+                    max_bytes: u64::MAX,
+                },
+                Some(sample),
+                policy,
+            )
+            .expect("matching selector receipt suppresses retry");
+        assert!(suppressed.is_empty());
         let selector_zero = CustodyPeerSelectorRevision::new(0);
         let selected = store
             .next_custody_outbound_from(
@@ -43806,17 +43434,17 @@ mod tests {
                 Some(sample),
                 policy,
             )
-            .expect("legacy hint cannot suppress canonical selector zero");
+            .expect("other selector receipt cannot suppress canonical selector zero");
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].object, object);
         let lease = store
             .begin_custody_send(peer, object, selector_zero, Some(sample), 1, policy)
-            .expect("revision-zero lease after legacy cleanup");
+            .expect("revision-zero lease after selector change");
         store
             .release_transfer_lease(lease.id)
-            .expect("release migrated retry lease");
+            .expect("release retry lease");
         drop(store);
-        Store::open_for_mission(&file.0, services.authority).expect("final migrated reopen");
+        Store::open_for_mission(&file.0, services.authority).expect("final current reopen");
     }
 
     #[test]
@@ -45469,7 +45097,7 @@ mod tests {
                 matches!(
                     result,
                     Err(StoreError::SemanticInvariant(
-                        "retired store ledger has the wrong table kind"
+                        "Event operation-witness index has the wrong table kind"
                     ))
                 ),
                 "unexpected wrong-kind result: {result:?}"

@@ -3084,14 +3084,6 @@ mod tests {
         );
     }
 
-    fn fixture_legacy_row(write: &redb::WriteTransaction) {
-        write
-            .open_table(EVENT_OPERATION_LEDGER_V3)
-            .unwrap()
-            .insert(b"retired".as_slice(), b"retired".as_slice())
-            .unwrap();
-    }
-
     fn assert_invariant(error: &StoreError, message: &'static str) {
         assert_eq!(
             numbered_error(error),
@@ -3237,13 +3229,15 @@ mod tests {
     }
 
     #[test]
-    fn reopen_rejects_mixed_ledgers_for_every_mode_marker() {
+    fn reopen_requires_current_mode_for_numbered_rows() {
         for marker in [None, Some(1), Some(2)] {
-            let file = CorruptionFile::new("mixed-ledgers");
+            let file = CorruptionFile::new("numbered-mode");
             let store = file.open();
             fixture_client(&store);
+            let expected_stats = store
+                .numbered_event_operation_stats()
+                .expect("numbered stats");
             let write = store.database.begin_write().expect("write");
-            fixture_legacy_row(&write);
             {
                 let mut metadata = write.open_table(METADATA).expect("metadata");
                 match marker {
@@ -3257,12 +3251,28 @@ mod tests {
             }
             write.commit().expect("commit");
             drop(store);
-            for error in [file.inspect_error(), file.reopen_error()] {
-                assert_eq!(
-                    numbered_error(&error),
-                    Some(&NumberedEventOperationError::LegacyStoreRequiresFreshState),
-                    "marker {marker:?}"
-                );
+            match marker {
+                Some(1) => {
+                    Store::inspect_existing(&file.0).expect("inspect current numbered mode");
+                    let reopened = file.open();
+                    assert_eq!(
+                        reopened
+                            .numbered_event_operation_stats()
+                            .expect("reopened numbered stats"),
+                        expected_stats
+                    );
+                }
+                None | Some(2) => {
+                    let expected = if marker.is_none() {
+                        "numbered Event rows lack numbered mode"
+                    } else {
+                        "numbered Event operation mode is unknown"
+                    };
+                    for error in [file.inspect_error(), file.reopen_error()] {
+                        assert_invariant(&error, expected);
+                    }
+                }
+                Some(_) => unreachable!("fixture covers only absent, current and unknown mode"),
             }
         }
     }
