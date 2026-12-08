@@ -15,11 +15,13 @@ members = [
   "crates/asterctl",
   "crates/aster-node",
   "crates/aster-core",
+  "crates/aster-crypto",
   "crates/aster-host",
   "crates/aster-ble",
   "crates/aster-ffi",
   "crates/aster-provisioning-age",
   "crates/aster-systemd-credentials",
+  "crates/aster-transport-startup",
 ]
 exclude = ["fuzz"]
 
@@ -44,10 +46,11 @@ futures = "=0.3.34"
 getrandom = { version = "=0.4.3", default-features = false, features = ["sys_rng"] }
 hkdf = "=0.13.0"
 hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+hybrid-array = { version = "=0.4.14", features = ["zeroize"] }
 iroh = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
-iroh-relay = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
+iroh-relay = { version = "=1.6.0", default-features = false, features = ["tls-ring"] }
 iroh-mdns-address-lookup = { version = "=0.6.1", default-features = false }
-http = "=1.5.0"
+http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["http1", "http2", "server"] }
 hyper-util = { version = "=0.1.21", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
@@ -59,12 +62,12 @@ negentropy = "=0.5.3"
 p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "std"] }
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand_core = "=0.10.1"
-redb = { version = "=5.0.0", default-features = false, features = ["std"] }
+redb = { version = "=5.0.1", default-features = false, features = ["std"] }
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std"] }
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-sha2 = { version = "=0.11.1", features = ["zeroize"] }
+serde_json = "=1.0.157"
+sha2 = { version = "=0.11.3", features = ["zeroize"] }
 subtle = "=2.6.1"
 swarm-discovery = { version = "=0.6.6", default-features = false }
 tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "net", "rt-multi-thread", "signal", "sync", "test-util", "time"] }

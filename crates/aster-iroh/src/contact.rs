@@ -11,6 +11,7 @@ fn map_carrier_error(error: CarrierError) -> ContactError {
         CarrierError::Invariant(_) => ContactErrorKind::Invariant,
         CarrierError::Protocol(_) => ContactErrorKind::Protocol,
         CarrierError::TransferCancelled | CarrierError::Transport(_) => ContactErrorKind::Transport,
+        CarrierError::EndpointClosed => ContactErrorKind::Unavailable,
         CarrierError::Timeout(_) => ContactErrorKind::Timeout,
         CarrierError::UnauthorizedPeer(_) => ContactErrorKind::Unauthorized,
         CarrierError::FrameTooLarge { .. } | CarrierError::TurnTooLarge { .. } => {
@@ -117,11 +118,25 @@ impl OrderedContact for Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
+    use crate::{
+        EndpointConfig, ExpectedPeer, IrohEndpointOwner, IrohEndpointStartupConfig, IrohNodePort,
+        SecretKey, bind_owned,
+    };
     use aster_contact::{CarrierPeerEvidence, ChannelBindingCapability, ContactErrorKind};
     use std::collections::BTreeSet;
 
-    fn loopback(endpoint: &Endpoint) -> std::net::SocketAddr {
+    struct OwnedTestEndpoint {
+        owner: IrohEndpointOwner,
+        port: IrohNodePort,
+    }
+
+    impl OwnedTestEndpoint {
+        async fn shutdown(self) {
+            self.owner.shutdown().await.expect("endpoint shutdown");
+        }
+    }
+
+    fn loopback(endpoint: &IrohNodePort) -> std::net::SocketAddr {
         endpoint
             .bound_sockets()
             .into_iter()
@@ -131,13 +146,18 @@ mod tests {
 
     async fn contact_pair_with_max_exchange(
         max_exchange_bytes: usize,
-    ) -> (Endpoint, Endpoint, Connection, Connection) {
+    ) -> (OwnedTestEndpoint, OwnedTestEndpoint, Connection, Connection) {
         let mut config = EndpointConfig::direct("127.0.0.1:0".parse().expect("address"));
         config.max_exchange_bytes = max_exchange_bytes;
-        let server = Endpoint::bind(SecretKey::generate(), config)
+        let startup = || IrohEndpointStartupConfig {
+            endpoint: config,
+            pinned_relay: None,
+            relay_only: false,
+        };
+        let (server_owner, server) = bind_owned(SecretKey::generate(), startup())
             .await
             .expect("server");
-        let client = Endpoint::bind(SecretKey::generate(), config)
+        let (client_owner, client) = bind_owned(SecretKey::generate(), startup())
             .await
             .expect("client");
         let allowed = BTreeSet::from([client.id()]);
@@ -153,10 +173,21 @@ mod tests {
             .await
             .expect("connect");
         let server_contact = accept.await.expect("accept task");
-        (server, client, server_contact, client_contact)
+        (
+            OwnedTestEndpoint {
+                owner: server_owner,
+                port: server,
+            },
+            OwnedTestEndpoint {
+                owner: client_owner,
+                port: client,
+            },
+            server_contact,
+            client_contact,
+        )
     }
 
-    async fn contact_pair() -> (Endpoint, Endpoint, Connection, Connection) {
+    async fn contact_pair() -> (OwnedTestEndpoint, OwnedTestEndpoint, Connection, Connection) {
         contact_pair_with_max_exchange(crate::DEFAULT_MAX_EXCHANGE_BYTES).await
     }
 
@@ -167,7 +198,9 @@ mod tests {
         assert_eq!(
             <Connection as OrderedContact>::peer_evidence(&client_contact),
             CarrierPeerEvidence::AuthenticatedCarrier {
-                stable_carrier_id: aster_contact::StableCarrierId::new(*server.id().as_bytes()),
+                stable_carrier_id: aster_contact::StableCarrierId::new(
+                    *server.port.id().as_bytes(),
+                ),
                 channel_binding: ChannelBindingCapability::Derivable,
             }
         );
@@ -176,13 +209,13 @@ mod tests {
                 .stable_carrier_id()
                 .expect("authenticated identity")
                 .as_bytes(),
-            client.id().as_bytes()
+            client.port.id().as_bytes()
         );
 
         client_contact.close();
         server_contact.close();
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -241,8 +274,8 @@ mod tests {
             .expect("finish initiator");
         responder.await.expect("responder task");
 
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -279,8 +312,8 @@ mod tests {
         assert!(response.is_empty());
         responder.await.expect("responder task");
 
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -315,8 +348,8 @@ mod tests {
         assert_eq!(error.kind(), ContactErrorKind::Transport);
         responder.await.expect("responder task");
 
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -334,8 +367,8 @@ mod tests {
 
         client_contact.close();
         server_contact.close();
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -362,8 +395,8 @@ mod tests {
 
         server_contact.close();
         let _ = requester.await.expect("requester task");
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -396,7 +429,7 @@ mod tests {
         assert!(request.is_err());
         responder.await.expect("responder task");
 
-        client.close().await;
-        server.close().await;
+        client.shutdown().await;
+        server.shutdown().await;
     }
 }

@@ -1,0 +1,44 @@
+[package]
+name = "aster-transport-startup"
+description = "Shared transport startup and cleanup custody for Aster"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autobins = false
+
+[features]
+agent-startup-internal = []
+nearby-discovery = ["aster-node/nearby-discovery"]
+test-support = []
+
+[[bin]]
+name = "aster-btle-ring1"
+path = "src/bin/aster-btle-ring1.rs"
+
+[[bin]]
+name = "aster-btle-event"
+path = "src/bin/aster-btle-event.rs"
+
+[dependencies]
+aster-ble-linux = { path = "../aster-ble-linux" }
+aster-contact = { path = "../aster-contact" }
+aster-host = { path = "../aster-host" }
+aster-iroh = { path = "../aster-iroh" }
+aster-mesh = { package = "aster-core", path = "../aster-core", default-features = false, features = ["reference-session"] }
+aster-node = { path = "../aster-node", features = ["transport-startup-internal"] }
+futures.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer.workspace = true
+
+[dev-dependencies]
+aster-ble-linux = { path = "../aster-ble-linux", features = ["test-support"] }
+aster-node = { path = "../aster-node", features = ["transport-startup-test-support"] }
+
+[lints]
+workspace = true

@@ -16,8 +16,6 @@ pub const RING1_MAXIMUM_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub const RING1_MAXIMUM_EXCHANGE_BYTES: usize = 64 * 1024 * 1024;
 /// Longest platform or authenticated-progress operation in the Ring-1 profile.
 pub const RING1_MAXIMUM_DEADLINE: Duration = Duration::from_secs(30);
-/// Initial unavailable epoch used when registering the automatic BTLE adapter.
-pub const AUTOMATIC_BTLE_INITIAL_AVAILABILITY_EPOCH: u64 = 0;
 /// Smallest kernel-reported MTU accepted in either direction for an Event contact.
 ///
 /// LE Credit-Based L2CAP implementations must support 23-byte MTUs. Aster's
@@ -635,9 +633,9 @@ pub struct AutomaticRosteredSupervisorConfig {
     pub controller_probe_limits: ControllerProbeLimits,
     /// Fixed discovery policy and leased credentials.
     pub discovery: RosteredDiscoveryConfig,
-    /// Local authenticated mission identity.
+    /// Local authenticated mission identity retained for source compatibility.
     pub local_mission_id: NodeId,
-    /// Stable local mission authority that scopes automatic coordinator tickets.
+    /// Stable local mission authority retained for agent coordination.
     pub local_mission_authority_id: NodeId,
     /// Exact authenticated mission peer identity.
     pub peer_mission_id: NodeId,
@@ -727,7 +725,6 @@ impl RosteredSupervisorConfig {
             controller,
             discovery,
             local_mission_id,
-            local_mission_authority_id: local_mission_id,
             peer_mission_id,
             role,
             contact_cadence,
@@ -756,7 +753,6 @@ pub struct ValidatedRosteredSupervisorConfig {
     controller: ValidatedControllerConfig,
     discovery: RosteredDiscoveryStorage,
     local_mission_id: NodeId,
-    local_mission_authority_id: NodeId,
     peer_mission_id: NodeId,
     role: FixedRole,
     contact_cadence: Duration,
@@ -801,12 +797,12 @@ impl ValidatedAutomaticRosteredSupervisorConfig {
         self.controller_probe_limits
     }
 
-    /// Local authenticated mission identity.
+    /// Local authenticated mission identity retained for compatibility.
     pub const fn local_mission_id(&self) -> NodeId {
         self.local_mission_id
     }
 
-    /// Stable local mission authority that scopes automatic coordinator tickets.
+    /// Stable local mission authority used by the agent coordinator.
     pub const fn local_mission_authority_id(&self) -> NodeId {
         self.local_mission_authority_id
     }
@@ -816,9 +812,15 @@ impl ValidatedAutomaticRosteredSupervisorConfig {
         self.peer_mission_id
     }
 
-    /// Preferred direction derived solely from full mission identities.
+    /// Carrier direction selected by the agent's host policy.
     pub const fn role(&self) -> FixedRole {
         self.role
+    }
+
+    /// Delay retained for source compatibility; automatic Linux carrier
+    /// ownership does not apply Event scheduling policy.
+    pub const fn contact_cadence(&self) -> Duration {
+        self.contact_cadence
     }
 
     pub(crate) fn discovery_credentials_expires_at(&self) -> std::time::Instant {
@@ -843,10 +845,9 @@ impl ValidatedAutomaticRosteredSupervisorConfig {
             )?,
             discovery: RosteredDiscoveryStorage::Automatic(self.discovery.clone()),
             local_mission_id: self.local_mission_id,
-            local_mission_authority_id: self.local_mission_authority_id,
             peer_mission_id: self.peer_mission_id,
             role: self.role,
-            contact_cadence: self.contact_cadence,
+            contact_cadence: Duration::ZERO,
             contact_limits: self.contact_limits,
         })
     }
@@ -888,11 +889,7 @@ impl ValidatedRosteredSupervisorConfig {
         self.local_mission_id
     }
 
-    pub(crate) const fn local_mission_authority_id(&self) -> NodeId {
-        self.local_mission_authority_id
-    }
-
-    /// Exact mission peer identity required after carrier discovery.
+    /// Exact authenticated mission peer identity.
     pub const fn peer_mission_id(&self) -> NodeId {
         self.peer_mission_id
     }
@@ -1121,6 +1118,28 @@ mod tests {
             assert_eq!(validated.local_mission_id(), [0x11; 32]);
             assert_eq!(validated.local_mission_authority_id(), [0x33; 32]);
             assert_eq!(validated.peer_mission_id(), [0x22; 32]);
+            assert_eq!(validated.contact_cadence(), Duration::from_secs(60));
+        }
+
+        #[test]
+        fn automatic_compatibility_cadence_is_inert_inside_linux_epoch() {
+            let validated = automatic_rostered([0x11; 32], [0x33; 32], [0x22; 32])
+                .validate()
+                .unwrap();
+            let epoch = validated
+                .for_controller(
+                    "hci7".to_owned(),
+                    address("02:00:00:00:00:01"),
+                    AddressType::LeRandom,
+                    1,
+                    crate::LifecycleCancellation::new().observer(),
+                )
+                .unwrap();
+
+            assert_eq!(validated.contact_cadence(), Duration::from_secs(60));
+            assert_eq!(epoch.contact_cadence(), Duration::ZERO);
+            assert_eq!(epoch.local_mission_id(), [0x11; 32]);
+            assert_eq!(epoch.peer_mission_id(), [0x22; 32]);
         }
 
         #[test]

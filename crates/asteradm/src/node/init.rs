@@ -1,5 +1,5 @@
 use super::Error;
-use aster_iroh::SecretKey;
+use ed25519_dalek::SigningKey;
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use std::{
     collections::BTreeMap,
@@ -55,25 +55,28 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
             }
         }
     }
-    let identity = SecretKey::generate();
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed)?;
+    let identity = SigningKey::from_bytes(&seed);
+    let public = identity
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     // Write through the retained directory, rather than resolving a pathname
     // again inside NodeIdentity::load_or_create. Its on-disk format is 32 bytes.
     let mut files = BTreeMap::new();
     files.insert(
         "identity.key",
-        create(
-            &directory,
-            "identity.key",
-            &Zeroizing::new(identity.to_bytes())[..],
-            force,
-        )?,
+        create(&directory, "identity.key", &seed[..], force)?,
     );
     files.insert(
         "identity.key.pub",
         create(
             &directory,
             "identity.key.pub",
-            format!("{}\n", identity.public()).as_bytes(),
+            format!("{public}\n").as_bytes(),
             force,
         )?,
     );

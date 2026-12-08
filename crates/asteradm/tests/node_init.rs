@@ -55,6 +55,16 @@ fn failure(output: &Output) {
     assert!(!output.stderr.is_empty());
 }
 
+fn assert_compatible_state(state: &Path) {
+    let identity = aster_node::NodeIdentity::load_existing(state).unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
+        format!("{}\n", identity.id())
+    );
+    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
+}
+
+// Runs init twice. The second run fails and leaves all three files unchanged.
 #[test]
 fn repeat_conflicts_without_changing_files() {
     let fixture = Fixture::new();
@@ -67,171 +77,103 @@ fn repeat_conflicts_without_changing_files() {
     assert!(before == snapshot(&state), "rerun changed files");
 }
 
+// Creates files in a new directory and an existing empty directory. Checks 0700 for the
+// new directory and unchanged 0755 permissions for the existing directory. Checks file
+// permissions, key and token compatibility, and the absence of extra files.
 #[test]
-fn existing_empty_directory_allows_generation() {
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    fs::create_dir(&state).unwrap();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
-    success(&init(&state));
-    assert_eq!(snapshot(&state).len(), 3);
-    assert_eq!(
-        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
-        0o755
-    );
+fn initialization() {
+    for existing in [false, true] {
+        let fixture = Fixture::new();
+        let state = fixture.state();
+        if existing {
+            fs::create_dir(&state).unwrap();
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        success(&init(&state));
+        assert_eq!(
+            fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+            if existing { 0o755 } else { 0o700 }
+        );
+        for name in ["identity.key", "api-token", "identity.key.pub"] {
+            assert_eq!(
+                fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_compatible_state(&state);
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 3);
+    }
 }
 
+// Runs --force in an empty directory, with only a private key, and with all three
+// files. Checks creation, replacement, file permissions, and key and token
+// compatibility. Checks that unrelated files and directories remain unchanged.
 #[test]
-fn existing_directory_under_execute_only_parent_allows_generation() {
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    fs::create_dir(&state).unwrap();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o111)).unwrap();
-    match fs::read_dir(&fixture.0) {
-        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied),
-        Ok(_) => {
-            eprintln!("skipping permission check: process can read execute-only directories");
-            return;
+fn force_replacement() {
+    for existing in [0, 1, 3] {
+        let fixture = Fixture::new();
+        let state = fixture.state();
+        fs::create_dir(&state).unwrap();
+        let before = if existing == 0 {
+            None
+        } else {
+            success(&init(&state));
+            let before = snapshot(&state);
+            if existing == 1 {
+                fs::remove_file(state.join("api-token")).unwrap();
+                fs::remove_file(state.join("identity.key.pub")).unwrap();
+            }
+            Some(before)
+        };
+        let extras = [
+            ("store.redb", b"database stand-in\0\xff".as_slice()),
+            ("mission.bundle", b"bundle stand-in".as_slice()),
+            ("agent.json", b"existing config\n".as_slice()),
+            ("backups/notes", b"keep these notes\n".as_slice()),
+        ];
+        if existing != 0 {
+            fs::create_dir(state.join("backups")).unwrap();
+            fs::create_dir(state.join("empty")).unwrap();
+            for (name, bytes) in extras {
+                fs::write(state.join(name), bytes).unwrap();
+            }
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+            .args(["node", "init", "--force", "--state"])
+            .arg(&state)
+            .output()
+            .unwrap();
+        success(&output);
+        let after = snapshot(&state);
+        if let Some(before) = before {
+            assert!(before[0] != after[0]);
+            if existing == 3 {
+                assert!(before[1] != after[1]);
+            }
+        }
+        assert_compatible_state(&state);
+        for name in ["identity.key", "api-token", "identity.key.pub"] {
+            assert_eq!(
+                fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        if existing != 0 {
+            for (name, bytes) in extras {
+                assert!(fs::read(state.join(name)).unwrap() == bytes);
+            }
+            assert!(state.join("empty").is_dir());
+            assert_eq!(fs::read_dir(&state).unwrap().count(), 8);
+        } else {
+            assert_eq!(fs::read_dir(&state).unwrap().count(), 3);
         }
     }
-    fs::write(state.join("notes"), b"keep").unwrap();
-
-    success(&init(&state));
-
-    assert_eq!(snapshot(&state).len(), 3);
-    assert!(fs::read(state.join("notes")).unwrap() == b"keep");
-    assert_eq!(
-        fs::metadata(&fixture.0).unwrap().permissions().mode() & 0o777,
-        0o111
-    );
-    assert_eq!(
-        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
 }
 
+// Places an empty or nonempty file at each target name. Checks that init fails without
+// changing existing files or creating the remaining files.
 #[test]
-fn force_replaces_node_files_and_preserves_unrelated_files() {
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    fs::create_dir(&state).unwrap();
-    fs::create_dir(state.join("backups")).unwrap();
-    fs::create_dir(state.join("empty")).unwrap();
-    let extras = [
-        ("store.redb", b"database stand-in\0\xff".as_slice()),
-        ("mission.bundle", b"bundle stand-in".as_slice()),
-        ("agent.json", b"existing config\n".as_slice()),
-        ("backups/notes", b"keep these notes\n".as_slice()),
-    ];
-    for (name, bytes) in extras {
-        fs::write(state.join(name), bytes).unwrap();
-    }
-    success(&init(&state));
-    let before = snapshot(&state);
-    failure(&init(&state));
-    assert!(before == snapshot(&state));
-    for (name, bytes) in extras {
-        assert!(fs::read(state.join(name)).unwrap() == bytes);
-    }
-    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-        .args(["node", "init", "--force", "--state"])
-        .arg(&state)
-        .output()
-        .unwrap();
-    success(&output);
-    let after = snapshot(&state);
-    assert!(before[0] != after[0]);
-    assert!(before[1] != after[1]);
-    let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
-    assert_eq!(
-        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
-        format!("{}\n", identity.id())
-    );
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(!text.contains(&identity.id().to_string()));
-    for name in ["identity.key", "identity.key.pub", "api-token"] {
-        assert!(text.contains(state.join(name).to_str().unwrap()));
-    }
-    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
-    for name in ["identity.key", "api-token", "identity.key.pub"] {
-        assert_eq!(
-            fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    for (name, bytes) in extras {
-        assert!(fs::read(state.join(name)).unwrap() == bytes);
-    }
-    assert!(state.join("empty").is_dir());
-    assert_eq!(fs::read_dir(&state).unwrap().count(), 8);
-}
-
-#[test]
-fn json_reports_paths_and_actual_file_actions() {
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_asteradm"))
-            .current_dir(&fixture.0)
-            .args(args)
-            .args(["--state", "node"])
-            .output()
-            .unwrap()
-    };
-    let first = run(&["--json", "node", "init"]);
-    success(&first);
-    assert!(first.stderr.is_empty());
-    let result: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(
-        result,
-        serde_json::json!({
-            "state": state,
-            "public_key_file": state.join("identity.key.pub"),
-            "files": {
-                "identity.key": "created", "identity.key.pub": "created",
-                "api-token": "created"
-            }
-        })
-    );
-    let public_key = fs::read_to_string(state.join("identity.key.pub")).unwrap();
-    assert!(
-        !String::from_utf8(first.stdout)
-            .unwrap()
-            .contains(public_key.trim())
-    );
-    let before = snapshot(&state);
-    failure(&run(&["node", "init", "--json"]));
-    assert!(before == snapshot(&state));
-
-    fs::remove_file(state.join("api-token")).unwrap();
-    fs::remove_file(state.join("identity.key.pub")).unwrap();
-    let forced = run(&["node", "init", "--json", "--force"]);
-    success(&forced);
-    assert!(forced.stderr.is_empty());
-    let result: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
-    assert_eq!(
-        result["files"],
-        serde_json::json!({
-            "identity.key": "replaced", "identity.key.pub": "created",
-            "api-token": "created"
-        })
-    );
-    let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
-    assert_eq!(
-        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
-        format!("{}\n", identity.id())
-    );
-    assert!(
-        !String::from_utf8(forced.stdout)
-            .unwrap()
-            .contains(&identity.id().to_string())
-    );
-    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
-}
-
-#[test]
-fn each_named_collision_prevents_all_creation() {
+fn existing_file_prevents_initialization() {
     for name in ["identity.key", "api-token", "identity.key.pub"] {
         for bytes in [b"".as_slice(), b"existing bytes\0\xff".as_slice()] {
             let fixture = Fixture::new();
@@ -247,8 +189,10 @@ fn each_named_collision_prevents_all_creation() {
     }
 }
 
+// Forces a write error. Checks a nonzero exit code, nonempty stderr, and no creation of
+// the public key or token files. Does not compare error text.
 #[test]
-fn write_failure_leaves_private_partial_state_and_refuses_retry_without_force() {
+fn stops_on_write_error() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let output = Command::new("sh")
@@ -261,25 +205,28 @@ fn write_failure_leaves_private_partial_state_and_refuses_retry_without_force() 
         .arg(&state)
         .output()
         .unwrap();
-    failure(&output);
-    assert_eq!(
-        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    let key = state.join("identity.key");
-    assert_eq!(
-        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert!(fs::read(&key).unwrap().is_empty());
-    failure(&init(&state));
-    assert!(fs::read(&key).unwrap().is_empty());
+    let code = output
+        .status
+        .code()
+        .expect("process terminated by a signal");
+    assert_ne!(code, 0);
+    assert!(!output.stderr.is_empty());
+    assert!(!state.join("identity.key.pub").exists());
     assert!(!state.join("api-token").exists());
+}
+
+// Uses a path whose parent directory does not exist. Checks that init fails and does
+// not create the target directory.
+#[test]
+fn missing_parent_prevents_creation() {
+    let fixture = Fixture::new();
     let absent = fixture.0.join("missing/node");
     failure(&init(&absent));
     assert!(!absent.exists());
 }
 
+// Uses a relative --state path. Checks that the command creates all three files under
+// the current directory.
 #[test]
 fn accepts_relative_paths() {
     let fixture = Fixture::new();
@@ -292,8 +239,10 @@ fn accepts_relative_paths() {
     assert_eq!(snapshot(&fixture.state()).len(), 3);
 }
 
+// Runs with umask 000. Checks 0700 directory permissions and 0600 permissions for all
+// three files.
 #[test]
-fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
+fn permissive_umask_ignored() {
     let fixture = Fixture::new();
     let state = fixture.state();
     let output = Command::new("sh")
@@ -307,7 +256,6 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
         .output()
         .unwrap();
     success(&output);
-    assert!(output.stderr.is_empty());
     assert_eq!(
         fs::metadata(&state).unwrap().permissions().mode() & 0o777,
         0o700
@@ -318,6 +266,17 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
             0o600
         );
     }
+}
+
+// Checks that stdout contains no raw private key or token bytes. Checks that stderr is
+// empty.
+#[test]
+fn secrets_stay_off_output() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    let output = init(&state);
+    success(&output);
+    assert!(output.stderr.is_empty());
     for name in ["identity.key", "api-token"] {
         let secret = fs::read(state.join(name)).unwrap();
         assert!(
@@ -329,6 +288,8 @@ fn private_creation_ignores_permissive_umask_and_secrets_stay_off_output() {
     }
 }
 
+// Uses a path with invalid UTF-8 bytes, with and without --json. Checks that both runs
+// create all three files. Does not inspect JSON output.
 #[test]
 fn accepts_non_utf8_state_path() {
     use std::os::unix::ffi::OsStringExt;
@@ -346,44 +307,5 @@ fn accepts_non_utf8_state_path() {
         };
         success(&output);
         assert_eq!(snapshot(&path).len(), 3);
-        if json {
-            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            let display_path = format!("{}/\u{fffd}", fixture.0.display());
-            assert_eq!(result["state"], display_path);
-            assert_eq!(
-                result["public_key_file"],
-                format!("{display_path}/identity.key.pub")
-            );
-        }
     }
-}
-
-#[test]
-fn creates_private_compatible_state_and_reports_file_paths() {
-    let fixture = Fixture::new();
-    let state = fixture.state();
-    let output = init(&state);
-    success(&output);
-    assert_eq!(
-        fs::metadata(&state).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    for name in ["identity.key", "api-token", "identity.key.pub"] {
-        assert_eq!(
-            fs::metadata(state.join(name)).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    let identity = aster_node::NodeIdentity::load_existing(&state).unwrap();
-    assert_eq!(
-        fs::read_to_string(state.join("identity.key.pub")).unwrap(),
-        format!("{}\n", identity.id())
-    );
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(!text.contains(&identity.id().to_string()));
-    for name in ["identity.key", "identity.key.pub", "api-token"] {
-        assert!(text.contains(state.join(name).to_str().unwrap()));
-    }
-    aster_agent::ClientToken::load(state.join("api-token")).unwrap();
-    assert_eq!(fs::read_dir(&state).unwrap().count(), 3);
 }

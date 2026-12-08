@@ -29,7 +29,7 @@ GOWORK=off "$go_command" -C "$oracle_root" mod verify
 "$python_command" -m unittest discover -s "$oracle_root" -p 'test_*.py'
 "$python_command" "$oracle_root/check_licenses.py"
 reference_module=$(GOWORK=off "$go_command" -C "$oracle_root" list -mod=readonly -m -f '{{.Path}}@{{.Version}}' filippo.io/age)
-if [ "$reference_module" != "filippo.io/age@v1.3.1" ]; then
+if [ "$reference_module" != "filippo.io/age@v1.4.0" ]; then
   printf 'unexpected Go age reference module: %s\n' "$reference_module" >&2
   exit 1
 fi
