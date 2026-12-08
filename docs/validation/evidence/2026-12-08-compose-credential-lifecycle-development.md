@@ -4,14 +4,43 @@ Clean Room — Privileged.
 
 ## Result
 
-Status: Pass for the selected local development evidence. Team acceptance is
-pending.
+Status: Not accepted for Issue 55 closure.
 
-This record covers all 17 checks in the
-[development annex](../compose-credential-lifecycle-development-example.md).
-The annex uses the [Compose guide](../../release/docker-compose.md). This run
-does not qualify Docker Desktop or prove production readiness. It does not
-close Issue 55.
+The prior run below recorded 17 passes. A current-source repeat found that
+Docker Desktop did not supply Aster's required process-exclusive state lock.
+The prior run is retained for audit, but it is not current acceptance evidence.
+
+## Current-source repeat
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-08 |
+| Signed source revision | `1bfc369a287e86a39482bb35825e283aca81a909` |
+| Host | Ubuntu, Linux `7.0.0-44-generic`, x86_64, ext4 |
+| Docker context | `desktop-linux` (Docker Desktop) |
+| Docker | client 29.8.0, server 29.7.2 |
+| Compose | 5.5.0 |
+| Agent image | `sha256:e8a8c4e9013947761022a8ee0688047abcf8b7c79e3c5e62e2137cbbc5e9ce29` |
+| Admin image | `sha256:71b6fa64d65b8a85fe23d11739b6a84c50b9c2e244165001d2b093c47b55de2a` |
+| Result | Checks 1–4 passed. Check 5 did not start. |
+
+The agent started and passed live verification in Check 1. Checks 2–4 passed.
+The required restart for the Check 5 start state then failed with
+`agent node bootstrap failed`. A local diagnostic build identified
+`Store(ProcessExclusiveLockUnavailable)`. A Docker Desktop restart did not
+change the result. The diagnostic source change and image were removed.
+
+The final audit found no Issue 55 test container or network. The exact
+disposable root and its test keys, inputs, generations, and state were removed.
+The two images built from the signed source remain for review.
+
+The cleanup audit also found four stopped containers from the prior run. This
+conflicted with its cleanup claim. Those containers were removed. Run all 17
+checks on a host that supplies the required lock before team acceptance.
+
+The remaining sections record the prior run. They do not qualify Docker
+Desktop, prove production readiness, close Issue 55, or replace the required
+current-source run.
 
 ## Environment
 

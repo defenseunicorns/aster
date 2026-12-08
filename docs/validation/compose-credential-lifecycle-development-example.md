@@ -9,10 +9,15 @@ Clean Room — Privileged.
 - Aster operator: Andrii Sirak
 - Lifecycle authority: Andrii Sirak
 - Mission authority: Andrii Sirak
-- Acceptance: proposed; local evidence is retained; team acceptance is pending
+- Acceptance: not accepted; the current repeat failed the required state-lock
+  proof; team acceptance is pending
 
 This annex uses [Decision 0048](../decisions/0048-compose-credential-lifecycle-procedures.md).
 It does not qualify Docker Desktop or prove production readiness.
+
+The current-source repeat passed Checks 1–4. Docker Desktop then failed
+Aster's process-exclusive state-lock proof before Check 5. Do not select this
+environment for acceptance until it passes the full run.
 
 The local run uses an owner-only GPG home and delivery root under the disposable
 deployment root. Both have mode `0700`. It sets the generation parent, token
@@ -315,7 +320,7 @@ expect_reject() {
 | 1 | A is ready. No agent runs. No policy or backup exists. | Permit A. Select A. Run `activate_selected_generation -f ./compose.yaml`. | Preflight and live verification pass for A. |
 | 2 | A is live. Policy permits A. B is ready. | Select B. Run preflight with `expect_reject`. | Preflight fails with `credential policy generation does not match`. A stays live. |
 | 3 | No agent runs. A is selected. Policy A can be restored after each fault. | Test an absent file, mode `0000`, 4097-byte file, wrong schema, extra field, duplicate field, all-zero generation, and invalid JSON. Run preflight after each change. | Each run shows its required policy or source error. |
-| 4 | No agent runs. A is selected. Policy A and a durable-state fingerprint are recorded. | For absent, invalid, and B policy records, run `direct_start_must_reject`. Hash the full state tree after the tests. | Each direct start shows its required policy or source error within 15 seconds. No agent runs. The state hash does not change. |
+| 4 | No agent runs. A is selected. Policy A and a durable-state fingerprint are recorded. | For absent, invalid, and B policy records, run `direct_start_must_reject`. Hash the full state tree after the tests. | The absent source shows its source error. Invalid and B policy records show the fixed public agent credential error. Each start fails within 15 seconds. No agent runs. The state hash does not change. |
 | 5 | A is live. Policy permits A. B is ready and authorized. | Stop A and verify the stop. Select and permit B. Run the switch function. | Live verification reports B. |
 | 6 | A is live. Policy permits A. B is ready and authorized. | Stop A and verify the stop. Select and permit B. Set a wrong configuration digest and run the switch function. | B preflight fails. No agent runs. |
 | 7 | No agent runs. B is selected and ready. No backup exists. | Create the backup. First use an unknown GPG recipient with the cleanup trap. Then truncate a test copy of the tar file. | Encryption fails. Plaintext work files are absent. `tar -tf` rejects the partial copy. |
@@ -449,12 +454,12 @@ mv -- "$ASTER_CREDENTIAL_POLICY_FILE" "$ASTER_CREDENTIAL_POLICY_FILE.absent"
 direct_start_must_reject "$ASTER_POLICY_SOURCE_ERROR"
 mv -- "$ASTER_CREDENTIAL_POLICY_FILE.absent" "$ASTER_CREDENTIAL_POLICY_FILE"
 install_policy '{'
-direct_start_must_reject 'credential policy is invalid'
+direct_start_must_reject 'agent credential validation failed'
 install_policy "$(
   printf '{"schema":"aster-compose-credential-policy/v1","generation":"%s"}' \
     "$ASTER_OTHER_GENERATION"
 )"
-direct_start_must_reject 'credential policy generation does not match'
+direct_start_must_reject 'agent credential validation failed'
 cleanup_check_4
 trap - EXIT
 test "$(state_fingerprint)" = "$ASTER_STATE_BEFORE"
