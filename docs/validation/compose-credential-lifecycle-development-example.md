@@ -348,7 +348,7 @@ test ! -e "$ASTER_DELIVERY_ROOT"
 ## Evidence
 
 The selected local result is the
-[post-policy evidence](evidence/2026-12-08-compose-credential-lifecycle-development-post-policy.md).
+[development evidence](evidence/2026-12-08-compose-credential-lifecycle-development.md).
 
 The repository retains the redacted annex and final evidence for the life of
 Issue 55 and its decision. Raw logs and test keys stay in the disposable local
