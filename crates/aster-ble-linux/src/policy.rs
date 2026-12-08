@@ -1,4 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
@@ -104,6 +109,36 @@ impl CappedBackoff {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RetryJitter {
+    state: u64,
+}
+
+impl RetryJitter {
+    pub(crate) fn random() -> Self {
+        let state = RandomState::new().build_hasher().finish();
+        Self::from_seed(state)
+    }
+
+    pub(crate) fn from_seed(state: u64) -> Self {
+        Self {
+            state: state.max(1),
+        }
+    }
+
+    pub(crate) fn apply(&mut self, ceiling: Duration) -> Duration {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+
+        let floor = ceiling / 2;
+        let spread = ceiling.saturating_sub(floor);
+        let spread_nanos = spread.as_nanos().min(u64::MAX as u128) as u64;
+        let offset = self.state % spread_nanos.saturating_add(1);
+        floor.saturating_add(Duration::from_nanos(offset))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +154,20 @@ mod tests {
         assert_eq!(backoff.next_delay(), maximum);
         backoff.reset();
         assert_eq!(backoff.next_delay(), maximum - Duration::from_nanos(1));
+    }
+
+    #[test]
+    fn retry_jitter_spreads_each_capped_delay_without_exceeding_it() {
+        let mut jitter = RetryJitter::from_seed(0x5eed);
+        let ceiling = Duration::from_secs(30);
+        let delays = (0..8).map(|_| jitter.apply(ceiling)).collect::<Vec<_>>();
+
+        assert!(
+            delays
+                .iter()
+                .all(|delay| { *delay >= ceiling / 2 && *delay <= ceiling })
+        );
+        assert!(delays.windows(2).any(|pair| pair[0] != pair[1]));
     }
 
     #[tokio::test]

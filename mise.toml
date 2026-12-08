@@ -257,7 +257,7 @@ run = [
 ]
 
 [tasks.age-reference-interop]
-description = "Verify bidirectional interoperability with official Go age v1.3.1"
+description = "Verify bidirectional interoperability with official Go age v1.4.0"
 run = "sh ./tools/age-reference/check.sh"
 
 [tasks.age-reference-audit]

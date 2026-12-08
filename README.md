@@ -269,6 +269,7 @@ conventional database or broker will usually be simpler.
 | Deploy the Compose container profile | [Compose operator procedure](docs/release/docker-compose.md) and [schema v2](docs/reference/aster-agent-config-v2.md) |
 | Install and operate a packaged node | [Human operator guide](docs/operator-guide.md) |
 | Browse current product documentation | [Documentation map](docs/README.md) |
+| Everything else | [The Wiki](https://github.com/defenseunicorns/aster/wiki) |
 
 ## Repository map
 
