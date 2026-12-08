@@ -41366,24 +41366,6 @@ mod tests {
         assert!(marked.retired.is_empty());
         assert_eq!(marked.examined_retirements, 1);
         assert_eq!(marked.blocked_by_leases, 1);
-        let legacy = store.database.begin_write().expect("legacy cleanup write");
-        let cleanup_key = legacy
-            .open_table(custody::CUSTODY_RETIRING)
-            .expect("cleanup queue")
-            .iter()
-            .expect("cleanup rows")
-            .next()
-            .expect("marked cleanup row")
-            .expect("read cleanup row")
-            .0
-            .value()
-            .to_vec();
-        legacy
-            .open_table(custody::CUSTODY_RETIRING)
-            .expect("cleanup queue")
-            .insert(cleanup_key.as_slice(), &[][..])
-            .expect("replace with legacy empty cleanup value");
-        legacy.commit().expect("commit legacy cleanup value");
         drop(store);
 
         let reopened =
@@ -41495,8 +41477,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_empty_cleanup_normalizes_before_partial_fence_and_reopens() {
-        let file = TestFile::new("legacy cleanup partial fence");
+    fn current_cleanup_survives_partial_fence_and_reopens() {
+        let file = TestFile::new("current cleanup partial fence");
         let mut services = event_services(0xf9);
         let initial = aster_mesh::CustodySample {
             clock_id: [0x79; 16],
@@ -41504,7 +41486,7 @@ mod tests {
         };
         let store = Store::open_for_mission(&file.0, services.authority).expect("store");
         let transfer =
-            accept_owned_finite_event(&store, &mut services, 0, b"legacy partial", 100, initial);
+            accept_owned_finite_event(&store, &mut services, 0, b"current partial", 100, initial);
         let key = CustodyObjectKey::event(transfer);
         seed_peer_receipt_fanout(&store, key, MAX_CUSTODY_PAGE);
         let lease = store
@@ -41531,24 +41513,6 @@ mod tests {
         assert_eq!(marked.marked, vec![key]);
         assert_eq!(marked.blocked_by_leases, 1);
 
-        let legacy = store.database.begin_write().expect("legacy cleanup write");
-        let cleanup_key = legacy
-            .open_table(custody::CUSTODY_RETIRING)
-            .expect("cleanup queue")
-            .iter()
-            .expect("cleanup rows")
-            .next()
-            .expect("marked cleanup row")
-            .expect("read cleanup row")
-            .0
-            .value()
-            .to_vec();
-        legacy
-            .open_table(custody::CUSTODY_RETIRING)
-            .expect("cleanup queue")
-            .insert(cleanup_key.as_slice(), &[][..])
-            .expect("replace with legacy empty cleanup value");
-        legacy.commit().expect("commit legacy cleanup value");
         store
             .release_transfer_lease(lease.id)
             .expect("release fencing lease");
@@ -41566,14 +41530,14 @@ mod tests {
         drop(store);
 
         let reopened = Store::open_for_mission(&file.0, services.authority)
-            .expect("reopen normalized partial cleanup");
+            .expect("reopen current partial cleanup");
         let completed = reopened
             .collect_custody_garbage(
                 Some(expired),
                 reopened.custody_policy_revision().expect("resume revision"),
                 1,
             )
-            .expect("resume legacy cleanup");
+            .expect("resume current cleanup");
         assert_eq!(completed.retired, vec![key]);
         assert_eq!(completed.examined_dependencies, 2);
         assert_eq!(completed.removed_pairs, 1);

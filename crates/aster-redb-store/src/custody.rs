@@ -14,6 +14,9 @@ use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 
 use super::*;
 
+#[cfg(test)]
+mod cleanup_record_tests;
+
 pub(crate) const CUSTODY_ITEMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.custody-items.v1");
 pub(crate) const CUSTODY_EXPIRATIONS: TableDefinition<&[u8], &[u8]> =
@@ -1589,30 +1592,6 @@ fn decode_custody_retiring_key(
     Ok((order, object))
 }
 
-fn cleanup_record_for_row(
-    value: &[u8],
-    item: Option<&CustodyItemRecord>,
-) -> Result<RetirementCleanupRecord, CustodyStoreError> {
-    if !value.is_empty() {
-        return decode_retirement_cleanup(value);
-    }
-    let item = item.ok_or(CustodyStoreError::Invariant(
-        "legacy custody retirement cleanup lacks its marked item",
-    ))?;
-    if !item.retiring {
-        return Err(CustodyStoreError::Invariant(
-            "legacy custody retirement cleanup targets a live item",
-        ));
-    }
-    Ok(RetirementCleanupRecord {
-        original_revision: item.revision,
-        priority: item.priority,
-        semantic_id: item.semantic_id,
-        reason: deferred_retirement_reason(item),
-        numbered_cursor: None,
-    })
-}
-
 fn validate_cleanup_identity(
     cleanup: &RetirementCleanupRecord,
     item: Option<&CustodyItemRecord>,
@@ -1706,7 +1685,7 @@ fn fenced_cleanup_record_write(
         ))?
         .value()
         .to_vec();
-    let cleanup = cleanup_record_for_row(&cleanup_value, None)?;
+    let cleanup = decode_retirement_cleanup(&cleanup_value)?;
     validate_cleanup_identity(&cleanup, None, Some(&fence))?;
     Ok(cleanup)
 }
@@ -1749,7 +1728,7 @@ pub(crate) fn event_custody_authority_write(
                 ))?
                 .value()
                 .to_vec();
-            let cleanup = cleanup_record_for_row(&cleanup_value, Some(&item))?;
+            let cleanup = decode_retirement_cleanup(&cleanup_value)?;
             validate_cleanup_identity(&cleanup, Some(&item), None)?;
             Ok(EventCustodyAuthority::Retired {
                 semantic_id: EventSemanticId::new(cleanup.semantic_id),
@@ -1763,7 +1742,7 @@ pub(crate) fn event_custody_authority_write(
             let cleanup = write
                 .open_table(CUSTODY_RETIRING)?
                 .get(cleanup_key.as_slice())?
-                .map(|value| cleanup_record_for_row(value.value(), None))
+                .map(|value| decode_retirement_cleanup(value.value()))
                 .transpose()?;
             if let Some(cleanup) = &cleanup {
                 validate_cleanup_identity(cleanup, None, Some(&fence))?;
@@ -1814,7 +1793,7 @@ pub(crate) fn event_custody_authority_read(
                 ))?
                 .value()
                 .to_vec();
-            let cleanup = cleanup_record_for_row(&cleanup_value, Some(&item))?;
+            let cleanup = decode_retirement_cleanup(&cleanup_value)?;
             validate_cleanup_identity(&cleanup, Some(&item), None)?;
             Ok(EventCustodyAuthority::Retired {
                 semantic_id: EventSemanticId::new(cleanup.semantic_id),
@@ -1828,7 +1807,7 @@ pub(crate) fn event_custody_authority_read(
             let cleanup = read
                 .open_table(CUSTODY_RETIRING)?
                 .get(cleanup_key.as_slice())?
-                .map(|value| cleanup_record_for_row(value.value(), None))
+                .map(|value| decode_retirement_cleanup(value.value()))
                 .transpose()?;
             if let Some(cleanup) = &cleanup {
                 validate_cleanup_identity(cleanup, None, Some(&fence))?;
@@ -3781,7 +3760,7 @@ fn make_admission_capacity_write(
             ))?
             .value()
             .to_vec();
-        let mut cleanup = cleanup_record_for_row(&cleanup_value, Some(&marked))?;
+        let mut cleanup = decode_retirement_cleanup(&cleanup_value)?;
         if cleanup_retirement_dependencies_write(write, key, &mut cleanup, &mut budget)?
             == RetirementCleanupProgress::Complete
         {
@@ -3933,7 +3912,7 @@ pub(crate) fn make_aggregate_capacity_write(
             ))?
             .value()
             .to_vec();
-        let mut cleanup = cleanup_record_for_row(&cleanup_value, Some(&marked))?;
+        let mut cleanup = decode_retirement_cleanup(&cleanup_value)?;
         if cleanup_retirement_dependencies_write(write, key, &mut cleanup, &mut budget)?
             == RetirementCleanupProgress::Complete
         {
@@ -5265,7 +5244,7 @@ pub(crate) fn admit_event_custody_row_write(
             ))?
             .value()
             .to_vec();
-        let mut cleanup = cleanup_record_for_row(&cleanup_value, Some(&marked))?;
+        let mut cleanup = decode_retirement_cleanup(&cleanup_value)?;
         let mut budget = MaintenanceBudget::default();
         if cleanup_retirement_dependencies_write(write, route_key, &mut cleanup, &mut budget)?
             == RetirementCleanupProgress::Complete
@@ -7520,7 +7499,7 @@ impl Store {
                 .get(encoded_key.as_slice())?
                 .map(|value| decode_retirement(value.value()))
                 .transpose()?;
-            let mut cleanup = cleanup_record_for_row(&cleanup_value, item.as_ref())?;
+            let mut cleanup = decode_retirement_cleanup(&cleanup_value)?;
             validate_cleanup_identity(&cleanup, item.as_ref(), fence.as_ref())?;
             if let Some(item) = item {
                 report.lease_probes = next_counter(report.lease_probes)?;
@@ -7531,12 +7510,6 @@ impl Store {
                 )? {
                     report.blocked_by_leases = next_counter(report.blocked_by_leases)?;
                     continue;
-                }
-                if cleanup_value.is_empty() {
-                    let encoded_cleanup = encode_retirement_cleanup(&cleanup)?;
-                    write
-                        .open_table(CUSTODY_RETIRING)?
-                        .insert(encoded_retiring.as_slice(), encoded_cleanup.as_slice())?;
                 }
                 let bytes = item.accounted_bytes;
                 fence_retirement_write(&write, key, &item, cleanup.reason)?;
@@ -7810,7 +7783,7 @@ impl Store {
                 ))?
                 .value()
                 .to_vec();
-            let mut cleanup = cleanup_record_for_row(&cleanup_value, Some(&marked))?;
+            let mut cleanup = decode_retirement_cleanup(&cleanup_value)?;
             if cleanup_retirement_dependencies_write(&write, key, &mut cleanup, &mut budget)?
                 == RetirementCleanupProgress::Complete
             {
@@ -8246,7 +8219,7 @@ fn validate_dependency_authority_write(
                 .ok_or(CustodyStoreError::Invariant(
                     "marked custody dependency lacks its cleanup authority",
                 ))?;
-            let cleanup = cleanup_record_for_row(&value, Some(&item))?;
+            let cleanup = decode_retirement_cleanup(&value)?;
             validate_cleanup_identity(&cleanup, Some(&item), None)?;
         }
         return Ok(());
@@ -8271,7 +8244,7 @@ fn validate_dependency_authority_write(
         .ok_or(CustodyStoreError::Invariant(
             "custody retirement reference targets a clean fence",
         ))?;
-    let cleanup = cleanup_record_for_row(&value, None)?;
+    let cleanup = decode_retirement_cleanup(&value)?;
     validate_cleanup_identity(&cleanup, None, Some(&fence))?;
     if expected_revision.is_some_and(|revision| revision != cleanup.original_revision)
         || expected_priority.is_some_and(|priority| priority != cleanup.priority)
@@ -8328,7 +8301,7 @@ fn validate_dependency_authority_read(
                 .ok_or(CustodyStoreError::Invariant(
                     "marked custody dependency lacks its cleanup authority",
                 ))?;
-            let cleanup = cleanup_record_for_row(&value, Some(&item))?;
+            let cleanup = decode_retirement_cleanup(&value)?;
             validate_cleanup_identity(&cleanup, Some(&item), None)?;
         }
         return Ok(());
@@ -8353,7 +8326,7 @@ fn validate_dependency_authority_read(
         .ok_or(CustodyStoreError::Invariant(
             "custody retirement reference targets a clean fence",
         ))?;
-    let cleanup = cleanup_record_for_row(&value, None)?;
+    let cleanup = decode_retirement_cleanup(&value)?;
     validate_cleanup_identity(&cleanup, None, Some(&fence))?;
     if expected_revision.is_some_and(|revision| revision != cleanup.original_revision)
         || expected_priority.is_some_and(|priority| priority != cleanup.priority)
@@ -9106,7 +9079,7 @@ pub(crate) fn audit_custody_tables_write(
     for row in write.open_table(CUSTODY_RETIRING)?.iter()? {
         let (key, value) = row?;
         let (acceptance_order, object) = decode_custody_retiring_key(key.value())?;
-        let cleanup = cleanup_record_for_row(value.value(), items.get(&object))?;
+        let cleanup = decode_retirement_cleanup(value.value())?;
         if retirement_cleanups
             .insert(object, (acceptance_order, cleanup))
             .is_some()
@@ -9761,7 +9734,7 @@ pub(crate) fn inspect_custody_tables_read(
     for row in read.open_table(CUSTODY_RETIRING)?.iter()? {
         let (key, value) = row?;
         let (acceptance_order, object) = decode_custody_retiring_key(key.value())?;
-        let cleanup = cleanup_record_for_row(value.value(), items.get(&object))?;
+        let cleanup = decode_retirement_cleanup(value.value())?;
         if retirement_cleanups
             .insert(object, (acceptance_order, cleanup))
             .is_some()
