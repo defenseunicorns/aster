@@ -23,7 +23,7 @@ For a first Ubuntu 24.04 amd64 package installation, use the
 [provider operations package annex](raspberry-pi-provider-v2-operations.md#ubuntu-2404-amd64-package-annex).
 It defines the candidate's service, paths and credential handoff. Native ARM64
 and final device qualification remain separate deliverables. Source integration
-does not establish packaged acceptance. The local
+does not close Security/Deployment approval or packaged acceptance. The local
 development path below remains available for API evaluation. Use the documented
 candidate procedure; do not invent service names, installed paths, or credential
 handoff steps.
