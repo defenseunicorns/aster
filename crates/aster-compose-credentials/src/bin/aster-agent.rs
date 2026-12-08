@@ -10,8 +10,11 @@ use std::{
 use aster_agent::{
     ClientToken,
     config::{ValidatedComposeAgentConfig, validate_compose_config_bytes},
-    credentials::{CredentialGeneration, StartupCredentials},
-    runtime::{AgentExit, AgentSignal, TokenReloadPolicy, run_customer_agent_with_credentials},
+    credentials::{CredentialGeneration, CredentialReason, StartupCredentials},
+    runtime::{
+        AgentExit, AgentRuntimeError, AgentSignal, TokenReloadPolicy,
+        run_customer_agent_with_credentials, wait_for_retained_runtime_cleanup,
+    },
 };
 use aster_compose_credentials::{
     ComposeActivation, ComposeProvisioningLoader, read_client_token_file,
@@ -37,7 +40,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run()) {
+    let result = runtime.block_on(run());
+    wait_for_retained_runtime_cleanup();
+    match result {
         Ok(Some(exit)) => ExitCode::from(exit_code(exit)),
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
@@ -58,13 +63,15 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
         }
         Invocation::Run(path) => {
             let config = load_digest_bound_config(&path)?;
-            let (credentials, mut loader) = load_compose_credentials()?;
             let signals = translated_signals()?;
             Ok(Some(
                 run_customer_agent_with_credentials(
                     config.into_runtime(),
-                    credentials,
-                    &mut loader,
+                    || {
+                        load_compose_credentials().map_err(|_| {
+                            AgentRuntimeError::Credential(CredentialReason::FileAccess)
+                        })
+                    },
                     signals,
                     TokenReloadPolicy::Disabled,
                 )

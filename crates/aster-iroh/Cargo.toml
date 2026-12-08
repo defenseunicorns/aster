@@ -20,6 +20,7 @@ iroh.workspace = true
 iroh-mdns-address-lookup = { workspace = true, optional = true }
 iroh-relay = { workspace = true, features = ["server", "test-utils"], optional = true }
 rustls.workspace = true
+sha2.workspace = true
 swarm-discovery = { workspace = true, optional = true }
 tokio.workspace = true
 

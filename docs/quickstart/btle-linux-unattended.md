@@ -92,7 +92,7 @@ Qualify the installed distribution source/backport, not only `uname` output.
 
 ```console
 cargo build --locked \
-  -p aster-ble-linux -p aster-agent -p asterctl \
+  -p aster-transport-startup -p aster-agent -p asterctl \
   --bin aster-btle-event --bin aster-agent --bin asterctl
 ```
 
