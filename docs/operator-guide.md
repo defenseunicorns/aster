@@ -365,9 +365,7 @@ an observed preflight, not a reservation; retain filesystem/database/journal
 and operational reserve beyond the logical object size. For a one-hour Blob,
 add `--ttl-ms 3600000`.
 Publication success means the Blob is durable on Node A; it does not wait for
-Node B. Wait for a later eligible contact before reading on Node B. For a
-large-object engineering run, retain the pipeline receipt and follow the
-[Blob streaming engineering runbook](validation/blob-streaming-engineering-runbook.md).
+Node B. Wait for a later eligible contact before reading on Node B.
 
 On Node B, inspect or wait for that exact publication before reading:
 
@@ -483,6 +481,14 @@ install -d -m 0700 "$ASTER_DEPLOYMENT_ROOT" \
   "$ASTER_STATE_DIR" "$ASTER_TRANSFER_DIR" \
   "$ASTER_DEPLOYMENT_ROOT/input"
 umask 077
+cleanup_compose_inputs() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+}
+trap cleanup_compose_inputs EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
 openssl rand -hex 32 > "$ASTER_TOKEN_INPUT"
 install -m 0600 /protected/inbox/node.astpb03 "$ASTER_BUNDLE_INPUT"
 ```
@@ -639,6 +645,15 @@ sha256sum "$ASTER_TRANSFER_DIR/map.bin" \
 The query and matching hashes demonstrate local durable recovery for those
 objects; they do not prove peer transfer.
 
+If Step 7 is not needed, remove the operator token now:
+
+```sh
+cleanup_compose_inputs
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+trap - EXIT
+```
+
 ### Step 7: connect this Docker node to a test device
 
 Keep the default deployment closed unless a remote peer is required. For a
@@ -729,6 +744,15 @@ docker compose -f "$ASTER_COMPOSE_FILE" -f "$ASTER_REMOTE_MESH_FILE" \
 Compare each received Blob with its source using `sha256sum`. A peer-side query
 and matching Blob hashes—not contact counters alone—prove transfer.
 
+After the last `asterctl` command, remove the operator token:
+
+```sh
+cleanup_compose_inputs
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+trap - EXIT
+```
+
 ### Compose boundaries
 
 - Application and health listeners are container-loopback-only.
@@ -740,10 +764,34 @@ and matching Blob hashes—not contact counters alone—prove transfer.
 
 ### Rotate or stop
 
-For rotation, create and select a new generation. Stop and check the current
-agent. Record approval and update the policy with the complete Compose
-procedure. Then use the failure-safe switch below. Do not use `docker compose
-restart`.
+For rotation, stage the new approved inputs and keep cleanup active:
+
+```sh
+cleanup_compose_inputs() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+}
+trap cleanup_compose_inputs EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
+openssl rand -hex 32 > "$ASTER_TOKEN_INPUT"
+install -m 0600 /protected/inbox/new-node.astpb03 "$ASTER_BUNDLE_INPUT"
+```
+
+Replace the bundle path with the approved new bundle. Run the Step 3 creation
+command. Select its new generation. Then remove both inputs and clear the
+trap. Stop and check the current agent. Record approval and update the policy
+with the complete Compose procedure. Then use the failure-safe switch below.
+Do not use `docker compose restart`.
+
+```sh
+cleanup_compose_inputs
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+trap - EXIT
+```
+
 For the default closed profile:
 
 ```sh

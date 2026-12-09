@@ -4,9 +4,10 @@ Clean Room — Privileged.
 
 ## Result
 
-All 17 checks passed locally on 2026-12-09. The run used a four-hour
-retention limit. A separate action authorization check also passed. Team
-acceptance is pending.
+All 17 checks passed locally on 2026-12-09 against the signed code source
+below. The run used a four-hour retention limit. A separate action
+authorization check also passed. Changes to the procedure after this run need
+an exact revision retest. Team acceptance is pending.
 
 The run used one local PC and one disposable Linux Docker daemon with
 `overlay2`. It did not qualify Docker Desktop, the PC, or Aster for
@@ -111,6 +112,12 @@ The wrong-action failure did not change policy A. The check used retention end
 `2026-12-09T19:21:26Z`. Its final redacted history SHA-256 was
 `aadc150ea474aa645a1509c246b154c8a821d9a2ddbbaf1dffd5eb8defe3fd4a`.
 The temporary policy and history were removed.
+
+## Procedure retest status
+
+Pending. The changed procedure needs a signed revision before the affected
+checks can name and test that exact revision. This record will add those
+results after the procedure commit.
 
 ## Boundaries
 

@@ -67,11 +67,15 @@ activate_selected_generation() {
     return 1
   fi
   if ! docker compose "$@" up -d --force-recreate preflight aster-agent; then
-    stop_after_failed_switch "$@" || true
+    if ! stop_after_failed_switch "$@"; then
+      return 1
+    fi
     return 1
   fi
   if ! docker compose "$@" run --rm verify; then
-    stop_after_failed_switch "$@" || true
+    if ! stop_after_failed_switch "$@"; then
+      return 1
+    fi
     return 1
   fi
 }
@@ -216,6 +220,14 @@ export ASTER_BUNDLE_INPUT="$ASTER_DEPLOYMENT_ROOT/input/mission.astpb03"
 install -d -m 0700 "$ASTER_DEPLOYMENT_ROOT" "$ASTER_GENERATION_PARENT" \
   "$ASTER_CONTROL_DIR" \
   "$ASTER_STATE_DIR" "$ASTER_TRANSFER_DIR" "$ASTER_DEPLOYMENT_ROOT/input"
+cleanup_failed_generation_inputs() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+}
+trap cleanup_failed_generation_inputs EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
 ```
 
 Protect both inputs under site policy. The generation creator wraps the token
@@ -256,17 +268,19 @@ The sole success line is
 `generation-<hex>` directory, inspect its non-secret `manifest.json`, and
 verify the directory and four files are owned by `$ASTER_UID:$ASTER_GID`.
 Credential files must be exactly `0400` or `0600`, singly linked, and unchanged.
-Remove the plaintext bundle input after creation. Keep the protected token
-input only while operator commands need it. On a creation failure, clean up
-plaintext input before any retry. Stop if cleanup fails.
+Remove both plaintext inputs after creation. Supply the token again only for a
+bounded operator command group. Remove it when that group ends. On a creation
+failure, clean up plaintext input before any retry. Stop if cleanup fails.
 
 ```sh
 export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-hex>"
 export ASTER_CREDENTIAL_GENERATION='<64-hex>'
 chmod 0500 "$ASTER_CREDENTIAL_GENERATION_DIR"
 find "$ASTER_CREDENTIAL_GENERATION_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
-rm -- "$ASTER_BUNDLE_INPUT"
+rm -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+test ! -e "$ASTER_TOKEN_INPUT"
 test ! -e "$ASTER_BUNDLE_INPUT"
+trap - EXIT
 ```
 
 The host-side `chmod` is idempotent and closes the directory if a desktop
@@ -370,7 +384,26 @@ if ! activate_selected_generation -f ./compose.yaml; then
   printf '%s\n' 'ERROR: activation failed' >&2
   exit 1
 fi
+```
+
+For the operator status command, use the site mechanism to supply
+`ASTER_TOKEN_INPUT` again. Then check and remove it:
+
+```sh
+test -f "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+case "$(stat -c '%u:%g %a %h' "$ASTER_TOKEN_INPUT")" in
+  "$ASTER_UID:$ASTER_GID 400 1"|"$ASTER_UID:$ASTER_GID 600 1") ;;
+  *) exit 1 ;;
+esac
+cleanup_operator_token() {
+  rm -f -- "$ASTER_TOKEN_INPUT"
+}
+trap cleanup_operator_token EXIT
 docker compose -f ./compose.yaml run --rm asterctl --json status
+rm -- "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_TOKEN_INPUT"
+trap - EXIT
 ```
 
 The verify helper makes an authenticated status request and compares the
@@ -416,7 +449,26 @@ required.
 
 ## Rotate, roll back, and retain
 
-Create a new immutable generation. Select it from its manifest:
+Use the site mechanism to supply the approved new token and bundle. Install
+cleanup before either write. Then repeat the immutable generation creation
+block above:
+
+```sh
+cleanup_failed_generation_inputs() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+}
+trap cleanup_failed_generation_inputs EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
+# The approved site mechanism writes both new inputs here.
+test -f "$ASTER_TOKEN_INPUT"
+test -f "$ASTER_BUNDLE_INPUT"
+chmod 0600 "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+```
+
+Select the new generation from its manifest:
 
 ```sh
 export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_GENERATION_PARENT/generation-<64-hex>"
@@ -433,7 +485,7 @@ approved site procedure. Then run preflight, recreate, and verify. Use
 `activate_selected_generation -f ./compose.yaml` for that switch. The state
 directory remains in place.
 
-Retain the prior generation only for the site's bounded rollback window. An
+Retain the prior generation only for the site's rollback time limit. An
 explicit rollback is allowed only when the authority confirms that the prior
 generation is still authorized, unexpired, present, and intact. Stop the
 current agent and verify the stop. Select the prior directory with the same
@@ -466,6 +518,15 @@ ASTER_RUNNING_AGENT_IDS="$(
 )"
 test -z "$ASTER_RUNNING_AGENT_IDS"
 umask 077
+cleanup_plaintext_backup() {
+  rm -f -- "$ASTER_BACKUP_WORK/credential-generation.tar" \
+    "$ASTER_BACKUP_WORK/SHA256SUMS"
+}
+trap cleanup_plaintext_backup EXIT
+test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -L "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -L "$ASTER_BACKUP_WORK/SHA256SUMS"
 tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
   -C "$ASTER_GENERATION_PARENT" "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
 (cd "$ASTER_BACKUP_WORK" && \
@@ -479,7 +540,8 @@ responsibilities. The site mechanism must encrypt the archive before it
 accepts the backup. It must then remove the plaintext work files. Keep the
 agent stopped until encryption, decryption, hash, and plaintext-cleanup checks
 pass. Then restart through the selected-site procedure and run live
-verification.
+verification. Keep the cleanup trap active until the site mechanism removes
+the plaintext work files.
 
 For a tested restore, first authorize the exact generation and stop the agent
 through the site procedure. Verify approval, retention, and integrity. Reject
@@ -488,6 +550,12 @@ Decrypt the archive into `ASTER_BACKUP_WORK`. Check its hash. Then check its
 exact member names and types before extraction:
 
 ```sh
+export ASTER_RECOVERY_ARCHIVE="$ASTER_BACKUP_WORK/credential-generation.tar"
+export ASTER_RECOVERY_CHECKSUMS="$ASTER_BACKUP_WORK/SHA256SUMS"
+cleanup_plaintext_recovery_input() {
+  rm -f -- "$ASTER_RECOVERY_ARCHIVE" "$ASTER_RECOVERY_CHECKSUMS"
+}
+trap cleanup_plaintext_recovery_input EXIT
 export ASTER_CREDENTIAL_GENERATION='<authorized-64-hex>'
 printf '%s\n' "$ASTER_CREDENTIAL_GENERATION" | \
   grep -Eq '^[0-9a-f]{64}$'
@@ -507,8 +575,6 @@ test -d "$ASTER_BACKUP_WORK"
 test ! -L "$ASTER_BACKUP_WORK"
 test "$(stat -c '%u:%g %a' "$ASTER_BACKUP_WORK")" = \
   "$ASTER_UID:$ASTER_GID 700"
-export ASTER_RECOVERY_ARCHIVE="$ASTER_BACKUP_WORK/credential-generation.tar"
-export ASTER_RECOVERY_CHECKSUMS="$ASTER_BACKUP_WORK/SHA256SUMS"
 ASTER_RECOVERY_QUARANTINE_CREATED=false
 ASTER_RECOVERY_INSTALLED=false
 cleanup_failed_recovery() {
@@ -625,7 +691,7 @@ generation passes preflight and live verification. Never merge files from
 generations. Keep the state directory in its original path.
 
 Remove the held prior generation only after live verification and the site
-recovery policy permit its cleanup. If recovery fails before install, remove
+recovery policy permits its cleanup. If recovery fails before install, remove
 the recovery work directory and keep the original generation. If recovery fails after
 the recovery directory is selected or the policy changes, keep the agent
 stopped and preserve both generations under the incident retention rule. Stop
@@ -633,8 +699,8 @@ further use if cleanup fails.
 
 This credential procedure does not back up or recover Aster application
 state. The Blob store binds its owner record to the exact database path and
-backing. A copied database can fail closed after restore. Use no copied-state
-recovery claim until Aster supplies and tests a supported mechanism.
+backing. A copied database can fail closed after restore. Do not claim
+copied-state recovery until Aster supplies and tests a supported mechanism.
 
 For suspected credential disclosure, stop the affected service if policy
 requires it, preserve approved forensic evidence without copying secrets into
@@ -650,16 +716,22 @@ preserves `ASTER_STATE_DIR`; use it for ordinary service cleanup. Final
 decommissioning is a separate authorized action.
 
 After the authority confirms that rollback and recovery are no longer allowed,
-remove the current policy record and check that its host path is absent. Run
-preflight. Record either the Aster `credential policy is unavailable` error or
-the Compose missing-source error. A different failure does not prove permission
-removal. Then stop the agent and verify the stop. If the stop fails, do not
-clean up or claim destruction. A non-current generation is already not
-permitted. Inspect the exact selected generation path and remove only that
-directory. Then remove the project. Inspect the exact state path before state
-cleanup:
+stop the agent and verify the stop. If the stop fails, do not remove permission,
+clean up, or claim destruction. Then remove the current policy record, sync the
+directory, and check that the policy path is absent. Run preflight. Record
+either the Aster
+`credential policy is unavailable` error or the Compose missing-source error. A
+different failure does not prove permission removal. A non-current generation
+is already not permitted. Inspect the exact selected generation path and remove
+only that directory. Then remove the project. Inspect the exact state path
+before state cleanup:
 
 ```sh
+stop_after_failed_switch -f ./compose.yaml
+test -f "$ASTER_CREDENTIAL_POLICY_FILE"
+test ! -L "$ASTER_CREDENTIAL_POLICY_FILE"
+test "$(stat -c '%u:%g %a %h' "$ASTER_CREDENTIAL_POLICY_FILE")" = \
+  "$ASTER_UID:$ASTER_GID 400 1"
 chmod 0600 "$ASTER_CREDENTIAL_POLICY_FILE"
 rm -- "$ASTER_CREDENTIAL_POLICY_FILE"
 sync -f "$ASTER_CONTROL_DIR"
@@ -682,11 +754,6 @@ else
 fi
 rm -- "$ASTER_POLICY_REJECT_OUTPUT"
 test ! -e "$ASTER_CREDENTIAL_POLICY_FILE"
-docker compose -f ./compose.yaml stop -t 40 aster-agent
-ASTER_RUNNING_AGENT_IDS="$(
-  docker compose -f ./compose.yaml ps --status running -q aster-agent
-)"
-test -z "$ASTER_RUNNING_AGENT_IDS"
 test "$ASTER_CREDENTIAL_GENERATION_DIR" = \
   "$ASTER_GENERATION_PARENT/generation-$ASTER_CREDENTIAL_GENERATION"
 test -d "$ASTER_CREDENTIAL_GENERATION_DIR"

@@ -267,9 +267,6 @@ surface. The field guidance above is for a future explicitly authorized manual
 evidence workflow only; it is not runtime authority and cannot create a support
 row.
 
-See the concise [Ring-1 Event](../validation/evidence/2026-11-05-cm4-btle-ring1-event-validation.md),
-[affected-kernel diagnostic](../validation/evidence/2026-11-06-cm4-btle-clean-restart-diagnostic.md),
-and [fixed-kernel restart](../validation/evidence/2026-11-06-cm4-btle-clean-restart-validation.md)
-summaries. One hardware stack does not qualify another, and this procedure does
+One hardware stack does not qualify another, and this procedure does
 not establish discovery support, multi-peer/controller operation, other data
 classes, packaging, performance thresholds, or production readiness.

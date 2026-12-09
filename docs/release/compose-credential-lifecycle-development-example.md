@@ -10,14 +10,16 @@ Clean Room — Privileged.
 - Aster operator: Andrii Sirak
 - Lifecycle authority: Andrii Sirak
 - Mission authority: Andrii Sirak
-- Acceptance: all local checks passed; team acceptance is pending
+- Acceptance: the prior local run passed; changed procedure checks are pending;
+  team acceptance is pending
 
 This annex uses [Decision 0048](../decisions/0048-compose-credential-lifecycle-procedures.md).
 It does not qualify Docker Desktop or prove production readiness.
 
 This run did not use direct Docker Desktop bind mounts. It used a disposable
-Linux Docker daemon with `overlay2`. The daemon used the bind mounts and file
-checks defined below. All 17 checks passed.
+Linux Docker daemon with `overlay2`. The prior 17-check run passed against the
+signed code source in the evidence. Changed procedure checks need a signed
+procedure revision and a new result.
 
 ## Local environment
 
@@ -150,11 +152,12 @@ generations stay encrypted. Docker Desktop cannot bind the host `/dev/shm`
 path. Thus, this delivery path is not memory-backed.
 
 Before each use, the operator decrypts only the required input or generation
-into the delivery root. After rotation, rollback, recovery, or destruction,
-the operator removes each inactive plaintext generation. After the last
-`asterctl` action, the operator removes the plaintext token. The run removes
-the full delivery root and GPG home after the final check. It does not claim
-`noswap`.
+into the delivery root. The operator removes both plaintext inputs after
+generation creation. If the operator runs `asterctl`, the operator decrypts
+the token only for that action and then removes it. After rotation, rollback,
+recovery, or destruction, the operator removes each inactive plaintext
+generation. The run removes the full delivery root and GPG home after the
+final check. It does not claim `noswap`.
 
 ### Local storage flow
 
@@ -227,6 +230,20 @@ For this development run, use the public token from
 this block. Do not use these public values outside a test.
 
 ```sh
+cleanup_input_encryption() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+  rm -f -- "$ASTER_ENCRYPTED_INPUT_DIR/client-token.gpg" \
+    "$ASTER_ENCRYPTED_INPUT_DIR/mission.astpb03.gpg"
+}
+trap cleanup_input_encryption EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
+test ! -e "$ASTER_ENCRYPTED_INPUT_DIR/client-token.gpg"
+test ! -L "$ASTER_ENCRYPTED_INPUT_DIR/client-token.gpg"
+test ! -e "$ASTER_ENCRYPTED_INPUT_DIR/mission.astpb03.gpg"
+test ! -L "$ASTER_ENCRYPTED_INPUT_DIR/mission.astpb03.gpg"
 printf '%s\n' 'compose-admin-token-canary-7f61b8' > "$ASTER_TOKEN_INPUT"
 install -m 0600 \
   /work/aster/bindings/testdata/non-production-provisioning.bundle \
@@ -241,12 +258,6 @@ test "$(stat -c '%u:%g %a' "$ASTER_BUNDLE_INPUT")" = \
 Encrypt each source file before the first plaintext copy is removed:
 
 ```sh
-cleanup_input_encryption() {
-  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
-  rm -f -- "$ASTER_ENCRYPTED_INPUT_DIR/client-token.gpg" \
-    "$ASTER_ENCRYPTED_INPUT_DIR/mission.astpb03.gpg"
-}
-trap cleanup_input_encryption EXIT
 gpg --batch --yes --trust-model always --recipient "$ASTER_GPG_FPR" \
   --output "$ASTER_ENCRYPTED_INPUT_DIR/client-token.gpg" \
   --encrypt "$ASTER_TOKEN_INPUT"
@@ -266,6 +277,14 @@ test -f "$ASTER_MISSION_AUTHORIZATION_FILE"
 test ! -L "$ASTER_MISSION_AUTHORIZATION_FILE"
 test "$ASTER_MISSION_DECISION" = permit
 test -n "$ASTER_MISSION_AUTHORITY"
+cleanup_failed_generation_inputs() {
+  rm -f -- "$ASTER_TOKEN_INPUT" "$ASTER_BUNDLE_INPUT"
+}
+trap cleanup_failed_generation_inputs EXIT
+test ! -e "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_BUNDLE_INPUT"
+test ! -L "$ASTER_BUNDLE_INPUT"
 gpg --batch --yes --pinentry-mode loopback \
   --passphrase-file "$ASTER_GPG_PASSPHRASE_FILE" \
   --output "$ASTER_TOKEN_INPUT" \
@@ -442,25 +461,45 @@ review_generation_history() {
   local generation="$1" reviewed
   mapfile -t reviewed < <(
     awk -v generation="$generation" '
-      /^Action: / { entry_action = substr($0, 9); next }
-      $0 == "Generation: " generation {
-        action = entry_action
-        selected = 1
-        found = 1
-        next
+      {
+        slot = (NR - 1) % 6
+        if (slot == 0) {
+          if ($0 !~ /^Action: (activate|rotate|recover|rollback|remove permission)$/) {
+            invalid = 1
+          }
+          entry_action = substr($0, 9)
+        } else if (slot == 1) {
+          entry_generation = substr($0, 13)
+          if ($0 !~ /^Generation: [0-9a-f]+$/ || length(entry_generation) != 64) {
+            invalid = 1
+          }
+        } else if (slot == 2) {
+          entry_decision = substr($0, 11)
+          if ($0 !~ /^Decision: (permit|reject|remove)$/) invalid = 1
+        } else if (slot == 3) {
+          entry_retention_end = substr($0, 16)
+          if (entry_retention_end != "none" && entry_retention_end !~ \
+              /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) {
+            invalid = 1
+          }
+        } else if (slot == 4) {
+          if ($0 !~ /^Authority: .+$/) invalid = 1
+        } else {
+          entry_source = substr($0, 18)
+          if ($0 !~ /^Source revision: [0-9a-f]+$/ || length(entry_source) != 40) {
+            invalid = 1
+          }
+          if (entry_generation == generation) {
+            found = 1
+            action = entry_action
+            decision = entry_decision
+            retention_end = entry_retention_end
+            if (decision == "remove") remove_found = "true"
+          }
+        }
       }
-      selected && /^Decision: / {
-        decision = substr($0, 11)
-        if (decision == "remove") remove_found = "true"
-        next
-      }
-      selected && /^Retention end: / {
-        retention_end = substr($0, 16)
-        next
-      }
-      selected && /^Source revision: / { selected = 0 }
       END {
-        if (!found) exit 1
+        if (NR % 6 != 0 || !found || invalid) exit 1
         print action
         print decision
         print retention_end
@@ -511,8 +550,8 @@ does not resist a malicious site authority. Aster does not keep a second
 lifecycle ledger.
 
 Rollback requires a new site decision that permits the prior generation.
-Destruction removes permission before local cleanup. Mission revocation and
-rekey stay separate.
+Destruction stops the agent before permission removal and local cleanup.
+Mission revocation and rekey stay separate.
 
 ## Procedures
 
@@ -522,7 +561,7 @@ rekey stay separate.
 | Activate and rotate | Current policy record and Compose preflight | Only the permitted generation starts and passes live verification. |
 | Back up and recover | GPG, `tar`, `sha256sum`, retention record, and restore test | The exact credential generation is restored and checked before use. |
 | Roll back | New approval and a new current policy record | The approved prior generation passes preflight and live verification. |
-| Destroy | Remove permission, stop the agent, then clean up local copies | The removed generation cannot start through the supported path. |
+| Destroy | Stop the agent, remove permission, then clean up local copies | The removed generation cannot start through the supported path. |
 | Protect the runtime | Controls and limits in the table below | Each required control passes. Each accepted gap stays explicit. |
 
 Application-state disaster recovery is outside this annex. A copied Aster
@@ -561,7 +600,9 @@ install_policy() {
   policy_temp="$(mktemp "$ASTER_CONTROL_DIR/.aster-credential-policy.XXXXXX")"
   printf '%s' "$policy_text" > "$policy_temp"
   chmod 0400 "$policy_temp"
+  sync -f "$policy_temp"
   mv -fT -- "$policy_temp" "$ASTER_CREDENTIAL_POLICY_FILE"
+  sync -f "$ASTER_CONTROL_DIR"
 }
 ```
 
@@ -571,7 +612,7 @@ Prepare A and B in this order:
 2. Run the decryption block.
 3. Run **Create an immutable generation** in the Compose guide. This creates A.
 4. Record A with the block below.
-5. Remove the remaining plaintext token. Run the decryption block again.
+5. Run the decryption block again.
 6. Run the same guide section. This creates B.
 7. Record B with the second block below.
 8. Run **Configure and validate without a daemon lifecycle test** in the guide.
@@ -709,11 +750,11 @@ expect_reject() {
 | 10 | `stop_agent; select_b; permit_generation activate "$ASTER_CREDENTIAL_GENERATION_A"` | Record an expired B permit. Run `expect_reject permit_generation recover "$ASTER_CREDENTIAL_GENERATION_B"`. | No agent runs. Policy permits A. |
 | 11 | `stop_agent; select_b; record_permit rotate "$ASTER_CREDENTIAL_GENERATION_B"; permit_generation rotate "$ASTER_CREDENTIAL_GENERATION_B"; activate_selected_generation -f ./compose.yaml` | Run `stop_agent; select_a; record_permit rollback "$ASTER_CREDENTIAL_GENERATION_A"; permit_generation rollback "$ASTER_CREDENTIAL_GENERATION_A"; activate_selected_generation -f ./compose.yaml`. Live checks pass. | A is live. Policy permits A. |
 | 12 | `start_b rotate` | Run `stop_agent; select_a; record_permit rollback "$ASTER_CREDENTIAL_GENERATION_A"; permit_generation rollback "$ASTER_CREDENTIAL_GENERATION_A"; export ASTER_AGENT_CONFIG_SHA256="$(printf '%064d' 0)"`. Run `expect_reject activate_selected_generation -f ./compose.yaml`. Run `export ASTER_AGENT_CONFIG_SHA256="$ASTER_GOOD_AGENT_CONFIG_SHA256"`. | No agent runs. A is selected. Policy permits A. The valid digest is set. |
-| 13 | `start_a rollback` | Run `record_remove "$ASTER_CREDENTIAL_GENERATION_B"`. Run `sha256sum "$ASTER_LIFECYCLE_HISTORY"`. | A is live. B is not permitted. B copies remain. |
-| 14 | Keep Check 13 state. | Run the Check 14 failed-stop block. Stop fails. Cleanup does not run. Report the incident to the site owner. | A is live. B copies remain. Work is stopped. |
-| 15 | Keep Check 14 state. | Record a later B recovery permit. Run `expect_reject permit_generation recover "$ASTER_CREDENTIAL_GENERATION_B"`. Run the Check 15 rejection and cleanup block. | A is live. Policy permits A. B copies are absent. |
+| 13 | `start_a rollback` | Record the history hash and retained B paths before destruction. | A is live. B has no remove entry. B copies remain. |
+| 14 | Keep Check 13 state. | Run the Check 14 failed-stop block. Stop fails. Permission removal and cleanup do not run. Report the incident to the site owner. | A is live. B has no remove entry. B copies remain. Work is stopped. |
+| 15 | Keep Check 14 state. | Run `stop_agent`. Run `record_remove "$ASTER_CREDENTIAL_GENERATION_B"`. Record the history hash. Then run the Check 15 rejection and cleanup block. | A is live. Policy permits A. B is not permitted. B copies are absent. |
 | 16 | Keep Check 15 state. | Run the Check 16 boundary record block. | No untested result is marked as passed. |
-| 17 | Keep Check 16 state. | Run `record_remove "$ASTER_CREDENTIAL_GENERATION_A"`. Run `sha256sum "$ASTER_LIFECYCLE_HISTORY"`. Run the guide destruction block, then the annex final cleanup block. | Test data, test keys, containers, and network are absent. |
+| 17 | Keep Check 16 state. | Run `stop_agent`. Run `record_remove "$ASTER_CREDENTIAL_GENERATION_A"`. Record the history hash. Run the guide destruction block, then the annex final cleanup block. | Test data, test keys, containers, and network are absent. |
 
 For Check 15, remove only the known B files and empty directories:
 
@@ -898,6 +939,14 @@ cleanup_check_7() {
     "$ASTER_BACKUP_WORK/partial.tar" "$ASTER_FAULT_LOG"
 }
 trap cleanup_check_7 EXIT
+test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -L "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -L "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -e "$ASTER_BACKUP_WORK/rejected.gpg"
+test ! -L "$ASTER_BACKUP_WORK/rejected.gpg"
+test ! -e "$ASTER_BACKUP_WORK/partial.tar"
+test ! -L "$ASTER_BACKUP_WORK/partial.tar"
 tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
   -C "$ASTER_GENERATION_PARENT" \
   "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
@@ -912,6 +961,8 @@ test ! -e "$ASTER_BACKUP_WORK/rejected.gpg"
 cleanup_plaintext_backup
 test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
 test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -L "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -L "$ASTER_BACKUP_WORK/SHA256SUMS"
 tar --acls --xattrs -cpf "$ASTER_BACKUP_WORK/credential-generation.tar" \
   -C "$ASTER_GENERATION_PARENT" \
   "$(basename "$ASTER_CREDENTIAL_GENERATION_DIR")"
@@ -1005,6 +1056,10 @@ cleanup_check_8() {
     "$ASTER_BACKUP_WORK/corrupt.tar" "$ASTER_FAULT_LOG"
 }
 trap cleanup_check_8 EXIT
+test ! -e "$ASTER_BACKUP_WORK/corrupt.gpg"
+test ! -L "$ASTER_BACKUP_WORK/corrupt.gpg"
+test ! -e "$ASTER_BACKUP_WORK/corrupt.tar"
+test ! -L "$ASTER_BACKUP_WORK/corrupt.tar"
 head -c 64 "$ASTER_ENCRYPTED_GENERATION_DIR/credential-generation.tar.gpg" \
   > "$ASTER_BACKUP_WORK/corrupt.gpg"
 if gpg --batch --yes --pinentry-mode loopback \
@@ -1033,6 +1088,13 @@ restore block removes both plaintext files on success or failure.
 ```sh
 test ! -e "$ASTER_BACKUP_WORK/credential-generation.tar"
 test ! -e "$ASTER_BACKUP_WORK/SHA256SUMS"
+test ! -L "$ASTER_BACKUP_WORK/credential-generation.tar"
+test ! -L "$ASTER_BACKUP_WORK/SHA256SUMS"
+cleanup_plaintext_recovery_input() {
+  rm -f -- "$ASTER_BACKUP_WORK/credential-generation.tar" \
+    "$ASTER_BACKUP_WORK/SHA256SUMS"
+}
+trap cleanup_plaintext_recovery_input EXIT
 gpg --batch --yes --pinentry-mode loopback \
   --passphrase-file "$ASTER_GPG_PASSPHRASE_FILE" \
   --output "$ASTER_BACKUP_WORK/credential-generation.tar" \
@@ -1070,6 +1132,9 @@ expect_reject permit_generation recover "$ASTER_CREDENTIAL_GENERATION_B"
 ### Check 14 fault commands
 
 ```sh
+export ASTER_HISTORY_BEFORE_FAILED_STOP="$(
+  sha256sum "$ASTER_LIFECYCLE_HISTORY"
+)"
 export ASTER_CLEANUP_SENTINEL="$ASTER_DEPLOYMENT_ROOT/cleanup-must-not-run"
 : > "$ASTER_CLEANUP_SENTINEL"
 failed_stop() {
@@ -1092,6 +1157,9 @@ test -e "$ASTER_CLEANUP_SENTINEL"
 test -n "$(
   docker compose -f ./compose.yaml ps --status running -q aster-agent
 )"
+test "$(sha256sum "$ASTER_LIFECYCLE_HISTORY")" = \
+  "$ASTER_HISTORY_BEFORE_FAILED_STOP"
+unset ASTER_HISTORY_BEFORE_FAILED_STOP
 rm -- "$ASTER_CLEANUP_SENTINEL"
 test ! -e "$ASTER_CLEANUP_SENTINEL"
 ```

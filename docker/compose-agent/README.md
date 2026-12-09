@@ -78,7 +78,7 @@ value as `ASTER_AGENT_CONFIG_SHA256`; preflight and the agent both fail closed
 if the mounted bytes differ. Also set `ASTER_UID`, `ASTER_GID`, `ASTER_STATE_DIR`,
 `ASTER_TRANSFER_DIR`, `ASTER_AGENT_IMAGE_DIGEST`, `ASTER_ADMIN_IMAGE_DIGEST`,
 `ASTER_CREDENTIAL_GENERATION_DIR`, `ASTER_CREDENTIAL_GENERATION`,
-`ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, and a unique
+`ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, `ASTER_TOKEN_INPUT`, and a unique
 `COMPOSE_PROJECT_NAME`. The image
 variables must contain immutable digest references such as
 `registry.example/aster-agent@sha256:<64-hex>`. Do not use mutable tags.
@@ -89,12 +89,25 @@ Run the custody-boundary shell block from the Compose guide in the same Bash
 session. Render and inspect before activation:
 
 ```sh
+test -f "$ASTER_TOKEN_INPUT"
+test ! -L "$ASTER_TOKEN_INPUT"
+case "$(stat -c '%u:%g %a %h' "$ASTER_TOKEN_INPUT")" in
+  "$ASTER_UID:$ASTER_GID 400 1"|"$ASTER_UID:$ASTER_GID 600 1") ;;
+  *) exit 1 ;;
+esac
+cleanup_operator_token() {
+  rm -f -- "$ASTER_TOKEN_INPUT"
+}
+trap cleanup_operator_token EXIT
 docker compose -f docker/compose-agent/compose.yaml config --format json
 if ! activate_selected_generation \
   -f docker/compose-agent/compose.yaml; then
   exit 1
 fi
 docker compose -f docker/compose-agent/compose.yaml run --rm asterctl --json status
+rm -- "$ASTER_TOKEN_INPUT"
+test ! -e "$ASTER_TOKEN_INPUT"
+trap - EXIT
 ```
 
 The default file publishes no host port. To accept mesh traffic from another
