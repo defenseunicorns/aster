@@ -4286,7 +4286,7 @@ mod tests {
         let responder = issue(&mut provisioner, 2);
         let (mut initiator_session, mut responder_session) =
             establish(&initiator, &responder).expect("establish session");
-        let offer = crate::event_pages::TransferProfileOfferV1::current();
+        let offer = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
             .expect("negotiate profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
@@ -4370,7 +4370,7 @@ mod tests {
         let responder = issue(&mut provisioner, 2);
         let (mut sender, mut receiver) =
             establish(&initiator, &responder).expect("establish session");
-        let offer = crate::event_pages::TransferProfileOfferV1::current();
+        let offer = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
             .expect("negotiate profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
@@ -4701,7 +4701,7 @@ mod tests {
         finite_entries: usize,
         durable_entries: usize,
     ) -> (Vec<u8>, Vec<(Vec<u8>, CustodyExpectation)>) {
-        let current = crate::event_pages::TransferProfileOfferV1::current();
+        let current = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let profiles = crate::event_pages::negotiate_transfer_profiles(&current, &current)
             .expect("negotiate current profiles");
         let digest = transfer_profile_digest(&current, &current, &profiles);
@@ -4783,7 +4783,7 @@ mod tests {
         protected: &[u8],
         custody: &[(Vec<u8>, CustodyExpectation)],
     ) {
-        let current = crate::event_pages::TransferProfileOfferV1::current();
+        let current = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let profiles = crate::event_pages::negotiate_transfer_profiles(&current, &current)
             .expect("negotiate current profiles");
         let digest = transfer_profile_digest(&current, &current, &profiles);

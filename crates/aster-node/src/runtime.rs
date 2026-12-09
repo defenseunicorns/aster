@@ -21689,9 +21689,6 @@ async fn sync_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => Err(NodeError::Protocol(
-                    "legacy Event turns are unsupported".into(),
-                )),
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -21730,9 +21727,6 @@ async fn sync_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => Err(NodeError::Protocol(
-                    "legacy Event turns are unsupported".into(),
-                )),
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -21786,9 +21780,6 @@ async fn serve_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => Err(NodeError::Protocol(
-                    "legacy Event turns are unsupported".into(),
-                )),
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -21820,9 +21811,6 @@ async fn serve_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => Err(NodeError::Protocol(
-                    "legacy Event turns are unsupported".into(),
-                )),
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -34585,9 +34573,9 @@ mod tests {
         )
         .expect("client receipt");
         assert_eq!(receipt.protected_frames, 0);
-        // Historical offer is readable, but cannot select a Blob data path.
+        // Event pages remain supported; only Blob lacks the current stream profile.
         let legacy = TransferProfileOfferV1::decode(&[
-            1, 5, 0, 5, 1, 0, 1, 0, 4, 1, 0, 1, 0, 3, 1, 0, 1, 0, 2, 1, 0, 1, 0, 1, 1, 0, 1,
+            1, 5, 0, 5, 1, 0, 1, 0, 4, 1, 0, 1, 0, 3, 1, 0, 1, 0, 2, 1, 0, 1, 0, 1, 1, 0, 2,
         ])
         .unwrap();
         if let Ok(response) = request_mission_frame(
@@ -34603,7 +34591,7 @@ mod tests {
             };
             assert!(
                 negotiate_transfer_profiles_for_semantic_version(
-                    SEMANTIC_PROTOCOL_V7,
+                    SEMANTIC_PROTOCOL_V9,
                     &legacy,
                     &peer,
                 )

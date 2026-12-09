@@ -234,7 +234,7 @@ pub fn fuzz_structured_v7_mechanics_frame(
 ) -> Option<Vec<u8>> {
     use crate::event_pages::{
         ChangePageEntry, ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventTurnPlanV1,
-        LegacyDifference, TransferProfileId, TransferProfileOfferV1, empty_set_commitment,
+        TransferProfileId, TransferProfileOfferV1, empty_set_commitment,
         event_difference_set_commitment, schedule_digest,
     };
     use crate::frame::{EventDirection, Frame};
@@ -255,7 +255,7 @@ pub fn fuzz_structured_v7_mechanics_frame(
     let schedule = schedule_digest(&scheduled);
     let transfer_profile_digest = [0x21; 32];
     let frame = match tag {
-        0xd1 => Frame::TransferProfileOffer(TransferProfileOfferV1::current()),
+        0xd1 => Frame::TransferProfileOffer(TransferProfileOfferV1::stream_v9()),
         0xd2 => Frame::EventTurnPlan(match 1 + (selector % 4) {
             1 => EventTurnPlanV1::PageActive {
                 direction,
@@ -265,13 +265,11 @@ pub fn fuzz_structured_v7_mechanics_frame(
                 scheduled_count: 1,
                 unscheduled_count: 0,
             },
-            2 => EventTurnPlanV1::LegacyActive {
+            2 => EventTurnPlanV1::PageBlindActive {
                 direction,
                 transfer_profile_digest,
-                difference: LegacyDifference::Exact {
-                    difference_count: 1,
-                    set_commitment,
-                },
+                scheduled_count: 1,
+                unscheduled_count: 0,
             },
             3 => EventTurnPlanV1::Empty {
                 direction,

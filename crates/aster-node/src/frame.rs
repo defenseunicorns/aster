@@ -4852,7 +4852,7 @@ mod tests {
         let digest = [2; 32];
         let schedule = schedule_digest(&scheduled);
         let frames = [
-            Frame::TransferProfileOffer(TransferProfileOfferV1::current()),
+            Frame::TransferProfileOffer(TransferProfileOfferV1::stream_v9()),
             Frame::EventTurnPlan(EventTurnPlanV1::Empty {
                 direction,
                 transfer_profile_digest: digest,
