@@ -12,14 +12,14 @@
 .\" }
 .\" ```
 .\" <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-.\" blob-status reports receiver-local durable state, not remote delivery, peer status, or convergence.
+.\" blob status reports receiver-local durable state, not remote delivery, peer status, or convergence.
 .\" <!-- ASTER-BLOB-CAPABILITY:END -->
 .SH NAME
 asterctl-blob-status \- inspect or wait for receiver-local Blob publication state
 .SH SYNOPSIS
 .SY asterctl
 .RI [ GLOBAL-OPTIONS ]
-.B blob-status
+.B blob status
 .BI \-\-publication-id " ID"
 .BI \-\-topic " TOPIC"
 .BI \-\-scope " SCOPE"
@@ -27,7 +27,7 @@ asterctl-blob-status \- inspect or wait for receiver-local Blob publication stat
 .RI [ \-\-poll-ms " N" ]
 .YS
 .SH DESCRIPTION
-.B asterctl blob-status
+.B asterctl blob status
 reports exact durable state held by the local Aster node for one authenticated
 profile-5 Blob publication identity and exact topic/scope selector.
 .PP

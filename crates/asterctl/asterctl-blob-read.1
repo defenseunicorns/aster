@@ -19,14 +19,14 @@ asterctl-blob-read \- read an authenticated Aster Blob to a new local file
 .SH SYNOPSIS
 .SY asterctl
 .RI [ GLOBAL-OPTIONS ]
-.B blob-read
+.B blob read
 .BI \-\-id " ID"
 .BI \-\-topic " TOPIC"
 .BI \-\-scope " SCOPE"
 .BI \-\-output " PATH"
 .YS
 .SH DESCRIPTION
-.B asterctl blob-read
+.B asterctl blob read
 streams a Blob from a running Aster agent into a newly created local file.
 It validates contiguous offsets, bounded pages, stable immutable metadata and
 TTL, the authenticated completion marker, and the exact declared total length.

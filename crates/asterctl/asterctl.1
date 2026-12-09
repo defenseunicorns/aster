@@ -33,15 +33,15 @@ Display node status. Default, if no command provided.
 Publish an Event. See
 .BR asterctl-publish (1)
 .TP
-.B blob-publish
+.B blob publish
 Publish a local file as a Blob. See
 .BR asterctl-blob-publish (1)
 .TP
-.B blob-read
+.B blob read
 Read a Blob to a new local file. See
 .BR asterctl-blob-read (1)
 .TP
-.B blob-status
+.B blob status
 Inspect or wait for receiver-local durable Blob publication state. See
 .BR asterctl-blob-status (1)
 .TP
@@ -122,7 +122,7 @@ with publication-recover and publication-retry. Acknowledge applied results
 with publication-ack. Retry, acknowledgement, and explicit publication-abandon
 take \-\-sequence N. Initialization is local and requires no token.
 .SH OPERATION KEYS
-Blob-publish and subscribe require
+Blob publish and subscribe require
 .BR "\-\-operation\-key KEY|auto" .
 Use an explicit key or auto to generate one.
 For retries, use the actual key from the previous attempt and the same request.

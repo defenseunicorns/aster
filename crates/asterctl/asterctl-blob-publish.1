@@ -19,7 +19,7 @@ asterctl-blob-publish \- publish a local file as an immutable Aster Blob
 .SH SYNOPSIS
 .SY asterctl
 .RI [ GLOBAL-OPTIONS ]
-.B blob-publish
+.B blob publish
 .BI \-\-file " PATH"
 .BI \-\-topic " TOPIC"
 .BI \-\-scope " SCOPE"
@@ -27,7 +27,7 @@ asterctl-blob-publish \- publish a local file as an immutable Aster Blob
 .RI [ BLOB-OPTIONS ]
 .YS
 .SH DESCRIPTION
-.B asterctl blob-publish
+.B asterctl blob publish
 publishes one nonempty regular file through a running Aster agent.
 The path remains local; file contents stream to the local agent. Metadata is sent first, followed by
 canonical bounded file chunks over one native HTTP/2 stream. The complete Blob
