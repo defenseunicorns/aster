@@ -35,7 +35,7 @@ See man page for usage details
 ```sh
 cargo build --locked -p asterctl
 ./target/debug/asterctl --help
-man -l crates/asterctl/asterctl.1
+man -l crates/asterctl/man/asterctl.1
 ```
 
 ## Verification
@@ -192,9 +192,7 @@ Check it on both publisher and receiver before a large transfer, but allow
 filesystem, database, journal, and operational reserve beyond the logical byte
 count.
 
-See [asterctl-blob-publish(1)](asterctl-blob-publish.1),
-[asterctl-blob-status(1)](asterctl-blob-status.1), and
-[asterctl-blob-read(1)](asterctl-blob-read.1).
+See [asterctl-blob(1)](man/asterctl-blob.1).
 
 ## Publish
 
@@ -283,7 +281,7 @@ only when deliberately discarding that pending operation. Transport errors do
 not trigger abandonment. TTL cleanup may retire Event content while its
 committed receipt remains recoverable until acknowledgement.
 
-See `asterctl publish --help` or [asterctl-publish(1)](asterctl-publish.1) for
+See `asterctl publish --help` or [asterctl-publish(1)](man/asterctl-publish.1) for
 publication options. Subscription creation retains its existing operation-key
 model until the separate client-ownership increment.
 
@@ -309,7 +307,7 @@ An omitted logical key applies no filter; `--logical-key ''` selects an empty ke
 The client reads incrementally, keeping a bounded RPC response in memory.
 If a response exceeds the agent's budget, it reduces the internal scan size
 and retries the same read. Other RPC errors stop the command.
-See [asterctl-query(1)](asterctl-query.1) for the command reference.
+See [asterctl-query(1)](man/asterctl-query.1) for the command reference.
 
 ## Subscribe
 
@@ -348,7 +346,7 @@ that key and the same parameters, the command exits with code `0` and prints
 its ID to stdout. Reusing the key with different parameters fails.
 JSON reports `inserted: false` for an identical existing subscription. This
 changes the previous CLI behavior, which returned code `1` for that retry.
-See [asterctl-subscribe(1)](asterctl-subscribe.1).
+See [asterctl-subscribe(1)](man/asterctl-subscribe.1).
 
 ## Subscriptions
 
@@ -365,7 +363,7 @@ are labeled Base64.
 JSON is an array with `subscriptionId`, `topic`, `scope`,
 `includeDescendantScopes`, and `operationKey`. IDs and operation keys use
 Base64; `scope` has no `/*` suffix. An empty list produces no text, or `[]`
-in JSON. See [asterctl-subscriptions(1)](asterctl-subscriptions.1).
+in JSON. See [asterctl-subscriptions(1)](man/asterctl-subscriptions.1).
 
 ## Unsubscribe
 
@@ -383,7 +381,7 @@ Prints `Subscription removed` or `Subscription already absent`; both succeed.
 With `--json`, prints `alreadyAbsent`: `false` when removed, `true` when already
 absent.
 
-See [asterctl-unsubscribe(1)](asterctl-unsubscribe.1).
+See [asterctl-unsubscribe(1)](man/asterctl-unsubscribe.1).
 
 ## Operation keys and manual recovery
 
