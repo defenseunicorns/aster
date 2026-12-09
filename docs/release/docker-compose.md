@@ -325,7 +325,8 @@ sha256sum "$ASTER_AGENT_CONFIG_FILE"
 export ASTER_AGENT_CONFIG_SHA256='<reviewed-64-lowercase-hex>'
 : "${ASTER_AGENT_IMAGE_DIGEST:?set verified local image ID or registry digest}"
 : "${ASTER_ADMIN_IMAGE_DIGEST:?set verified local image ID or registry digest}"
-export COMPOSE_PROJECT_NAME=aster-site-a
+: "${COMPOSE_PROJECT_NAME:=aster-site-a}"
+export COMPOSE_PROJECT_NAME
 docker compose -f ./compose.yaml config --format json \
   > /tmp/aster-compose.rendered.json
 ```
@@ -488,17 +489,85 @@ exact member names and types before extraction:
 
 ```sh
 export ASTER_CREDENTIAL_GENERATION='<authorized-64-hex>'
+printf '%s\n' "$ASTER_CREDENTIAL_GENERATION" | \
+  grep -Eq '^[0-9a-f]{64}$'
+test "$ASTER_AUTHORIZATION_GENERATION" = "$ASTER_CREDENTIAL_GENERATION"
+test "$ASTER_AUTHORIZATION_DECISION" = permit
+test "$ASTER_AUTHORIZATION_REMOVE_FOUND" = false
+if test "$ASTER_AUTHORIZATION_RETENTION_END" != none; then
+  test "$(date -u -d "$ASTER_AUTHORIZATION_RETENTION_END" +%s)" \
+    -ge "$(date -u +%s)"
+fi
+ASTER_RUNNING_AGENT_IDS="$(
+  docker compose -f ./compose.yaml ps --status running -q aster-agent
+)"
+test -z "$ASTER_RUNNING_AGENT_IDS"
+export ASTER_PRIOR_GENERATION_PARENT="$ASTER_GENERATION_PARENT"
+test -d "$ASTER_BACKUP_WORK"
+test ! -L "$ASTER_BACKUP_WORK"
+test "$(stat -c '%u:%g %a' "$ASTER_BACKUP_WORK")" = \
+  "$ASTER_UID:$ASTER_GID 700"
+export ASTER_RECOVERY_ARCHIVE="$ASTER_BACKUP_WORK/credential-generation.tar"
+export ASTER_RECOVERY_CHECKSUMS="$ASTER_BACKUP_WORK/SHA256SUMS"
+ASTER_RECOVERY_QUARANTINE_CREATED=false
+ASTER_RECOVERY_INSTALLED=false
+cleanup_failed_recovery() {
+  rm -f -- "$ASTER_RECOVERY_ARCHIVE" "$ASTER_RECOVERY_CHECKSUMS"
+  if test "$ASTER_RECOVERY_INSTALLED" = true; then
+    test ! -L "$ASTER_RECOVERY_GENERATION_DIR"
+    chmod 0700 "$ASTER_RECOVERY_GENERATION_DIR"
+    rm -f -- \
+      "$ASTER_RECOVERY_GENERATION_DIR/aster-client-token" \
+      "$ASTER_RECOVERY_GENERATION_DIR/aster-mission-activation" \
+      "$ASTER_RECOVERY_GENERATION_DIR/aster-provisioning-bundle" \
+      "$ASTER_RECOVERY_GENERATION_DIR/manifest.json"
+    rmdir -- "$ASTER_RECOVERY_GENERATION_DIR"
+  fi
+  if test "$ASTER_RECOVERY_QUARANTINE_CREATED" = true; then
+    test ! -L "$ASTER_RECOVERY_QUARANTINE_DIR"
+    chmod -R u+rwX "$ASTER_RECOVERY_QUARANTINE_DIR"
+    rm -f -- \
+      "$ASTER_RECOVERY_QUARANTINE_DIR/members" \
+      "$ASTER_RECOVERY_QUARANTINE_DIR/expected" \
+      "$ASTER_RECOVERY_QUARANTINE_DIR/actual"
+    if test -d "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME"; then
+      rm -f -- \
+        "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME/aster-client-token" \
+        "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME/aster-mission-activation" \
+        "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME/aster-provisioning-bundle" \
+        "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME/manifest.json"
+      rmdir -- "$ASTER_RECOVERY_QUARANTINE_DIR/$ASTER_RECOVERY_BASENAME"
+    fi
+    rmdir -- "$ASTER_RECOVERY_QUARANTINE_DIR"
+  fi
+}
+trap cleanup_failed_recovery EXIT
 export ASTER_RECOVERY_BASENAME="generation-$ASTER_CREDENTIAL_GENERATION"
 : "${ASTER_RECOVERY_PARENT:=$ASTER_GENERATION_PARENT}"
 export ASTER_RECOVERY_PARENT
+case "$ASTER_RECOVERY_PARENT" in
+  "$ASTER_GENERATION_PARENT") ;;
+  "${ASTER_APPROVED_RECOVERY_PARENT:-}")
+    test -n "${ASTER_APPROVED_RECOVERY_PARENT:-}" ;;
+  *) exit 1 ;;
+esac
+test -d "$ASTER_RECOVERY_PARENT"
+test ! -L "$ASTER_RECOVERY_PARENT"
+test "$(stat -c '%u:%g %a' "$ASTER_RECOVERY_PARENT")" = \
+  "$ASTER_UID:$ASTER_GID 700"
 export ASTER_RECOVERY_QUARANTINE_DIR="$ASTER_RECOVERY_PARENT/.recovery-$ASTER_CREDENTIAL_GENERATION"
-export ASTER_RECOVERY_ARCHIVE="$ASTER_BACKUP_WORK/credential-generation.tar"
-export ASTER_RECOVERY_CHECKSUMS="$ASTER_BACKUP_WORK/SHA256SUMS"
 test -f "$ASTER_RECOVERY_ARCHIVE"
 test -f "$ASTER_RECOVERY_CHECKSUMS"
+test ! -L "$ASTER_RECOVERY_ARCHIVE"
+test ! -L "$ASTER_RECOVERY_CHECKSUMS"
+for file in "$ASTER_RECOVERY_ARCHIVE" "$ASTER_RECOVERY_CHECKSUMS"; do
+  test "$(stat -c '%u:%g %a %h' "$file")" = \
+    "$ASTER_UID:$ASTER_GID 600 1"
+done
 (cd "$ASTER_BACKUP_WORK" && sha256sum --check SHA256SUMS)
 test ! -e "$ASTER_RECOVERY_QUARANTINE_DIR"
 install -d -m 0700 "$ASTER_RECOVERY_QUARANTINE_DIR"
+ASTER_RECOVERY_QUARANTINE_CREATED=true
 tar -tf "$ASTER_RECOVERY_ARCHIVE" \
   > "$ASTER_RECOVERY_QUARANTINE_DIR/members"
 printf '%s\n' \
@@ -529,12 +598,23 @@ for name in aster-client-token aster-mission-activation \
 done
 export ASTER_RECOVERY_GENERATION_DIR="$ASTER_RECOVERY_PARENT/$ASTER_RECOVERY_BASENAME"
 test ! -e "$ASTER_RECOVERY_GENERATION_DIR"
+chmod 0700 "$ASTER_RECOVERY_CHECKED_DIR"
 mv -T -- "$ASTER_RECOVERY_CHECKED_DIR" "$ASTER_RECOVERY_GENERATION_DIR"
+ASTER_RECOVERY_INSTALLED=true
+chmod 0500 "$ASTER_RECOVERY_GENERATION_DIR"
+test "$(stat -c '%u:%g %a' "$ASTER_RECOVERY_GENERATION_DIR")" \
+  = "$ASTER_UID:$ASTER_GID 500"
 rm -- "$ASTER_RECOVERY_QUARANTINE_DIR/members" \
   "$ASTER_RECOVERY_QUARANTINE_DIR/expected" \
   "$ASTER_RECOVERY_QUARANTINE_DIR/actual"
 rmdir -- "$ASTER_RECOVERY_QUARANTINE_DIR"
+ASTER_RECOVERY_QUARANTINE_CREATED=false
+rm -f -- "$ASTER_RECOVERY_ARCHIVE" "$ASTER_RECOVERY_CHECKSUMS"
+test ! -e "$ASTER_RECOVERY_ARCHIVE"
+test ! -e "$ASTER_RECOVERY_CHECKSUMS"
+trap - EXIT
 export ASTER_CREDENTIAL_GENERATION_DIR="$ASTER_RECOVERY_GENERATION_DIR"
+export ASTER_GENERATION_PARENT="$ASTER_RECOVERY_PARENT"
 ```
 
 Select the new directory only after these checks. Do not replace or merge an
@@ -607,12 +687,24 @@ ASTER_RUNNING_AGENT_IDS="$(
   docker compose -f ./compose.yaml ps --status running -q aster-agent
 )"
 test -z "$ASTER_RUNNING_AGENT_IDS"
-test "$(dirname "$ASTER_CREDENTIAL_GENERATION_DIR")" = "$ASTER_GENERATION_PARENT"
+test "$ASTER_CREDENTIAL_GENERATION_DIR" = \
+  "$ASTER_GENERATION_PARENT/generation-$ASTER_CREDENTIAL_GENERATION"
+test -d "$ASTER_CREDENTIAL_GENERATION_DIR"
+test ! -L "$ASTER_CREDENTIAL_GENERATION_DIR"
+test "$(stat -c '%u:%g %a' "$ASTER_CREDENTIAL_GENERATION_DIR")" = \
+  "$ASTER_UID:$ASTER_GID 500"
 find "$ASTER_CREDENTIAL_GENERATION_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
 chmod 0700 "$ASTER_CREDENTIAL_GENERATION_DIR"
-rm --one-file-system -r -- "$ASTER_CREDENTIAL_GENERATION_DIR"
+rm -f -- \
+  "$ASTER_CREDENTIAL_GENERATION_DIR/aster-client-token" \
+  "$ASTER_CREDENTIAL_GENERATION_DIR/aster-mission-activation" \
+  "$ASTER_CREDENTIAL_GENERATION_DIR/aster-provisioning-bundle" \
+  "$ASTER_CREDENTIAL_GENERATION_DIR/manifest.json"
+rmdir -- "$ASTER_CREDENTIAL_GENERATION_DIR"
 docker compose -f ./compose.yaml down
-test "$(dirname "$ASTER_STATE_DIR")" = "$ASTER_DEPLOYMENT_ROOT"
+test "$ASTER_STATE_DIR" = "$ASTER_DEPLOYMENT_ROOT/state"
+test -d "$ASTER_STATE_DIR"
+test ! -L "$ASTER_STATE_DIR"
 find "$ASTER_STATE_DIR" -maxdepth 1 -printf '%u:%g %m %f\n'
 rm --one-file-system -r -- "$ASTER_STATE_DIR"
 rm -f -- "$ASTER_TOKEN_INPUT"

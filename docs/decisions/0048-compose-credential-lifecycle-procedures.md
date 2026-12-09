@@ -162,7 +162,7 @@ site completes and links a successful retest.
 ## Completion
 
 Issue 55 can close only after the policy check is implemented, the
-[selected-site run](../validation/compose-credential-lifecycle-development-example.md)
+[selected-site run](../release/compose-credential-lifecycle-development-example.md)
 passes, and the site owner and Issue 55 assignee accept the linked evidence.
 A PR merge alone must not close Issue 55.
 
