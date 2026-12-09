@@ -4,8 +4,8 @@ This directory defines the first bounded Linux Docker Engine profile for the
 Compose credential provider. It uses ordinary file-backed Compose secrets, not
 Docker Swarm. The runtime image is `scratch`, runs as numeric UID/GID 10001 by
 default, has no shell or administration command, and receives exactly four
-fixed credential and policy mounts. Application and health listeners stay on container
-loopback; only the separate mesh listener is exposed to the Compose network.
+fixed policy and credential mounts. Application and health listeners stay on
+container loopback. Only the mesh listener is exposed to the Compose network.
 
 `compose.yaml` is intentionally canonical JSON-form YAML: JSON is a YAML subset
 accepted by Docker Compose.
@@ -24,9 +24,9 @@ agents require separate deployment projects and separately designed site
 networking, which this profile does not qualify.
 
 No Docker host profile is qualified. Rootless Docker, Docker Desktop, remote
-contexts, user namespace remapping, and other host variants are unqualified;
-there is no runtime harness that automatically accepts or rejects them. Docker
-Swarm is excluded. See the complete [manual operator procedure](../../docs/release/docker-compose.md).
+contexts, user namespace remapping, and other host variants are unqualified.
+Docker Swarm is excluded. See the complete
+[manual operator procedure](../../docs/release/docker-compose.md).
 The CI artifact includes this Compose model, its remote-mesh override, and
 configuration template; operator use requires no
 source checkout or local image build.
@@ -78,36 +78,17 @@ value as `ASTER_AGENT_CONFIG_SHA256`; preflight and the agent both fail closed
 if the mounted bytes differ. Also set `ASTER_UID`, `ASTER_GID`, `ASTER_STATE_DIR`,
 `ASTER_TRANSFER_DIR`, `ASTER_AGENT_IMAGE_DIGEST`, `ASTER_ADMIN_IMAGE_DIGEST`,
 `ASTER_CREDENTIAL_GENERATION_DIR`, `ASTER_CREDENTIAL_GENERATION`,
-`ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, `ASTER_TOKEN_INPUT`, and a unique
-`COMPOSE_PROJECT_NAME`. The image
+`ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, `ASTER_TOKEN_INPUT`, and a
+unique `COMPOSE_PROJECT_NAME`. The image
 variables must contain immutable digest references such as
 `registry.example/aster-agent@sha256:<64-hex>`. Do not use mutable tags.
-Create the protected policy file with the
-[permit procedure](../../docs/release/docker-compose.md#permit-one-generation)
-before the render.
-Run the custody-boundary shell block from the Compose guide in the same Bash
-session. Render and inspect before activation:
+Create the current policy and activate the generation with the
+[Compose procedure](../../docs/release/docker-compose.md). Start at **Custody
+boundary** and keep one Bash session. The short command below only renders the
+model:
 
 ```sh
-test -f "$ASTER_TOKEN_INPUT"
-test ! -L "$ASTER_TOKEN_INPUT"
-case "$(stat -c '%u:%g %a %h' "$ASTER_TOKEN_INPUT")" in
-  "$ASTER_UID:$ASTER_GID 400 1"|"$ASTER_UID:$ASTER_GID 600 1") ;;
-  *) exit 1 ;;
-esac
-cleanup_operator_token() {
-  rm -f -- "$ASTER_TOKEN_INPUT"
-}
-trap cleanup_operator_token EXIT
 docker compose -f docker/compose-agent/compose.yaml config --format json
-if ! activate_selected_generation \
-  -f docker/compose-agent/compose.yaml; then
-  exit 1
-fi
-docker compose -f docker/compose-agent/compose.yaml run --rm asterctl --json status
-rm -- "$ASTER_TOKEN_INPUT"
-test ! -e "$ASTER_TOKEN_INPUT"
-trap - EXIT
 ```
 
 The default file publishes no host port. To accept mesh traffic from another
@@ -124,12 +105,12 @@ Configure the remote peer with that host address and published UDP port, and
 permit the port in applicable host firewall policy. Omitting the override
 keeps the default deployment closed to inbound host traffic.
 
-For copyable status, Event, durable Blob, finite-TTL Blob, agent-replacement,
-and physical-peer commands, use the [operator runbook](../../docs/operator-guide.md#3-docker-compose-runbook).
+For copyable status, Event, durable Blob, agent-replacement, and physical-peer
+commands, use the [operator runbook](../../docs/operator-guide.md#3-docker-compose-runbook).
 
-Credential rotation recreates `preflight` and `aster-agent` together. `docker
-compose restart` is not a supported rotation operation because it does not apply
-a new Compose configuration. Preflight has no network and no state mount. Verification
+Credential rotation always uses `up -d --force-recreate`. `docker compose
+restart` is not a supported rotation operation because it does not apply a new
+Compose configuration. Preflight has no network and no state mount. Verification
 shares only the agent network namespace, receives the generation-bound client
 token and selected non-secret manifest, and has no state-directory access.
 
