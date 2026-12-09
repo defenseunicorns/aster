@@ -507,7 +507,7 @@ review_generation_history() {
       }
     ' "$ASTER_LIFECYCLE_HISTORY"
   )
-  test "${#reviewed[@]}" -eq 4
+  test "${#reviewed[@]}" -eq 4 || return 1
   export ASTER_AUTHORIZATION_GENERATION="$generation"
   export ASTER_AUTHORIZATION_ACTION="${reviewed[0]}"
   export ASTER_AUTHORIZATION_DECISION="${reviewed[1]}"
