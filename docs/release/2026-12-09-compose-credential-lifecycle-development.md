@@ -6,8 +6,8 @@ Clean Room — Privileged.
 
 All 17 checks passed locally on 2026-12-09 against the signed code source
 below. The run used a four-hour retention limit. A separate action
-authorization check also passed. Changes to the procedure after this run need
-an exact revision retest. Team acceptance is pending.
+authorization check also passed. The changed procedures also passed the exact
+revision retests below. Team acceptance is pending.
 
 The run used one local PC and one disposable Linux Docker daemon with
 `overlay2`. It did not qualify Docker Desktop, the PC, or Aster for
@@ -113,11 +113,56 @@ The wrong-action failure did not change policy A. The check used retention end
 `aadc150ea474aa645a1509c246b154c8a821d9a2ddbbaf1dffd5eb8defe3fd4a`.
 The temporary policy and history were removed.
 
-## Procedure retest status
+## Procedure retest
 
-Pending. The changed procedure needs a signed revision before the affected
-checks can name and test that exact revision. This record will add those
-results after the procedure commit.
+The full 17-check run above was not repeated. The retest covered each changed
+procedure and its changed failure paths.
+
+| Item | Value |
+|---|---|
+| Superseded procedure source | `f1108cacb58d640974b75e9e906e90b8c06e509e` |
+| Signed image code source | `1bfc369a287e86a39482bb35825e283aca81a909` |
+| Current signed procedure source | `5fa61f3cada8232e596c33724ba7aadabbf13b37` |
+| Docker daemon image | `docker@sha256:637dfe00c0d4978768f4037864ecf8cb35f7a7ca6125f588fda21846f324141f` |
+| Agent image | `sha256:3ce25b565dad2d5e5422e4412209bf082c7b6f1d1b480ff20142421875ee5f84` |
+| Admin image | `sha256:fbf48a53adcd10b68336ef7c5c54fefdc335073ab10f32b6c4ee060a5dbd46ce` |
+| Configuration SHA-256 | `15f3f67379f19a95fd4d04487f505ce56b8490c75f6c1d892b4d586126a5387a` |
+| Generation A | `f60c019b82283299589c79d86cda1177dc8dd1a61caac75b73b319f29a801815` |
+| Generation B | `2a7d4f4f243e8ca83d911d97c28628eaf3d80211a2af17b28df45931fe4d766d` |
+| Retention end | `2026-12-09T20:44:51Z` |
+| Test GPG fingerprint | `A6F0AFA640086B294D61476AFB543080D0460A2E` |
+| Signed history retest SHA-256 | `6a6a89e206ee6737be9b2005972fd60d64a5868731915cd6283fc35dd6f6e523` |
+
+Between the image code source and the procedure source, the only changes under
+`crates/aster-compose-credentials` and `docker/compose-agent` are their README
+files.
+
+The signed history retest used the four entries below. The authority was Andrii
+Sirak. Each entry named parser fix source
+`5fa61f3cada8232e596c33724ba7aadabbf13b37`. `Run limit` means
+`2026-12-09T20:44:51Z`.
+
+| Order | Action | Generation | Decision | Retention |
+|---:|---|---|---|---|
+| 1 | Activate | A | Permit | Run limit |
+| 2 | Rotate | B | Permit | Run limit |
+| 3 | Remove permission | B | Remove | None |
+| 4 | Remove permission | A | Remove | None |
+
+| Retest | Result |
+|---|---|
+| Input protection and two generation creations | Pass |
+| Activation, bounded status access, and rotation | Pass |
+| Backup link checks, encryption, recovery, and plaintext cleanup | Pass |
+| Failed generation creation and failed recovery cleanup | Pass |
+| Failed stop blocked permission removal and cleanup | Pass |
+| Normal stop, permission removal, and missing-policy rejection | Pass |
+| Valid, incomplete, and malformed history at `f1108ca` | Fail. Invalid history ended the strict shell. |
+| The same history checks at signed revision `5fa61f3` | Pass. Invalid history returned failure and the shell continued. |
+| Final local cleanup | Pass. The deployment, GPG home, containers, network, daemon, and daemon volume were absent. |
+
+The failed history check found a procedure defect. Revision `5fa61f3` fixed
+it. Its 32 shell blocks passed syntax checks. No retest failure remains open.
 
 ## Boundaries
 

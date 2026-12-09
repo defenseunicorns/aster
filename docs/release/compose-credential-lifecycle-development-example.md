@@ -10,16 +10,15 @@ Clean Room — Privileged.
 - Aster operator: Andrii Sirak
 - Lifecycle authority: Andrii Sirak
 - Mission authority: Andrii Sirak
-- Acceptance: the prior local run passed; changed procedure checks are pending;
-  team acceptance is pending
+- Acceptance: the local checks passed; team acceptance is pending
 
 This annex uses [Decision 0048](../decisions/0048-compose-credential-lifecycle-procedures.md).
 It does not qualify Docker Desktop or prove production readiness.
 
 This run did not use direct Docker Desktop bind mounts. It used a disposable
 Linux Docker daemon with `overlay2`. The prior 17-check run passed against the
-signed code source in the evidence. Changed procedure checks need a signed
-procedure revision and a new result.
+signed code source in the evidence. The changed procedure retests also passed
+against signed revisions in the evidence.
 
 ## Local environment
 
