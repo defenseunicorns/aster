@@ -46763,7 +46763,22 @@ mod tests {
                     .await
                     .is_ok_and(|page| page.as_bytes() == &blob_bytes[..1]);
                 if event_ready && state_ready && record_ready && blob_ready {
-                    break;
+                    // Data can be readable before the actor accounts for the
+                    // completed contact. Wait for both receipts before shutdown.
+                    let source_status = source
+                        .selected_events()
+                        .status()
+                        .await
+                        .expect("prepared-port source status");
+                    let receiver_status = receiver_events
+                        .status()
+                        .await
+                        .expect("prepared-port receiver status");
+                    if source_status.authenticated_contacts > 0
+                        && receiver_status.authenticated_contacts > 0
+                    {
+                        break;
+                    }
                 }
                 sleep(Duration::from_millis(20)).await;
             }
