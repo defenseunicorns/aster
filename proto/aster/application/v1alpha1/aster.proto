@@ -31,6 +31,25 @@ message PublicErrorDetail {
   optional uint32 retry_delay_ms = 4;
 }
 
+// One exact Blob topic/scope receive selector. Descendants are not implicit.
+message BlobReceiveInterest {
+  string topic = 1;
+  string scope = 2;
+}
+
+message GetBlobInterestsRequest {}
+
+message GetBlobInterestsResponse {
+  repeated BlobReceiveInterest interests = 1;
+}
+
+message SetBlobInterestsRequest {
+  // The complete replacement, at most 256 unique selectors.
+  repeated BlobReceiveInterest interests = 1;
+}
+
+message SetBlobInterestsResponse {}
+
 // AsterApplicationService is the process-local, high-level application API.
 //
 // The alpha surface exposes only the live Event, Blob, and status operations backed
@@ -38,6 +57,12 @@ message PublicErrorDetail {
 // cryptographic material, carriers, reconciliation mechanics, sealed bytes,
 // provisioning secrets, and stopped-only State/Record operations.
 service AsterApplicationService {
+  // GetBlobInterests reads the complete local receive policy.
+  rpc GetBlobInterests(GetBlobInterestsRequest) returns (GetBlobInterestsResponse);
+  // SetBlobInterests replaces the complete policy; empty disables receiving.
+  // Success follows a mission database commit, live application, and completion
+  // of receive cancellation.
+  rpc SetBlobInterests(SetBlobInterestsRequest) returns (SetBlobInterestsResponse);
   // GetStatus returns a bounded local synchronization snapshot.
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   // InspectBlobPublication returns Store-authoritative durable publication progress.

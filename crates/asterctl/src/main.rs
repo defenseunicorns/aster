@@ -1,5 +1,6 @@
 mod args;
 mod auth;
+mod blob_interests;
 mod blob_publish;
 mod blob_read;
 mod blob_status;
@@ -48,6 +49,7 @@ fn run() -> Result<(), (u8, String)> {
         args::Command::PublishHelp => return write_output(publish::HELP),
         args::Command::BlobPublishHelp => return write_output(blob_publish::HELP),
         args::Command::BlobReadHelp => return write_output(blob_read::HELP),
+        args::Command::BlobInterestsHelp => return write_output(blob_interests::HELP),
         args::Command::BlobStatusHelp => return write_output(blob_status::HELP),
         args::Command::QueryHelp => return write_output(query::HELP),
         args::Command::SubscribeHelp => return write_output(subscribe::HELP),
@@ -239,6 +241,20 @@ fn run() -> Result<(), (u8, String)> {
                 .map_err(|error| (1, error))?;
             output::read_blob(&metadata, rpc.json)
                 .map_err(|_| (1, "cannot format ReadBlob response".to_owned()))?
+        }
+        args::Command::BlobInterests(options, action) => {
+            let rpc = RpcContext::new(options)?;
+            let interests = rpc
+                .runtime
+                .block_on(client::blob_interests(
+                    rpc.address,
+                    &rpc.token,
+                    rpc.timeout,
+                    action,
+                ))
+                .map_err(|error| (1, error))?;
+            blob_interests::format(&interests, rpc.json)
+                .map_err(|_| (1, "cannot format Blob interests".into()))?
         }
         args::Command::BlobStatus(options, status) => {
             let rpc = RpcContext::new(options)?;

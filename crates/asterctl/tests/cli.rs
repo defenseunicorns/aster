@@ -131,6 +131,47 @@ fn help_needs_neither_token_nor_agent() {
 }
 
 #[test]
+fn blob_interests_commands_use_authenticated_public_rpc() {
+    for (words, procedure, response) in [
+        (
+            vec!["list"],
+            "GetBlobInterests",
+            vec![
+                0x0a, 17, 0x0a, 6, b'i', b'm', b'a', b'g', b'e', b's', 0x12, 7, b'm', b'i', b's',
+                b's', b'i', b'o', b'n',
+            ],
+        ),
+        (vec!["set", "images@mission"], "SetBlobInterests", vec![]),
+        (vec!["clear"], "SetBlobInterests", vec![]),
+    ] {
+        let (address, requests, server) = serve(
+            Ipv4Addr::LOCALHOST.into(),
+            "200 OK",
+            "application/proto",
+            &response,
+            Duration::ZERO,
+        );
+        let port = address.port().to_string();
+        let mut args = vec!["--token", TOKEN, "--port", &port, "blob", "interests"];
+        args.extend(words);
+        let output = cli(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(request.contains(&format!("AsterApplicationService/{procedure}")));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {TOKEN}"))
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn blob_status_missing_snapshot_succeeds_over_public_rpc() {
     let mut body = vec![0x0a, 32];
     body.extend([1_u8; 32]);

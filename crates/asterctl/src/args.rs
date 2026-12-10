@@ -31,6 +31,7 @@ COMMANDS:
   publication-abandon  Explicitly consume an unadmitted sequence; --sequence N
   publication-ack   Compact an applied committed result; --sequence N
                     Recovery/retry/abandon/ack require --journal PATH --client-id ID
+  blob interests    List, replace, or clear Blob receive interests
   blob-publish      Publish a file as a Blob
   blob-read         Read a Blob to a new file
   blob-status       Inspect or wait for a local Blob publication
@@ -73,6 +74,7 @@ pub enum Command {
     BlobPublishHelp,
     BlobReadHelp,
     BlobStatusHelp,
+    BlobInterestsHelp,
     QueryHelp,
     SubscribeHelp,
     SubscriptionsHelp,
@@ -91,6 +93,7 @@ pub enum Command {
     BlobPublish(Options, Box<BlobPublication>),
     BlobRead(Options, BlobRead),
     BlobStatus(Options, BlobStatus),
+    BlobInterests(Options, crate::blob_interests::Action),
     Query(Options, Query),
     Subscribe(Options, Subscription),
 }
@@ -113,6 +116,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut blob_publication: Option<BlobPublication> = None;
     let mut blob_read: Option<BlobRead> = None;
     let mut blob_status: Option<BlobStatus> = None;
+    let mut blob_interests: Option<Vec<String>> = None;
     let mut query: Option<Query> = None;
     let mut subscription: Option<Subscription> = None;
     let mut positional = false;
@@ -122,6 +126,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let arg = arg.to_str().ok_or("invalid argument; see --help")?;
         if journal_action.is_some() && !arg.starts_with('-') {
             return Err("publication journal commands accept options only; see --help".into());
+        }
+        if (positional || !arg.starts_with('-'))
+            && let Some(words) = blob_interests.as_mut()
+        {
+            words.push(arg.to_owned());
+            continue;
         }
         if unsubscribe && !arg.starts_with('-') {
             if subscription_id.is_some() {
@@ -153,7 +163,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if publication.is_some() {
+                return Ok(if blob_interests.is_some() {
+                    Command::BlobInterestsHelp
+                } else if publication.is_some() {
                     Command::PublishHelp
                 } else if blob_publication.is_some() {
                     Command::BlobPublishHelp
@@ -289,6 +301,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && !unsubscribe =>
             {
                 publication = Some(Publication::default())
+            }
+            "blob"
+                if inline.is_none()
+                    && !status
+                    && publication.is_none()
+                    && blob_publication.is_none()
+                    && blob_read.is_none()
+                    && blob_status.is_none()
+                    && query.is_none()
+                    && subscription.is_none()
+                    && !subscriptions
+                    && !unsubscribe
+                    && journal_action.is_none() =>
+            {
+                blob_interests = Some(Vec::new());
             }
             "blob-publish"
                 if inline.is_none()
@@ -576,6 +603,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             return Ok(Command::PublicationInitialize(journal_identity));
         }
     }
+    let blob_interests = blob_interests
+        .map(crate::blob_interests::parse)
+        .transpose()?;
     let options = Options {
         host,
         port,
@@ -583,7 +613,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         json,
         token: token.ok_or("specify --token or --token-file; see --help")?,
     };
-    Ok(if let Some(action) = journal_action {
+    Ok(if let Some(action) = blob_interests {
+        Command::BlobInterests(options, action)
+    } else if let Some(action) = journal_action {
         Command::PublicationAction(options, journal_identity, action, sequence)
     } else if let Some(publication) = publication {
         Command::Publish(options, Box::new(publication))

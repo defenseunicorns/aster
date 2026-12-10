@@ -340,12 +340,7 @@ fn protected_bytes_preserve_exact_options_and_origin_without_creating_state() {
             Scope::new("test/protected-runtime/record").expect("record scope"),
             false,
         )],
-    )
-    .with_blob(vec![SourceInterestSelector::new(
-        Topic::new("blob-bootstrap").expect("blob topic"),
-        Scope::new("test/protected-runtime/blob").expect("blob scope"),
-        false,
-    )]);
+    );
     let sync_interval = Duration::from_millis(73);
     let run_for = Some(Duration::from_secs(11));
     let application = NodeApplication::PongResponder;

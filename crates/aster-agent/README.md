@@ -29,18 +29,17 @@ feature and an already running agent at `127.0.0.1:8181`; pass its provisioned
 client token (without the `Bearer ` prefix). See the
 [agent quickstart](../../docs/quickstart/connect-agent.md) for local setup.
 
-Blob API access is independent of network receive policy. Strict schema v1/v2
-configuration defaults absent or empty `mesh.blob_interests` to receive none.
-A nonempty list accepts at most 256 unique canonical exact `TOPIC@SCOPE`
-selectors and requires explicit nonzero `storage.blob_depot.max_bytes`,
-`max_chunks`, and `max_variants`; all of these fields are restart-only. Mission
-route/content authorization remains authoritative, and authenticated peers can
-observe exact configured topic/scope interest metadata under the current
-policy. `receive_only` retains the selectors in configuration but performs
-zero Blob network work. Receiving through the mesh does not create an
-application subscription, and the agent does not expose the separate Rust Blob
-subscription surface. Older agents reject the new fields, so rollback must
-restore the older configuration shape as well as the executable.
+The mission database stores Blob receive interests. The node restores them before
+mesh startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
+to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
+topic/scope pairs; descendant scopes are not implicit.
+
+A successful replacement means the node has saved the list in the mission database,
+applied it, and stopped removed receives, including their storage workers.
+Unrelated transfers, serving, and stored data remain available. A dropped client
+waiter does not undo an admitted update; read the list or retry the complete
+replacement to resolve an uncertain result. The list survives restart.
+
 
 ### Connect client and borrowed response
 
@@ -217,11 +216,6 @@ recovery grammar without a deployed consumer.
 This agent surface also exposes capacity observation. Blob subscription, poll,
 acknowledgement, network-wide visibility, and Blob FFI lifetime fields remain
 outside this surface.
-
-The legacy binary flag `--blob-interest TOPIC@SCOPE` is repeatable but exists
-only for development/migration mode. Customer service deployments use strict
-schema v1 or v2 configuration; neither form grants public API access or creates
-an application subscription.
 
 ### Pipelined durable Event publication
 

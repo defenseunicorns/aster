@@ -26,7 +26,7 @@
 //! {
 //!   "schema": 1,
 //!   "surface": "node_api",
-//!   "semantic_v7_v8_profile": "4:BlobRangesStreamV1",
+//!   "semantic_v7_v8_profile": null,
 //!   "semantic_v9_profile": "5:BlobStreamV1",
 //!   "map_unit": "1048576-byte native plaintext segment",
 //!   "record": "ASTRBS02, at most 1048706 bytes",
@@ -34,13 +34,11 @@
 //! }
 //! ```
 //! <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-//! Semantic v7/v8 selects profile 4 BlobRangesStreamV1; semantic v9 selects profile 5 BlobStreamV1. Profile 5 maps 1,048,576-byte plaintext segments into append-only ASTRBS02 records of at most 1,048,706 bytes and sends one complete length-prefixed record per DATA body, at most 1,048,710 bytes, without repacking or re-encryption.
+//! Blob transfer requires semantic v9 with profile 5 BlobStreamV1. Profile 5 maps 1,048,576-byte plaintext segments into append-only ASTRBS02 records of at most 1,048,706 bytes and sends one complete length-prefixed record per DATA body, at most 1,048,710 bytes, without repacking or re-encryption.
 //! <!-- ASTER-BLOB-CAPABILITY:END -->
 //!
-//! Profile 5 uses receiver-authoritative checkpoints; profile 4 keeps its
-//! historical bounds, v7 is durable-only, and v8 adds authenticated finite
-//! custody. Semantic v5/v6 Blob intent fails instead of falling back to a
-//! historical carrier path.
+//! Profile 5 uses receiver-authoritative checkpoints. Older semantic versions
+//! continue to support their other application lanes without Blob transfer.
 //! Shutdown and zeroization close live application
 //! admission before releasing the actor's store authority, so retained handles
 //! fail closed with [`application::ApplicationErrorKind::StateUnavailable`].
@@ -335,9 +333,6 @@ pub fn fuzz_structured_v7_mechanics_frame(
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_decode_mechanics_frame(input: &[u8]) -> bool {
-    if input.starts_with(b"ABRS") {
-        return runtime::blob_ranges_stream::fuzz_schedule(input);
-    }
     let Ok(frame) = frame::Frame::decode(input) else {
         return false;
     };

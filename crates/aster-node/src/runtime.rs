@@ -3,8 +3,8 @@ use crate::application::EventPublishRequest;
 
 #[cfg(test)]
 use aster_redb_store::{
-    EventOnceOutcome, EventOperationKey, EventOperationRequest, EventOperationResolution,
-    ReservedEventOnceCommit,
+    BlobCarrierObjectId, BlobSourceStageOutcome, EventOnceOutcome, EventOperationKey,
+    EventOperationRequest, EventOperationResolution, ReservedEventOnceCommit,
 };
 
 use std::{
@@ -35,7 +35,7 @@ use std::os::unix::{
     fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
 };
 #[cfg(test)]
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 
 use aster_contact::{CarrierPeerEvidence, ContactError, ContactErrorKind, OrderedContact};
 #[cfg(any(test, feature = "transport-startup-internal"))]
@@ -53,19 +53,17 @@ use aster_iroh::{
     PreparedNearbyDiscoveryBrowser,
 };
 use aster_mesh::{
-    AuthenticatedBlobCustodyContactV1, BLOB_STREAM_SEGMENT_BYTES, BlobContentVerification,
-    BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyTransferId, BlobError, BlobId,
-    BlobPhysicalLineage, ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope, CustodyClaims,
-    CustodyError, CustodyExpectation, CustodyHop, CustodySample, CustodyTransferClaims,
-    CustodyTransferId, EventContentVerification, EventRouteLineage, MAX_CUSTODY_WRAPPER_BYTES,
+    BLOB_STREAM_SEGMENT_BYTES, BlobContentVerification, BlobId, BlobPhysicalLineage,
+    ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope, CustodyClaims, CustodyError,
+    CustodyExpectation, CustodyHop, CustodySample, CustodyTransferClaims, CustodyTransferId,
+    EventContentVerification, EventRouteLineage, MAX_CUSTODY_WRAPPER_BYTES,
     MIN_CUSTODY_SEMANTIC_VERSION, NodeId, Priority, ProvisioningAccess, ProvisioningLoadId,
     ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
     ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES, RecordContentVerification,
     ReferenceEnvelopeSealer, ReferenceProvisioner, RouteVerifiedEventEnvelope,
     RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope, ScopeRekeyRecipient,
-    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobContentCompletion,
-    VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan, VerifiedControlEnvelope,
-    VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
+    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobStreamPublicationSource,
+    VerifiedControlEnvelope, VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
 };
 use aster_negentropy::{
     DEFAULT_FRAME_SIZE_LIMIT, Difference, Initiator, InitiatorStep, MAX_CARDINALITY_LIMIT,
@@ -73,28 +71,23 @@ use aster_negentropy::{
 };
 use aster_profile::{InventorySnapshot, ItemId};
 use aster_redb_store::{
-    ApplyOutcome, BlobCapacityGcTarget, BlobCarrierAppendOutcome, BlobCarrierCommitOutcome,
-    BlobCarrierFetchCursor, BlobCarrierObjectId, BlobCarrierPrefixStatus, BlobDepotCompletion,
-    BlobDepotLimits, BlobLeaseLimits, BlobLifecycleLimits, BlobMaintenanceBudget,
-    BlobMaintenanceProgress, BlobSemanticId, BlobSourceProjection, BlobSourceRetention,
-    BlobSourceStageOutcome, BlobStoreError, BlobTransferId, BlobVariantId, ControlOutcome,
-    ControlPolicySnapshot, ControlRejectionReason, ControlTransferId, CustodyObjectKey,
-    CustodyPeerApplyDisposition, CustodyPeerApplyEvidence, CustodyPeerSelectorRevision,
-    CustodyPolicyRevision, CustodyPressureDemand, CustodyQuota, CustodyReconciliationEvidence,
-    CustodyReconciliationSelection, CustodySendAuthorization, CustodySenderProjection,
-    CustodyStoreError, CustodyUsage, EventOperationAuditProgress, EventOperationAuditState,
-    EventOperationAuditStatus, EventOperationLimits, EventPageAttemptCursor,
-    EventPageAttemptCursorUpdate, EventPublicationIntent, EventPublicationSpec,
-    EventReplicationPolicySnapshot, EventSemanticId, EventSubscriptionKey, EventSubscriptionMode,
-    EventSubscriptionSpec, EventTransferId, LocalCustodyCheckpoint, MAX_BLOB_NETWORK_RANGE_BYTES,
-    MAX_BLOB_NETWORK_SOURCE_BYTES, MAX_BLOB_NETWORK_STAGING_ROWS, MAX_CUSTODY_PAGE,
-    MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE, MAX_MUTABLE_TRANSFER_CURSOR_PEERS,
-    MAX_NETWORK_BLOB_BYTES, MAX_NETWORK_BLOB_CHUNKS, MAX_ROUTE_CACHE_ITEMS,
-    MutableTransferCursorClass, MutableTransferCursorMode, NumberedEventOperationRequest,
-    NumberedEventPublishOutcome, PendingBlobLifetimeTransition, PendingBlobSource,
-    PreparedBlobCustodySend, RecordSenderProjection, RecordTransferId, RejectedControl,
-    ReservedNumberedEventCommit, RetainedBlobSource, RouteCacheOutcome,
-    ScopeRekeyPublicationIntent, StateSenderProjection, StateTransferId, Store,
+    ApplyOutcome, BlobCapacityGcTarget, BlobDepotCompletion, BlobDepotLimits, BlobLeaseLimits,
+    BlobLifecycleLimits, BlobMaintenanceBudget, BlobMaintenanceProgress, BlobSemanticId,
+    BlobSourceProjection, BlobSourceRetention, BlobStoreError, BlobTransferId, BlobVariantId,
+    ControlOutcome, ControlPolicySnapshot, ControlRejectionReason, ControlTransferId,
+    CustodyObjectKey, CustodyPeerApplyDisposition, CustodyPeerApplyEvidence,
+    CustodyPeerSelectorRevision, CustodyPolicyRevision, CustodyPressureDemand, CustodyQuota,
+    CustodyReconciliationEvidence, CustodyReconciliationSelection, CustodySendAuthorization,
+    CustodySenderProjection, CustodyStoreError, CustodyUsage, EventOperationAuditProgress,
+    EventOperationAuditState, EventOperationAuditStatus, EventOperationLimits,
+    EventPageAttemptCursor, EventPageAttemptCursorUpdate, EventPublicationIntent,
+    EventPublicationSpec, EventReplicationPolicySnapshot, EventSemanticId, EventSubscriptionKey,
+    EventSubscriptionMode, EventSubscriptionSpec, EventTransferId, LocalCustodyCheckpoint,
+    MAX_BLOB_NETWORK_STAGING_ROWS, MAX_CUSTODY_PAGE, MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE,
+    MAX_MUTABLE_TRANSFER_CURSOR_PEERS, MAX_ROUTE_CACHE_ITEMS, MutableTransferCursorClass,
+    MutableTransferCursorMode, NumberedEventOperationRequest, NumberedEventPublishOutcome,
+    RecordSenderProjection, RecordTransferId, RejectedControl, ReservedNumberedEventCommit,
+    RouteCacheOutcome, ScopeRekeyPublicationIntent, StateSenderProjection, StateTransferId, Store,
     StoreBackingIdentity, StoreError, StoreInspection, StoreLimits, StoreZeroizationState,
     StoredBlob, StoredControl, StoredControlEffect, StoredEvent, StoredEventTransfer, StoredRecord,
     StoredState, TransferLease, ZeroizationArtifact, ZeroizationIntent, ZeroizationStore,
@@ -119,9 +112,9 @@ use zeroize::Zeroize as _;
 #[path = "runtime/blob_progress_test.rs"]
 mod blob_progress_test;
 
-pub(crate) mod blob_ranges_stream;
+mod blob_receive_policy;
 #[cfg(test)]
-mod blob_ranges_stream_test;
+mod blob_receive_policy_test_hooks;
 pub(crate) mod blob_stream;
 #[cfg(test)]
 #[path = "runtime/convergence_test.rs"]
@@ -172,10 +165,10 @@ use crate::{
     },
     format_node_id, format_path_field, format_receipt_field,
     frame::{
-        BlobInterest, BlobInterestSelector, BlobObjectId, BlobRangeDisposition,
-        BlobStreamSourceOfferV1, BridgeRouteDisposition, EventApplyDisposition, EventDirection,
-        EventInterest, EventInterestSelector, Frame, FrameEmissionPolicy, MAX_EVENT_INTEREST_BYTES,
-        MAX_OBJECT_BYTES, MutableApplyDisposition, MutableClass, MutableTransferId,
+        BlobInterest, BlobInterestSelector, BlobStreamSourceOfferV1, BridgeRouteDisposition,
+        EventApplyDisposition, EventDirection, EventInterest, EventInterestSelector, Frame,
+        FrameEmissionPolicy, MAX_EVENT_INTEREST_BYTES, MAX_OBJECT_BYTES, MutableApplyDisposition,
+        MutableClass, MutableTransferId,
     },
     mission::{
         HybridMissionSession, MissionHandshakeReceipt, MissionPeerBinding, MissionPeerExpectation,
@@ -408,12 +401,7 @@ const EVENT_LANE_DEFER_EXCHANGE_BYTES: usize =
     2 * (DIRECTION_ONLY_PLAINTEXT_BYTES + APPLICATION_PROTECTION_OVERHEAD_BYTES);
 const EXCHANGE_FRAMES: usize = 2;
 const MIN_MUTABLE_SEMANTIC_VERSION: u16 = 4;
-const MIN_BLOB_NETWORK_SEMANTIC_VERSION: u16 = 5;
 const MIN_EVENT_BRIDGE_SEMANTIC_VERSION: u16 = 6;
-// Contact-driven pending cleanup belongs to the selected multi-range stream,
-// not the legacy v5/v6 Blob-network accounting boundary above.
-const MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION: u16 = SEMANTIC_PROTOCOL_V7;
-const _: () = assert!(MIN_BLOB_NETWORK_SEMANTIC_VERSION < MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION);
 const MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION: usize = 8;
 // Semantic v7 runs EventBridge after Event. Its selected runtime reserve proves
 // one opaque route in each direction plus both finishes; unsent routes remain
@@ -477,15 +465,6 @@ const MUTABLE_FETCH_RESULT_EXCHANGE_BYTES: usize =
 const MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES: usize = MUTABLE_OBJECT_PLAINTEXT_MAX_BYTES
     + MUTABLE_APPLY_PLAINTEXT_BYTES
     + 2 * APPLICATION_PROTECTION_OVERHEAD_BYTES;
-const MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES: usize =
-    crate::frame::BLOB_CUSTODY_CLAIM_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES: usize =
-    crate::frame::BLOB_CUSTODY_DIGEST_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES: usize = MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
-    + MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES
-    + MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES: usize =
-    MUTABLE_FETCH_RESULT_EXCHANGE_BYTES + 2 * MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES;
 const MUTABLE_LANE_GUARANTEED_ITEMS: usize = 1;
 const MUTABLE_LANE_RECONCILIATION_EXCHANGES: usize = 2 * MUTABLE_RECONCILIATION_ROUNDS as usize + 2;
 const MUTABLE_LANE_FULL_GUARANTEE_BYTES: usize = MUTABLE_LANE_RECONCILIATION_EXCHANGES
@@ -499,26 +478,17 @@ const MUTABLE_CONTACT_RESERVE_BYTES: usize = 2 * MUTABLE_INTEREST_EXCHANGE_MAX_B
     + MUTABLE_FETCH_LANES_PER_CONTACT * MUTABLE_FETCH_RESULT_EXCHANGE_BYTES;
 const MUTABLE_CONTACT_RESERVE_EXCHANGES: usize =
     2 + 4 * MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES + MUTABLE_FETCH_LANES_PER_CONTACT;
-const BLOB_RANGE_FETCH_PLAINTEXT_BYTES: usize =
-    4 + 1 + 1 + 32 + 33 + 8 + 8 + 4 + crate::frame::BLOB_CONTENT_PROOF_BYTES;
-const BLOB_RANGE_PLAINTEXT_MAX_BYTES: usize =
-    4 + 1 + 1 + 32 + 33 + 8 + 8 + 4 + 1 + 4 + crate::frame::MAX_BLOB_RANGE_BYTES;
-// Keep the inherited lane allocation: three exchanges and 17,127 bytes.
-// A minimum nonempty stream (schedule, acceptance, data, terminal) fits it.
-const BLOB_CARRIER_LANE_RESERVE_EXCHANGES: usize = 3;
-const BLOB_CARRIER_LANE_RESERVE_BYTES: usize = 17_127;
-const BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES: usize = 2 * BLOB_CARRIER_LANE_RESERVE_EXCHANGES;
-const BLOB_CARRIER_CONTACT_RESERVE_BYTES: usize = 2 * BLOB_CARRIER_LANE_RESERVE_BYTES;
-const MUTABLE_V5_CONTACT_RESERVE_BYTES: usize = 2 * MUTABLE_INTEREST_EXCHANGE_MAX_BYTES
-    + BLOB_INTEREST_EXCHANGE_MAX_BYTES
-    + 6 * MUTABLE_LANE_FULL_GUARANTEE_BYTES
-    + 3 * MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
-    + BLOB_CARRIER_CONTACT_RESERVE_BYTES;
-const MUTABLE_V8_CONTACT_RESERVE_BYTES: usize = MUTABLE_V5_CONTACT_RESERVE_BYTES
-    + 2 * (MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES - MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES)
-    + (MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES - MUTABLE_FETCH_RESULT_EXCHANGE_BYTES);
-const MUTABLE_V5_CONTACT_RESERVE_EXCHANGES: usize =
-    3 + 6 * MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES + 3 + BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
+// Preserve the selected profile5 allowance after the Event lane.
+const PROFILE5_POST_EVENT_RESERVE_BYTES: usize = 32_407_284;
+const PROFILE5_POST_EVENT_RESERVE_EXCHANGES: usize = 804;
+const PROFILE5_EVENT_TURN_RESERVE_BYTES: usize = 32_406_730;
+const PROFILE5_FOLLOWUP_RESERVE_BYTES: usize =
+    PROFILE5_POST_EVENT_RESERVE_BYTES - MUTABLE_CONTACT_RESERVE_BYTES;
+const PROFILE5_FOLLOWUP_RESERVE_EXCHANGES: usize =
+    PROFILE5_POST_EVENT_RESERVE_EXCHANGES - MUTABLE_CONTACT_RESERVE_EXCHANGES;
+const PROFILE5_MINIMAL_RESERVE_BYTES: usize =
+    BLOB_INTEREST_EXCHANGE_MAX_BYTES + 2 * MUTABLE_LANE_DEFER_EXCHANGE_BYTES + 34_254;
+const PROFILE5_MINIMAL_RESERVE_EXCHANGES: usize = 9;
 const CONTACT_DEADLINE: Duration = Duration::from_secs(30);
 
 struct AuthenticatedContactProgress {
@@ -794,20 +764,18 @@ const MUTABLE_V5_CLASSES: [MutableClass; 3] = [
 
 fn mutable_classes_for_semantic(semantic_version: u16) -> &'static [MutableClass] {
     match semantic_version {
-        SEMANTIC_PROTOCOL_V7.. => &MUTABLE_V5_CLASSES,
         MIN_MUTABLE_SEMANTIC_VERSION.. => &MUTABLE_V4_CLASSES,
         _ => &[],
     }
 }
 
-const ACTIVE_RECONCILIATION_CLASSES: &str =
-    "event,state,record,blob-v9-profile5-v7-v8-profile4-compat";
+const ACTIVE_RECONCILIATION_CLASSES: &str = "event,state,record,blob-v9-profile5";
 const READY_RECONCILIATION_CLASSES: &str =
-    "event,state,record,blob-v9-profile5-v7-v8-profile4-compat,event-bridge-v6-opt-in";
+    "event,state,record,blob-v9-profile5,event-bridge-v6-opt-in";
 const ORDERED_EVENT_RECONCILIATION_CLASSES: &str = "event";
 
 const fn contact_reconciliation_classes(semantic_version: u16) -> &'static str {
-    if semantic_version >= SEMANTIC_PROTOCOL_V7 {
+    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
         "event,state,record,blob,event-bridge-opt-in"
     } else if semantic_version >= MIN_EVENT_BRIDGE_SEMANTIC_VERSION {
         "event,state,record,event-bridge-opt-in"
@@ -829,19 +797,13 @@ struct ContactReserve {
 
 fn post_event_reserve(semantic_version: u16) -> Option<ContactReserve> {
     match semantic_version {
-        SEMANTIC_PROTOCOL_V8.. => Some(ContactReserve {
-            items: 6 * MUTABLE_LANE_GUARANTEED_ITEMS + 1 + EVENT_BRIDGE_CONTACT_RESERVE_ITEMS,
-            protected_frames: MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
+        SEMANTIC_PROTOCOL_V9.. => Some(ContactReserve {
+            items: 7 + EVENT_BRIDGE_CONTACT_RESERVE_ITEMS,
+            protected_frames: PROFILE5_POST_EVENT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
                 + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
-            protected_bytes: MUTABLE_V8_CONTACT_RESERVE_BYTES + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
+            protected_bytes: PROFILE5_POST_EVENT_RESERVE_BYTES + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
         }),
-        SEMANTIC_PROTOCOL_V7 => Some(ContactReserve {
-            items: 6 * MUTABLE_LANE_GUARANTEED_ITEMS + 1 + EVENT_BRIDGE_CONTACT_RESERVE_ITEMS,
-            protected_frames: MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
-                + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
-            protected_bytes: MUTABLE_V5_CONTACT_RESERVE_BYTES + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
-        }),
-        MIN_EVENT_BRIDGE_SEMANTIC_VERSION => Some(ContactReserve {
+        MIN_EVENT_BRIDGE_SEMANTIC_VERSION.. => Some(ContactReserve {
             items: 4 * MUTABLE_LANE_GUARANTEED_ITEMS + EVENT_BRIDGE_CONTACT_RESERVE_ITEMS,
             protected_frames: MUTABLE_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
                 + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
@@ -1147,8 +1109,8 @@ pub struct SourceInterestSelector {
 impl SourceInterestSelector {
     /// Creates one topic/scope selector for mutable replication.
     ///
-    /// State and Record may include descendant scopes. The selected semantic-v7/v8
-    /// profile-4 Blob lane requires an exact scope so its protected content-key proof
+    /// State and Record may include descendant scopes. The semantic-v9
+    /// Blob lane requires an exact scope so its protected content-key proof
     /// can bind one unambiguous current epoch.
     pub const fn new(topic: Topic, scope: Scope, include_descendant_scopes: bool) -> Self {
         Self {
@@ -1179,42 +1141,54 @@ impl SourceInterestSelector {
 pub struct MutableSourceInterests {
     state: Vec<SourceInterestSelector>,
     record: Vec<SourceInterestSelector>,
-    blob: Vec<SourceInterestSelector>,
+    #[cfg(test)]
+    test_blob_policy: Option<Vec<SourceInterestSelector>>,
 }
 
 impl MutableSourceInterests {
-    /// Creates explicit State and Record selector sets; Blob remains opt-in via
-    /// [`Self::with_blob`]. Empty means receive none.
+    /// Creates explicit State and Record selector sets. Blob receive policy is
+    /// stored in the mission database through the selected Blob API.
     pub fn new(state: Vec<SourceInterestSelector>, record: Vec<SourceInterestSelector>) -> Self {
         Self {
             state,
             record,
-            blob: Vec::new(),
+            #[cfg(test)]
+            test_blob_policy: None,
         }
     }
 
-    /// Adds the explicit Blob source/content selector set.
-    ///
-    /// Selected carrier transfer uses semantic-v9 profile 5 with bounded,
-    /// receiver-checkpointed canonical streaming. Contacts negotiated at
-    /// semantic v7/v8 retain profile 4 compatibility: v7 is durable-only and
-    /// v8 additionally admits authenticated finite custody. Keeping this
-    /// additive preserves the semantic-v4 constructor contract; callers which
-    /// do not opt in disclose and receive no Blob identifiers.
-    pub fn with_blob(mut self, blob: Vec<SourceInterestSelector>) -> Self {
-        self.blob = blob;
+    // Contact fixtures save receive interests explicitly in their harness.
+    #[cfg(test)]
+    fn with_test_blob_policy(mut self, blob: Vec<SourceInterestSelector>) -> Self {
+        self.test_blob_policy = Some(blob);
         self
     }
 
-    fn blob_selectors(&self) -> &[SourceInterestSelector] {
-        &self.blob
+    #[cfg(test)]
+    fn seed_blob_fixture(&self, store: &Store, cache: Option<&AuthenticatedEventRouteCache>) {
+        if let Some(selectors) = self.test_blob_policy.as_ref() {
+            let interests = selectors
+                .iter()
+                .map(|selector| {
+                    assert!(!selector.include_descendant_scopes);
+                    aster_redb_store::BlobReceiveInterest::new(
+                        selector.topic.clone(),
+                        selector.scope.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            store.replace_blob_receive_interests(&interests).unwrap();
+            if let Some(cache) = cache {
+                cache.blob_receive_policy.seed_fixture(interests);
+            }
+        }
     }
 
     fn for_class(&self, class: MutableClass) -> Result<EventInterest, NodeError> {
-        let selectors = match class {
+        let selectors: &[SourceInterestSelector] = match class {
             MutableClass::State => &self.state,
             MutableClass::Record => &self.record,
-            MutableClass::Blob => &self.blob,
+            MutableClass::Blob => &[],
         };
         EventInterest::new(
             selectors
@@ -1231,37 +1205,21 @@ impl MutableSourceInterests {
     }
 }
 
-fn reject_unsupported_blob_intent(
-    semantic_version: u16,
-    interests: &MutableSourceInterests,
-) -> Result<(), NodeError> {
-    if (MIN_BLOB_NETWORK_SEMANTIC_VERSION..MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        .contains(&semantic_version)
-        && !interests.blob_selectors().is_empty()
-    {
-        return Err(NodeError::Protocol(
-            "Blob transfer intent requires authenticated semantic protocol v7 or later".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn protected_blob_interest(
     store: &Store,
     verifier: &ReferenceEnvelopeSealer,
-    interests: &MutableSourceInterests,
+    _interests: &MutableSourceInterests,
     enabled: bool,
 ) -> Result<BlobInterest, NodeError> {
     if !enabled {
         return Ok(BlobInterest::empty());
     }
+    #[cfg(test)]
+    if CONTACT_EVENT_ROUTE_CACHE.try_with(|_| ()).is_err() {
+        _interests.seed_blob_fixture(store, None);
+    }
     let mut selectors = Vec::new();
-    for configured in interests.blob_selectors() {
-        if configured.include_descendant_scopes() {
-            return Err(NodeError::Configuration(
-                "Blob interests must use exact scopes".into(),
-            ));
-        }
+    for configured in store.blob_receive_interests()? {
         // Static initial provisioning is epoch one even before a durable rekey
         // establishes an explicit scope high-water.
         let epoch = store
@@ -2761,271 +2719,6 @@ tokio::task_local! {
     static TEST_SEMANTIC_VERSION: std::cell::Cell<Option<u16>>;
     static TEST_PREACCOUNTED_CONTACT_ITEMS: std::cell::Cell<usize>;
     static TEST_BLOB_FINALIZATION_DELAY_MS: std::cell::Cell<Option<u64>>;
-    static TEST_BLOB_RECEIVE_FAULT: std::cell::Cell<Option<TestBlobReceiveFault>>;
-    static TEST_BLOB_SETTLEMENT_HARNESS: TestBlobSettlementHarness;
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TestBlobSettlementKind {
-    ApplyResult,
-    FetchResult,
-    FetchResultAck,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct TestBlobSettlementObservation {
-    kind: TestBlobSettlementKind,
-    id: MutableTransferId,
-    disposition: MutableApplyDisposition,
-    emitted_digest: Option<[u8; 32]>,
-    authority_digest: Option<[u8; 32]>,
-    logical_digest: [u8; 32],
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TestBlobSettlementMutation {
-    MissingDigest,
-    ReplaceDigest([u8; 32]),
-    CorruptProtectedDisposition,
-    ReplaceDisposition(MutableApplyDisposition),
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TestBlobSettlementFault {
-    kind: TestBlobSettlementKind,
-    mutation: TestBlobSettlementMutation,
-}
-
-#[cfg(test)]
-#[derive(Debug, Default)]
-struct TestBlobSettlementState {
-    fault: Option<TestBlobSettlementFault>,
-    observations: Vec<TestBlobSettlementObservation>,
-    corrupt_next_protected: bool,
-    transfer_capacity: Option<usize>,
-    cas_mismatch_after_successes: Option<(usize, [u8; 32])>,
-    successful_cas: usize,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, Default)]
-struct TestBlobSettlementHarness(Arc<StdMutex<TestBlobSettlementState>>);
-
-#[cfg(test)]
-impl TestBlobSettlementHarness {
-    fn with_fault(fault: TestBlobSettlementFault) -> Self {
-        Self(Arc::new(StdMutex::new(TestBlobSettlementState {
-            fault: Some(fault),
-            ..TestBlobSettlementState::default()
-        })))
-    }
-
-    fn with_cas_mismatch(after_successes: usize, competing: [u8; 32]) -> Self {
-        Self(Arc::new(StdMutex::new(TestBlobSettlementState {
-            transfer_capacity: Some(3),
-            cas_mismatch_after_successes: Some((after_successes, competing)),
-            ..TestBlobSettlementState::default()
-        })))
-    }
-
-    fn with_transfer_capacity(capacity: usize) -> Self {
-        Self(Arc::new(StdMutex::new(TestBlobSettlementState {
-            transfer_capacity: Some(capacity),
-            ..TestBlobSettlementState::default()
-        })))
-    }
-
-    fn observations(&self) -> Vec<TestBlobSettlementObservation> {
-        self.0
-            .lock()
-            .expect("settlement harness lock")
-            .observations
-            .clone()
-    }
-}
-
-#[cfg(test)]
-fn observe_and_fault_test_blob_settlement(
-    store: &Store,
-    frame: Frame,
-    authority_digest: Option<[u8; 32]>,
-) -> Frame {
-    let (kind, id, disposition, emitted_digest) = match &frame {
-        Frame::MutableApplyResult {
-            id,
-            disposition,
-            custody_digest,
-            ..
-        } => (
-            TestBlobSettlementKind::ApplyResult,
-            *id,
-            *disposition,
-            *custody_digest,
-        ),
-        Frame::MutableFetchResult {
-            id,
-            disposition,
-            custody_digest,
-            ..
-        } => (
-            TestBlobSettlementKind::FetchResult,
-            *id,
-            *disposition,
-            *custody_digest,
-        ),
-        Frame::MutableFetchResultAck {
-            id,
-            disposition,
-            custody_digest,
-            ..
-        } => (
-            TestBlobSettlementKind::FetchResultAck,
-            *id,
-            *disposition,
-            *custody_digest,
-        ),
-        _ => return frame,
-    };
-    let replacement = TEST_BLOB_SETTLEMENT_HARNESS
-        .try_with(|harness| {
-            let mut state = harness.0.lock().expect("settlement harness lock");
-            state.observations.push(TestBlobSettlementObservation {
-                kind,
-                id,
-                disposition,
-                emitted_digest,
-                authority_digest,
-                logical_digest: store.test_blob_logical_digest(),
-            });
-            let fault = state.fault.filter(|fault| fault.kind == kind)?;
-            state.fault = None;
-            match fault.mutation {
-                TestBlobSettlementMutation::CorruptProtectedDisposition => {
-                    state.corrupt_next_protected = true;
-                    None
-                }
-                mutation => match &frame {
-                    Frame::MutableApplyResult {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    } => Some(Frame::MutableApplyResult {
-                        direction: *direction,
-                        id: *id,
-                        disposition: match mutation {
-                            TestBlobSettlementMutation::ReplaceDisposition(value) => value,
-                            _ => *disposition,
-                        },
-                        custody_digest: match mutation {
-                            TestBlobSettlementMutation::MissingDigest => None,
-                            TestBlobSettlementMutation::ReplaceDigest(value) => Some(value),
-                            _ => *custody_digest,
-                        },
-                    }),
-                    Frame::MutableFetchResult {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    } => Some(Frame::MutableFetchResult {
-                        direction: *direction,
-                        id: *id,
-                        disposition: match mutation {
-                            TestBlobSettlementMutation::ReplaceDisposition(value) => value,
-                            _ => *disposition,
-                        },
-                        custody_digest: match mutation {
-                            TestBlobSettlementMutation::MissingDigest => None,
-                            TestBlobSettlementMutation::ReplaceDigest(value) => Some(value),
-                            _ => *custody_digest,
-                        },
-                    }),
-                    Frame::MutableFetchResultAck {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    } => Some(Frame::MutableFetchResultAck {
-                        direction: *direction,
-                        id: *id,
-                        disposition: match mutation {
-                            TestBlobSettlementMutation::ReplaceDisposition(value) => value,
-                            _ => *disposition,
-                        },
-                        custody_digest: match mutation {
-                            TestBlobSettlementMutation::MissingDigest => None,
-                            TestBlobSettlementMutation::ReplaceDigest(value) => Some(value),
-                            _ => *custody_digest,
-                        },
-                    }),
-                    _ => None,
-                },
-            }
-        })
-        .ok()
-        .flatten();
-    replacement.unwrap_or(frame)
-}
-
-#[cfg(test)]
-fn corrupt_test_blob_settlement_protection(frame: &Frame, protected: &mut [u8]) {
-    let kind = match frame {
-        Frame::MutableApplyResult { .. } => TestBlobSettlementKind::ApplyResult,
-        Frame::MutableFetchResult { .. } => TestBlobSettlementKind::FetchResult,
-        Frame::MutableFetchResultAck { .. } => TestBlobSettlementKind::FetchResultAck,
-        _ => return,
-    };
-    let corrupt = TEST_BLOB_SETTLEMENT_HARNESS
-        .try_with(|harness| {
-            let mut state = harness.0.lock().expect("settlement harness lock");
-            let corrupt = state.corrupt_next_protected
-                && state
-                    .observations
-                    .last()
-                    .is_some_and(|observation| observation.kind == kind);
-            state.corrupt_next_protected &= !corrupt;
-            corrupt
-        })
-        .unwrap_or(false);
-    if corrupt {
-        let last = protected
-            .last_mut()
-            .expect("protected settlement frame is non-empty");
-        *last ^= 1;
-    }
-}
-
-#[cfg(test)]
-fn test_mutable_transfer_capacity_override() -> Option<usize> {
-    TEST_BLOB_SETTLEMENT_HARNESS
-        .try_with(|harness| {
-            harness
-                .0
-                .lock()
-                .expect("settlement harness lock")
-                .transfer_capacity
-        })
-        .ok()
-        .flatten()
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TestBlobReceiveFault {
-    Missing,
-    Tampered,
-    CrossSession,
-    CrossDirection,
-    CrossExchange,
-    CrossTransfer,
-    CrossLength,
-    ImmutableMismatch,
-    Replay,
 }
 
 #[cfg(test)]
@@ -5221,24 +4914,28 @@ fn ordered_iroh_carrier_outcome(error: &CarrierError, authenticated: bool) -> Co
         | CarrierError::RemoteTurnTooLarge { .. } => {
             ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)
         }
-        CarrierError::Transport(_) if authenticated => ContactOutcome::authenticated_transport(
-            ContactScope::Attempt,
-            ContactProvenance::AuthenticatedMission,
-            ContactDisposition::Reselect,
-            ContactReason::TransportInterrupted,
-        ),
+        CarrierError::TransferCancelled | CarrierError::Transport(_) if authenticated => {
+            ContactOutcome::authenticated_transport(
+                ContactScope::Attempt,
+                ContactProvenance::AuthenticatedMission,
+                ContactDisposition::Reselect,
+                ContactReason::TransportInterrupted,
+            )
+        }
         CarrierError::Timeout(_) if authenticated => ContactOutcome::authenticated_transport(
             ContactScope::Attempt,
             ContactProvenance::AuthenticatedMission,
             ContactDisposition::Reselect,
             ContactReason::TransportTimeout,
         ),
-        CarrierError::Transport(_) => ContactOutcome::pre_auth_transport(
-            ContactScope::Attempt,
-            ContactProvenance::UnauthenticatedRemote,
-            ContactDisposition::RetryLater,
-            ContactReason::TransportInterrupted,
-        ),
+        CarrierError::TransferCancelled | CarrierError::Transport(_) => {
+            ContactOutcome::pre_auth_transport(
+                ContactScope::Attempt,
+                ContactProvenance::UnauthenticatedRemote,
+                ContactDisposition::RetryLater,
+                ContactReason::TransportInterrupted,
+            )
+        }
         CarrierError::Timeout(_) => ContactOutcome::pre_auth_transport(
             ContactScope::Attempt,
             ContactProvenance::UnauthenticatedRemote,
@@ -9965,6 +9662,7 @@ enum Profile5BlobSourceAuthentication {
 }
 
 impl AuthenticatedBlobRouteClaim {
+    #[allow(clippy::too_many_arguments)]
     fn from_verified(
         store: &Store,
         verified: &ContentVerifiedBlobEnvelope,
@@ -9973,47 +9671,6 @@ impl AuthenticatedBlobRouteClaim {
         retention: BlobSourceRetention,
         depot_completion: Option<BlobDepotCompletion>,
     ) -> Result<Self, NodeError> {
-        Self::from_verified_with_contact_mode(
-            store,
-            verified,
-            sealed,
-            projection,
-            retention,
-            depot_completion,
-            None,
-        )
-    }
-
-    fn from_verified_for_contact(
-        store: &Store,
-        verified: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        depot_completion: Option<BlobDepotCompletion>,
-        blob_contact_mode: BlobContactMode,
-    ) -> Result<Self, NodeError> {
-        Self::from_verified_with_contact_mode(
-            store,
-            verified,
-            sealed,
-            projection,
-            retention,
-            depot_completion,
-            Some(blob_contact_mode),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_verified_with_contact_mode(
-        store: &Store,
-        verified: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        depot_completion: Option<BlobDepotCompletion>,
-        blob_contact_mode: Option<BlobContactMode>,
-    ) -> Result<Self, NodeError> {
         verified.verify_exact_sealed(sealed)?;
         if matches!(retention, BlobSourceRetention::Completed { .. }) != depot_completion.is_some()
         {
@@ -10021,18 +9678,8 @@ impl AuthenticatedBlobRouteClaim {
                 "authenticated Blob source retention differs from its finalized depot proof".into(),
             ));
         }
-        let matches = match blob_contact_mode {
-            Some(blob_contact_mode) => retained_blob_source_matches_verified_for_contact(
-                store,
-                projection,
-                retention,
-                verified,
-                sealed,
-                blob_contact_mode,
-            )?,
-            None => store
-                .retained_blob_source_matches_verified(projection, retention, verified, sealed)?,
-        };
+        let matches =
+            store.retained_blob_source_matches_verified(projection, retention, verified, sealed)?;
         if !matches {
             return Err(NodeError::Protocol(
                 "authenticated Blob source differs from its verified durable metadata".into(),
@@ -10106,61 +9753,9 @@ impl AuthenticatedBlobRouteClaim {
             && self.metadata_fingerprint == projection.metadata_fingerprint
     }
 
-    fn projection(&self) -> BlobSourceProjection {
-        BlobSourceProjection {
-            transfer_id: self.transfer_id,
-            semantic_id: BlobSemanticId::new(self.semantic_id),
-            publisher: self.source_publisher,
-            topic: self.topic.clone(),
-            scope: self.scope.clone(),
-            epoch: self.key_epoch,
-            sealed_len: self.exact_len,
-            route_lineage: *self.route_lineage.binding(),
-            physical_lineage: *self.physical_lineage.binding(),
-            manifest_digest: self.manifest_digest,
-            blob_id: self.blob_id,
-            total_len: self.total_len,
-            chunk_size: self.chunk_size,
-            chunk_count: self.chunk_count,
-            metadata_fingerprint: self.metadata_fingerprint,
-        }
-    }
-
-    fn matches_verified(&self, verified: &ContentVerifiedBlobEnvelope, sealed: &[u8]) -> bool {
-        self.transfer_id == BlobTransferId::new(verified.envelope_id())
-            && self.mission_authority == verified.mission_authority_id()
-            && self.semantic_id == verified.item_id()
-            && self.source_publisher == verified.publisher()
-            && self.topic == *verified.topic()
-            && self.scope == *verified.scope()
-            && self.key_epoch == verified.key_epoch()
-            && self.route_lineage == verified.route_lineage()
-            && self.physical_lineage == verified.physical_lineage()
-            && self.exact_len == u64::try_from(sealed.len()).unwrap_or(u64::MAX)
-            && self.sealed_sha256 == <[u8; 32]>::from(Sha256::digest(sealed))
-            && self.manifest_digest == *verified.manifest_digest()
-            && self.blob_id == verified.blob_id()
-            && self.variant_id
-                == BlobVariantId::for_content(
-                    verified.blob_id(),
-                    verified.manifest().content_group(),
-                    verified.manifest().content_epoch(),
-                )
-            && self.total_len == verified.manifest().total_len()
-            && self.chunk_size == verified.manifest().chunk_size()
-            && self.chunk_count == verified.manifest().chunk_count()
-    }
-
     fn has_canonical_manifest_shape(&self) -> bool {
         self.chunk_size == aster_mesh::SELECTED_BLOB_CHUNK_SIZE
             && self.chunk_count == self.total_len.div_ceil(u64::from(self.chunk_size))
-    }
-
-    #[cfg(test)]
-    fn with_total_len_for_test(mut self, total_len: u64) -> Self {
-        self.total_len = total_len;
-        self.chunk_count = total_len.div_ceil(u64::from(self.chunk_size));
-        self
     }
 
     fn matches_retention(&self, retention: BlobSourceRetention) -> bool {
@@ -10292,94 +9887,6 @@ impl AuthenticatedMutableRouteClaim {
 struct AuthenticatedMutableSenderSnapshot {
     class: MutableClass,
     claims: BTreeMap<MutableTransferId, AuthenticatedMutableRouteClaim>,
-    blob_claims: BTreeMap<BlobTransferId, AuthenticatedBlobRouteClaim>,
-}
-
-#[derive(Clone)]
-struct PendingBlobCompletionMemo {
-    transfer_id: BlobTransferId,
-    metadata_fingerprint: [u8; 32],
-    route_lineage: SourceRouteLineage,
-    physical_lineage: BlobPhysicalLineage,
-    key_epoch: u64,
-    variant_id: BlobVariantId,
-    depot: BlobDepotCompletion,
-    content: VerifiedBlobContentCompletion,
-}
-
-impl PendingBlobCompletionMemo {
-    fn new(
-        claim: &AuthenticatedBlobRouteClaim,
-        depot: BlobDepotCompletion,
-        content: VerifiedBlobContentCompletion,
-    ) -> Result<Self, NodeError> {
-        let memo = Self {
-            transfer_id: claim.transfer_id,
-            metadata_fingerprint: claim.metadata_fingerprint,
-            route_lineage: claim.route_lineage,
-            physical_lineage: claim.physical_lineage,
-            key_epoch: claim.key_epoch,
-            variant_id: claim.variant_id,
-            depot,
-            content,
-        };
-        if !memo.matches_claim(claim) {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo differs from its authenticated claim".into(),
-            ));
-        }
-        Ok(memo)
-    }
-
-    fn matches_claim(&self, claim: &AuthenticatedBlobRouteClaim) -> bool {
-        claim.retention == BlobSourceRetention::Pending
-            && claim.depot_completion.is_none()
-            && self.transfer_id == claim.transfer_id
-            && self.metadata_fingerprint == claim.metadata_fingerprint
-            && self.route_lineage == claim.route_lineage
-            && self.physical_lineage == claim.physical_lineage
-            && self.key_epoch == claim.key_epoch
-            && self.variant_id == claim.variant_id
-            && self.depot.variant_id() == claim.variant_id
-            && self.depot.blob_id() == claim.blob_id
-            && self.depot.content_epoch() == claim.key_epoch
-            && self.depot.physical_lineage() == claim.physical_lineage.binding()
-            && self.depot.manifest_digest() == &claim.manifest_digest
-            && self.depot.total_len() == claim.total_len
-            && self.depot.chunk_size() == claim.chunk_size
-            && self.depot.chunk_count() == claim.chunk_count
-            && self.content.mission_authority_id() == claim.mission_authority
-            && BlobTransferId::new(self.content.source_envelope().into()) == claim.transfer_id
-            && self.content.blob_id() == claim.blob_id
-            && self.content.manifest_digest() == &claim.manifest_digest
-            && self.content.physical_lineage() == claim.physical_lineage
-            && self.content.chunk_count() == claim.chunk_count
-            && self.content.plaintext_bytes() == claim.total_len
-    }
-
-    fn matches_verified(&self, blob: &ContentVerifiedBlobEnvelope) -> bool {
-        self.transfer_id == BlobTransferId::new(blob.envelope_id())
-            && self.key_epoch == blob.key_epoch()
-            && self.variant_id
-                == BlobVariantId::for_content(
-                    blob.blob_id(),
-                    blob.manifest().content_group(),
-                    blob.manifest().content_epoch(),
-                )
-            && self.route_lineage == blob.route_lineage()
-            && self.physical_lineage == blob.physical_lineage()
-            && self.depot.blob_id() == blob.blob_id()
-            && self.depot.manifest_digest() == blob.manifest_digest()
-            && self.depot.total_len() == blob.manifest().total_len()
-            && self.depot.chunk_size() == blob.manifest().chunk_size()
-            && self.depot.chunk_count() == blob.manifest().chunk_count()
-            && self.content.source_envelope() == blob.envelope_id().into()
-            && self.content.blob_id() == blob.blob_id()
-            && self.content.manifest_digest() == blob.manifest_digest()
-            && self.content.physical_lineage() == blob.physical_lineage()
-            && self.content.chunk_count() == blob.manifest().chunk_count()
-            && self.content.plaintext_bytes() == blob.manifest().total_len()
-    }
 }
 
 impl AuthenticatedMutableSenderSnapshot {
@@ -10392,30 +9899,12 @@ impl AuthenticatedMutableSenderSnapshot {
                 "authenticated mutable sender snapshot crossed data classes".into(),
             ));
         }
-        Ok(Self {
-            class,
-            claims,
-            blob_claims: BTreeMap::new(),
-        })
-    }
-
-    fn new_blob(claims: BTreeMap<BlobTransferId, AuthenticatedBlobRouteClaim>) -> Self {
-        Self {
-            class: MutableClass::Blob,
-            claims: BTreeMap::new(),
-            blob_claims: claims,
-        }
+        Ok(Self { class, claims })
     }
 
     fn claim(&self, id: MutableTransferId) -> Option<&AuthenticatedMutableRouteClaim> {
         (id.class() == self.class)
             .then(|| self.claims.get(&id))
-            .flatten()
-    }
-
-    fn blob_claim(&self, id: BlobTransferId) -> Option<&AuthenticatedBlobRouteClaim> {
-        (self.class == MutableClass::Blob)
-            .then(|| self.blob_claims.get(&id))
             .flatten()
     }
 }
@@ -10430,189 +9919,10 @@ struct AuthenticatedEventRouteCacheInner {
     mutable_claims: BTreeMap<MutableTransferId, AuthenticatedMutableRouteClaim>,
     blob_claims: BTreeMap<BlobTransferId, AuthenticatedBlobRouteClaim>,
     profile5_blob_claims: BTreeMap<BlobTransferId, AuthenticatedProfile5BlobRouteClaim>,
-    pending_blob_completions: BTreeMap<BlobTransferId, PendingBlobCompletionMemo>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-enum TestBlobContactFault {
-    PostStage = 1,
-    PostPromotion = 2,
-    PostAbort = 3,
-    SenderProjectionMismatch = 4,
-    SenderSealedMismatch = 5,
-    RangePostcheck = 6,
-    PendingCompletion = 7,
-    StageCoherence = 8,
-    AppendCoherence = 9,
-    CommitLeaseCapacity = 10,
-    RangeLeaseCapacity = 11,
-    HoldPromotion = 13,
-    StageRetryCoherence = 14,
-    PromotionRetryCoherence = 16,
-    StageCapacityThenRetryCoherence = 17,
-    PromotionCapacityThenRetryCoherence = 19,
-    PendingLifetimeExpiry = 20,
-    PendingLifetimeDiscontinuity = 21,
-    ServiceLifetimeExpiry = 22,
-    ServiceLifetimeDiscontinuity = 23,
-    CompletionLifetimeExpiry = 24,
-    CompletionLifetimeDiscontinuity = 25,
-    PromotionLifetimeExpiry = 26,
-    PromotionLifetimeDiscontinuity = 27,
-    OutboundLoadLifetimeExpiry = 28,
-    OutboundLoadLifetimeDiscontinuity = 29,
-    ServiceLoadLifetimeExpiry = 30,
-    ServiceLoadLifetimeDiscontinuity = 31,
-    PostPromotionLoadLifetimeExpiry = 32,
-    PostPromotionLoadLifetimeDiscontinuity = 33,
-    PendingCacheRepairLifetimeExpiry = 34,
-    PendingCacheRepairLifetimeDiscontinuity = 35,
-    PostStageLifetimeExpiry = 36,
-    PostStageLifetimeDiscontinuity = 37,
-    FinalComparisonLifetimeExpiry = 38,
-    FinalComparisonLifetimeDiscontinuity = 39,
-    CompletedPostStageCapabilityLifetimeExpiry = 40,
-    CompletedPostStageCapabilityLifetimeDiscontinuity = 41,
-    CompletedPostStageFinalComparisonLifetimeExpiry = 42,
-    CompletedPostStageFinalComparisonLifetimeDiscontinuity = 43,
-    CompletedCacheRepairCapabilityLifetimeExpiry = 44,
-    CompletedCacheRepairCapabilityLifetimeDiscontinuity = 45,
-    CompletedCacheRepairFinalComparisonLifetimeExpiry = 46,
-    CompletedCacheRepairFinalComparisonLifetimeDiscontinuity = 47,
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum TestBlobAdmissionTrace {
-    Stage(BlobTransferId),
-    Append {
-        source: BlobTransferId,
-        object: BlobCarrierObjectId,
-        total_len: u64,
-        offset: u64,
-        bytes_sha256: [u8; 32],
-    },
-    Commit {
-        source: BlobTransferId,
-        object: BlobCarrierObjectId,
-    },
-    Promotion(BlobTransferId),
-    RoutineCleanupComplete,
-    PressureComplete,
-    CacheReconciled,
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestBlobContactFaultState {
-    fault: AtomicU8,
-    fired: AtomicBool,
-    result_frames_after_fault: AtomicU64,
-    logical_digest_after_fault: StdMutex<Option<[u8; 32]>>,
-}
-
-#[cfg(test)]
-impl TestBlobContactFaultState {
-    fn new(fault: TestBlobContactFault) -> Self {
-        Self {
-            fault: AtomicU8::new(fault as u8),
-            fired: AtomicBool::new(false),
-            result_frames_after_fault: AtomicU64::new(0),
-            logical_digest_after_fault: StdMutex::new(None),
-        }
-    }
-
-    fn pending(&self, fault: TestBlobContactFault) -> bool {
-        self.fault.load(Ordering::Acquire) == fault as u8
-    }
-
-    fn exhausted(&self) -> bool {
-        self.fault.load(Ordering::Acquire) == 0
-    }
-
-    fn fire(&self, fault: TestBlobContactFault) -> bool {
-        let retry = match fault {
-            TestBlobContactFault::StageCapacityThenRetryCoherence => {
-                Some(TestBlobContactFault::StageRetryCoherence)
-            }
-            TestBlobContactFault::PromotionCapacityThenRetryCoherence => {
-                Some(TestBlobContactFault::PromotionRetryCoherence)
-            }
-            _ => None,
-        };
-        if let Some(retry) = retry
-            && self
-                .fault
-                .compare_exchange(
-                    fault as u8,
-                    retry as u8,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-        {
-            self.fired.store(true, Ordering::Release);
-            return true;
-        }
-        if self
-            .fault
-            .compare_exchange(fault as u8, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.fired.store(true, Ordering::Release);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn record_result_frame(&self) {
-        if self.fired.load(Ordering::Acquire) {
-            self.result_frames_after_fault
-                .fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
-    fn record_logical_digest_after_fault(&self, digest: [u8; 32]) {
-        *self
-            .logical_digest_after_fault
-            .lock()
-            .expect("test Blob contact fault digest lock") = Some(digest);
-    }
-
-    fn logical_digest_after_fault(&self) -> Option<[u8; 32]> {
-        *self
-            .logical_digest_after_fault
-            .lock()
-            .expect("test Blob contact fault digest lock")
-    }
-}
-
-#[cfg(test)]
-static TEST_BLOB_CONTACT_FAULTS: LazyLock<
-    StdMutex<BTreeMap<NodeId, Arc<TestBlobContactFaultState>>>,
-> = LazyLock::new(|| StdMutex::new(BTreeMap::new()));
-
-#[cfg(test)]
-fn install_test_blob_contact_fault(
-    identity: NodeId,
-    fault: TestBlobContactFault,
-) -> Arc<TestBlobContactFaultState> {
-    let state = Arc::new(TestBlobContactFaultState::new(fault));
-    let replaced = TEST_BLOB_CONTACT_FAULTS
-        .lock()
-        .expect("test Blob contact fault registry lock")
-        .insert(identity, Arc::clone(&state));
-    assert!(
-        replaced.is_none(),
-        "test Blob contact fault already installed"
-    );
-    state
 }
 
 pub(crate) struct AuthenticatedEventRouteCache {
+    blob_receive_policy: blob_receive_policy::BlobReceivePolicy,
     // Serializes every live durable Blob source transition with the matching
     // authenticated-cache update. Lock order is policy/EventLaneGuard, this
     // lifecycle lock, Store/depot/redb, then `inner`; callers must never hold
@@ -10630,38 +9940,13 @@ pub(crate) struct AuthenticatedEventRouteCache {
     #[cfg(test)]
     startup_blob_replay_candidate_visits: AtomicU64,
     #[cfg(test)]
-    blob_source_row_loads: AtomicU64,
-    #[cfg(test)]
-    blob_source_authentications: AtomicU64,
-    #[cfg(test)]
-    blob_source_depot_authenticated_opens: AtomicU64,
-    #[cfg(test)]
-    pending_blob_full_completion_verifications: AtomicU64,
-    #[cfg(test)]
     pending_blob_cleanup_source_visits: AtomicU64,
-    #[cfg(test)]
-    blob_range_depot_rechecks: AtomicU64,
-    #[cfg(test)]
-    blob_range_source_authentications: AtomicU64,
-    #[cfg(test)]
-    blob_capacity_recovery_attempts: AtomicU64,
-    #[cfg(test)]
-    blob_stage_admission_attempts: AtomicU64,
-    #[cfg(test)]
-    blob_carrier_append_attempts: AtomicU64,
-    #[cfg(test)]
-    blob_carrier_commit_attempts: AtomicU64,
-    #[cfg(test)]
-    blob_promotion_attempts: AtomicU64,
-    #[cfg(test)]
-    blob_admission_trace: StdMutex<Vec<TestBlobAdmissionTrace>>,
-    #[cfg(test)]
-    blob_contact_fault: Option<Arc<TestBlobContactFaultState>>,
 }
 
 impl AuthenticatedEventRouteCache {
     fn empty(verifier: &ReferenceEnvelopeSealer) -> Self {
         Self {
+            blob_receive_policy: blob_receive_policy::BlobReceivePolicy::default(),
             blob_lifecycle: StdMutex::new(()),
             inner: StdRwLock::new(AuthenticatedEventRouteCacheInner {
                 verifier_identity: verifier.identity(),
@@ -10671,7 +9956,6 @@ impl AuthenticatedEventRouteCache {
                 mutable_claims: BTreeMap::new(),
                 blob_claims: BTreeMap::new(),
                 profile5_blob_claims: BTreeMap::new(),
-                pending_blob_completions: BTreeMap::new(),
             }),
             capacity: MAX_CARDINALITY_LIMIT,
             blob_capacity: MAX_CARDINALITY_LIMIT + MAX_BLOB_NETWORK_STAGING_ROWS as usize,
@@ -10684,36 +9968,7 @@ impl AuthenticatedEventRouteCache {
             #[cfg(test)]
             startup_blob_replay_candidate_visits: AtomicU64::new(0),
             #[cfg(test)]
-            blob_source_row_loads: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_source_authentications: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_source_depot_authenticated_opens: AtomicU64::new(0),
-            #[cfg(test)]
-            pending_blob_full_completion_verifications: AtomicU64::new(0),
-            #[cfg(test)]
             pending_blob_cleanup_source_visits: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_range_depot_rechecks: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_range_source_authentications: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_capacity_recovery_attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_stage_admission_attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_carrier_append_attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_carrier_commit_attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_promotion_attempts: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_admission_trace: StdMutex::new(Vec::new()),
-            #[cfg(test)]
-            blob_contact_fault: TEST_BLOB_CONTACT_FAULTS
-                .lock()
-                .expect("test Blob contact fault registry lock")
-                .remove(&verifier.identity()),
         }
     }
 
@@ -10722,6 +9977,7 @@ impl AuthenticatedEventRouteCache {
         store: &Store,
     ) -> Result<Self, NodeError> {
         let mut cache = Self::empty(verifier);
+        cache.blob_receive_policy = blob_receive_policy::BlobReceivePolicy::load(store)?;
         cache.blob_capacity = usize::try_from(store.limits().max_items())
             .map_err(|_| NodeError::Configuration("store item limit exceeds usize".into()))?
             .checked_add(
@@ -10773,9 +10029,6 @@ impl AuthenticatedEventRouteCache {
             return Err(NodeError::Protocol(
                 "authenticated Event route cache belongs to another verifier".into(),
             ));
-        }
-        if inner.control_head != control_head {
-            inner.pending_blob_completions.clear();
         }
         inner.control_head = control_head;
         Ok(())
@@ -10981,7 +10234,6 @@ impl AuthenticatedEventRouteCache {
             ));
         }
         inner.blob_claims = claims;
-        inner.pending_blob_completions.clear();
         Ok(())
     }
 
@@ -11087,79 +10339,6 @@ impl AuthenticatedEventRouteCache {
         Ok(inner.blob_claims.get(&transfer_id).cloned())
     }
 
-    fn get_pending_blob_completion(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        transfer_id: BlobTransferId,
-    ) -> Result<Option<PendingBlobCompletionMemo>, NodeError> {
-        let inner = self.inner.read().map_err(|_| {
-            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
-        })?;
-        if inner.verifier_identity != verifier.identity()
-            || inner.mission_authority != verifier.mission_authority_id()
-        {
-            return Err(NodeError::Protocol(
-                "authenticated Event route cache belongs to another verifier".into(),
-            ));
-        }
-        let memo = inner.pending_blob_completions.get(&transfer_id).cloned();
-        if let Some(memo) = &memo {
-            let claim = inner.blob_claims.get(&transfer_id).ok_or_else(|| {
-                NodeError::Protocol(
-                    "pending Blob completion memo lacks its authenticated claim".into(),
-                )
-            })?;
-            if !memo.matches_claim(claim) {
-                return Err(NodeError::Protocol(
-                    "pending Blob completion memo conflicts with its authenticated claim".into(),
-                ));
-            }
-        }
-        Ok(memo)
-    }
-
-    fn insert_pending_blob_completion(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        memo: PendingBlobCompletionMemo,
-    ) -> Result<(), NodeError> {
-        let mut inner = self.inner.write().map_err(|_| {
-            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
-        })?;
-        if inner.verifier_identity != verifier.identity()
-            || inner.mission_authority != verifier.mission_authority_id()
-        {
-            return Err(NodeError::Protocol(
-                "authenticated Event route cache belongs to another verifier".into(),
-            ));
-        }
-        let claim = inner.blob_claims.get(&memo.transfer_id).ok_or_else(|| {
-            NodeError::Protocol("pending Blob completion memo lacks its authenticated claim".into())
-        })?;
-        if !memo.matches_claim(claim) {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo conflicts with its authenticated claim".into(),
-            ));
-        }
-        if let Some(existing) = inner.pending_blob_completions.get(&memo.transfer_id) {
-            if existing.depot != memo.depot || existing.content != memo.content {
-                return Err(NodeError::Protocol(
-                    "pending Blob completion memo changed for one exact source".into(),
-                ));
-            }
-            return Ok(());
-        }
-        if inner.pending_blob_completions.len() >= self.blob_capacity {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo cache exhausted before durable class caps".into(),
-            ));
-        }
-        inner
-            .pending_blob_completions
-            .insert(memo.transfer_id, memo);
-        Ok(())
-    }
-
     fn pending_blob_claim_ids(
         &self,
         verifier: &ReferenceEnvelopeSealer,
@@ -11250,7 +10429,6 @@ impl AuthenticatedEventRouteCache {
                 ) if existing.depot_completion.is_none() && claim.depot_completion.is_some() => {
                     existing.retention = incoming;
                     existing.depot_completion = claim.depot_completion;
-                    inner.pending_blob_completions.remove(&claim.transfer_id);
                     Ok(())
                 }
                 (BlobSourceRetention::Completed { .. }, BlobSourceRetention::Pending)
@@ -11267,9 +10445,6 @@ impl AuthenticatedEventRouteCache {
             return Err(NodeError::Protocol(
                 "authenticated Blob route cache exhausted before durable class caps".into(),
             ));
-        }
-        if matches!(claim.retention, BlobSourceRetention::Completed { .. }) {
-            inner.pending_blob_completions.remove(&claim.transfer_id);
         }
         inner.blob_claims.insert(claim.transfer_id, claim);
         Ok(())
@@ -11295,7 +10470,6 @@ impl AuthenticatedEventRouteCache {
                 if existing == claim && claim.retention == BlobSourceRetention::Pending =>
             {
                 inner.blob_claims.remove(&claim.transfer_id);
-                inner.pending_blob_completions.remove(&claim.transfer_id);
                 Ok(())
             }
             Some(_) => Err(NodeError::Protocol(
@@ -11336,24 +10510,10 @@ impl AuthenticatedEventRouteCache {
                     "evicted Blob cache key conflicts with its authenticated claim".into(),
                 ));
             }
-            if let Some(memo) = inner.pending_blob_completions.get(transfer_id) {
-                let claim = inner.blob_claims.get(transfer_id).ok_or_else(|| {
-                    NodeError::Protocol(
-                        "evicted Blob completion memo lacks its authenticated claim".into(),
-                    )
-                })?;
-                if !memo.matches_claim(claim) {
-                    return Err(NodeError::Protocol(
-                        "evicted Blob completion memo conflicts with its authenticated claim"
-                            .into(),
-                    ));
-                }
-            }
         }
         for transfer_id in exact {
             inner.blob_claims.remove(&transfer_id);
             inner.profile5_blob_claims.remove(&transfer_id);
-            inner.pending_blob_completions.remove(&transfer_id);
         }
         Ok(())
     }
@@ -11375,25 +10535,6 @@ impl AuthenticatedEventRouteCache {
             .expect("authenticated Blob route cache test lock");
         inner.blob_claims.contains_key(&transfer_id)
             || inner.profile5_blob_claims.contains_key(&transfer_id)
-    }
-
-    #[cfg(test)]
-    fn insert_blob_claim_for_test(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        claim: AuthenticatedBlobRouteClaim,
-    ) -> Result<(), NodeError> {
-        self.require_binding(verifier)?;
-        if claim.mission_authority != verifier.mission_authority_id() {
-            return Err(NodeError::Protocol(
-                "synthetic Blob route cache claim belongs to another verifier".into(),
-            ));
-        }
-        let mut inner = self.inner.write().map_err(|_| {
-            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
-        })?;
-        inner.blob_claims.insert(claim.transfer_id, claim);
-        Ok(())
     }
 
     pub(crate) fn is_current_state_sender_projection(
@@ -11558,64 +10699,6 @@ impl AuthenticatedEventRouteCache {
         ))
     }
 
-    /// Requires an exact completed source, authenticated manifest shape, and
-    /// finalized depot capability before reporting its current provider state.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn verify_completed_blob_source_claim(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        sealed: &[u8],
-        blob_id: BlobId,
-        total_len: u64,
-        chunk_size: u32,
-        chunk_count: u64,
-        variant_id: BlobVariantId,
-    ) -> Result<(bool, BlobDepotCompletion), NodeError> {
-        let claim = self
-            .get_blob(verifier, projection.transfer_id)?
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "completed Blob source lacks its startup-authenticated route claim".into(),
-                )
-            })?;
-        if !matches!(retention, BlobSourceRetention::Completed { .. })
-            || claim.depot_completion.is_none()
-            || claim.retention != retention
-            || !claim.matches_projection(projection)
-            || claim.sealed_sha256 != <[u8; 32]>::from(Sha256::digest(sealed))
-            || !claim.has_canonical_manifest_shape()
-            || claim.blob_id != blob_id
-            || claim.total_len != total_len
-            || claim.chunk_size != chunk_size
-            || claim.chunk_count != chunk_count
-            || claim.variant_id != variant_id
-        {
-            return Err(NodeError::Protocol(
-                "completed Blob source differs from its exact authenticated cache/depot claim"
-                    .into(),
-            ));
-        }
-        let current = verifier.is_current_source_route_lineage(
-            &claim.scope,
-            claim.key_epoch,
-            claim.route_lineage,
-        ) && verifier.is_current_blob_physical_lineage(
-            &claim.scope,
-            &claim.topic,
-            claim.key_epoch,
-            claim.physical_lineage,
-        );
-        Ok((
-            current,
-            claim
-                .depot_completion
-                .clone()
-                .expect("completed Blob claim checked a present depot capability"),
-        ))
-    }
-
     /// Installs a claim freshly bound to one exact retained store row.
     ///
     /// Mutable exact rows are immutable and their two durable class caps sum
@@ -11715,45 +10798,6 @@ impl AuthenticatedEventRouteCache {
     }
 
     #[cfg(test)]
-    fn record_blob_source_row_load(&self) {
-        self.blob_source_row_loads.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_source_row_loads(&self) -> u64 {
-        self.blob_source_row_loads.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_source_authentication(&self) {
-        self.blob_source_authentications
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_source_authentications(&self) -> u64 {
-        self.blob_source_authentications.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn blob_source_depot_authenticated_opens(&self) -> u64 {
-        self.blob_source_depot_authenticated_opens
-            .load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_pending_blob_full_completion_verification(&self) {
-        self.pending_blob_full_completion_verifications
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn pending_blob_full_completion_verifications(&self) -> u64 {
-        self.pending_blob_full_completion_verifications
-            .load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
     fn record_pending_blob_cleanup_source_visit(&self) {
         self.pending_blob_cleanup_source_visits
             .fetch_add(1, Ordering::Relaxed);
@@ -11766,127 +10810,6 @@ impl AuthenticatedEventRouteCache {
     fn pending_blob_cleanup_source_visits(&self) -> u64 {
         self.pending_blob_cleanup_source_visits
             .load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_range_depot_recheck(&self) {
-        self.blob_range_depot_rechecks
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_range_depot_rechecks(&self) -> u64 {
-        self.blob_range_depot_rechecks.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_range_source_authentication(&self) {
-        self.blob_range_source_authentications
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_range_source_authentications(&self) -> u64 {
-        self.blob_range_source_authentications
-            .load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn test_blob_contact_fault_pending(&self, fault: TestBlobContactFault) -> bool {
-        self.blob_contact_fault
-            .as_ref()
-            .is_some_and(|state| state.pending(fault))
-    }
-
-    #[cfg(test)]
-    fn fire_test_blob_contact_fault(&self, fault: TestBlobContactFault) -> bool {
-        self.blob_contact_fault
-            .as_ref()
-            .is_some_and(|state| state.fire(fault))
-    }
-
-    #[cfg(test)]
-    fn record_test_blob_logical_digest_after_fault(&self, digest: [u8; 32]) {
-        if let Some(state) = self.blob_contact_fault.as_ref() {
-            state.record_logical_digest_after_fault(digest);
-        }
-    }
-
-    #[cfg(test)]
-    fn record_test_blob_contact_result_frame(&self) {
-        if let Some(state) = self.blob_contact_fault.as_ref() {
-            state.record_result_frame();
-        }
-    }
-
-    #[cfg(test)]
-    fn record_blob_capacity_recovery_attempt(&self) {
-        self.blob_capacity_recovery_attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_capacity_recovery_attempts(&self) -> u64 {
-        self.blob_capacity_recovery_attempts.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_stage_admission_attempt(&self) {
-        self.blob_stage_admission_attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_stage_admission_attempts(&self) -> u64 {
-        self.blob_stage_admission_attempts.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_carrier_append_attempt(&self) {
-        self.blob_carrier_append_attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_carrier_append_attempts(&self) -> u64 {
-        self.blob_carrier_append_attempts.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_carrier_commit_attempt(&self) {
-        self.blob_carrier_commit_attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_carrier_commit_attempts(&self) -> u64 {
-        self.blob_carrier_commit_attempts.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_promotion_attempt(&self) {
-        self.blob_promotion_attempts.fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_promotion_attempts(&self) -> u64 {
-        self.blob_promotion_attempts.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    fn record_blob_admission_trace(&self, step: TestBlobAdmissionTrace) {
-        self.blob_admission_trace
-            .lock()
-            .expect("test Blob admission trace lock")
-            .push(step);
-    }
-
-    #[cfg(test)]
-    fn blob_admission_trace(&self) -> Vec<TestBlobAdmissionTrace> {
-        self.blob_admission_trace
-            .lock()
-            .expect("test Blob admission trace lock")
-            .clone()
     }
 }
 
@@ -12837,25 +11760,6 @@ fn try_authenticate_blob_source(
     .map(Some)
 }
 
-fn authenticate_blob_source(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    sealed: &[u8],
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    startup_completions: Option<&mut BTreeMap<BlobVariantId, BlobDepotCompletion>>,
-) -> Result<AuthenticatedBlobRouteClaim, NodeError> {
-    authenticate_blob_source_with_contact_mode(
-        store,
-        verifier,
-        sealed,
-        projection,
-        retention,
-        startup_completions,
-        None,
-    )
-}
-
 /// Authenticates the signed semantic publication and the independently signed
 /// physical Profile-5 pack it references. `None` means the retained source
 /// uses the legacy envelope/depot representation; `Some(false)` means this
@@ -13009,34 +11913,14 @@ pub(crate) fn cache_authenticated_profile5_blob_route_claim(
     cache.insert_profile5_blob(verifier, *claim)
 }
 
-fn authenticate_blob_source_for_contact(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    sealed: &[u8],
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    blob_contact_mode: BlobContactMode,
-) -> Result<AuthenticatedBlobRouteClaim, NodeError> {
-    authenticate_blob_source_with_contact_mode(
-        store,
-        verifier,
-        sealed,
-        projection,
-        retention,
-        None,
-        Some(blob_contact_mode),
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn authenticate_blob_source_with_contact_mode(
+fn authenticate_blob_source(
     store: &Store,
     verifier: &mut ReferenceEnvelopeSealer,
     sealed: &[u8],
     projection: &BlobSourceProjection,
     retention: BlobSourceRetention,
     startup_completions: Option<&mut BTreeMap<BlobVariantId, BlobDepotCompletion>>,
-    blob_contact_mode: Option<BlobContactMode>,
 ) -> Result<AuthenticatedBlobRouteClaim, NodeError> {
     let route = verifier.verify_blob(sealed)?;
     let BlobContentVerification::ContentVerified {
@@ -13050,58 +11934,24 @@ fn authenticate_blob_source_with_contact_mode(
     };
     let depot_completion = match retention {
         BlobSourceRetention::Pending => None,
-        BlobSourceRetention::Completed { .. } => Some(match blob_contact_mode {
-            Some(blob_contact_mode) => blob_completion_capability_for_contact(
-                store,
-                projection,
-                retention,
-                &blob,
-                &manifest_bytes,
-                sealed,
-                blob_contact_mode,
-            )?,
-            None => blob_completion_capability(
-                store,
-                projection,
-                retention,
-                &blob,
-                &manifest_bytes,
-                sealed,
-                startup_completions,
-            )?,
-        }),
+        BlobSourceRetention::Completed { .. } => Some(blob_completion_capability(
+            store,
+            projection,
+            retention,
+            &blob,
+            &manifest_bytes,
+            sealed,
+            startup_completions,
+        )?),
     };
-    #[cfg(test)]
-    if matches!(retention, BlobSourceRetention::Completed { .. })
-        && blob_contact_mode == Some(BlobContactMode::CustodyV1)
-        && let Ok(cache) = CONTACT_EVENT_ROUTE_CACHE.try_with(Arc::clone)
-    {
-        observe_test_blob_lifetime_fault(
-            store,
-            &cache,
-            TestBlobContactFault::CompletedCacheRepairFinalComparisonLifetimeExpiry,
-            TestBlobContactFault::CompletedCacheRepairFinalComparisonLifetimeDiscontinuity,
-        )?;
-    }
-    match blob_contact_mode {
-        Some(blob_contact_mode) => AuthenticatedBlobRouteClaim::from_verified_for_contact(
-            store,
-            &blob,
-            sealed,
-            projection,
-            retention,
-            depot_completion,
-            blob_contact_mode,
-        ),
-        None => AuthenticatedBlobRouteClaim::from_verified(
-            store,
-            &blob,
-            sealed,
-            projection,
-            retention,
-            depot_completion,
-        ),
-    }
+    AuthenticatedBlobRouteClaim::from_verified(
+        store,
+        &blob,
+        sealed,
+        projection,
+        retention,
+        depot_completion,
+    )
 }
 
 fn blob_completion_capability(
@@ -13137,30 +11987,6 @@ fn blob_completion_capability(
         .map_err(NodeError::from)
 }
 
-fn blob_completion_capability_for_contact(
-    store: &Store,
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    blob: &ContentVerifiedBlobEnvelope,
-    manifest_bytes: &[u8],
-    sealed: &[u8],
-    blob_contact_mode: BlobContactMode,
-) -> Result<BlobDepotCompletion, NodeError> {
-    match blob_contact_mode {
-        BlobContactMode::DurableOnly => {
-            store.completed_retained_blob(projection, retention, blob, manifest_bytes, sealed)
-        }
-        BlobContactMode::CustodyV1 => store.custody_v1_completed_retained_blob(
-            projection,
-            retention,
-            blob,
-            manifest_bytes,
-            sealed,
-        ),
-    }
-    .map_err(NodeError::from)
-}
-
 fn retained_blob_sealed(
     store: &Store,
     projection: &BlobSourceProjection,
@@ -13180,27 +12006,6 @@ fn retained_blob_sealed(
                 NodeError::Protocol("pending Blob projection lost its source row".into())
             }),
     }
-}
-
-fn retained_blob_sealed_for_sender_cache_repair(
-    store: &Store,
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    blob_contact_mode: BlobContactMode,
-) -> Result<Vec<u8>, NodeError> {
-    if retention == BlobSourceRetention::Pending && blob_contact_mode == BlobContactMode::CustodyV1
-    {
-        return store
-            .custody_v1_pending_blob_source(projection.transfer_id)?
-            .map(|pending| pending.sealed)
-            .ok_or_else(|| {
-                NodeError::Protocol("pending Blob projection lost its source row".into())
-            });
-    }
-    // Startup/general local evidence and legacy durable contacts retain the
-    // established all-visible exact-load behavior. Only negotiated custody
-    // repair needs the strict typed lifetime/provenance outcome.
-    retained_blob_sealed(store, projection, retention)
 }
 
 fn load_route_verified_transfer(
@@ -14785,26 +13590,6 @@ fn mutable_source_fits_transfer_bound(exact_len: u64) -> bool {
     usize::try_from(exact_len).is_ok_and(|len| len <= MAX_OBJECT_BYTES)
 }
 
-fn blob_projection_fits_network_bound(projection: &BlobSourceProjection) -> bool {
-    mutable_source_fits_transfer_bound(projection.sealed_len)
-        && projection.sealed_len
-            <= u64::try_from(MAX_BLOB_NETWORK_SOURCE_BYTES).expect("Blob source bound fits u64")
-        && projection.total_len != 0
-        && projection.total_len <= MAX_NETWORK_BLOB_BYTES
-        && projection.chunk_size == aster_mesh::SELECTED_BLOB_CHUNK_SIZE
-        && projection.chunk_count <= MAX_NETWORK_BLOB_CHUNKS
-        && projection.chunk_count
-            == projection
-                .total_len
-                .div_ceil(u64::from(projection.chunk_size))
-        && aster_mesh::blob_profile_for_canonical_shape(
-            SEMANTIC_PROTOCOL_V8,
-            projection.total_len,
-            projection.chunk_size,
-            projection.chunk_count,
-        ) == Some(TransferProfileId::BlobRangesStreamV1)
-}
-
 fn blob_projection_fits_profile5_bound(projection: &BlobSourceProjection) -> bool {
     usize::try_from(projection.sealed_len)
         .is_ok_and(|length| length <= crate::stream_transfer::MAX_STREAM_AUTHENTICATED_OPEN_BYTES)
@@ -14816,111 +13601,13 @@ fn blob_projection_fits_profile5_bound(projection: &BlobSourceProjection) -> boo
         ) == Some(TransferProfileId::BlobStreamV1)
 }
 
-fn blob_claim_fits_network_bound(claim: &AuthenticatedBlobRouteClaim) -> bool {
-    mutable_source_fits_transfer_bound(claim.exact_len)
-        && claim.exact_len
-            <= u64::try_from(MAX_BLOB_NETWORK_SOURCE_BYTES).expect("Blob source bound fits u64")
-        && claim.has_canonical_manifest_shape()
-        && claim.total_len <= MAX_NETWORK_BLOB_BYTES
-        && claim.chunk_count <= MAX_NETWORK_BLOB_CHUNKS
-}
-
-fn repair_blob_sender_cache_miss(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    expected: &BlobSourceProjection,
-    blob_contact_mode: BlobContactMode,
-) -> Result<Option<AuthenticatedBlobRouteClaim>, NodeError> {
-    if !blob_projection_fits_network_bound(expected) {
-        return Ok(None);
-    }
-    (|| -> Result<Option<AuthenticatedBlobRouteClaim>, NodeError> {
-        let _lifecycle = cache.lock_blob_lifecycle()?;
-        let retained = match blob_source_projection_for_contact(
-            store,
-            expected.transfer_id,
-            blob_contact_mode,
-        ) {
-            Ok(retained) => retained,
-            Err(error) if blob_contact_policy_transition_error(&error) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let Some(retained) = retained else {
-            // The compact inventory raced an exact source retirement before
-            // an authenticated claim was recovered. Withholding is ordinary.
-            return Ok(None);
-        };
-        if retained.source != *expected {
-            return Err(NodeError::Protocol(
-                "Blob sender cache repair crossed state-neutral source projections".into(),
-            ));
-        }
-        if let Some(claim) = cache.get_blob(verifier, expected.transfer_id)?
-            && claim.matches_projection(&retained.source)
-            && claim.matches_retention(retained.retention)
-        {
-            return Ok(Some(claim));
-        }
-        #[cfg(test)]
-        if retained.retention == BlobSourceRetention::Pending
-            && blob_contact_mode == BlobContactMode::CustodyV1
-        {
-            observe_test_blob_lifetime_fault(
-                store,
-                cache,
-                TestBlobContactFault::PendingCacheRepairLifetimeExpiry,
-                TestBlobContactFault::PendingCacheRepairLifetimeDiscontinuity,
-            )?;
-        }
-        let sealed = match retained_blob_sealed_for_sender_cache_repair(
-            store,
-            &retained.source,
-            retained.retention,
-            blob_contact_mode,
-        ) {
-            Ok(sealed) => sealed,
-            Err(error) if node_blob_contact_policy_transition_error(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        #[cfg(test)]
-        if matches!(retained.retention, BlobSourceRetention::Completed { .. })
-            && blob_contact_mode == BlobContactMode::CustodyV1
-        {
-            observe_and_retire_test_blob_lifetime_fault(
-                store,
-                cache,
-                TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeExpiry,
-                TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeDiscontinuity,
-            )?;
-        }
-        let claim = match authenticate_blob_source_for_contact(
-            store,
-            verifier,
-            &sealed,
-            &retained.source,
-            retained.retention,
-            blob_contact_mode,
-        ) {
-            Ok(claim) => claim,
-            Err(error) if node_blob_contact_policy_transition_error(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        cache.record_mutable_source_verification();
-        cache.insert_blob(verifier, claim.clone())?;
-        Ok(Some(claim))
-    })()
-    .map_err(|error| fatal_blob_coherence("Blob sender cache repair", error))
-}
-
-fn cached_mutable_sender_snapshot_with_blob_mode(
+fn cached_mutable_sender_snapshot(
     store: &Store,
     policy: &ControlPolicySnapshot,
     verifier: &mut ReferenceEnvelopeSealer,
     class: MutableClass,
-    blob_contact_mode: BlobContactMode,
 ) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    let cache_result = match CONTACT_EVENT_ROUTE_CACHE.try_with(Arc::clone) {
+    let cache = match CONTACT_EVENT_ROUTE_CACHE.try_with(Arc::clone) {
         Ok(cache) => cache.require_binding(verifier).map(|()| cache),
         Err(_) => {
             #[cfg(not(test))]
@@ -14931,34 +13618,10 @@ fn cached_mutable_sender_snapshot_with_blob_mode(
             let result = Ok(Arc::new(AuthenticatedEventRouteCache::empty(verifier)));
             result
         }
-    };
-    let cache = cache_result.map_err(|error| {
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot cache binding", error)
-        } else {
-            error
-        }
-    })?;
-    let control_head = store.control_head().map_err(|error| {
-        let error = NodeError::from(error);
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot control head", error)
-        } else {
-            error
-        }
-    })?;
-    cache
-        .observe_control_head(verifier, control_head)
-        .map_err(|error| {
-            if class == MutableClass::Blob {
-                fatal_blob_coherence("Blob sender snapshot cache head", error)
-            } else {
-                error
-            }
-        })?;
+    }?;
+    let control_head = store.control_head()?;
+    cache.observe_control_head(verifier, control_head)?;
     let mut claims = BTreeMap::new();
-    let mut blob_claims = BTreeMap::new();
-
     match class {
         MutableClass::State => {
             let projections = store.state_sender_inventory_with_policy(policy)?;
@@ -15033,153 +13696,16 @@ fn cached_mutable_sender_snapshot_with_blob_mode(
             }
         }
         MutableClass::Blob => {
-            (|| -> Result<(), NodeError> {
-                let mut retained = Vec::new();
-                match blob_contact_mode {
-                    BlobContactMode::DurableOnly => {
-                        store.visit_durable_retained_blob_sources(Some(policy), |item| {
-                            retained.push(item.clone());
-                        })?
-                    }
-                    BlobContactMode::CustodyV1 => {
-                        store.visit_custody_v1_retained_blob_sources(Some(policy), |item| {
-                            retained.push(item.clone());
-                        })?
-                    }
-                }
-                for item in retained {
-                    let projection = item.source;
-                    let retention = item.retention;
-                    let id = projection.transfer_id;
-                    #[cfg(test)]
-                    if blob_contact_mode == BlobContactMode::CustodyV1
-                        && matches!(retention, BlobSourceRetention::Completed { .. })
-                        && [
-                            TestBlobContactFault::CompletedPostStageCapabilityLifetimeExpiry,
-                            TestBlobContactFault::CompletedPostStageCapabilityLifetimeDiscontinuity,
-                            TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeExpiry,
-                            TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeDiscontinuity,
-                        ]
-                        .into_iter()
-                        .any(|fault| cache.test_blob_contact_fault_pending(fault))
-                    {
-                        // Model a receiver snapshot taken immediately before
-                        // another path completes this exact source. The fault
-                        // remains pending for the real completed post-stage
-                        // capability/final-comparison boundary.
-                        continue;
-                    }
-                    if !blob_projection_fits_network_bound(&projection) {
-                        // Projection-only bounds are checked before any exact
-                        // source-row load, byte clone, cryptographic open, or
-                        // depot capability acquisition. Local-only oversized
-                        // publications remain durable but undisclosed.
-                        continue;
-                    }
-                    let cached = cache.get_blob(verifier, id)?;
-                    let claim = if let Some(claim) = cached
-                        && claim.matches_retention(retention)
-                        && claim.matches_projection(&projection)
-                    {
-                        claim
-                    } else {
-                        let Some(claim) = repair_blob_sender_cache_miss(
-                            store,
-                            verifier,
-                            &cache,
-                            &projection,
-                            blob_contact_mode,
-                        )?
-                        else {
-                            continue;
-                        };
-                        claim
-                    };
-                    #[cfg(test)]
-                    if cache.fire_test_blob_contact_fault(
-                        TestBlobContactFault::SenderProjectionMismatch,
-                    ) {
-                        return Err(NodeError::FatalBlobCoherence(
-                            "injected outbound Blob projection/cache mismatch".into(),
-                        ));
-                    }
-                    if !blob_claim_fits_network_bound(&claim)
-                        || !verifier.is_current_source_route_lineage(
-                            &claim.scope,
-                            claim.key_epoch,
-                            claim.route_lineage,
-                        )
-                        || !verifier.is_current_blob_physical_lineage(
-                            &claim.scope,
-                            &claim.topic,
-                            claim.key_epoch,
-                            claim.physical_lineage,
-                        )
-                    {
-                        continue;
-                    }
-                    if blob_claims.insert(id, claim).is_some() {
-                        return Err(NodeError::Protocol(
-                            "Blob sender projection contains a duplicate exact transfer".into(),
-                        ));
-                    }
-                }
-                Ok(())
-            })()
-            .map_err(|error| fatal_blob_coherence("Blob sender snapshot", error))?;
+            return Err(NodeError::Protocol(
+                "Blob uses a separate transfer lane".into(),
+            ));
         }
     }
-    let observed_control_head = store.control_head().map_err(|error| {
-        let error = NodeError::from(error);
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot control head", error)
-        } else {
-            error
-        }
-    })?;
-    if observed_control_head != control_head {
+    if store.control_head()? != control_head {
         return Err(NodeError::EmissionPolicyChanged);
     }
-    cache
-        .observe_control_head(verifier, control_head)
-        .map_err(|error| {
-            if class == MutableClass::Blob {
-                fatal_blob_coherence("Blob sender snapshot cache head", error)
-            } else {
-                error
-            }
-        })?;
-    if class == MutableClass::Blob {
-        Ok(AuthenticatedMutableSenderSnapshot::new_blob(blob_claims))
-    } else {
-        AuthenticatedMutableSenderSnapshot::new(class, claims)
-    }
-}
-
-#[cfg(test)]
-fn cached_mutable_sender_snapshot(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    verifier: &mut ReferenceEnvelopeSealer,
-    class: MutableClass,
-) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    cached_mutable_sender_snapshot_with_blob_mode(
-        store,
-        policy,
-        verifier,
-        class,
-        BlobContactMode::DurableOnly,
-    )
-}
-
-fn cached_mutable_sender_snapshot_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    verifier: &mut ReferenceEnvelopeSealer,
-    class: MutableClass,
-    blob_contact_mode: BlobContactMode,
-) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    cached_mutable_sender_snapshot_with_blob_mode(store, policy, verifier, class, blob_contact_mode)
+    cache.observe_control_head(verifier, control_head)?;
+    AuthenticatedMutableSenderSnapshot::new(class, claims)
 }
 
 fn mutable_inventory(
@@ -15189,49 +13715,6 @@ fn mutable_inventory(
     peer: Option<(NodeId, &[[u8; 32]])>,
 ) -> Result<InventorySnapshot, NodeError> {
     let mut authorized = Vec::new();
-    if snapshot.class == MutableClass::Blob {
-        for (id, claim) in &snapshot.blob_claims {
-            let Some(selector) = interest.blob_selector(&claim.topic, &claim.scope) else {
-                continue;
-            };
-            if selector.epoch() != claim.key_epoch
-                || !verifier.is_current_source_route_lineage(
-                    &claim.scope,
-                    claim.key_epoch,
-                    claim.route_lineage,
-                )
-                || !verifier.is_current_blob_physical_lineage(
-                    &claim.scope,
-                    &claim.topic,
-                    claim.key_epoch,
-                    claim.physical_lineage,
-                )
-            {
-                continue;
-            }
-            if let Some((peer, commitments)) = peer {
-                if !matches!(claim.retention, BlobSourceRetention::Completed { .. }) {
-                    continue;
-                }
-                if !verifier.peer_can_route(peer, commitments, &claim.scope, claim.key_epoch)
-                    || !verifier.peer_can_open_blob_content(
-                        peer,
-                        commitments,
-                        &claim.scope,
-                        &claim.topic,
-                        claim.key_epoch,
-                        selector.content_proof(),
-                    )
-                {
-                    continue;
-                }
-            } else if !verifier.can_open_blob_content(&claim.scope, &claim.topic, claim.key_epoch) {
-                continue;
-            }
-            authorized.push(ItemId::new(*id.as_bytes()));
-        }
-        return Ok(InventorySnapshot::new(authorized));
-    }
     for (id, claim) in &snapshot.claims {
         if !interest.matches(&claim.topic, &claim.scope, claim.key_epoch) {
             continue;
@@ -15273,218 +13756,7 @@ fn load_verified_mutable_for_peer(
     peer: NodeId,
     commitments: &[[u8; 32]],
     interest: MutableReceiveInterest<'_>,
-    blob_contact_mode: BlobContactMode,
 ) -> Result<Vec<u8>, NodeError> {
-    if let MutableTransferId::Blob(transfer_id) = id {
-        let claim = snapshot
-            .blob_claim(transfer_id)
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "outbound Blob transfer lacks its contact snapshot claim".into(),
-                )
-            })
-            .map_err(|error| fatal_blob_coherence("outbound Blob snapshot claim", error))?;
-        if !matches!(claim.retention, BlobSourceRetention::Completed { .. }) {
-            return Err(NodeError::FatalBlobCoherence(
-                "outbound completed Blob inventory retained a pending cache claim".into(),
-            ));
-        }
-        if !blob_claim_fits_network_bound(claim) {
-            return Err(NodeError::Protocol(
-                "outbound Blob is local-only outside selected network bounds".into(),
-            ));
-        }
-        let selector = interest
-            .blob_selector(&claim.topic, &claim.scope)
-            .filter(|selector| selector.epoch() == claim.key_epoch)
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "outbound Blob is outside the protected exact receive interest".into(),
-                )
-            })?;
-        if !verifier.is_current_source_route_lineage(
-            &claim.scope,
-            claim.key_epoch,
-            claim.route_lineage,
-        ) || !verifier.is_current_blob_physical_lineage(
-            &claim.scope,
-            &claim.topic,
-            claim.key_epoch,
-            claim.physical_lineage,
-        ) {
-            return Err(NodeError::Protocol(
-                "outbound Blob no longer has current source/physical lineage".into(),
-            ));
-        }
-        if !verifier.peer_can_route(peer, commitments, &claim.scope, claim.key_epoch)
-            || !verifier.peer_can_open_blob_content(
-                peer,
-                commitments,
-                &claim.scope,
-                &claim.topic,
-                claim.key_epoch,
-                selector.content_proof(),
-            )
-        {
-            return Err(NodeError::Protocol(
-                "authenticated peer lacks the outbound Blob route/content grant".into(),
-            ));
-        }
-
-        let cache = contact_mutable_route_cache(verifier)
-            .map_err(|error| fatal_blob_coherence("outbound Blob cache binding", error))?;
-        let _lifecycle = cache
-            .lock_blob_lifecycle()
-            .map_err(|error| fatal_blob_coherence("outbound Blob lifecycle lock", error))?;
-        let retained =
-            match blob_source_projection_for_contact(store, transfer_id, blob_contact_mode) {
-                Ok(Some(retained)) => retained,
-                Ok(None) => {
-                    return Err(NodeError::FatalBlobCoherence(
-                        "outbound authenticated Blob lost its retained projection".into(),
-                    ));
-                }
-                Err(error) if blob_contact_policy_transition_error(&error) => {
-                    return Err(NodeError::CustodySendSkipped);
-                }
-                Err(error) => {
-                    return Err(fatal_blob_coherence(
-                        "outbound Blob retained projection",
-                        error.into(),
-                    ));
-                }
-            };
-        if retained.retention != claim.retention || !claim.matches_projection(&retained.source) {
-            return Err(NodeError::FatalBlobCoherence(
-                "outbound Blob retained projection differs from its contact claim".into(),
-            ));
-        }
-        if !cache
-            .is_current_blob_source_projection(verifier, &retained.source, retained.retention)
-            .map_err(|error| fatal_blob_coherence("outbound Blob source projection", error))?
-        {
-            return Err(NodeError::Protocol(
-                "outbound Blob no longer has current source/physical lineage".into(),
-            ));
-        }
-        #[cfg(test)]
-        observe_test_blob_lifetime_fault(
-            store,
-            &cache,
-            TestBlobContactFault::OutboundLoadLifetimeExpiry,
-            TestBlobContactFault::OutboundLoadLifetimeDiscontinuity,
-        )?;
-        #[cfg(test)]
-        cache.record_blob_source_row_load();
-        let stored = match store.get_blob(transfer_id) {
-            Ok(Some(stored)) => stored,
-            Ok(None) => {
-                return Err(NodeError::FatalBlobCoherence(
-                    "outbound authenticated Blob lost its exact source row".into(),
-                ));
-            }
-            Err(error) if blob_contact_policy_transition_error(&error) => {
-                return Err(NodeError::CustodySendSkipped);
-            }
-            Err(error) => {
-                return Err(fatal_blob_coherence(
-                    "outbound Blob source load",
-                    error.into(),
-                ));
-            }
-        };
-        #[cfg(test)]
-        if cache.fire_test_blob_contact_fault(TestBlobContactFault::SenderSealedMismatch) {
-            return Err(NodeError::FatalBlobCoherence(
-                "injected outbound Blob sealed/cache mismatch".into(),
-            ));
-        }
-        if stored.sealed.len() > MAX_OBJECT_BYTES
-            || stored.sealed.len() > MAX_BLOB_NETWORK_SOURCE_BYTES
-        {
-            return Err(NodeError::FatalBlobCoherence(
-                "outbound authenticated Blob escaped the selected network bound".into(),
-            ));
-        }
-        #[cfg(test)]
-        cache.record_blob_source_authentication();
-        let route = verifier
-            .verify_blob(&stored.sealed)
-            .map_err(NodeError::from)
-            .map_err(|error| fatal_blob_coherence("outbound Blob source authentication", error))?;
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = verifier
-            .verify_blob_content(route, &stored.sealed)
-            .map_err(NodeError::from)
-            .map_err(|error| fatal_blob_coherence("outbound Blob content authentication", error))?
-        else {
-            return Err(NodeError::FatalBlobCoherence(
-                "outbound authenticated Blob lost its content grant".into(),
-            ));
-        };
-        let plan = blob
-            .transfer_plan(&manifest_bytes)
-            .map_err(|error| {
-                NodeError::Protocol(format!("outbound Blob transfer plan is invalid: {error}"))
-            })
-            .map_err(|error| fatal_blob_coherence("outbound Blob transfer plan", error))?;
-        if plan.manifest().total_len() > MAX_NETWORK_BLOB_BYTES
-            || plan.manifest().chunk_count() > MAX_NETWORK_BLOB_CHUNKS
-            || !claim.matches_verified(&blob, &stored.sealed)
-        {
-            return Err(NodeError::FatalBlobCoherence(
-                "outbound Blob changed after its authenticated contact snapshot".into(),
-            ));
-        }
-        let (current, _completion) = cache
-            .verify_completed_blob_source_claim(
-                verifier,
-                &retained.source,
-                retained.retention,
-                &stored.sealed,
-                blob.blob_id(),
-                blob.manifest().total_len(),
-                blob.manifest().chunk_size(),
-                blob.manifest().chunk_count(),
-                stored.variant_id,
-            )
-            .map_err(|error| fatal_blob_coherence("outbound Blob completed claim", error))?;
-        if !current {
-            return Err(NodeError::Protocol(
-                "outbound Blob became historical before transfer".into(),
-            ));
-        }
-        // Exact physical freshness is rechecked by each bounded carrier-range
-        // read. A whole-source preflight here would consume a page lease for
-        // the source lifetime rather than the bounded unit being served.
-        ensure_mutable_active(store, blob.publisher(), blob.scope(), blob.key_epoch())?;
-        verifier.verify_current_blob_lineage(&blob)?;
-        let final_selector = interest
-            .blob_selector(blob.topic(), blob.scope())
-            .filter(|selector| selector.epoch() == blob.key_epoch())
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "outbound Blob is outside the protected exact receive interest".into(),
-                )
-            })?;
-        if !verifier.peer_can_route(peer, commitments, blob.scope(), blob.key_epoch())
-            || !verifier.peer_can_open_blob_content(
-                peer,
-                commitments,
-                blob.scope(),
-                blob.topic(),
-                blob.key_epoch(),
-                final_selector.content_proof(),
-            )
-        {
-            return Err(NodeError::Protocol(
-                "authenticated peer lacks the outbound Blob route/content grant".into(),
-            ));
-        }
-        return Ok(stored.sealed);
-    }
     let claim = snapshot.claim(id).ok_or_else(|| {
         NodeError::Protocol("outbound mutable transfer lacks its contact snapshot claim".into())
     })?;
@@ -15527,7 +13799,11 @@ fn load_verified_mutable_for_peer(
             )?;
             stored.sealed
         }
-        MutableTransferId::Blob(_) => unreachable!("Blob handled above"),
+        MutableTransferId::Blob(_) => {
+            return Err(NodeError::Protocol(
+                "Blob uses a separate transfer lane".into(),
+            ));
+        }
     };
     if sealed.len() > MAX_OBJECT_BYTES {
         return Err(NodeError::Protocol(
@@ -15551,184 +13827,6 @@ fn load_verified_mutable_for_peer(
         ));
     }
     Ok(sealed)
-}
-
-struct LoadedContactMutableSource {
-    bytes: Vec<u8>,
-    finite_blob: Option<ContentVerifiedBlobEnvelope>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn load_verified_mutable_for_contact_peer(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    snapshot: &AuthenticatedMutableSenderSnapshot,
-    id: MutableTransferId,
-    peer: NodeId,
-    commitments: &[[u8; 32]],
-    interest: MutableReceiveInterest<'_>,
-    blob_contact_mode: BlobContactMode,
-) -> Result<LoadedContactMutableSource, NodeError> {
-    let bytes = load_verified_mutable_for_peer(
-        store,
-        verifier,
-        snapshot,
-        id,
-        peer,
-        commitments,
-        interest,
-        blob_contact_mode,
-    )?;
-    let finite_blob = if let MutableTransferId::Blob(_) = id
-        && blob_contact_mode.finite_transfer_enabled()
-    {
-        let route = verifier.verify_blob(&bytes)?;
-        let BlobContentVerification::ContentVerified { blob, .. } =
-            verifier.verify_blob_content(route, &bytes)?
-        else {
-            return Err(NodeError::Protocol(
-                "outbound Blob custody source lost its exact content grant".into(),
-            ));
-        };
-        blob.ttl_ms().map(|_| blob)
-    } else {
-        None
-    };
-    Ok(LoadedContactMutableSource { bytes, finite_blob })
-}
-
-const fn blob_custody_direction(direction: EventDirection) -> BlobCustodyDirectionV1 {
-    match direction {
-        EventDirection::ToSessionInitiator => BlobCustodyDirectionV1::ToSessionInitiator,
-        EventDirection::ToSessionResponder => BlobCustodyDirectionV1::ToSessionResponder,
-    }
-}
-
-fn blob_custody_exchange_id(
-    session: [u8; 32],
-    direction: EventDirection,
-    transfer: BlobTransferId,
-) -> u64 {
-    let mut digest = Sha256::new();
-    digest.update(b"ASTER/v8-blob-source-exchange/v1\0");
-    digest.update(session);
-    digest.update([match direction {
-        EventDirection::ToSessionInitiator => 1,
-        EventDirection::ToSessionResponder => 2,
-    }]);
-    digest.update(transfer.as_bytes());
-    u64::from_be_bytes(digest.finalize()[..8].try_into().expect("SHA-256 prefix"))
-}
-
-struct PreparedOutboundBlobClaim {
-    claim: BlobCustodyClaimV1,
-    digest: [u8; 32],
-    blob: ContentVerifiedBlobEnvelope,
-    finalization: PreparedBlobCustodySend,
-}
-
-fn authorize_outbound_blob_claim(
-    store: &Store,
-    guard: &EventLaneGuard,
-    mission: &HybridMissionSession,
-    snapshot: &AuthenticatedMutableSenderSnapshot,
-    id: MutableTransferId,
-    direction: EventDirection,
-    loaded: &LoadedContactMutableSource,
-) -> Result<Option<PreparedOutboundBlobClaim>, NodeError> {
-    let Some(blob) = loaded.finite_blob.as_ref() else {
-        return Ok(None);
-    };
-    let MutableTransferId::Blob(transfer) = id else {
-        return Err(NodeError::Protocol(
-            "finite Blob custody authority crossed mutable classes".into(),
-        ));
-    };
-    let route = snapshot.blob_claim(transfer).ok_or_else(|| {
-        NodeError::Protocol("finite Blob source lacks its authenticated snapshot claim".into())
-    })?;
-    let sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("finite Blob send lacks a local custody sample".into())
-    })?;
-    let exact_len = u64::try_from(loaded.bytes.len())
-        .map_err(|_| NodeError::Protocol("finite Blob source length exceeds u64".into()))?;
-    let finalization_charge_ms = custody_finalization_charge_ms(exact_len)?;
-    let context = mission.mint_blob_custody_send_context(
-        blob_custody_direction(direction),
-        blob_custody_exchange_id(mission.session_id(), direction, transfer),
-        finalization_charge_ms,
-    )?;
-    let Some(send) = store.authorize_finite_blob_send_with_policy(
-        guard.policy(),
-        &route.projection(),
-        route.retention,
-        blob,
-        &loaded.bytes,
-        context,
-        sample,
-    )?
-    else {
-        return Err(NodeError::CustodySendSkipped);
-    };
-    let (claim, finalization) = send.into_claim(blob, &loaded.bytes).map_err(|error| {
-        NodeError::Protocol(format!("invalid outbound Blob custody claim: {error}"))
-    })?;
-    // This claim was just minted by the consumed Store send authority. The
-    // receive path takes its digest only from `VerifiedBlobCustodyClaimV1`;
-    // raw decoded peer syntax never reaches this outbound construction path.
-    let digest = claim.digest();
-    Ok(Some(PreparedOutboundBlobClaim {
-        claim,
-        digest,
-        blob: blob.clone(),
-        finalization,
-    }))
-}
-
-fn finalize_outbound_blob_claim(
-    store: &Store,
-    guard: &EventLaneGuard,
-    frame: &Frame,
-    prepared: Option<PreparedOutboundBlobClaim>,
-) -> Result<(), NodeError> {
-    let Some(prepared) = prepared else {
-        require_contact_policy_current()?;
-        return Ok(());
-    };
-    let (bytes, claim) = match frame {
-        Frame::MutableOffer { bytes, claim, .. } | Frame::MutableObject { bytes, claim, .. } => {
-            (bytes, claim.as_ref())
-        }
-        _ => {
-            return Err(NodeError::Protocol(
-                "finite Blob finalization crossed source frame kinds".into(),
-            ));
-        }
-    };
-    if claim != Some(&prepared.claim) {
-        return Err(NodeError::Protocol(
-            "finite Blob finalization claim differs from sealed frame".into(),
-        ));
-    }
-    #[cfg(test)]
-    apply_test_blob_finalization_delay()?;
-    guard.check(store)?;
-    let sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("final finite Blob send lacks a carrier-adjacent clock sample".into())
-    })?;
-    if !store.finalize_finite_blob_send_with_policy(
-        guard.policy(),
-        prepared.finalization,
-        &prepared.blob,
-        bytes,
-        sample,
-    )? {
-        return Err(NodeError::CustodySendSkipped);
-    }
-    // This remains the last synchronous operation before the carrier's
-    // `write_all` path, matching Event custody finalization.
-    require_contact_policy_current()?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -15789,130 +13887,6 @@ fn contact_mutable_route_cache(
         })?;
     cache.require_binding(verifier)?;
     Ok(cache)
-}
-
-#[cfg(test)]
-fn record_test_blob_contact_result_frame() {
-    let _ = CONTACT_EVENT_ROUTE_CACHE.try_with(|cache| {
-        cache.record_test_blob_contact_result_frame();
-    });
-}
-
-#[cfg(test)]
-fn fire_test_blob_contact_fault(fault: TestBlobContactFault) -> bool {
-    CONTACT_EVENT_ROUTE_CACHE
-        .try_with(|cache| cache.fire_test_blob_contact_fault(fault))
-        .unwrap_or(false)
-}
-
-#[cfg(test)]
-fn test_blob_lifetime_fault_sample(
-    cache: &AuthenticatedEventRouteCache,
-    expiry: TestBlobContactFault,
-    discontinuity: TestBlobContactFault,
-) -> Result<Option<(TestBlobContactFault, CustodySample)>, NodeError> {
-    let fault = if cache.test_blob_contact_fault_pending(expiry) {
-        expiry
-    } else if cache.test_blob_contact_fault_pending(discontinuity) {
-        discontinuity
-    } else {
-        return Ok(None);
-    };
-    let mut sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("finite Blob lifetime fault lacks its contact custody sample".into())
-    })?;
-    if fault == expiry {
-        sample.tick_ms = sample.tick_ms.checked_add(1_000_000).ok_or_else(|| {
-            NodeError::Protocol("finite Blob lifetime fault sample overflowed".into())
-        })?;
-    } else {
-        sample.clock_id[0] ^= 0x80;
-    }
-    Ok(Some((fault, sample)))
-}
-
-#[cfg(test)]
-fn observe_test_blob_lifetime_fault(
-    store: &Store,
-    cache: &AuthenticatedEventRouteCache,
-    expiry: TestBlobContactFault,
-    discontinuity: TestBlobContactFault,
-) -> Result<bool, NodeError> {
-    let Some((fault, sample)) = test_blob_lifetime_fault_sample(cache, expiry, discontinuity)?
-    else {
-        return Ok(false);
-    };
-    store.test_observe_blob_custody_sample(sample)?;
-    if !cache.fire_test_blob_contact_fault(fault) {
-        return Err(NodeError::FatalBlobCoherence(
-            "finite Blob lifetime fault was consumed before its boundary".into(),
-        ));
-    }
-    cache.record_test_blob_logical_digest_after_fault(store.test_blob_logical_digest());
-    Ok(true)
-}
-
-#[cfg(test)]
-fn observe_and_retire_test_blob_lifetime_fault(
-    store: &Store,
-    cache: &AuthenticatedEventRouteCache,
-    expiry: TestBlobContactFault,
-    discontinuity: TestBlobContactFault,
-) -> Result<bool, NodeError> {
-    let retire = cache.test_blob_contact_fault_pending(expiry);
-    if !observe_test_blob_lifetime_fault(store, cache, expiry, discontinuity)? {
-        return Ok(false);
-    }
-    if !retire {
-        // Clock-domain discontinuity is indeterminate and therefore invisible,
-        // but it is not terminal retirement authority.
-        return Ok(true);
-    }
-    for _ in 0..8 {
-        if store.blob_stats()?.publications == 0 {
-            cache.record_test_blob_logical_digest_after_fault(store.test_blob_logical_digest());
-            return Ok(true);
-        }
-        store.run_blob_maintenance_turn(blob_maintenance_runtime_budget())?;
-    }
-    Err(NodeError::FatalBlobCoherence(
-        "finite Blob completed-source fault did not retire its publication".into(),
-    ))
-}
-
-#[cfg(test)]
-fn schedule_test_blob_completion_lifetime_fault(
-    store: &Store,
-    cache: &AuthenticatedEventRouteCache,
-) -> Result<Option<TestBlobContactFault>, NodeError> {
-    let Some((fault, sample)) = test_blob_lifetime_fault_sample(
-        cache,
-        TestBlobContactFault::CompletionLifetimeExpiry,
-        TestBlobContactFault::CompletionLifetimeDiscontinuity,
-    )?
-    else {
-        return Ok(None);
-    };
-    store.test_schedule_blob_carrier_post_install_custody_sample(sample);
-    Ok(Some(fault))
-}
-
-#[cfg(test)]
-fn finish_test_blob_completion_lifetime_fault(
-    store: &Store,
-    cache: &AuthenticatedEventRouteCache,
-    scheduled: Option<TestBlobContactFault>,
-) -> Result<(), NodeError> {
-    let Some(fault) = scheduled else {
-        return Ok(());
-    };
-    if !cache.fire_test_blob_contact_fault(fault) {
-        return Err(NodeError::FatalBlobCoherence(
-            "finite Blob completion lifetime fault was consumed before its boundary".into(),
-        ));
-    }
-    cache.record_test_blob_logical_digest_after_fault(store.test_blob_logical_digest());
-    Ok(())
 }
 
 pub(crate) fn cache_authenticated_state_route_claim(
@@ -16011,164 +13985,6 @@ fn cache_committed_record_route_claim(
     cache.insert_mutable(verifier, claim)
 }
 
-fn cache_staged_blob_after_transition(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    expected: BlobTransferId,
-    blob: &ContentVerifiedBlobEnvelope,
-    manifest_bytes: &[u8],
-    sealed: &[u8],
-) -> Result<(), NodeError> {
-    #[cfg(test)]
-    if cache.fire_test_blob_contact_fault(TestBlobContactFault::PostStage) {
-        return Err(NodeError::FatalBlobCoherence(
-            "injected post-stage authenticated Blob cache failure".into(),
-        ));
-    }
-    #[cfg(test)]
-    observe_test_blob_lifetime_fault(
-        store,
-        cache,
-        TestBlobContactFault::PostStageLifetimeExpiry,
-        TestBlobContactFault::PostStageLifetimeDiscontinuity,
-    )?;
-    let transition = (|| -> Result<(), NodeError> {
-        let blob_contact_mode = if blob.ttl_ms().is_some() {
-            BlobContactMode::CustodyV1
-        } else {
-            BlobContactMode::DurableOnly
-        };
-        let projection = match blob_contact_mode {
-            BlobContactMode::CustodyV1 => store.custody_v1_blob_source_projection(expected)?,
-            BlobContactMode::DurableOnly => store.blob_source_projection(expected)?,
-        }
-        .ok_or_else(|| {
-            NodeError::Protocol("staged Blob admission lost its state-neutral projection".into())
-        })?;
-        #[cfg(test)]
-        if matches!(projection.retention, BlobSourceRetention::Completed { .. })
-            && blob.ttl_ms().is_some()
-        {
-            observe_and_retire_test_blob_lifetime_fault(
-                store,
-                cache,
-                TestBlobContactFault::CompletedPostStageCapabilityLifetimeExpiry,
-                TestBlobContactFault::CompletedPostStageCapabilityLifetimeDiscontinuity,
-            )?;
-        }
-        let depot_completion = match projection.retention {
-            BlobSourceRetention::Pending => None,
-            BlobSourceRetention::Completed { .. } => Some(blob_completion_capability_for_contact(
-                store,
-                &projection.source,
-                projection.retention,
-                blob,
-                manifest_bytes,
-                sealed,
-                blob_contact_mode,
-            )?),
-        };
-        #[cfg(test)]
-        observe_test_blob_lifetime_fault(
-            store,
-            cache,
-            TestBlobContactFault::FinalComparisonLifetimeExpiry,
-            TestBlobContactFault::FinalComparisonLifetimeDiscontinuity,
-        )?;
-        #[cfg(test)]
-        if matches!(projection.retention, BlobSourceRetention::Completed { .. })
-            && blob.ttl_ms().is_some()
-        {
-            observe_test_blob_lifetime_fault(
-                store,
-                cache,
-                TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeExpiry,
-                TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeDiscontinuity,
-            )?;
-        }
-        let claim = AuthenticatedBlobRouteClaim::from_verified_for_contact(
-            store,
-            blob,
-            sealed,
-            &projection.source,
-            projection.retention,
-            depot_completion,
-            blob_contact_mode,
-        )?;
-        cache.record_mutable_source_verification();
-        cache.insert_blob(verifier, claim)
-    })();
-    match transition {
-        Ok(()) => Ok(()),
-        Err(error) if node_blob_contact_policy_transition_error(&error) => Err(error),
-        Err(error) => Err(fatal_blob_coherence(
-            "post-stage authenticated cache transition",
-            error,
-        )),
-    }
-}
-
-struct ReceivedBlobCustody {
-    claim: BlobCustodyClaimV1,
-    authority: AuthenticatedBlobCustodyContactV1,
-    expected_exchange_id: u64,
-}
-
-#[cfg(test)]
-fn take_test_blob_receive_replay() -> bool {
-    TEST_BLOB_RECEIVE_FAULT
-        .try_with(|fault| {
-            if fault.get() == Some(TestBlobReceiveFault::Replay) {
-                fault.set(None);
-                true
-            } else {
-                false
-            }
-        })
-        .unwrap_or(false)
-}
-
-#[cfg(test)]
-fn apply_test_blob_receive_fault(
-    custody: Option<ReceivedBlobCustody>,
-) -> Result<Option<ReceivedBlobCustody>, NodeError> {
-    let fault = TEST_BLOB_RECEIVE_FAULT
-        .try_with(|fault| fault.replace(None))
-        .ok()
-        .flatten();
-    let Some(fault) = fault else {
-        return Ok(custody);
-    };
-    if fault == TestBlobReceiveFault::Missing {
-        return Ok(None);
-    }
-    if fault == TestBlobReceiveFault::Replay {
-        return Err(NodeError::Protocol(
-            "Blob replay test hook missed the protected-open boundary".into(),
-        ));
-    }
-    let mut custody = custody.ok_or_else(|| {
-        NodeError::Protocol("Blob claim fault test hook lacks opened custody".into())
-    })?;
-    let mut encoded = custody.claim.encode();
-    match fault {
-        TestBlobReceiveFault::Missing | TestBlobReceiveFault::Replay => unreachable!(),
-        TestBlobReceiveFault::Tampered => encoded[207] ^= 1,
-        TestBlobReceiveFault::CrossSession => encoded[14] ^= 1,
-        TestBlobReceiveFault::CrossDirection => {
-            encoded[54] = if encoded[54] == 1 { 2 } else { 1 };
-        }
-        TestBlobReceiveFault::CrossExchange => encoded[53] ^= 1,
-        TestBlobReceiveFault::CrossTransfer => encoded[55] ^= 1,
-        TestBlobReceiveFault::CrossLength => encoded[94] ^= 1,
-        TestBlobReceiveFault::ImmutableMismatch => encoded[95] ^= 1,
-    }
-    custody.claim = BlobCustodyClaimV1::decode(&encoded)
-        .map_err(|error| NodeError::Protocol(format!("invalid injected Blob claim: {error}")))?;
-    Ok(Some(custody))
-}
-
 fn accept_received_mutable(
     store: &Store,
     guard: &EventLaneGuard,
@@ -16176,17 +13992,11 @@ fn accept_received_mutable(
     admission: MutablePeerAdmission<'_>,
     id: MutableTransferId,
     sealed: &[u8],
-    blob_custody: Option<ReceivedBlobCustody>,
-) -> Result<(MutableApplyDisposition, Option<[u8; 32]>), NodeError> {
+) -> Result<MutableApplyDisposition, NodeError> {
     guard.check(store)?;
     if sealed.len() > MAX_OBJECT_BYTES {
         return Err(NodeError::Protocol(
             "received mutable source object exceeds the selected transfer bound".into(),
-        ));
-    }
-    if id.class() != MutableClass::Blob && blob_custody.is_some() {
-        return Err(NodeError::Protocol(
-            "Blob custody claim crossed mutable classes".into(),
         ));
     }
     match id {
@@ -16239,7 +14049,7 @@ fn accept_received_mutable(
                             *committed,
                         )?;
                     }
-                    mutable_apply_disposition(outcome).map(|disposition| (disposition, None))
+                    mutable_apply_disposition(outcome)
                 }
                 StateContentVerification::RouteOnly(_) => Err(NodeError::Protocol(
                     "State receive interest lacks a content grant".into(),
@@ -16295,301 +14105,16 @@ fn accept_received_mutable(
                             *committed,
                         )?;
                     }
-                    mutable_apply_disposition(outcome).map(|disposition| (disposition, None))
+                    mutable_apply_disposition(outcome)
                 }
                 RecordContentVerification::RouteOnly(_) => Err(NodeError::Protocol(
                     "Record receive interest lacks a content grant".into(),
                 )),
             }
         }
-        MutableTransferId::Blob(expected) => {
-            if sealed.len() > MAX_BLOB_NETWORK_SOURCE_BYTES {
-                return Err(NodeError::Protocol(
-                    "received Blob source exceeds the selected network bound".into(),
-                ));
-            }
-            let route = verifier.verify_blob(sealed)?;
-            if BlobTransferId::new(route.envelope_id()) != expected {
-                return Err(NodeError::Protocol(
-                    "received Blob bytes differ from their typed transfer identity".into(),
-                ));
-            }
-            ensure_mutable_active(store, route.publisher(), route.scope(), route.key_epoch())?;
-            if !admission
-                .interest
-                .matches(route.topic(), route.scope(), route.key_epoch())
-            {
-                return Err(NodeError::Protocol(
-                    "received Blob is outside the protected exact receive interest".into(),
-                ));
-            }
-            if !verifier.peer_can_route(
-                admission.peer,
-                admission.commitments,
-                route.scope(),
-                route.key_epoch(),
-            ) {
-                return Err(NodeError::Protocol(
-                    "authenticated peer lacks the received Blob route grant".into(),
-                ));
-            }
-            let BlobContentVerification::ContentVerified {
-                blob,
-                manifest_bytes,
-            } = verifier.verify_blob_content(route, sealed)?
-            else {
-                return Err(NodeError::Protocol(
-                    "Blob receive interest lacks the exact current content grant".into(),
-                ));
-            };
-            require_blob_claim_presence(blob.ttl_ms(), blob_custody.is_some())?;
-            verifier.verify_current_blob_lineage(&blob)?;
-            let plan = blob.transfer_plan(&manifest_bytes).map_err(|error| {
-                NodeError::Protocol(format!("received Blob transfer plan is invalid: {error}"))
-            })?;
-            if plan.manifest().total_len() > MAX_NETWORK_BLOB_BYTES
-                || plan.manifest().chunk_count() > MAX_NETWORK_BLOB_CHUNKS
-            {
-                return Err(NodeError::Protocol(
-                    "received Blob manifest exceeds selected network bounds".into(),
-                ));
-            }
-            let cache = contact_mutable_route_cache(verifier)?;
-            let lifecycle = cache.lock_blob_lifecycle()?;
-            guard.check(store)?;
-            #[cfg(test)]
-            {
-                cache.record_blob_stage_admission_attempt();
-                cache.record_blob_admission_trace(TestBlobAdmissionTrace::Stage(
-                    BlobTransferId::new(blob.envelope_id()),
-                ));
-            }
-            let finite_admission = match blob_custody {
-                Some(custody) => {
-                    let verified = custody
-                        .claim
-                        .verify_authenticated_source(
-                            custody.authority,
-                            custody.expected_exchange_id,
-                            BlobCustodyTransferId::from_exact_hash(blob.envelope_id()),
-                            &blob,
-                            sealed,
-                            custody.claim.prior_cumulative_age_ms(),
-                            custody.claim.sender_sample(),
-                            custody.claim.hop_delta_ms(),
-                        )
-                        .map_err(|error| {
-                            NodeError::Protocol(format!(
-                                "invalid authenticated Blob custody claim: {error}"
-                            ))
-                        })?;
-                    let verified_digest = verified.digest();
-                    let receiver_sample = contact_custody_sample()?.ok_or_else(|| {
-                        NodeError::Protocol(
-                            "finite Blob receive lacks a local custody sample".into(),
-                        )
-                    })?;
-                    Some((verified, receiver_sample, verified_digest))
-                }
-                None => None,
-            };
-            let verified_digest = finite_admission
-                .as_ref()
-                .map(|(_, _, verified_digest)| *verified_digest);
-            #[cfg(test)]
-            let outcome = if cache
-                .fire_test_blob_contact_fault(TestBlobContactFault::StageCoherence)
-            {
-                Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                    "injected precommit Blob staging coherence failure",
-                )))
-            } else if cache
-                .fire_test_blob_contact_fault(TestBlobContactFault::StageCapacityThenRetryCoherence)
-            {
-                Err(StoreError::Blob(
-                    BlobStoreError::DepotVariantLimitExceeded {
-                        current: 1,
-                        limit: 1,
-                    },
-                ))
-            } else if let Some((verified, receiver_sample, _)) = finite_admission {
-                store.stage_verified_finite_blob_source_with_policy(
-                    guard.policy(),
-                    &blob,
-                    sealed,
-                    &plan,
-                    verified,
-                    receiver_sample,
-                )
-            } else {
-                store.stage_verified_blob_source_with_policy(guard.policy(), &blob, sealed, &plan)
-            };
-            #[cfg(not(test))]
-            let outcome = if let Some((verified, receiver_sample, _)) = finite_admission {
-                store.stage_verified_finite_blob_source_with_policy(
-                    guard.policy(),
-                    &blob,
-                    sealed,
-                    &plan,
-                    verified,
-                    receiver_sample,
-                )
-            } else {
-                store.stage_verified_blob_source_with_policy(guard.policy(), &blob, sealed, &plan)
-            };
-            let outcome = match outcome {
-                Err(error) if blob_apply_capacity_error(&error) && blob.ttl_ms().is_none() => {
-                    let original = error;
-                    let recovered = recover_contact_blob_capacity_after_cleanup(
-                        store,
-                        verifier,
-                        &cache,
-                        &original,
-                        blob.priority(),
-                        Some((blob.topic(), blob.scope(), blob.blob_id())),
-                        plan.manifest().chunk_count(),
-                        1,
-                        BlobContactMode::DurableOnly,
-                        contact_custody_sample()?,
-                        &lifecycle,
-                    )?;
-                    if recovered {
-                        #[cfg(test)]
-                        {
-                            cache.record_blob_stage_admission_attempt();
-                            cache.record_blob_admission_trace(TestBlobAdmissionTrace::Stage(
-                                BlobTransferId::new(blob.envelope_id()),
-                            ));
-                        }
-                        #[cfg(test)]
-                        let retry = if cache
-                            .fire_test_blob_contact_fault(TestBlobContactFault::StageRetryCoherence)
-                        {
-                            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                                "injected Blob staging retry coherence failure",
-                            )))
-                        } else {
-                            store.stage_verified_blob_source_with_policy(
-                                guard.policy(),
-                                &blob,
-                                sealed,
-                                &plan,
-                            )
-                        };
-                        #[cfg(not(test))]
-                        let retry = store.stage_verified_blob_source_with_policy(
-                            guard.policy(),
-                            &blob,
-                            sealed,
-                            &plan,
-                        );
-                        match retry {
-                            Ok(outcome) => Ok(outcome),
-                            Err(retry) if equivalent_blob_capacity_error(&original, &retry) => {
-                                Err(original)
-                            }
-                            Err(retry) => Err(retry),
-                        }
-                    } else {
-                        Err(original)
-                    }
-                }
-                outcome => outcome,
-            };
-            let disposition = match outcome {
-                Ok(BlobSourceStageOutcome::Inserted) => MutableApplyDisposition::Inserted,
-                Ok(BlobSourceStageOutcome::Duplicate) => MutableApplyDisposition::Duplicate,
-                Err(error) if blob_apply_capacity_error(&error) => {
-                    MutableApplyDisposition::DeferredCapacity
-                }
-                Err(error) if blob_stage_ordinary_contact_error(&error) => {
-                    return Err(error.into());
-                }
-                Err(error) => {
-                    return Err(fatal_blob_coherence(
-                        "authenticated Blob source staging",
-                        error.into(),
-                    ));
-                }
-            };
-            if disposition != MutableApplyDisposition::DeferredCapacity {
-                cache_staged_blob_after_transition(
-                    store,
-                    verifier,
-                    &cache,
-                    expected,
-                    &blob,
-                    &manifest_bytes,
-                    sealed,
-                )?;
-            }
-            #[cfg(test)]
-            if disposition != MutableApplyDisposition::DeferredCapacity
-                && cache.test_blob_contact_fault_pending(TestBlobContactFault::PostAbort)
-            {
-                let claim = cache.get_blob(verifier, expected)?.ok_or_else(|| {
-                    NodeError::FatalBlobCoherence(
-                        "injected pending Blob abort lacks its staged cache claim".into(),
-                    )
-                })?;
-                if !store.abort_pending_blob_source(expected)? {
-                    return Err(NodeError::FatalBlobCoherence(
-                        "injected pending Blob abort lost its durable staged row".into(),
-                    ));
-                }
-                reconcile_blob_cache_after_successful_pending_abort(
-                    store, verifier, &cache, &claim, &lifecycle,
-                )?;
-            }
-            Ok((disposition, verified_digest))
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn accept_received_mutable_for_contact(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    admission: MutablePeerAdmission<'_>,
-    id: MutableTransferId,
-    bytes: &[u8],
-    custody: Option<ReceivedBlobCustody>,
-    blob_contact_mode: BlobContactMode,
-) -> Result<(MutableApplyDisposition, Option<[u8; 32]>), NodeError> {
-    if custody.is_some() && !blob_contact_mode.finite_transfer_enabled() {
-        return Err(NodeError::Protocol(
-            "Blob custody authority arrived outside negotiated profile 4".into(),
-        ));
-    }
-    accept_received_mutable(store, guard, verifier, admission, id, bytes, custody)
-}
-
-fn require_blob_claim_presence(
-    authenticated_ttl_ms: Option<u64>,
-    claim_present: bool,
-) -> Result<(), NodeError> {
-    match (authenticated_ttl_ms, claim_present) {
-        (None, false) | (Some(_), true) => Ok(()),
-        (None, true) => Err(NodeError::Protocol(
-            "durable Blob source carried a custody claim".into(),
+        MutableTransferId::Blob(_) => Err(NodeError::Protocol(
+            "Blob uses a separate transfer lane".into(),
         )),
-        (Some(_), false) => Err(NodeError::Protocol(
-            "finite Blob source omitted its custody claim".into(),
-        )),
-    }
-}
-
-fn require_blob_custody_digest(
-    verified_digest: Option<[u8; 32]>,
-    received_digest: Option<[u8; 32]>,
-) -> Result<(), NodeError> {
-    if verified_digest == received_digest {
-        Ok(())
-    } else {
-        Err(NodeError::Protocol(
-            "Blob custody settlement digest differs from verified source context".into(),
-        ))
     }
 }
 
@@ -17497,16 +15022,6 @@ fn validate_node_config_fields(
     for class in MUTABLE_V5_CLASSES {
         mutable_interests.for_class(class)?;
     }
-    if mutable_interests
-        .blob_selectors()
-        .iter()
-        .any(SourceInterestSelector::include_descendant_scopes)
-    {
-        return Err(NodeError::Configuration(
-            "Blob interests must name exact scopes; descendant scope selectors cannot bind one current content epoch"
-                .into(),
-        ));
-    }
     let allowed = peers
         .iter()
         .map(|peer| (peer.carrier.id, peer.mission))
@@ -17906,11 +15421,20 @@ impl BlobWorkerCommand {
 
 #[derive(Clone)]
 struct BlobWorkerSender {
+    policy: mpsc::Sender<SelectedBlobCommand>,
     sender: mpsc::Sender<BlobWorkerCommand>,
     priority: BlobOperationalPriorityGate,
 }
 
 fn dispatch_selected_blob_command(worker: &BlobWorkerSender, command: SelectedBlobCommand) {
+    if command.is_receive_policy() {
+        match worker.policy.try_send(command) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(command)) => command.reject_resource_limit(),
+            Err(mpsc::error::TrySendError::Closed(command)) => command.reject(),
+        }
+        return;
+    }
     let command = BlobWorkerCommand {
         command,
         _permit: worker.priority.acquire(),
@@ -18971,6 +16495,7 @@ fn spawn_node_with_shutdown_ownership(
             }
         });
     let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
+    let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
     let application_admission = Arc::new(AtomicBool::new(true));
     let transport_admission = Arc::new(match initial_transport_admission {
         InitialTransportAdmission::Open | InitialTransportAdmission::Embedded => {
@@ -19002,6 +16527,7 @@ fn spawn_node_with_shutdown_ownership(
     );
     let selected_blobs = SelectedBlobHandle::new(
         application_sender,
+        blob_policy_sender,
         application_admission.clone(),
         identity,
         mission_authority,
@@ -19042,6 +16568,7 @@ fn spawn_node_with_shutdown_ownership(
         shutdown_receiver,
         ready_sender,
     );
+    channels.blob_policy_receiver = blob_policy_receiver;
     #[cfg(unix)]
     let embedded_zeroization = if matches!(
         initial_transport_admission,
@@ -19457,6 +16984,7 @@ struct NodeActorChannels {
     automatic_iroh_event_peer: Option<NodeId>,
     automatic_iroh_event_registration: Option<mpsc::Receiver<EventAdapterRegistration>>,
     application_receiver: mpsc::Receiver<SelectedApplicationCommand>,
+    blob_policy_receiver: mpsc::Receiver<SelectedBlobCommand>,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
     control_receiver: mpsc::Receiver<SelectedControlCommand>,
@@ -19769,6 +17297,7 @@ impl NodeActorChannels {
     ) -> Self {
         Self {
             application_receiver,
+            blob_policy_receiver: mpsc::channel(1).1,
             handle_sigint: true,
             iroh_transport_enabled: true,
             prepared_iroh_port: None,
@@ -19873,6 +17402,7 @@ async fn run_node_actor_inner(
         automatic_iroh_event_peer,
         mut automatic_iroh_event_registration,
         mut application_receiver,
+        mut blob_policy_receiver,
         application_admission,
         transport_admission,
         mut control_receiver,
@@ -19989,6 +17519,8 @@ async fn run_node_actor_inner(
         )?
     });
     store.require_process_exclusive_lock()?;
+    #[cfg(test)]
+    config.mutable_interests.seed_blob_fixture(&store, None);
     #[cfg(unix)]
     {
         let store_identity = local_store_identity(&store_path)?;
@@ -20611,7 +18143,14 @@ async fn run_node_actor_inner(
         gate.observe_worker_constructed();
     }
     let (blob_worker_channel, blob_worker_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    let (blob_policy_sender, blob_policy_worker_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    let blob_policy_task = tokio::spawn(blob_receive_policy::run(
+        event_route_cache.blob_receive_policy.clone(),
+        Arc::clone(&store),
+        blob_policy_worker_receiver,
+    ));
     let blob_worker_sender = BlobWorkerSender {
+        policy: blob_policy_sender,
         sender: blob_worker_channel,
         priority: blob_operational_priority.clone(),
     };
@@ -20679,6 +18218,7 @@ async fn run_node_actor_inner(
         .last_store_metrics
         .set(Some(initial_status_metrics));
     let mut application_commands_open = true;
+    let mut blob_policy_commands_open = true;
     let mut pending_application_command = None::<SelectedApplicationCommand>;
     let mut pending_application_lease = None::<ApplicationPolicyLeaseFuture>;
     let mut control_commands_open = true;
@@ -20854,10 +18394,12 @@ async fn run_node_actor_inner(
     });
     let mut audit_progress_open = owner_ready;
     let mut audit_yield_required = false;
+    let mut blob_policy_yield_required = false;
     if owner_ready {
         loop {
             // Each audit notification yields one select turn to ordinary work.
             let audit_can_progress = !std::mem::take(&mut audit_yield_required);
+            let blob_policy_can_progress = !std::mem::take(&mut blob_policy_yield_required);
             if network_events_since_application >= NETWORK_EVENT_BUDGET
                 && pending_application_command.is_none()
                 && application_commands_open
@@ -22567,6 +20109,19 @@ async fn run_node_actor_inner(
                     tokio::task::yield_now().await;
                 }
             }
+            // A selector command may be waiting for a contact's read lease.
+            // Receive-policy updates must still reach their serial worker so
+            // they can cancel that contact's unmatched Blob receive.
+            command = blob_policy_receiver.recv(),
+                if blob_policy_commands_open && blob_policy_can_progress => {
+                match command {
+                    Some(command) => dispatch_selected_blob_command(&blob_worker_sender, command),
+                    None => blob_policy_commands_open = false,
+                }
+                network_events_since_application = 0;
+                blob_policy_yield_required = true;
+                tokio::task::yield_now().await;
+            }
             command = application_receiver.recv(),
                 if application_commands_open
                     && pending_application_command.is_none()
@@ -22636,6 +20191,7 @@ async fn run_node_actor_inner(
             }
             _ = tokio::task::yield_now(),
                 if !audit_can_progress
+                    || !blob_policy_can_progress
                     || ordered_event_contact_must_yield
                     || control_yield_required
                     || discovery_yield_required
@@ -22660,6 +20216,7 @@ async fn run_node_actor_inner(
     // page checkpoint. Join before zeroization or releasing the store owner.
     audit_progress_receiver.close();
     application_receiver.close();
+    blob_policy_receiver.close();
     control_receiver.close();
     ordered_event_contact_receiver.close();
     pending_control_lease.take();
@@ -22668,6 +20225,9 @@ async fn run_node_actor_inner(
         command.reject();
     }
     while let Ok(command) = application_receiver.try_recv() {
+        command.reject();
+    }
+    while let Ok(command) = blob_policy_receiver.try_recv() {
         command.reject();
     }
     if let Some(command) = pending_control_command.take() {
@@ -22724,6 +20284,13 @@ async fn run_node_actor_inner(
     drop(application);
     drop(state_application);
     drop(record_application);
+    if let Err(error) = blob_policy_task.await
+        && fatal_error.is_none()
+    {
+        fatal_error = Some(NodeError::Protocol(format!(
+            "Blob receive policy worker stopped: {error}"
+        )));
+    }
     if let Err(error) = blob_worker_task.await
         && fatal_error.is_none()
     {
@@ -23181,7 +20748,7 @@ fn native_iroh_carrier_open_outcome(error: &NodeError) -> ContactOutcome {
             | CarrierError::RemoteTurnTooLarge { .. } => {
                 ContactOutcome::rejected_carrier_open(ContactReason::ProtocolViolation)
             }
-            CarrierError::Transport(_) => {
+            CarrierError::TransferCancelled | CarrierError::Transport(_) => {
                 ContactOutcome::unauthenticated_carrier_open(ContactReason::TransportInterrupted)
             }
             CarrierError::Timeout(_) => {
@@ -24189,10 +21756,13 @@ fn directional_event_schedule_limits(
     to_initiator_count: usize,
     max_protected_frame_bytes: usize,
 ) -> Result<(EventPageScheduleLimits, EventPageScheduleLimits), NodeError> {
-    let total_items = event_transfer_capacity(receipt, Some(SEMANTIC_PROTOCOL_V7))?;
+    let total_items = event_transfer_capacity(
+        receipt,
+        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+    )?;
     let (to_responder_items, to_initiator_items) =
         split_directional_capacity(total_items, to_responder_count, to_initiator_count);
-    let reserve = event_turn_reserve();
+    let reserve = event_turn_reserve(receipt.semantic_version);
     let used_frames = receipt
         .handshake_frames
         .checked_add(receipt.protected_frames)
@@ -24784,7 +22354,7 @@ fn apply_test_event_page_capacity_exhaustion_before_receive(
         .unwrap_or(false);
     if exhaust {
         let event_item_bound = MAX_CONTACT_ITEMS
-            .checked_sub(event_turn_reserve().items)
+            .checked_sub(event_turn_reserve(receipt.semantic_version).items)
             .ok_or_else(|| NodeError::Protocol("Event reserve exceeds contact bound".into()))?;
         receipt.fetched = event_item_bound
             .checked_sub(receipt.offered)
@@ -25061,8 +22631,15 @@ fn record_receiptful_event_offer(receipt: &mut PeerReceipt) -> Result<(), NodeEr
     Ok(())
 }
 
-fn event_turn_reserve() -> ContactReserve {
-    post_event_reserve(SEMANTIC_PROTOCOL_V7).unwrap_or_default()
+fn event_turn_reserve(semantic_version: u16) -> ContactReserve {
+    let mut reserve =
+        post_event_reserve(semantic_version.max(SEMANTIC_PROTOCOL_V7)).unwrap_or_default();
+    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
+        // Keep the existing profile5 Event-page allocation.
+        reserve.protected_bytes =
+            PROFILE5_EVENT_TURN_RESERVE_BYTES + EVENT_BRIDGE_CONTACT_RESERVE_BYTES;
+    }
+    reserve
 }
 
 fn event_turn_wire_budget(
@@ -25632,7 +23209,7 @@ async fn send_event_page_turn(
             "local Event page schedule differs from its committed count".into(),
         ));
     }
-    let reserve = event_turn_reserve();
+    let reserve = event_turn_reserve(receipt.semantic_version);
     let mut turn =
         open_selected_event_send_turn(contact, event_turn_wire_budget(receipt, reserve)?).await?;
     let digest = schedule_digest(&built.scheduled);
@@ -25924,7 +23501,7 @@ async fn receive_event_page_turn(
     }
     let scheduled_count = usize::try_from(scheduled_count)
         .map_err(|_| NodeError::Protocol("scheduled Event count exceeds usize".into()))?;
-    let reserve = event_turn_reserve();
+    let reserve = event_turn_reserve(receipt.semantic_version);
     let mut turn = open_selected_event_receive_turn(
         contact,
         event_turn_receive_wire_budget(receipt, reserve, limits)?,
@@ -26399,7 +23976,7 @@ fn apply_event_direction_contact_limit(
     receipt: &mut PeerReceipt,
     limits: EventPageScheduleLimits,
 ) -> Result<EventDirectionContactAdjustment, NodeError> {
-    let reserve = event_turn_reserve();
+    let reserve = event_turn_reserve(receipt.semantic_version);
     let used_frames = receipt
         .handshake_frames
         .checked_add(receipt.protected_frames)
@@ -26856,43 +24433,17 @@ struct DirectedMutableLane<'a> {
     semantic_version: u16,
     class: MutableClass,
     direction: EventDirection,
-    blob_contact_mode: BlobContactMode,
 }
 
 #[derive(Clone, Copy)]
 enum MutableReceiveInterest<'a> {
     StateOrRecord(&'a EventInterest),
-    Blob(&'a BlobInterest),
-}
-
-enum OwnedMutableReceiveInterest {
-    StateOrRecord(EventInterest),
-    Blob(BlobInterest),
-}
-
-impl OwnedMutableReceiveInterest {
-    fn borrowed(&self) -> MutableReceiveInterest<'_> {
-        match self {
-            Self::StateOrRecord(interest) => MutableReceiveInterest::StateOrRecord(interest),
-            Self::Blob(interest) => MutableReceiveInterest::Blob(interest),
-        }
-    }
 }
 
 impl MutableReceiveInterest<'_> {
-    fn matches(&self, topic: &Topic, scope: &Scope, epoch: u64) -> bool {
+    fn matches(&self, topic: &Topic, scope: &Scope, _epoch: u64) -> bool {
         match self {
             Self::StateOrRecord(interest) => interest.matches(topic, scope),
-            Self::Blob(interest) => interest
-                .selector(topic, scope)
-                .is_some_and(|selector| selector.epoch() == epoch),
-        }
-    }
-
-    fn blob_selector(&self, topic: &Topic, scope: &Scope) -> Option<&BlobInterestSelector> {
-        match self {
-            Self::StateOrRecord(_) => None,
-            Self::Blob(interest) => interest.selector(topic, scope),
         }
     }
 }
@@ -26901,9 +24452,6 @@ impl MutableReceiveInterest<'_> {
 struct MutableClassesContact<'a> {
     guard: &'a EventLaneGuard,
     interests: &'a MutableSourceInterests,
-    /// `None` means Blob is owned by the profile-5 stream lane and therefore
-    /// excluded from the legacy mutable reconciliation/carrier machinery.
-    blob_contact_mode: Option<BlobContactMode>,
 }
 
 #[derive(Clone, Copy)]
@@ -26911,34 +24459,16 @@ struct MutableClassContact<'a> {
     guard: &'a EventLaneGuard,
     interests: &'a MutableSourceInterests,
     class: MutableClass,
-    blob_contact_mode: BlobContactMode,
 }
 
-/// Authenticated Blob contact mode derived only from the completed semantic
-/// and transfer-profile negotiation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BlobContactMode {
-    DurableOnly,
-    CustodyV1,
-}
-
-/// Authenticated lane selection. Keeping this distinct from
-/// `BlobContactMode` makes it impossible to pass profile 5 into legacy range
-/// helpers by accident.
+/// Authenticated Blob lane selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BlobTransferMode {
-    Legacy(BlobContactMode),
+    Absent,
     StreamV1,
 }
 
 impl BlobTransferMode {
-    const fn legacy(self) -> Option<BlobContactMode> {
-        match self {
-            Self::Legacy(mode) => Some(mode),
-            Self::StreamV1 => None,
-        }
-    }
-
     fn from_authenticated_profiles(
         semantic_version: u16,
         profiles: Option<&V7TransferProfiles>,
@@ -26949,29 +24479,18 @@ impl BlobTransferMode {
                     "legacy semantic contact unexpectedly negotiated transfer profiles".into(),
                 ));
             }
-            return Ok(Self::Legacy(BlobContactMode::DurableOnly));
+            return Ok(Self::Absent);
         }
-        let profile = profiles
-            .and_then(|profiles| profiles.negotiated.profile(LaneId::Blob))
-            .ok_or_else(|| NodeError::Protocol("Blob lane has no authenticated profile".into()))?;
-        match (semantic_version, profile) {
-            (SEMANTIC_PROTOCOL_V7, TransferProfileId::BlobRangesStreamV1) => {
-                Ok(Self::Legacy(BlobContactMode::DurableOnly))
-            }
-            (SEMANTIC_PROTOCOL_V8, TransferProfileId::BlobRangesStreamV1) => {
-                Ok(Self::Legacy(BlobContactMode::CustodyV1))
-            }
-            (SEMANTIC_PROTOCOL_V9, TransferProfileId::BlobStreamV1) => Ok(Self::StreamV1),
+        let profiles = profiles.ok_or_else(|| {
+            NodeError::Protocol("contact has no authenticated transfer profiles".into())
+        })?;
+        match (semantic_version, profiles.negotiated.profile(LaneId::Blob)) {
+            (SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8, None) => Ok(Self::Absent),
+            (SEMANTIC_PROTOCOL_V9, Some(TransferProfileId::BlobStreamV1)) => Ok(Self::StreamV1),
             _ => Err(NodeError::Protocol(
                 "Blob lane selected an incompatible semantic/profile pair".into(),
             )),
         }
-    }
-}
-
-impl BlobContactMode {
-    const fn finite_transfer_enabled(self) -> bool {
-        matches!(self, Self::CustodyV1)
     }
 }
 
@@ -27144,41 +24663,12 @@ fn settle_mutable_transfer_cursor(
     expected: &mut Option<[u8; 32]>,
     id: MutableTransferId,
 ) -> Result<(), NodeError> {
-    #[cfg(test)]
-    TEST_BLOB_SETTLEMENT_HARNESS
-        .try_with(|harness| {
-            let mut state = harness.0.lock().expect("settlement harness lock");
-            if let Some((after_successes, competing)) = state.cas_mismatch_after_successes
-                && state.successful_cas == after_successes
-            {
-                if !advance_mutable_transfer_cursor(
-                    store,
-                    peer,
-                    class,
-                    direction,
-                    *expected,
-                    MutableTransferId::Blob(BlobTransferId::new(competing)),
-                )? {
-                    return Err(NodeError::Protocol(
-                        "test competing mutable cursor advance failed".into(),
-                    ));
-                }
-                state.cas_mismatch_after_successes = None;
-            }
-            Ok(())
-        })
-        .unwrap_or(Ok(()))?;
     if !advance_mutable_transfer_cursor(store, peer, class, direction, *expected, id)? {
         return Err(NodeError::Protocol(
             "mutable transfer cursor changed before exact settlement".into(),
         ));
     }
     *expected = Some(*id.as_bytes());
-    #[cfg(test)]
-    let _ = TEST_BLOB_SETTLEMENT_HARNESS.try_with(|harness| {
-        let mut state = harness.0.lock().expect("settlement harness lock");
-        state.successful_cas += 1;
-    });
     Ok(())
 }
 
@@ -27189,20 +24679,18 @@ const fn mutable_lane_fetch_result_exchanges(direction: EventDirection) -> usize
     }
 }
 
-const fn mutable_transfer_exchange_max_bytes(semantic_version: u16, class: MutableClass) -> usize {
-    if semantic_version >= SEMANTIC_PROTOCOL_V8 && matches!(class, MutableClass::Blob) {
-        MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES
-    } else {
-        MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
-    }
+const fn mutable_transfer_exchange_max_bytes(
+    _semantic_version: u16,
+    _class: MutableClass,
+) -> usize {
+    MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
 }
 
-const fn mutable_fetch_result_exchange_bytes(semantic_version: u16, class: MutableClass) -> usize {
-    if semantic_version >= SEMANTIC_PROTOCOL_V8 && matches!(class, MutableClass::Blob) {
-        MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES
-    } else {
-        MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
-    }
+const fn mutable_fetch_result_exchange_bytes(
+    _semantic_version: u16,
+    _class: MutableClass,
+) -> usize {
+    MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
 }
 
 const fn mutable_lane_full_guarantee_bytes(semantic_version: u16, class: MutableClass) -> usize {
@@ -27279,16 +24767,10 @@ fn mutable_future_reserve(
         .len()
         .checked_sub(mutable_class_index(semantic_version, class)?.saturating_add(1))
         .ok_or_else(|| NodeError::Protocol("mutable class order differs".into()))?;
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = future_lanes
         .checked_mul(MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES)
         .and_then(|count| count.checked_add(future_fetch_lanes))
         .and_then(|count| count.checked_add(future_interests))
-        .and_then(|count| count.checked_add(carrier_exchanges))
         .ok_or_else(|| NodeError::Protocol("mutable future frame reserve overflow".into()))?;
     let future_interest_bytes = future_mutable_interest_bytes(semantic_version, class)?;
     let future_lane_bytes =
@@ -27313,9 +24795,15 @@ fn mutable_future_reserve(
     let bytes = future_lane_bytes
         .checked_add(future_fetch_bytes)
         .and_then(|count| count.checked_add(future_interest_bytes))
-        .and_then(|count| count.checked_add(carrier_bytes))
         .ok_or_else(|| NodeError::Protocol("mutable future byte reserve overflow".into()))?;
-    Ok((exchanges, bytes))
+    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
+        Ok((
+            exchanges + PROFILE5_FOLLOWUP_RESERVE_EXCHANGES,
+            bytes + PROFILE5_FOLLOWUP_RESERVE_BYTES,
+        ))
+    } else {
+        Ok((exchanges, bytes))
+    }
 }
 
 fn mutable_interest_reserve(
@@ -27331,16 +24819,10 @@ fn mutable_interest_reserve(
         .ok_or_else(|| NodeError::Protocol("mutable interest lane count overflow".into()))?;
     let fetch_lanes = remaining_classes;
     let future_interests = remaining_classes.saturating_sub(1);
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = lanes
         .checked_mul(MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES)
         .and_then(|count| count.checked_add(fetch_lanes))
         .and_then(|count| count.checked_add(future_interests))
-        .and_then(|count| count.checked_add(carrier_exchanges))
         .ok_or_else(|| NodeError::Protocol("mutable interest frame reserve overflow".into()))?;
     let future_interest_bytes = future_mutable_interest_bytes(semantic_version, class)?;
     let first_class = mutable_class_index(semantic_version, class)?;
@@ -27366,9 +24848,15 @@ fn mutable_interest_reserve(
     let bytes = lane_bytes
         .checked_add(fetch_bytes)
         .and_then(|count| count.checked_add(future_interest_bytes))
-        .and_then(|count| count.checked_add(carrier_bytes))
         .ok_or_else(|| NodeError::Protocol("mutable interest byte reserve overflow".into()))?;
-    Ok((exchanges, bytes))
+    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
+        Ok((
+            exchanges + PROFILE5_FOLLOWUP_RESERVE_EXCHANGES,
+            bytes + PROFILE5_FOLLOWUP_RESERVE_BYTES,
+        ))
+    } else {
+        Ok((exchanges, bytes))
+    }
 }
 
 fn mutable_minimal_interest_reserve(
@@ -27383,22 +24871,22 @@ fn mutable_minimal_interest_reserve(
         .checked_mul(2)
         .ok_or_else(|| NodeError::Protocol("mutable minimal lane count overflow".into()))?;
     let future_interests = remaining_classes.saturating_sub(1);
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = deferred_lanes
         .checked_add(future_interests)
-        .and_then(|count| count.checked_add(carrier_exchanges))
         .ok_or_else(|| NodeError::Protocol("mutable minimal frame reserve overflow".into()))?;
     let future_interest_bytes = future_mutable_interest_bytes(semantic_version, class)?;
     let bytes = deferred_lanes
         .checked_mul(MUTABLE_LANE_DEFER_EXCHANGE_BYTES)
         .and_then(|count| count.checked_add(future_interest_bytes))
-        .and_then(|count| count.checked_add(carrier_bytes))
         .ok_or_else(|| NodeError::Protocol("mutable minimal byte reserve overflow".into()))?;
-    Ok((exchanges, bytes))
+    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
+        Ok((
+            exchanges + PROFILE5_MINIMAL_RESERVE_EXCHANGES,
+            bytes + PROFILE5_MINIMAL_RESERVE_BYTES,
+        ))
+    } else {
+        Ok((exchanges, bytes))
+    }
 }
 
 fn mutable_class_can_start(
@@ -27598,28 +25086,22 @@ fn acknowledge_mutable_fetch_result(
     class: MutableClass,
     direction: EventDirection,
     pending_id: MutableTransferId,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(Frame, MutableApplyDisposition), NodeError> {
     match frame {
         Frame::MutableFetchResult {
             direction: request_direction,
             id,
             disposition,
-            custody_digest,
         } if direction == EventDirection::ToSessionInitiator
             && request_direction == direction
             && id.class() == class
             && id == pending_id =>
         {
-            if class == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok((
                 Frame::MutableFetchResultAck {
                     direction,
                     id,
                     disposition,
-                    custody_digest,
                 },
                 disposition,
             ))
@@ -27638,18 +25120,13 @@ fn require_mutable_apply_result(
     class: MutableClass,
     direction: EventDirection,
     pending_id: MutableTransferId,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<MutableApplyDisposition, NodeError> {
     match frame {
         Frame::MutableApplyResult {
             direction: response_direction,
             id,
             disposition,
-            custody_digest,
         } if response_direction == direction && id.class() == class && id == pending_id => {
-            if class == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok(disposition)
         }
         Frame::MutableApplyResult { .. } => Err(NodeError::Protocol(
@@ -27666,22 +25143,17 @@ fn require_mutable_fetch_result_ack(
     direction: EventDirection,
     id: MutableTransferId,
     disposition: MutableApplyDisposition,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(), NodeError> {
     match frame {
         Frame::MutableFetchResultAck {
             direction: response_direction,
             id: response_id,
             disposition: response_disposition,
-            custody_digest,
         } if direction == EventDirection::ToSessionInitiator
             && response_direction == direction
             && response_id == id
             && response_disposition == disposition =>
         {
-            if id.class() == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok(())
         }
         Frame::MutableFetchResultAck { .. } => Err(NodeError::Protocol(
@@ -27702,9 +25174,8 @@ fn settle_mutable_apply_result(
     expected: &mut Option<[u8; 32]>,
     id: MutableTransferId,
     frame: Frame,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<MutableApplyDisposition, NodeError> {
-    let disposition = require_mutable_apply_result(frame, class, direction, id, verified_digest)?;
+    let disposition = require_mutable_apply_result(frame, class, direction, id)?;
     settle_mutable_transfer_cursor(store, peer, class, direction, expected, id)?;
     Ok(disposition)
 }
@@ -27719,30 +25190,25 @@ fn settle_mutable_fetch_result_ack(
     id: MutableTransferId,
     disposition: MutableApplyDisposition,
     frame: Frame,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(), NodeError> {
-    require_mutable_fetch_result_ack(frame, direction, id, disposition, verified_digest)?;
+    require_mutable_fetch_result_ack(frame, direction, id, disposition)?;
     settle_mutable_transfer_cursor(store, peer, class, direction, expected, id)
 }
 
 #[derive(Debug, Default)]
 struct MutableFetchSettlement {
-    pending: Option<(MutableTransferId, Option<[u8; 32]>)>,
+    pending: Option<MutableTransferId>,
     deferred_capacity: usize,
 }
 
 impl MutableFetchSettlement {
-    fn begin(
-        &mut self,
-        id: MutableTransferId,
-        verified_digest: Option<[u8; 32]>,
-    ) -> Result<(), NodeError> {
+    fn begin(&mut self, id: MutableTransferId) -> Result<(), NodeError> {
         if self.pending.is_some() {
             return Err(NodeError::Protocol(
                 "a second mutable fetch preceded settlement of the pending fetch".into(),
             ));
         }
-        self.pending = Some((id, verified_digest));
+        self.pending = Some(id);
         Ok(())
     }
 
@@ -27753,11 +25219,11 @@ impl MutableFetchSettlement {
         direction: EventDirection,
         receipt: &mut PeerReceipt,
     ) -> Result<Frame, NodeError> {
-        let (pending_id, verified_digest) = self.pending.ok_or_else(|| {
+        let pending_id = self.pending.ok_or_else(|| {
             NodeError::Protocol("mutable fetch result lacks a pending fetch".into())
         })?;
         let (acknowledgement, disposition) =
-            acknowledge_mutable_fetch_result(frame, class, direction, pending_id, verified_digest)?;
+            acknowledge_mutable_fetch_result(frame, class, direction, pending_id)?;
         let next_deferred_capacity = match disposition {
             MutableApplyDisposition::DeferredCapacity => {
                 self.deferred_capacity.checked_add(1).ok_or_else(|| {
@@ -27780,12 +25246,6 @@ impl MutableFetchSettlement {
         self.pending = None;
         self.deferred_capacity = next_deferred_capacity;
         receipt.duplicates = next_duplicates;
-        if class == MutableClass::Blob && disposition == MutableApplyDisposition::DeferredCapacity {
-            receipt.blob_deferred = receipt
-                .blob_deferred
-                .checked_add(1)
-                .ok_or_else(|| NodeError::Protocol("Blob deferral count overflow".into()))?;
-        }
         Ok(acknowledgement)
     }
 
@@ -27927,23 +25387,17 @@ async fn sync_blob_interests(
     connection: &dyn OrderedContact,
     mission: &mut HybridMissionSession,
     local_interest: &BlobInterest,
-    full_class: bool,
     receipt: &mut PeerReceipt,
 ) -> Result<BlobInterest, NodeError> {
-    let (reserve_exchanges, reserve_bytes) = if full_class {
-        mutable_interest_reserve(mission.semantic_version(), MutableClass::Blob)?
-    } else {
-        mutable_minimal_interest_reserve(mission.semantic_version(), MutableClass::Blob)?
-    };
     if !exchange_preserves_reserve(
         receipt,
         BLOB_INTEREST_PLAINTEXT_MAX_BYTES,
         BLOB_INTEREST_PLAINTEXT_MAX_BYTES,
-        reserve_exchanges,
-        reserve_bytes,
+        PROFILE5_FOLLOWUP_RESERVE_EXCHANGES - 1,
+        PROFILE5_FOLLOWUP_RESERVE_BYTES - BLOB_INTEREST_EXCHANGE_MAX_BYTES,
     )? {
         return Err(NodeError::Protocol(
-            "contact lacks the reserved Blob class deferral".into(),
+            "contact lacks the reserved Blob stream capacity".into(),
         ));
     }
     let response = request_mission_frame(
@@ -27976,7 +25430,6 @@ async fn sync_mutable_reconciliation_lane(
         semantic_version,
         class,
         direction,
-        blob_contact_mode: _,
     } = lane;
     guard.check(store)?;
     let inventory = match direction {
@@ -28164,10 +25617,6 @@ fn mutable_transfer_capacity(
     if global == 0 {
         return Ok(0);
     }
-    #[cfg(test)]
-    if let Some(capacity) = test_mutable_transfer_capacity_override() {
-        return Ok(global.min(capacity));
-    }
     let (future_exchanges, future_bytes) =
         mutable_future_reserve(semantic_version, class, direction)?;
     let fetch_result_exchanges = mutable_lane_fetch_result_exchanges(direction);
@@ -28186,12 +25635,8 @@ fn mutable_transfer_capacity(
         .ok_or_else(|| NodeError::Protocol("mutable transfer byte reserve overflow".into()))?;
     if exchange_preserves_reserve(
         receipt,
-        MUTABLE_OBJECT_PLAINTEXT_MAX_BYTES
-            + usize::from(semantic_version >= SEMANTIC_PROTOCOL_V8 && class == MutableClass::Blob)
-                * MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES,
-        MUTABLE_APPLY_PLAINTEXT_BYTES
-            + usize::from(semantic_version >= SEMANTIC_PROTOCOL_V8 && class == MutableClass::Blob)
-                * MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES,
+        MUTABLE_OBJECT_PLAINTEXT_MAX_BYTES,
+        MUTABLE_APPLY_PLAINTEXT_BYTES,
         reserve_exchanges,
         reserve_bytes,
     )? {
@@ -28201,394 +25646,6 @@ fn mutable_transfer_capacity(
     }
 }
 
-fn frame_blob_object_id(object: BlobCarrierObjectId) -> Result<BlobObjectId, NodeError> {
-    let bytes = object.as_bytes();
-    let digest: [u8; 32] = bytes[1..].try_into().map_err(|_| {
-        NodeError::Protocol("durable Blob carrier identifier has invalid length".into())
-    })?;
-    Ok(BlobObjectId::new(digest))
-}
-
-fn store_blob_object_id(object: BlobObjectId) -> Result<BlobCarrierObjectId, NodeError> {
-    BlobCarrierObjectId::new(*object.as_bytes()).map_err(|error| StoreError::Blob(error).into())
-}
-
-fn blob_source_projection_for_contact(
-    store: &Store,
-    source: BlobTransferId,
-    mode: BlobContactMode,
-) -> Result<Option<RetainedBlobSource>, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => store.durable_contact_blob_source_projection(source),
-        BlobContactMode::CustodyV1 => store.custody_v1_blob_source_projection(source),
-    }
-}
-
-fn pending_blob_source_for_contact(
-    store: &Store,
-    source: BlobTransferId,
-    mode: BlobContactMode,
-) -> Result<Option<PendingBlobSource>, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => store.durable_contact_pending_blob_source(source),
-        BlobContactMode::CustodyV1 => store.custody_v1_pending_blob_source(source),
-    }
-}
-
-fn retained_blob_source_matches_verified_for_contact(
-    store: &Store,
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    blob: &ContentVerifiedBlobEnvelope,
-    sealed: &[u8],
-    mode: BlobContactMode,
-) -> Result<bool, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => {
-            store.retained_blob_source_matches_verified(projection, retention, blob, sealed)
-        }
-        BlobContactMode::CustodyV1 => store
-            .custody_v1_retained_blob_source_matches_verified(projection, retention, blob, sealed),
-    }
-}
-
-fn next_pending_blob_source_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    after: Option<BlobTransferId>,
-    mode: BlobContactMode,
-) -> Result<Option<BlobSourceProjection>, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => {
-            store.next_durable_pending_blob_source_with_policy(policy, after)
-        }
-        BlobContactMode::CustodyV1 => store.next_pending_blob_source_with_policy(policy, after),
-    }
-}
-
-fn pending_blob_carrier_work_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    source: BlobTransferId,
-    plan: &VerifiedBlobTransferPlan,
-    mode: BlobContactMode,
-) -> Result<Vec<BlobCarrierPrefixStatus>, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => {
-            store.durable_pending_blob_carrier_work_with_policy(policy, source, plan)
-        }
-        BlobContactMode::CustodyV1 => {
-            store.pending_blob_carrier_work_with_policy(policy, source, plan)
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_blob_carrier_prefix_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    source: BlobTransferId,
-    object: BlobCarrierObjectId,
-    total_len: u64,
-    offset: u64,
-    bytes: &[u8],
-    mode: BlobContactMode,
-) -> Result<BlobCarrierAppendOutcome, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => store.append_durable_blob_carrier_prefix_with_policy(
-            policy, source, object, total_len, offset, bytes,
-        ),
-        BlobContactMode::CustodyV1 => store.append_blob_carrier_prefix_with_policy(
-            policy, source, object, total_len, offset, bytes,
-        ),
-    }
-}
-
-fn commit_complete_blob_carrier_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    source: BlobTransferId,
-    object: BlobCarrierObjectId,
-    plan: &VerifiedBlobTransferPlan,
-    mode: BlobContactMode,
-) -> Result<BlobCarrierCommitOutcome, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => {
-            store.commit_complete_durable_blob_carrier_with_policy(policy, source, object, plan)
-        }
-        BlobContactMode::CustodyV1 => {
-            store.commit_complete_blob_carrier_with_policy(policy, source, object, plan)
-        }
-    }
-}
-
-fn completed_pending_blob_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    source: BlobTransferId,
-    blob: &ContentVerifiedBlobEnvelope,
-    manifest_bytes: &[u8],
-    plan: &VerifiedBlobTransferPlan,
-    mode: BlobContactMode,
-) -> Result<BlobDepotCompletion, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => store.completed_durable_pending_blob_with_policy(
-            policy,
-            source,
-            blob,
-            manifest_bytes,
-            plan,
-        ),
-        BlobContactMode::CustodyV1 => {
-            store.completed_pending_blob_with_policy(policy, source, blob, manifest_bytes, plan)
-        }
-    }
-}
-
-fn apply_verified_blob_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    plan: &VerifiedBlobTransferPlan,
-    lineage: &aster_mesh::CurrentBlobLineage,
-    depot_completion: &BlobDepotCompletion,
-    content_completion: &VerifiedBlobContentCompletion,
-    mode: BlobContactMode,
-) -> Result<ApplyOutcome, StoreError> {
-    match mode {
-        BlobContactMode::DurableOnly => store.apply_verified_durable_blob_with_policy(
-            policy,
-            plan,
-            lineage,
-            depot_completion,
-            content_completion,
-        ),
-        BlobContactMode::CustodyV1 => store.apply_verified_blob_with_policy(
-            policy,
-            plan,
-            lineage,
-            depot_completion,
-            content_completion,
-        ),
-    }
-}
-
-fn load_pending_blob_plan(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    source: BlobTransferId,
-    blob_contact_mode: BlobContactMode,
-) -> Result<
-    Option<(
-        ContentVerifiedBlobEnvelope,
-        Vec<u8>,
-        VerifiedBlobTransferPlan,
-    )>,
-    NodeError,
-> {
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("pending Blob plan cache binding", error))?;
-    let _lifecycle = cache
-        .lock_blob_lifecycle()
-        .map_err(|error| fatal_blob_coherence("pending Blob plan lifecycle lock", error))?;
-    let retained = match blob_source_projection_for_contact(store, source, blob_contact_mode) {
-        Ok(retained) => retained,
-        Err(error) if blob_contact_policy_transition_error(&error) => return Err(error.into()),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "pending Blob plan contact projection",
-                error.into(),
-            ));
-        }
-    };
-    let claim = cache
-        .get_blob(verifier, source)
-        .map_err(|error| fatal_blob_coherence("pending Blob plan cache claim", error))?;
-    let Some(retained) = retained else {
-        if claim.is_some() {
-            return Err(NodeError::FatalBlobCoherence(
-                "retired pending Blob plan left an authenticated cache claim".into(),
-            ));
-        }
-        return Ok(None);
-    };
-    if retained.retention != BlobSourceRetention::Pending {
-        // A healthy pending-to-completed transition makes this recovery work
-        // obsolete. The completed sender lane owns its exact cache checks.
-        return Ok(None);
-    }
-    let claim = claim.ok_or_else(|| {
-        NodeError::FatalBlobCoherence(
-            "pending Blob plan lacks its authenticated cache claim".into(),
-        )
-    })?;
-    if claim.retention != BlobSourceRetention::Pending
-        || !claim.matches_projection(&retained.source)
-    {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob plan conflicts with its authenticated cache claim".into(),
-        ));
-    }
-    let pending = match pending_blob_source_for_contact(store, source, blob_contact_mode) {
-        Ok(Some(pending)) => pending,
-        Ok(None) => {
-            return Err(NodeError::FatalBlobCoherence(
-                "authenticated pending Blob lost its exact durable source row".into(),
-            ));
-        }
-        Err(error) if blob_contact_policy_transition_error(&error) => return Err(error.into()),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "pending Blob exact source load",
-                error.into(),
-            ));
-        }
-    };
-    let route = verifier
-        .verify_blob(&pending.sealed)
-        .map_err(NodeError::from)
-        .map_err(|error| fatal_blob_coherence("pending Blob source authentication", error))?;
-    if BlobTransferId::new(route.envelope_id()) != source {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob source differs from its durable transfer identity".into(),
-        ));
-    }
-    let BlobContentVerification::ContentVerified {
-        blob,
-        manifest_bytes,
-    } = verifier
-        .verify_blob_content(route, &pending.sealed)
-        .map_err(NodeError::from)
-        .map_err(|error| fatal_blob_coherence("pending Blob content authentication", error))?
-    else {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob source lost its exact content grant".into(),
-        ));
-    };
-    let exact_source_matches = match retained_blob_source_matches_verified_for_contact(
-        store,
-        &retained.source,
-        retained.retention,
-        &blob,
-        &pending.sealed,
-        blob_contact_mode,
-    ) {
-        Ok(matches) => matches,
-        Err(error) if blob_contact_policy_transition_error(&error) => return Err(error.into()),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "pending Blob exact source projection",
-                error.into(),
-            ));
-        }
-    };
-    if !exact_source_matches || !claim.matches_verified(&blob, &pending.sealed) {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob source differs from its durable/cache authentication claims".into(),
-        ));
-    }
-    let plan = blob
-        .transfer_plan(&manifest_bytes)
-        .map_err(|error| {
-            NodeError::Protocol(format!("pending Blob transfer plan is invalid: {error}"))
-        })
-        .map_err(|error| fatal_blob_coherence("pending Blob transfer plan", error))?;
-    if plan.manifest().total_len() > MAX_NETWORK_BLOB_BYTES
-        || plan.manifest().chunk_count() > MAX_NETWORK_BLOB_CHUNKS
-    {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob plan exceeds selected network bounds".into(),
-        ));
-    }
-    Ok(Some((blob, manifest_bytes, plan)))
-}
-
-fn pending_blob_claim_is_current(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    projection: &BlobSourceProjection,
-    blob_contact_mode: BlobContactMode,
-) -> Result<bool, NodeError> {
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("pending Blob cache binding", error))?;
-    let lifecycle = cache
-        .lock_blob_lifecycle()
-        .map_err(|error| fatal_blob_coherence("pending Blob lifecycle lock", error))?;
-    let retained = match blob_source_projection_for_contact(
-        store,
-        projection.transfer_id,
-        blob_contact_mode,
-    ) {
-        Ok(retained) => retained,
-        Err(error) if blob_contact_policy_transition_error(&error) => return Ok(false),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "pending Blob contact projection",
-                error.into(),
-            ));
-        }
-    };
-    let Some(retained) = retained else {
-        if cache
-            .get_blob(verifier, projection.transfer_id)
-            .map_err(|error| fatal_blob_coherence("pending Blob cache lookup", error))?
-            .is_some()
-        {
-            return Err(NodeError::FatalBlobCoherence(
-                "retired pending Blob source left an authenticated cache claim".into(),
-            ));
-        }
-        return Ok(false);
-    };
-    if retained.retention != BlobSourceRetention::Pending {
-        // A concurrent pending-to-completed transition is healthy and the
-        // carrier recovery loop will observe it on its next exact snapshot.
-        return Ok(false);
-    }
-    if retained.source != *projection {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob source changed after its state-neutral projection".into(),
-        ));
-    }
-    let claim = cache
-        .get_blob(verifier, projection.transfer_id)
-        .map_err(|error| fatal_blob_coherence("pending Blob cache claim", error))?
-        .ok_or_else(|| {
-            NodeError::FatalBlobCoherence(
-                "pending Blob projection lacks its authenticated source claim".into(),
-            )
-        })?;
-    if !claim.matches_projection(projection) || claim.retention != BlobSourceRetention::Pending {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob projection conflicts with its authenticated source claim".into(),
-        ));
-    }
-    let current = verifier.is_current_source_route_lineage(
-        &claim.scope,
-        claim.key_epoch,
-        claim.route_lineage,
-    ) && verifier.is_current_blob_physical_lineage(
-        &claim.scope,
-        &claim.topic,
-        claim.key_epoch,
-        claim.physical_lineage,
-    );
-    if !current {
-        let aborted = store
-            .abort_pending_blob_source(projection.transfer_id)
-            .map_err(NodeError::from)
-            .map_err(|error| fatal_blob_coherence("pending Blob durable abort", error))?;
-        if !aborted {
-            return Err(NodeError::FatalBlobCoherence(
-                "ineligible pending Blob disappeared under its lifecycle lock".into(),
-            ));
-        }
-        reconcile_blob_cache_after_successful_pending_abort(
-            store, verifier, &cache, &claim, &lifecycle,
-        )?;
-    }
-    Ok(current)
-}
-
 fn reconcile_blob_cache_after_successful_pending_abort(
     store: &Store,
     verifier: &mut ReferenceEnvelopeSealer,
@@ -28596,12 +25653,6 @@ fn reconcile_blob_cache_after_successful_pending_abort(
     aborted_claim: &AuthenticatedBlobRouteClaim,
     _lifecycle: &std::sync::MutexGuard<'_, ()>,
 ) -> Result<(), NodeError> {
-    #[cfg(test)]
-    if cache.fire_test_blob_contact_fault(TestBlobContactFault::PostAbort) {
-        return Err(NodeError::FatalBlobCoherence(
-            "injected post-abort authenticated Blob cache failure".into(),
-        ));
-    }
     (|| -> Result<(), NodeError> {
         cache.remove_pending_blob(verifier, aborted_claim)?;
         let Some(retained) = store.durable_blob_source_projection(aborted_claim.transfer_id)?
@@ -28626,44 +25677,6 @@ fn reconcile_blob_cache_after_successful_pending_abort(
         cache.insert_blob(verifier, claim)
     })()
     .map_err(|error| fatal_blob_coherence("post-abort authenticated cache transition", error))
-}
-
-fn abort_pending_blob_with_cached_claim(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    source: BlobTransferId,
-) -> Result<(), NodeError> {
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("pending Blob abort cache binding", error))?;
-    let lifecycle = cache
-        .lock_blob_lifecycle()
-        .map_err(|error| fatal_blob_coherence("pending Blob abort lifecycle lock", error))?;
-    let claim = cache
-        .get_blob(verifier, source)
-        .map_err(|error| fatal_blob_coherence("pending Blob abort cache claim", error))?
-        .ok_or_else(|| {
-            NodeError::FatalBlobCoherence(
-                "pending Blob abort lacks its authenticated cache claim".into(),
-            )
-        })?;
-    if claim.retention != BlobSourceRetention::Pending {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob abort cache claim is not pending".into(),
-        ));
-    }
-    let aborted = store
-        .abort_pending_blob_source(source)
-        .map_err(NodeError::from)
-        .map_err(|error| fatal_blob_coherence("pending Blob durable abort", error))?;
-    if !aborted {
-        return Err(NodeError::FatalBlobCoherence(
-            "pending Blob disappeared under its abort lifecycle lock".into(),
-        ));
-    }
-    reconcile_blob_cache_after_successful_pending_abort(
-        store, verifier, &cache, &claim, &lifecycle,
-    )?;
-    Ok(())
 }
 
 fn cleanup_ineligible_pending_blobs(
@@ -28773,25 +25786,6 @@ fn cleanup_ineligible_pending_blobs(
     .map_err(|error| fatal_blob_coherence("pending Blob cleanup", error))
 }
 
-fn blob_apply_capacity_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ItemLimitExceeded { .. }
-            | StoreError::PayloadByteLimitExceeded { .. }
-            | StoreError::Blob(
-                BlobStoreError::PublicationLimitExceeded { .. }
-                    | BlobStoreError::CausalFrontierLimitExceeded { .. }
-                    | BlobStoreError::DepotByteLimitExceeded { .. }
-                    | BlobStoreError::DepotChunkLimitExceeded { .. }
-                    | BlobStoreError::DepotVariantLimitExceeded { .. }
-                    | BlobStoreError::NetworkStagingRowLimitExceeded { .. }
-                    | BlobStoreError::NetworkStagingByteLimitExceeded { .. }
-                    | BlobStoreError::LeaseCapacity
-                    | BlobStoreError::VariantDeleting
-            )
-    )
-}
-
 pub(crate) fn blob_capacity_gc_target(error: &StoreError) -> Option<BlobCapacityGcTarget> {
     match error {
         StoreError::Blob(
@@ -28867,13 +25861,6 @@ fn blob_capacity_recovery_budget() -> BlobMaintenanceBudget {
     .expect("selected capacity recovery bounds are nonzero")
 }
 
-#[derive(Clone, Copy)]
-enum BlobCapacityRecoveryVisibility {
-    LocalAllVisible,
-    DurableOnly,
-    CustodyV1,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recover_local_blob_capacity_after_cleanup(
     store: &Store,
@@ -28887,1301 +25874,34 @@ pub(crate) fn recover_local_blob_capacity_after_cleanup(
     custody_sample: Option<CustodySample>,
     lifecycle: &std::sync::MutexGuard<'_, ()>,
 ) -> Result<bool, NodeError> {
-    recover_blob_capacity_after_cleanup_with_visibility(
-        store,
-        verifier,
-        cache,
-        error,
-        incoming_priority,
-        content,
-        incoming_depot_chunks,
-        incoming_depot_variants,
-        BlobCapacityRecoveryVisibility::LocalAllVisible,
-        custody_sample,
-        lifecycle,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recover_contact_blob_capacity_after_cleanup(
-    store: &Store,
-    verifier: &ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    error: &StoreError,
-    incoming_priority: Priority,
-    content: Option<(&Topic, &Scope, BlobId)>,
-    incoming_depot_chunks: u64,
-    incoming_depot_variants: u64,
-    blob_contact_mode: BlobContactMode,
-    custody_sample: Option<CustodySample>,
-    lifecycle: &std::sync::MutexGuard<'_, ()>,
-) -> Result<bool, NodeError> {
-    let visibility = match blob_contact_mode {
-        BlobContactMode::DurableOnly => BlobCapacityRecoveryVisibility::DurableOnly,
-        BlobContactMode::CustodyV1 => BlobCapacityRecoveryVisibility::CustodyV1,
-    };
-    recover_blob_capacity_after_cleanup_with_visibility(
-        store,
-        verifier,
-        cache,
-        error,
-        incoming_priority,
-        content,
-        incoming_depot_chunks,
-        incoming_depot_variants,
-        visibility,
-        custody_sample,
-        lifecycle,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recover_blob_capacity_after_cleanup_with_visibility(
-    store: &Store,
-    verifier: &ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    error: &StoreError,
-    incoming_priority: Priority,
-    content: Option<(&Topic, &Scope, BlobId)>,
-    incoming_depot_chunks: u64,
-    incoming_depot_variants: u64,
-    visibility: BlobCapacityRecoveryVisibility,
-    custody_sample: Option<CustodySample>,
-    lifecycle: &std::sync::MutexGuard<'_, ()>,
-) -> Result<bool, NodeError> {
     let Some(target) = blob_capacity_gc_target(error) else {
         return Ok(false);
     };
-    #[cfg(test)]
-    cache.record_blob_capacity_recovery_attempt();
     let budget = blob_capacity_recovery_budget();
-    match visibility {
-        // Depot cleanup must not admit the just-rejected partial import into
-        // deletion before its one retry. Exact AllVisible victim selection
-        // still happens in the pressure pass below.
-        BlobCapacityRecoveryVisibility::LocalAllVisible
-            if target == BlobCapacityGcTarget::Depot =>
-        {
-            store.run_durable_blob_capacity_gc_for(target, budget, custody_sample)?;
-        }
-        BlobCapacityRecoveryVisibility::LocalAllVisible => {
-            store.run_blob_capacity_gc_for(target, budget, custody_sample)?;
-        }
-        BlobCapacityRecoveryVisibility::DurableOnly | BlobCapacityRecoveryVisibility::CustodyV1 => {
-            store.run_durable_blob_capacity_gc_for(target, budget, custody_sample)?;
-        }
+    // Depot cleanup leaves the just-rejected partial import available for retry.
+    if target == BlobCapacityGcTarget::Depot {
+        store.run_durable_blob_capacity_gc_for(target, budget, custody_sample)?;
+    } else {
+        store.run_blob_capacity_gc_for(target, budget, custody_sample)?;
     }
-    #[cfg(test)]
-    cache.record_blob_admission_trace(TestBlobAdmissionTrace::RoutineCleanupComplete);
-    let recovery = match visibility {
-        BlobCapacityRecoveryVisibility::LocalAllVisible => store
-            .run_blob_pressure_recovery_after_cleanup(
-                error,
-                incoming_priority,
-                content,
-                (incoming_depot_chunks, incoming_depot_variants),
-                budget,
-                custody_sample,
-            )?,
-        BlobCapacityRecoveryVisibility::CustodyV1 => store
-            .run_custody_blob_pressure_recovery_after_cleanup(
-                error,
-                incoming_priority,
-                content,
-                (incoming_depot_chunks, incoming_depot_variants),
-                budget,
-                custody_sample,
-            )?,
-        BlobCapacityRecoveryVisibility::DurableOnly => store
-            .run_durable_blob_pressure_recovery_after_cleanup(
-                error,
-                incoming_priority,
-                content,
-                (incoming_depot_chunks, incoming_depot_variants),
-                budget,
-                custody_sample,
-            )?,
-    };
-    #[cfg(test)]
-    cache.record_blob_admission_trace(TestBlobAdmissionTrace::PressureComplete);
+    let recovery = store.run_blob_pressure_recovery_after_cleanup(
+        error,
+        incoming_priority,
+        content,
+        (incoming_depot_chunks, incoming_depot_variants),
+        budget,
+        custody_sample,
+    )?;
     let Some(recovery) = recovery else {
         return Ok(false);
     };
     cache.remove_evicted_blobs(verifier, recovery.evicted_transfer_ids(), lifecycle)?;
-    #[cfg(test)]
-    cache.record_blob_admission_trace(TestBlobAdmissionTrace::CacheReconciled);
     let recovery = if recovery.deficit_met() || recovery.evicted_transfer_ids().is_empty() {
         recovery
     } else {
         store.continue_blob_pressure_recovery_after_cache_reconciliation(recovery)?
     };
     Ok(recovery.deficit_met())
-}
-
-fn blob_publication_capacity_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ItemLimitExceeded { .. }
-            | StoreError::PayloadByteLimitExceeded { .. }
-            | StoreError::Blob(
-                BlobStoreError::PublicationLimitExceeded { .. }
-                    | BlobStoreError::CausalFrontierLimitExceeded { .. }
-                    | BlobStoreError::VariantDeleting
-            )
-    )
-}
-
-fn blob_contact_policy_transition_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ControlPolicyUnsettled { .. }
-            | StoreError::ControlPolicyChanged
-            | StoreError::Blob(
-                BlobStoreError::PublisherRevoked(_)
-                    | BlobStoreError::KeyEpochStale { .. }
-                    | BlobStoreError::KeyEpochNotActive { .. }
-                    | BlobStoreError::ExpiredOrRetired
-                    | BlobStoreError::ReadPlanChanged
-            )
-    )
-}
-
-fn blob_lifetime_unavailable_error(error: &StoreError) -> bool {
-    matches!(error, StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-}
-
-fn node_blob_lifetime_unavailable_error(error: &NodeError) -> bool {
-    matches!(error, NodeError::Store(error) if blob_lifetime_unavailable_error(error))
-}
-
-fn settle_pending_blob_lifetime_unavailability_for_contact(
-    store: &Store,
-    verifier: &ReferenceEnvelopeSealer,
-    source: BlobTransferId,
-    blob_contact_mode: BlobContactMode,
-) -> Result<PendingBlobLifetimeTransition, NodeError> {
-    if blob_contact_mode != BlobContactMode::CustodyV1 {
-        return Err(NodeError::Protocol(
-            "durable-only Blob contact became lifetime-unavailable".into(),
-        ));
-    }
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("pending Blob lifetime cache binding", error))?;
-    let _lifecycle = cache
-        .lock_blob_lifecycle()
-        .map_err(|error| fatal_blob_coherence("pending Blob lifetime lock", error))?;
-    let claim = cache
-        .get_blob(verifier, source)
-        .map_err(|error| fatal_blob_coherence("pending Blob lifetime cache lookup", error))?;
-    let transition = store.settle_custody_v1_pending_blob_lifetime_unavailability(source)?;
-    if matches!(
-        transition,
-        PendingBlobLifetimeTransition::Missing | PendingBlobLifetimeTransition::ExpiredRetired
-    ) && let Some(claim) = claim
-    {
-        if claim.retention != BlobSourceRetention::Pending {
-            return Err(NodeError::FatalBlobCoherence(
-                "retired pending Blob lifetime found a completed cache claim".into(),
-            ));
-        }
-        cache
-            .remove_pending_blob(verifier, &claim)
-            .map_err(|error| fatal_blob_coherence("retired pending Blob cache removal", error))?;
-    }
-    Ok(transition)
-}
-
-fn node_blob_contact_policy_transition_error(error: &NodeError) -> bool {
-    matches!(error, NodeError::Store(error) if blob_contact_policy_transition_error(error))
-}
-
-fn blob_stage_ordinary_contact_error(error: &StoreError) -> bool {
-    blob_apply_capacity_error(error)
-        || blob_contact_policy_transition_error(error)
-        || matches!(
-            error,
-            StoreError::ReservationChanged
-                | StoreError::Blob(
-                    BlobStoreError::InvalidPublication(_)
-                        | BlobStoreError::Verification(_)
-                        | BlobStoreError::ReservationChanged
-                        | BlobStoreError::NetworkBlobTooLarge { .. }
-                        | BlobStoreError::NetworkSourceTooLarge { .. }
-                        | BlobStoreError::InvalidCarrierObjectId
-                        | BlobStoreError::InvalidCarrierRange(_)
-                        | BlobStoreError::PhysicalLineageConflict
-                        | BlobStoreError::PhysicalLineageMigrationRequired
-                )
-        )
-}
-
-fn blob_pending_completion_ordinary_error(error: &StoreError) -> bool {
-    blob_contact_policy_transition_error(error)
-        || matches!(
-            error,
-            StoreError::Blob(BlobStoreError::PendingSourceMissing)
-        )
-}
-
-fn blob_lease_backpressure_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::Blob(BlobStoreError::LeaseCapacity | BlobStoreError::VariantDeleting)
-    )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PendingBlobRecoveryDisposition {
-    Apply(MutableApplyDisposition),
-    DeferredLease,
-}
-
-fn canonical_blob_network_range(total_len: u64, offset: u64, requested_len: u32) -> bool {
-    let range = u64::try_from(MAX_BLOB_NETWORK_RANGE_BYTES)
-        .expect("selected Blob network range bound fits u64");
-    total_len != 0
-        && total_len <= MAX_NETWORK_BLOB_BYTES
-        && requested_len != 0
-        && offset < total_len
-        && offset.is_multiple_of(range)
-        && u64::from(requested_len) == range.min(total_len - offset)
-}
-
-fn blob_terminal_content_error(error: &BlobError) -> bool {
-    matches!(
-        error,
-        BlobError::InvalidChunkSize
-            | BlobError::InvalidMetadata
-            | BlobError::InvalidManifest
-            | BlobError::InvalidChunkIndex
-            | BlobError::LengthOverflow
-            | BlobError::SourceChanged
-            | BlobError::AuthenticationFailed
-    )
-}
-
-fn cache_promoted_blob_after_contact_transition(
-    store: &Store,
-    verifier: &ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    source: BlobTransferId,
-    blob: &ContentVerifiedBlobEnvelope,
-    depot_completion: BlobDepotCompletion,
-    blob_contact_mode: BlobContactMode,
-) -> Result<(), NodeError> {
-    #[cfg(test)]
-    if cache.fire_test_blob_contact_fault(TestBlobContactFault::PostPromotion) {
-        return Err(NodeError::FatalBlobCoherence(
-            "injected post-promotion authenticated Blob cache failure".into(),
-        ));
-    }
-    let transition = (|| -> Result<(), NodeError> {
-        let projection = blob_source_projection_for_contact(store, source, blob_contact_mode)?
-            .ok_or_else(|| {
-                NodeError::Protocol("promoted Blob lost its state-neutral projection".into())
-            })?;
-        let claim = AuthenticatedBlobRouteClaim::from_verified_for_contact(
-            store,
-            blob,
-            &store
-                .get_blob(source)?
-                .ok_or_else(|| NodeError::Protocol("promoted Blob lost exact source bytes".into()))?
-                .sealed,
-            &projection.source,
-            projection.retention,
-            Some(depot_completion),
-            blob_contact_mode,
-        )?;
-        cache.insert_blob(verifier, claim)
-    })();
-    match transition {
-        Ok(()) => Ok(()),
-        Err(error) if node_blob_contact_policy_transition_error(&error) => {
-            let claim = cache
-                .get_blob(verifier, source)
-                .map_err(|cache_error| {
-                    fatal_blob_coherence(
-                        "post-promotion lifetime-withheld cache lookup",
-                        cache_error,
-                    )
-                })?
-                .ok_or_else(|| {
-                    NodeError::FatalBlobCoherence(
-                        "post-promotion lifetime withholding lost its pending cache claim".into(),
-                    )
-                })?;
-            if claim.retention != BlobSourceRetention::Pending {
-                return Err(NodeError::FatalBlobCoherence(
-                    "post-promotion lifetime withholding found a non-pending cache claim".into(),
-                ));
-            }
-            cache
-                .remove_pending_blob(verifier, &claim)
-                .map_err(|cache_error| {
-                    fatal_blob_coherence(
-                        "post-promotion lifetime-withheld cache removal",
-                        cache_error,
-                    )
-                })?;
-            Err(error)
-        }
-        Err(error) => Err(fatal_blob_coherence(
-            "post-promotion authenticated cache transition",
-            error,
-        )),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recover_and_finalize_pending_blob(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    source: BlobTransferId,
-    blob: &ContentVerifiedBlobEnvelope,
-    manifest_bytes: &[u8],
-    plan: &VerifiedBlobTransferPlan,
-    work: &mut Vec<BlobCarrierPrefixStatus>,
-    blob_contact_mode: BlobContactMode,
-) -> Result<Option<PendingBlobRecoveryDisposition>, NodeError> {
-    guard.check(store)?;
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("pending Blob cache binding", error))?;
-    for status in work.iter().filter(|status| status.complete()) {
-        guard.check(store)?;
-        let lifecycle = cache.lock_blob_lifecycle()?;
-        #[cfg(test)]
-        {
-            cache.record_blob_carrier_commit_attempt();
-            cache.record_blob_admission_trace(TestBlobAdmissionTrace::Commit {
-                source,
-                object: status.object(),
-            });
-        }
-        #[cfg(test)]
-        let completion_lifetime_fault =
-            schedule_test_blob_completion_lifetime_fault(store, &cache)?;
-        #[cfg(test)]
-        let committed = if fire_test_blob_contact_fault(TestBlobContactFault::CommitLeaseCapacity) {
-            Err(StoreError::Blob(BlobStoreError::LeaseCapacity))
-        } else {
-            commit_complete_blob_carrier_for_contact(
-                store,
-                guard.policy(),
-                source,
-                status.object(),
-                plan,
-                blob_contact_mode,
-            )
-        };
-        #[cfg(not(test))]
-        let committed = commit_complete_blob_carrier_for_contact(
-            store,
-            guard.policy(),
-            source,
-            status.object(),
-            plan,
-            blob_contact_mode,
-        );
-        #[cfg(test)]
-        finish_test_blob_completion_lifetime_fault(store, &cache, completion_lifetime_fault)?;
-        drop(lifecycle);
-        match committed {
-            Ok(BlobCarrierCommitOutcome::Committed | BlobCarrierCommitOutcome::Duplicate) => {}
-            Err(error) if blob_lease_backpressure_error(&error) => {
-                return Ok(Some(PendingBlobRecoveryDisposition::DeferredLease));
-            }
-            Err(error @ StoreError::Blob(BlobStoreError::Verification(_))) => {
-                store.abort_blob_carrier_prefix(source, status.object())?;
-                return Err(error.into());
-            }
-            Err(error) if blob_contact_policy_transition_error(&error) => {
-                return Err(error.into());
-            }
-            Err(error) => {
-                abort_pending_blob_with_cached_claim(store, verifier, source)?;
-                return Err(fatal_blob_coherence(
-                    "pending Blob complete-carrier commit",
-                    error.into(),
-                ));
-            }
-        }
-    }
-    work.retain(|status| !status.complete());
-    if !work.is_empty() {
-        return Ok(None);
-    }
-
-    guard.check(store)?;
-    let cached_memo = (|| -> Result<Option<PendingBlobCompletionMemo>, NodeError> {
-        let _lifecycle = cache.lock_blob_lifecycle()?;
-        guard.check(store)?;
-        let retained = blob_source_projection_for_contact(store, source, blob_contact_mode)?
-            .ok_or_else(|| {
-                NodeError::Protocol("pending Blob completion lost its contact projection".into())
-            })?;
-        let claim = cache.get_blob(verifier, source)?.ok_or_else(|| {
-            NodeError::Protocol("pending Blob completion lost its authenticated claim".into())
-        })?;
-        if retained.retention != BlobSourceRetention::Pending
-            || claim.retention != BlobSourceRetention::Pending
-            || !claim.matches_projection(&retained.source)
-        {
-            return Err(NodeError::Protocol(
-                "pending Blob completion differs from its durable/cache projection".into(),
-            ));
-        }
-        let Some(memo) = cache.get_pending_blob_completion(verifier, source)? else {
-            return Ok(None);
-        };
-        if !memo.matches_claim(&claim) || !memo.matches_verified(blob) {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo differs from its selected source plan".into(),
-            ));
-        }
-        let authenticated_depot =
-            store.blob_depot_for_pending_completion_verification(source, &memo.depot)?;
-        drop(authenticated_depot);
-        Ok(Some(memo))
-    })();
-    let cached_memo = match cached_memo {
-        Ok(memo) => memo,
-        Err(error) if node_blob_contact_policy_transition_error(&error) => return Err(error),
-        Err(error) => {
-            abort_pending_blob_with_cached_claim(store, verifier, source)?;
-            return Err(fatal_blob_coherence(
-                "pending Blob completion memo reuse",
-                error,
-            ));
-        }
-    };
-    #[cfg(test)]
-    if cache.fire_test_blob_contact_fault(TestBlobContactFault::PendingCompletion) {
-        abort_pending_blob_with_cached_claim(store, verifier, source)?;
-        return Err(NodeError::FatalBlobCoherence(
-            "injected pending Blob physical completion failure".into(),
-        ));
-    }
-    let (depot_completion, content_completion) = if let Some(memo) = &cached_memo {
-        (memo.depot.clone(), memo.content)
-    } else {
-        #[cfg(test)]
-        cache.record_pending_blob_full_completion_verification();
-        let depot_completion = match completed_pending_blob_for_contact(
-            store,
-            guard.policy(),
-            source,
-            blob,
-            manifest_bytes,
-            plan,
-            blob_contact_mode,
-        ) {
-            Ok(completion) => completion,
-            Err(error) if blob_pending_completion_ordinary_error(&error) => {
-                return Err(error.into());
-            }
-            Err(error) => {
-                abort_pending_blob_with_cached_claim(store, verifier, source)?;
-                return Err(fatal_blob_coherence(
-                    "pending Blob physical completion",
-                    error.into(),
-                ));
-            }
-        };
-        let depot =
-            match store.blob_depot_for_pending_completion_verification(source, &depot_completion) {
-                Ok(depot) => depot,
-                Err(error) => {
-                    abort_pending_blob_with_cached_claim(store, verifier, source)?;
-                    return Err(fatal_blob_coherence(
-                        "pending Blob authenticated depot open",
-                        error.into(),
-                    ));
-                }
-            };
-        let content_completion = {
-            let mut service = match verifier.blob_service_with_store(
-                blob.scope(),
-                blob.topic(),
-                blob.key_epoch(),
-                depot,
-            ) {
-                Ok(service) => service,
-                Err(error) => {
-                    abort_pending_blob_with_cached_claim(store, verifier, source)?;
-                    return Err(fatal_blob_coherence(
-                        "pending Blob content verifier construction",
-                        error.into(),
-                    ));
-                }
-            };
-            match service.verify_blob_content_completion(blob, manifest_bytes) {
-                Ok(completion) => completion,
-                Err(error) => {
-                    let terminal_source_error = blob_terminal_content_error(&error);
-                    drop(service);
-                    abort_pending_blob_with_cached_claim(store, verifier, source)?;
-                    let error = NodeError::Protocol(format!(
-                        "pending Blob failed terminal content verification: {error}"
-                    ));
-                    if terminal_source_error {
-                        return Err(error);
-                    }
-                    return Err(fatal_blob_coherence(
-                        "pending Blob local content completion",
-                        error,
-                    ));
-                }
-            }
-        };
-        (depot_completion, content_completion)
-    };
-    let lineage = match verifier.verify_current_blob_lineage(blob) {
-        Ok(lineage) => lineage,
-        Err(error) => {
-            abort_pending_blob_with_cached_claim(store, verifier, source)?;
-            return Err(error.into());
-        }
-    };
-    let lifecycle = cache.lock_blob_lifecycle()?;
-    guard.check(store)?;
-    let completion_memo_result = (|| -> Result<PendingBlobCompletionMemo, NodeError> {
-        let retained = blob_source_projection_for_contact(store, source, blob_contact_mode)?
-            .ok_or_else(|| {
-                NodeError::Protocol("pending Blob final gate lost its contact projection".into())
-            })?;
-        let claim = cache.get_blob(verifier, source)?.ok_or_else(|| {
-            NodeError::Protocol("pending Blob final gate lost its authenticated claim".into())
-        })?;
-        if retained.retention != BlobSourceRetention::Pending
-            || claim.retention != BlobSourceRetention::Pending
-            || !claim.matches_projection(&retained.source)
-        {
-            return Err(NodeError::Protocol(
-                "pending Blob final gate differs from its durable/cache projection".into(),
-            ));
-        }
-        let memo = match &cached_memo {
-            Some(memo) => memo.clone(),
-            None => PendingBlobCompletionMemo::new(
-                &claim,
-                depot_completion.clone(),
-                content_completion,
-            )?,
-        };
-        if !memo.matches_claim(&claim) || !memo.matches_verified(blob) {
-            return Err(NodeError::Protocol(
-                "pending Blob final completion memo differs from its selected source".into(),
-            ));
-        }
-        cache.insert_pending_blob_completion(verifier, memo.clone())?;
-        Ok(memo)
-    })();
-    if let Err(error) = completion_memo_result {
-        drop(lifecycle);
-        if node_blob_contact_policy_transition_error(&error) {
-            return Err(error);
-        }
-        abort_pending_blob_with_cached_claim(store, verifier, source)?;
-        return Err(fatal_blob_coherence(
-            "pending Blob final completion cache",
-            error,
-        ));
-    }
-    #[cfg(test)]
-    if cache.fire_test_blob_contact_fault(TestBlobContactFault::HoldPromotion) {
-        drop(lifecycle);
-        return Ok(Some(PendingBlobRecoveryDisposition::Apply(
-            MutableApplyDisposition::DeferredCapacity,
-        )));
-    }
-    #[cfg(test)]
-    {
-        cache.record_blob_promotion_attempt();
-        cache.record_blob_admission_trace(TestBlobAdmissionTrace::Promotion(source));
-        observe_test_blob_lifetime_fault(
-            store,
-            &cache,
-            TestBlobContactFault::PromotionLifetimeExpiry,
-            TestBlobContactFault::PromotionLifetimeDiscontinuity,
-        )?;
-    }
-    #[cfg(test)]
-    let outcome = if cache
-        .fire_test_blob_contact_fault(TestBlobContactFault::PromotionCapacityThenRetryCoherence)
-    {
-        Err(StoreError::Blob(BlobStoreError::PublicationLimitExceeded {
-            current: 1,
-            limit: 1,
-        }))
-    } else {
-        apply_verified_blob_for_contact(
-            store,
-            guard.policy(),
-            plan,
-            &lineage,
-            &depot_completion,
-            &content_completion,
-            blob_contact_mode,
-        )
-    };
-    #[cfg(not(test))]
-    let outcome = apply_verified_blob_for_contact(
-        store,
-        guard.policy(),
-        plan,
-        &lineage,
-        &depot_completion,
-        &content_completion,
-        blob_contact_mode,
-    );
-    let outcome = match outcome {
-        Err(error) if blob_publication_capacity_error(&error) => {
-            let original = error;
-            let recovered = recover_contact_blob_capacity_after_cleanup(
-                store,
-                verifier,
-                &cache,
-                &original,
-                blob.priority(),
-                Some((blob.topic(), blob.scope(), blob.blob_id())),
-                0,
-                0,
-                blob_contact_mode,
-                contact_custody_sample()?,
-                &lifecycle,
-            )?;
-            if recovered {
-                #[cfg(test)]
-                {
-                    cache.record_blob_promotion_attempt();
-                    cache.record_blob_admission_trace(TestBlobAdmissionTrace::Promotion(source));
-                }
-                #[cfg(test)]
-                let retry = if cache
-                    .fire_test_blob_contact_fault(TestBlobContactFault::PromotionRetryCoherence)
-                {
-                    Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                        "injected Blob promotion retry coherence failure",
-                    )))
-                } else {
-                    apply_verified_blob_for_contact(
-                        store,
-                        guard.policy(),
-                        plan,
-                        &lineage,
-                        &depot_completion,
-                        &content_completion,
-                        blob_contact_mode,
-                    )
-                };
-                #[cfg(not(test))]
-                let retry = apply_verified_blob_for_contact(
-                    store,
-                    guard.policy(),
-                    plan,
-                    &lineage,
-                    &depot_completion,
-                    &content_completion,
-                    blob_contact_mode,
-                );
-                match retry {
-                    Ok(outcome) => Ok(outcome),
-                    Err(retry) if equivalent_blob_capacity_error(&original, &retry) => {
-                        Err(original)
-                    }
-                    Err(retry) => Err(retry),
-                }
-            } else {
-                Err(original)
-            }
-        }
-        outcome => outcome,
-    };
-    let outcome = match outcome {
-        Ok(outcome) => outcome,
-        Err(error) if blob_publication_capacity_error(&error) => {
-            return Ok(Some(PendingBlobRecoveryDisposition::Apply(
-                MutableApplyDisposition::DeferredCapacity,
-            )));
-        }
-        Err(error) if blob_contact_policy_transition_error(&error) => return Err(error.into()),
-        Err(error @ StoreError::Blob(BlobStoreError::CompletionMismatch)) => {
-            drop(lifecycle);
-            abort_pending_blob_with_cached_claim(store, verifier, source)?;
-            return Err(fatal_blob_coherence(
-                "pending Blob publication completion",
-                error.into(),
-            ));
-        }
-        Err(error) => {
-            drop(lifecycle);
-            abort_pending_blob_with_cached_claim(store, verifier, source)?;
-            return Err(fatal_blob_coherence(
-                "pending Blob durable publication",
-                error.into(),
-            ));
-        }
-    };
-    #[cfg(test)]
-    observe_test_blob_lifetime_fault(
-        store,
-        &cache,
-        TestBlobContactFault::PostPromotionLoadLifetimeExpiry,
-        TestBlobContactFault::PostPromotionLoadLifetimeDiscontinuity,
-    )?;
-    cache_promoted_blob_after_contact_transition(
-        store,
-        verifier,
-        &cache,
-        source,
-        blob,
-        depot_completion,
-        blob_contact_mode,
-    )?;
-    Ok(Some(PendingBlobRecoveryDisposition::Apply(
-        if outcome.inserted() {
-            MutableApplyDisposition::Inserted
-        } else {
-            MutableApplyDisposition::Duplicate
-        },
-    )))
-}
-
-fn advance_terminal_blob_source_cursor(
-    store: &Store,
-    plan: &VerifiedBlobTransferPlan,
-    source: BlobTransferId,
-    scheduler: Option<(NodeId, Option<BlobCarrierFetchCursor>)>,
-) -> Result<(), NodeError> {
-    let Some((peer, cursor)) = scheduler else {
-        return Ok(());
-    };
-    let mut maximum = None;
-    for object in plan.carrier_ids() {
-        let object = BlobCarrierObjectId::new(object.wire_bytes()).map_err(StoreError::Blob)?;
-        maximum = Some(maximum.map_or(object, |current: BlobCarrierObjectId| current.max(object)));
-    }
-    if let Some(object) = maximum {
-        let _ = store.compare_and_advance_blob_carrier_fetch_cursor(
-            peer,
-            cursor,
-            BlobCarrierFetchCursor::new(source, object),
-        )?;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct BlobRangeCandidate {
-    source: BlobTransferId,
-    object: BlobCarrierObjectId,
-    total_len: u64,
-    offset: u64,
-    requested_len: u32,
-    proof: [u8; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-}
-
-struct PendingBlobContactWork {
-    source: BlobTransferId,
-    projection: BlobSourceProjection,
-    blob: ContentVerifiedBlobEnvelope,
-    manifest_bytes: Vec<u8>,
-    plan: VerifiedBlobTransferPlan,
-    carriers: Vec<BlobCarrierPrefixStatus>,
-    proof: [u8; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-}
-
-fn selected_pending_blob_contact_work(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    local_interest: &BlobInterest,
-    after: Option<BlobTransferId>,
-    blob_contact_mode: BlobContactMode,
-) -> Result<Option<PendingBlobContactWork>, NodeError> {
-    guard.check(store)?;
-    let Some(projection) =
-        next_pending_blob_source_for_contact(store, guard.policy(), after, blob_contact_mode)?
-    else {
-        return Ok(None);
-    };
-    #[cfg(test)]
-    {
-        let cache = contact_mutable_route_cache(verifier)?;
-        observe_test_blob_lifetime_fault(
-            store,
-            &cache,
-            TestBlobContactFault::PendingLifetimeExpiry,
-            TestBlobContactFault::PendingLifetimeDiscontinuity,
-        )?;
-    }
-    let selector = local_interest
-        .selector(&projection.topic, &projection.scope)
-        .filter(|selector| selector.epoch() == projection.epoch);
-    if selector.is_none() {
-        // Local interests are immutable for a running actor. A retained
-        // pending source outside that exact set can never become eligible, so
-        // retire the one cursor-selected source under the same authenticated
-        // lifecycle instead of letting it starve every later source.
-        if pending_blob_claim_is_current(store, verifier, &projection, blob_contact_mode)? {
-            abort_pending_blob_with_cached_claim(store, verifier, projection.transfer_id)?;
-        }
-        return Ok(None);
-    }
-    let selector = selector.expect("checked exact pending Blob selector");
-    let proof = *selector.content_proof();
-    if !pending_blob_claim_is_current(store, verifier, &projection, blob_contact_mode)? {
-        return Ok(None);
-    }
-    let Some((blob, manifest_bytes, plan)) =
-        load_pending_blob_plan(store, verifier, projection.transfer_id, blob_contact_mode)?
-    else {
-        return Ok(None);
-    };
-    verifier.verify_current_blob_lineage(&blob)?;
-    let carriers = match pending_blob_carrier_work_for_contact(
-        store,
-        guard.policy(),
-        projection.transfer_id,
-        &plan,
-        blob_contact_mode,
-    ) {
-        Ok(work) => work,
-        Err(error) if blob_contact_policy_transition_error(&error) => return Err(error.into()),
-        Err(error) => {
-            abort_pending_blob_with_cached_claim(store, verifier, projection.transfer_id)?;
-            return Err(fatal_blob_coherence(
-                "selected pending Blob carrier work snapshot",
-                error.into(),
-            ));
-        }
-    };
-    #[cfg(test)]
-    for status in &carriers {
-        blob_progress_test::record(verifier.identity(), &blob, *status);
-    }
-    Ok(Some(PendingBlobContactWork {
-        source: projection.transfer_id,
-        projection,
-        blob,
-        manifest_bytes,
-        plan,
-        carriers,
-        proof,
-    }))
-}
-
-#[cfg(test)]
-fn select_blob_range_candidate(
-    candidates: &[BlobRangeCandidate],
-    cursor: Option<BlobCarrierFetchCursor>,
-) -> Option<BlobRangeCandidate> {
-    let after = cursor.and_then(|cursor| {
-        candidates.iter().position(|candidate| {
-            (candidate.source, candidate.object) > (cursor.source(), cursor.object())
-        })
-    });
-    after
-        .and_then(|index| candidates.get(index).copied())
-        .or_else(|| candidates.first().copied())
-}
-
-fn blob_carrier_remaining(
-    store: &Store,
-    guard: &EventLaneGuard,
-    blob_contact_mode: BlobContactMode,
-) -> Result<usize, NodeError> {
-    guard.check(store)?;
-    Ok(usize::from(
-        next_pending_blob_source_for_contact(store, guard.policy(), None, blob_contact_mode)?
-            .is_some(),
-    ))
-}
-
-const fn future_blob_carrier_lane_reserve(direction: EventDirection) -> (usize, usize) {
-    match direction {
-        // The symmetric carrier protocol always completes the responder-bound
-        // lane first, so it must preserve one complete initiator-bound lane.
-        EventDirection::ToSessionResponder => (
-            BLOB_CARRIER_LANE_RESERVE_EXCHANGES,
-            BLOB_CARRIER_LANE_RESERVE_BYTES,
-        ),
-        EventDirection::ToSessionInitiator => (0, 0),
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn serve_verified_blob_range(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    peer: NodeId,
-    commitments: &[[u8; 32]],
-    peer_interest: &BlobInterest,
-    source: BlobTransferId,
-    object: BlobCarrierObjectId,
-    total_len: u64,
-    offset: u64,
-    requested_len: u32,
-    proof: &[u8; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-    blob_contact_mode: BlobContactMode,
-) -> Result<Option<Vec<u8>>, NodeError> {
-    serve_verified_blob_range_in_schedule(
-        store,
-        guard,
-        verifier,
-        peer,
-        commitments,
-        peer_interest,
-        source,
-        object,
-        total_len,
-        offset,
-        requested_len,
-        proof,
-        blob_contact_mode,
-        &mut None,
-    )
-}
-
-struct AuthenticatedBlobRangeSource {
-    sealed: Vec<u8>,
-    blob: ContentVerifiedBlobEnvelope,
-    plan: VerifiedBlobTransferPlan,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn serve_verified_blob_range_in_schedule(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    peer: NodeId,
-    commitments: &[[u8; 32]],
-    peer_interest: &BlobInterest,
-    source: BlobTransferId,
-    object: BlobCarrierObjectId,
-    total_len: u64,
-    offset: u64,
-    requested_len: u32,
-    proof: &[u8; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-    blob_contact_mode: BlobContactMode,
-    authenticated: &mut Option<AuthenticatedBlobRangeSource>,
-) -> Result<Option<Vec<u8>>, NodeError> {
-    guard.check(store)?;
-    if !canonical_blob_network_range(total_len, offset, requested_len) {
-        return Err(NodeError::Protocol(
-            "Blob range request is not one canonical selected-network segment".into(),
-        ));
-    }
-    let cache = contact_mutable_route_cache(verifier)
-        .map_err(|error| fatal_blob_coherence("served Blob cache binding", error))?;
-    let _lifecycle = cache
-        .lock_blob_lifecycle()
-        .map_err(|error| fatal_blob_coherence("served Blob lifecycle lock", error))?;
-    let claim = cache
-        .get_blob(verifier, source)
-        .map_err(|error| fatal_blob_coherence("served Blob cache lookup", error))?;
-    let Some(claim) = claim else {
-        // A stale or invented peer request that was never in the authenticated
-        // sender universe is ordinary unavailability, not local corruption.
-        return Ok(None);
-    };
-    if !matches!(claim.retention, BlobSourceRetention::Completed { .. }) {
-        // A promotion/retirement race may leave a peer holding an older tuple.
-        return Ok(None);
-    }
-    if claim.total_len > MAX_NETWORK_BLOB_BYTES
-        || claim.chunk_count > MAX_NETWORK_BLOB_CHUNKS
-        || claim.exact_len
-            > u64::try_from(MAX_BLOB_NETWORK_SOURCE_BYTES)
-                .expect("Blob network source bound fits u64")
-        || claim.exact_len > u64::try_from(MAX_OBJECT_BYTES).expect("object bound fits u64")
-    {
-        // Valid local-only publications above the selected network caps remain
-        // durable and readable through the local facade, but an invented
-        // direct source request cannot bypass sender-inventory withholding.
-        return Ok(None);
-    }
-    let selector = peer_interest
-        .selector(&claim.topic, &claim.scope)
-        .filter(|selector| selector.epoch() == claim.key_epoch)
-        .ok_or_else(|| NodeError::Protocol("Blob range is outside peer interest".into()))?;
-    if selector.content_proof() != proof
-        || !verifier.peer_can_route(peer, commitments, &claim.scope, claim.key_epoch)
-        || !verifier.peer_can_open_blob_content(
-            peer,
-            commitments,
-            &claim.scope,
-            &claim.topic,
-            claim.key_epoch,
-            proof,
-        )
-    {
-        return Err(NodeError::Protocol(
-            "authenticated peer lacks exact Blob range entitlement".into(),
-        ));
-    }
-    if !verifier.is_current_source_route_lineage(&claim.scope, claim.key_epoch, claim.route_lineage)
-        || !verifier.is_current_blob_physical_lineage(
-            &claim.scope,
-            &claim.topic,
-            claim.key_epoch,
-            claim.physical_lineage,
-        )
-    {
-        return Ok(None);
-    }
-
-    #[cfg(test)]
-    observe_test_blob_lifetime_fault(
-        store,
-        &cache,
-        TestBlobContactFault::ServiceLifetimeExpiry,
-        TestBlobContactFault::ServiceLifetimeDiscontinuity,
-    )?;
-    let retained = match blob_source_projection_for_contact(store, source, blob_contact_mode) {
-        Ok(retained) => retained,
-        Err(error) if blob_contact_policy_transition_error(&error) => return Ok(None),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "served Blob contact projection",
-                error.into(),
-            ));
-        }
-    }
-    .ok_or_else(|| {
-        NodeError::FatalBlobCoherence(
-            "served authenticated Blob lost its durable projection".into(),
-        )
-    })?;
-    if retained.retention != claim.retention || !claim.matches_projection(&retained.source) {
-        return Err(NodeError::FatalBlobCoherence(
-            "served Blob durable projection differs from its authenticated claim".into(),
-        ));
-    }
-    let current = cache
-        .is_current_blob_source_projection(verifier, &retained.source, retained.retention)
-        .map_err(|error| fatal_blob_coherence("served Blob source projection", error))?;
-    if !current {
-        return Ok(None);
-    }
-    #[cfg(test)]
-    observe_test_blob_lifetime_fault(
-        store,
-        &cache,
-        TestBlobContactFault::ServiceLoadLifetimeExpiry,
-        TestBlobContactFault::ServiceLoadLifetimeDiscontinuity,
-    )?;
-    let stored = match store.get_blob(source) {
-        Ok(Some(stored)) => stored,
-        Ok(None) => {
-            return Err(NodeError::FatalBlobCoherence(
-                "served authenticated Blob lost its exact source row".into(),
-            ));
-        }
-        Err(error) if blob_contact_policy_transition_error(&error) => return Ok(None),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "served Blob source load",
-                error.into(),
-            ));
-        }
-    };
-    if stored.sealed.len() > MAX_BLOB_NETWORK_SOURCE_BYTES || stored.sealed.len() > MAX_OBJECT_BYTES
-    {
-        return Err(NodeError::FatalBlobCoherence(
-            "served bounded Blob source escaped the selected network source cap".into(),
-        ));
-    }
-    // Only immutable cryptographic results live for this bounded schedule.
-    // Reload and compare exact durable bytes on every range; all current
-    // authority, lineage, completion and depot checks below remain per-range.
-    if let Some(prior) = authenticated.as_ref()
-        && prior.sealed != stored.sealed
-    {
-        return Err(NodeError::FatalBlobCoherence(
-            "served Blob source changed within its schedule".into(),
-        ));
-    }
-    if authenticated.is_none() {
-        #[cfg(test)]
-        cache.record_blob_range_source_authentication();
-        let route = verifier
-            .verify_blob(&stored.sealed)
-            .map_err(NodeError::from)
-            .map_err(|error| fatal_blob_coherence("served Blob source authentication", error))?;
-        if BlobTransferId::new(route.envelope_id()) != source {
-            return Err(NodeError::FatalBlobCoherence(
-                "served Blob source identity changed".into(),
-            ));
-        }
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = verifier
-            .verify_blob_content(route, &stored.sealed)
-            .map_err(NodeError::from)
-            .map_err(|error| fatal_blob_coherence("served Blob content authentication", error))?
-        else {
-            return Err(NodeError::FatalBlobCoherence(
-                "served Blob lost its content grant".into(),
-            ));
-        };
-        let plan = blob
-            .transfer_plan(&manifest_bytes)
-            .map_err(|error| {
-                NodeError::Protocol(format!("served Blob transfer plan is invalid: {error}"))
-            })
-            .map_err(|error| fatal_blob_coherence("served Blob transfer plan", error))?;
-        if plan.manifest().total_len() > MAX_NETWORK_BLOB_BYTES
-            || plan.manifest().chunk_count() > MAX_NETWORK_BLOB_CHUNKS
-        {
-            return Err(NodeError::FatalBlobCoherence(
-                "served bounded Blob plan escaped the selected network manifest caps".into(),
-            ));
-        }
-        *authenticated = Some(AuthenticatedBlobRangeSource {
-            sealed: stored.sealed.clone(),
-            blob,
-            plan,
-        });
-    }
-    let AuthenticatedBlobRangeSource { blob, plan, .. } =
-        authenticated.as_ref().expect("authenticated above");
-
-    let (still_current, completion) = cache
-        .verify_completed_blob_source_claim(
-            verifier,
-            &retained.source,
-            retained.retention,
-            &stored.sealed,
-            blob.blob_id(),
-            blob.manifest().total_len(),
-            blob.manifest().chunk_size(),
-            blob.manifest().chunk_count(),
-            stored.variant_id,
-        )
-        .map_err(|error| fatal_blob_coherence("served Blob completed claim", error))?;
-    if !still_current {
-        return Ok(None);
-    }
-    ensure_mutable_active(store, blob.publisher(), blob.scope(), blob.key_epoch())?;
-    let lineage = verifier.verify_current_blob_lineage(blob)?;
-    let final_selector = peer_interest
-        .selector(blob.topic(), blob.scope())
-        .filter(|selector| selector.epoch() == blob.key_epoch())
-        .ok_or_else(|| NodeError::Protocol("Blob range is outside peer interest".into()))?;
-    if final_selector.content_proof() != proof
-        || !verifier.peer_can_route(peer, commitments, blob.scope(), blob.key_epoch())
-        || !verifier.peer_can_open_blob_content(
-            peer,
-            commitments,
-            blob.scope(),
-            blob.topic(),
-            blob.key_epoch(),
-            proof,
-        )
-    {
-        return Err(NodeError::Protocol(
-            "authenticated peer lost exact Blob range entitlement".into(),
-        ));
-    }
-    let expected_total = plan
-        .carrier_total_len(object.as_bytes())
-        .map_err(|error| NodeError::Protocol(format!("served Blob carrier is invalid: {error}")))?;
-    if expected_total != total_len {
-        return Err(NodeError::Protocol(
-            "Blob range request tuple is invalid".into(),
-        ));
-    }
-    guard.check(store)?;
-    #[cfg(test)]
-    cache.record_blob_range_depot_recheck();
-    #[cfg(test)]
-    let result = if cache.fire_test_blob_contact_fault(TestBlobContactFault::RangeLeaseCapacity) {
-        Err(StoreError::Blob(BlobStoreError::LeaseCapacity))
-    } else {
-        match blob_contact_mode {
-            BlobContactMode::DurableOnly => store
-                .read_completed_durable_blob_carrier_range_with_policy(
-                    guard.policy(),
-                    &completion,
-                    &lineage,
-                    source,
-                    object,
-                    offset,
-                    usize::try_from(requested_len).expect("u32 fits usize"),
-                    plan,
-                ),
-            BlobContactMode::CustodyV1 => store.read_completed_blob_carrier_range_with_policy(
-                guard.policy(),
-                &completion,
-                &lineage,
-                source,
-                object,
-                offset,
-                usize::try_from(requested_len).expect("u32 fits usize"),
-                plan,
-            ),
-        }
-    };
-    #[cfg(not(test))]
-    let result = match blob_contact_mode {
-        BlobContactMode::DurableOnly => store
-            .read_completed_durable_blob_carrier_range_with_policy(
-                guard.policy(),
-                &completion,
-                &lineage,
-                source,
-                object,
-                offset,
-                usize::try_from(requested_len).expect("u32 fits usize"),
-                plan,
-            ),
-        BlobContactMode::CustodyV1 => store.read_completed_blob_carrier_range_with_policy(
-            guard.policy(),
-            &completion,
-            &lineage,
-            source,
-            object,
-            offset,
-            usize::try_from(requested_len).expect("u32 fits usize"),
-            plan,
-        ),
-    };
-    #[cfg(test)]
-    if result.is_ok() && cache.fire_test_blob_contact_fault(TestBlobContactFault::RangePostcheck) {
-        return Err(NodeError::FatalBlobCoherence(
-            "injected completed Blob range postcheck failure".into(),
-        ));
-    }
-    let result = match result {
-        Ok(result) => result,
-        Err(error) if blob_lease_backpressure_error(&error) => return Ok(None),
-        Err(error) if blob_contact_policy_transition_error(&error) => return Ok(None),
-        Err(error) => {
-            return Err(fatal_blob_coherence(
-                "served Blob physical range read",
-                error.into(),
-            ));
-        }
-    };
-    match result {
-        Some((returned_total, bytes))
-            if returned_total == total_len
-                && bytes.len() == usize::try_from(requested_len).expect("u32 fits usize") =>
-        {
-            Ok(Some(bytes))
-        }
-        Some(_) => Err(NodeError::FatalBlobCoherence(
-            "durable Blob range read differed from the authenticated tuple".into(),
-        )),
-        None => Err(NodeError::FatalBlobCoherence(
-            "served authenticated Blob disappeared during its physical range read".into(),
-        )),
-    }
 }
 
 async fn sync_mutable_transfer_lane(
@@ -30200,7 +25920,6 @@ async fn sync_mutable_transfer_lane(
         semantic_version,
         class,
         direction,
-        blob_contact_mode,
     } = lane;
     difference.validate(class)?;
     let peer = mission.peer_observation().mission_id();
@@ -30225,7 +25944,7 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                let loaded = load_verified_mutable_for_contact_peer(
+                let loaded = load_verified_mutable_for_peer(
                     store,
                     verifier,
                     source_snapshot,
@@ -30233,57 +25952,18 @@ async fn sync_mutable_transfer_lane(
                     peer,
                     &commitments,
                     receiver_interest,
-                    blob_contact_mode,
                 )?;
-                let (response, verified_digest) =
-                    if class == MutableClass::Blob && blob_contact_mode.finite_transfer_enabled() {
-                        request_blob_source_offer_frame(
-                            store,
-                            guard,
-                            connection,
-                            mission,
-                            direction,
-                            receipt,
-                            |mission| {
-                                let prepared = authorize_outbound_blob_claim(
-                                    store,
-                                    guard,
-                                    mission,
-                                    source_snapshot,
-                                    id,
-                                    direction,
-                                    &loaded,
-                                )?;
-                                let claim = prepared.as_ref().map(|prepared| prepared.claim);
-                                Ok((
-                                    Frame::MutableOffer {
-                                        direction,
-                                        id,
-                                        bytes: loaded.bytes,
-                                        claim,
-                                    },
-                                    prepared,
-                                ))
-                            },
-                        )
-                        .await?
-                    } else {
-                        (
-                            request_mission_frame(
-                                connection,
-                                mission,
-                                Frame::MutableOffer {
-                                    direction,
-                                    id,
-                                    bytes: loaded.bytes,
-                                    claim: None,
-                                },
-                                receipt,
-                            )
-                            .await?,
-                            None,
-                        )
-                    };
+                let response = request_mission_frame(
+                    connection,
+                    mission,
+                    Frame::MutableOffer {
+                        direction,
+                        id,
+                        bytes: loaded,
+                    },
+                    receipt,
+                )
+                .await?;
                 let disposition = settle_mutable_apply_result(
                     store,
                     peer,
@@ -30292,16 +25972,12 @@ async fn sync_mutable_transfer_lane(
                     &mut cursor,
                     id,
                     response,
-                    verified_digest,
                 )?;
                 receipt.offered += 1;
                 match disposition {
                     MutableApplyDisposition::Inserted => {}
                     MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                     MutableApplyDisposition::DeferredCapacity => {
-                        if class == MutableClass::Blob {
-                            receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                        }
                         deferred_capacity = deferred_capacity.checked_add(1).ok_or_else(|| {
                             NodeError::Protocol("mutable capacity deferral count overflow".into())
                         })?;
@@ -30321,33 +25997,17 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                let (response, opened_custody) =
-                    if class == MutableClass::Blob && blob_contact_mode.finite_transfer_enabled() {
-                        request_blob_source_fetch_frame(
-                            connection,
-                            mission,
-                            direction,
-                            Frame::MutableFetch { direction, id },
-                            receipt,
-                        )
-                        .await?
-                    } else {
-                        (
-                            request_mission_frame(
-                                connection,
-                                mission,
-                                Frame::MutableFetch { direction, id },
-                                receipt,
-                            )
-                            .await?,
-                            None,
-                        )
-                    };
+                let response = request_mission_frame(
+                    connection,
+                    mission,
+                    Frame::MutableFetch { direction, id },
+                    receipt,
+                )
+                .await?;
                 let Frame::MutableObject {
                     direction: response_direction,
                     id: received,
                     bytes,
-                    claim,
                 } = response
                 else {
                     return Err(NodeError::Protocol("mutable fetch response differs".into()));
@@ -30361,33 +26021,7 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                let custody = match (claim, opened_custody) {
-                    (None, None) => None,
-                    (Some(claim), Some((opened, authority))) if claim == opened => {
-                        let MutableTransferId::Blob(transfer) = received else {
-                            return Err(NodeError::Protocol(
-                                "Blob custody authority crossed mutable classes".into(),
-                            ));
-                        };
-                        Some(ReceivedBlobCustody {
-                            claim,
-                            authority,
-                            expected_exchange_id: blob_custody_exchange_id(
-                                mission.session_id(),
-                                direction,
-                                transfer,
-                            ),
-                        })
-                    }
-                    _ => {
-                        return Err(NodeError::Protocol(
-                            "decoded Blob custody claim lacks its exact protected authority".into(),
-                        ));
-                    }
-                };
-                #[cfg(test)]
-                let custody = apply_test_blob_receive_fault(custody)?;
-                let (disposition, verified_digest) = accept_received_mutable_for_contact(
+                let disposition = accept_received_mutable(
                     store,
                     guard,
                     verifier,
@@ -30398,21 +26032,12 @@ async fn sync_mutable_transfer_lane(
                     },
                     received,
                     &bytes,
-                    custody,
-                    blob_contact_mode,
                 )?;
-                #[cfg(test)]
-                if class == MutableClass::Blob {
-                    record_test_blob_contact_result_frame();
-                }
                 let result = Frame::MutableFetchResult {
                     direction,
                     id: received,
                     disposition,
-                    custody_digest: verified_digest,
                 };
-                #[cfg(test)]
-                let result = observe_and_fault_test_blob_settlement(store, result, verified_digest);
                 let acknowledgement =
                     request_mission_frame(connection, mission, result, receipt).await?;
                 settle_mutable_fetch_result_ack(
@@ -30424,15 +26049,11 @@ async fn sync_mutable_transfer_lane(
                     received,
                     disposition,
                     acknowledgement,
-                    verified_digest,
                 )?;
                 match disposition {
                     MutableApplyDisposition::Inserted => receipt.inserted += 1,
                     MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                     MutableApplyDisposition::DeferredCapacity => {
-                        if class == MutableClass::Blob {
-                            receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                        }
                         deferred_capacity = deferred_capacity.checked_add(1).ok_or_else(|| {
                             NodeError::Protocol("mutable capacity deferral count overflow".into())
                         })?;
@@ -30486,35 +26107,24 @@ async fn sync_mutable_class(
     verifier: &mut ReferenceEnvelopeSealer,
     contact: MutableClassContact<'_>,
     receipt: &mut PeerReceipt,
-) -> Result<Option<(BlobInterest, BlobInterest)>, NodeError> {
+) -> Result<(), NodeError> {
     let MutableClassContact {
         guard,
         interests,
         class,
-        blob_contact_mode,
     } = contact;
     guard.check(store)?;
     let full_class = mutable_class_can_start(receipt, mission.semantic_version(), class)?;
-    let (local_interest, peer_interest) = if class == MutableClass::Blob {
-        let enabled = !matches!(
-            contact_policy_or_normal()?.policy,
-            EventEmissionPolicy::ReceiveOnly
-        );
-        let local = protected_blob_interest(store, verifier, interests, enabled)?;
-        let peer = sync_blob_interests(connection, mission, &local, full_class, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::Blob(local),
-            OwnedMutableReceiveInterest::Blob(peer),
-        )
-    } else {
-        let local = interests.for_class(class)?;
-        let peer =
-            sync_mutable_interests(connection, mission, class, &local, full_class, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::StateOrRecord(local),
-            OwnedMutableReceiveInterest::StateOrRecord(peer),
-        )
-    };
+    let local_interest = interests.for_class(class)?;
+    let peer_interest = sync_mutable_interests(
+        connection,
+        mission,
+        class,
+        &local_interest,
+        full_class,
+        receipt,
+    )
+    .await?;
     if !full_class {
         for direction in [
             EventDirection::ToSessionResponder,
@@ -30525,28 +26135,16 @@ async fn sync_mutable_class(
             )
             .await?;
         }
-        return Ok(match (local_interest, peer_interest) {
-            (OwnedMutableReceiveInterest::Blob(local), OwnedMutableReceiveInterest::Blob(peer)) => {
-                Some((local, peer))
-            }
-            _ => None,
-        });
+        return Ok(());
     }
-    let source_snapshot = cached_mutable_sender_snapshot_for_contact(
-        store,
-        guard.policy(),
-        verifier,
-        class,
-        blob_contact_mode,
-    )?;
+    let source_snapshot = cached_mutable_sender_snapshot(store, guard.policy(), verifier, class)?;
     let to_responder = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: peer_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&peer_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionResponder,
-        blob_contact_mode,
     };
     let outcome = sync_mutable_reconciliation_lane(
         store,
@@ -30573,11 +26171,10 @@ async fn sync_mutable_class(
     let to_initiator = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: local_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&local_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionInitiator,
-        blob_contact_mode,
     };
     let outcome = sync_mutable_reconciliation_lane(
         store,
@@ -30600,12 +26197,7 @@ async fn sync_mutable_class(
         )
         .await?;
     }
-    Ok(match (local_interest, peer_interest) {
-        (OwnedMutableReceiveInterest::Blob(local), OwnedMutableReceiveInterest::Blob(peer)) => {
-            Some((local, peer))
-        }
-        _ => None,
-    })
+    Ok(())
 }
 
 fn sync_mutable_classes<'a>(
@@ -30634,22 +26226,9 @@ async fn sync_mutable_classes_inner(
     contact: MutableClassesContact<'_>,
     receipt: &mut PeerReceipt,
 ) -> Result<(), NodeError> {
-    let MutableClassesContact {
-        guard,
-        interests,
-        blob_contact_mode,
-    } = contact;
-    if mission.semantic_version() >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION {
-        let cache = contact_mutable_route_cache(verifier)?;
-        cleanup_ineligible_pending_blobs(store, verifier, &cache)?;
-        guard.check(store)?;
-    }
-    let mut blob_interests = None;
+    let MutableClassesContact { guard, interests } = contact;
     for &class in mutable_classes_for_semantic(mission.semantic_version()) {
-        if class == MutableClass::Blob && blob_contact_mode.is_none() {
-            continue;
-        }
-        let exchanged = sync_mutable_class(
+        sync_mutable_class(
             store,
             selected_contact,
             mission,
@@ -30658,45 +26237,7 @@ async fn sync_mutable_classes_inner(
                 guard,
                 interests,
                 class,
-                blob_contact_mode: blob_contact_mode.unwrap_or(BlobContactMode::DurableOnly),
             },
-            receipt,
-        )
-        .await?;
-        if exchanged.is_some() {
-            blob_interests = exchanged;
-        }
-    }
-    if let Some((local, peer)) = blob_interests {
-        let connection = selected_contact.require_iroh()?;
-        let blob_contact_mode = blob_contact_mode.ok_or_else(|| {
-            NodeError::Protocol("legacy Blob interests entered the profile-5 stream lane".into())
-        })?;
-        // Carrier recovery is symmetric and direction-ordered: the initiator
-        // first serves the responder's newly staged source, then fetches its
-        // own pending source from the responder. Each half streams a bounded
-        // schedule followed by an authenticated terminal and FIN.
-        blob_ranges_stream::send(
-            store,
-            connection,
-            mission,
-            verifier,
-            guard,
-            blob_contact_mode,
-            EventDirection::ToSessionResponder,
-            &peer,
-            receipt,
-        )
-        .await?;
-        blob_ranges_stream::receive(
-            store,
-            connection,
-            mission,
-            verifier,
-            guard,
-            blob_contact_mode,
-            EventDirection::ToSessionInitiator,
-            &local,
             receipt,
         )
         .await?;
@@ -31071,7 +26612,7 @@ fn record_v7_transfer_profiles(receipt: &mut PeerReceipt, profiles: &V7TransferP
         profiles
             .negotiated
             .profile(LaneId::Blob)
-            .expect("validated Blob profile") as u16,
+            .map_or(0, |profile| profile as u16),
         profiles
             .negotiated
             .profile(LaneId::EventBridge)
@@ -31596,7 +27137,7 @@ async fn send_profile5_blob_direction(
     // the boxed operation.
     let transport = blob_stream::select_production_stream_transport(connection.clone())
         .map_err(profile5_blob_network_error)?;
-    let report = Box::pin(blob_stream::send_canonical_blob_profile5(
+    let result = Box::pin(blob_stream::send_canonical_blob_profile5(
         transport.as_ref(),
         Arc::clone(&store),
         guard.policy(),
@@ -31606,8 +27147,12 @@ async fn send_profile5_blob_direction(
         direction,
         nonce,
     ))
-    .await
-    .map_err(profile5_blob_network_error)?;
+    .await;
+    let report = match result {
+        Ok(report) => report,
+        Err(error) if blob_stream::is_cancelled(&error) => return Ok(()),
+        Err(error) => return Err(profile5_blob_network_error(error)),
+    };
     record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Sent)?;
     settle_blob_stream_cursor(
         &store,
@@ -31654,8 +27199,13 @@ async fn receive_profile5_blob_direction(
             let acknowledged_nonce = match (attempt_nonce, source) {
                 (None, None) => None,
                 (Some(nonce), Some(source)) => {
-                    if profile5_plan_matches_local_interest(local_interest, &source) {
-                        accepted = Some((nonce, source));
+                    let policy = contact_mutable_route_cache(verifier)?;
+                    if profile5_plan_matches_local_interest(local_interest, &source)
+                        && let Some(receive) = policy
+                            .blob_receive_policy
+                            .register_pending(&source.topic, &source.scope)
+                    {
+                        accepted = Some((nonce, source, receive));
                         Some(nonce)
                     } else {
                         None
@@ -31682,7 +27232,7 @@ async fn receive_profile5_blob_direction(
             "Blob stream plan exchange did not complete".into(),
         ));
     }
-    let Some((nonce, source)) = accepted else {
+    let Some((nonce, source, receive)) = accepted else {
         return Ok(());
     };
     local_interest
@@ -31710,19 +27260,27 @@ async fn receive_profile5_blob_direction(
     guard.check(&store)?;
     let transport = blob_stream::select_production_stream_transport(connection.clone())
         .map_err(profile5_blob_network_error)?;
-    let report = Box::pin(blob_stream::receive_canonical_blob_profile5(
-        transport.as_ref(),
-        Arc::clone(&store),
-        guard.policy(),
-        verifier,
-        mission,
-        profiles.digest,
-        direction,
-        nonce,
-        &source,
-    ))
-    .await
-    .map_err(profile5_blob_network_error)?;
+    let result = blob_stream::ACTIVE_RECEIVE
+        .scope(
+            Arc::clone(&receive),
+            Box::pin(blob_stream::receive_canonical_blob_profile5(
+                transport.as_ref(),
+                Arc::clone(&store),
+                guard.policy(),
+                verifier,
+                mission,
+                profiles.digest,
+                direction,
+                nonce,
+                &source,
+            )),
+        )
+        .await;
+    let report = match result {
+        Ok(report) => report,
+        Err(_) if receive.is_cancelled() => return Ok(()),
+        Err(error) => return Err(profile5_blob_network_error(error)),
+    };
     record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Received)?;
     guard.check(&store)
 }
@@ -31758,8 +27316,7 @@ async fn sync_profile5_blob_lane_if_selected(
         NodeError::Protocol("profile-5 Blob lane has no authenticated profiles".into())
     })?;
     let local_interest = protected_blob_interest(store, &verifier, interests, true)?;
-    let peer_interest =
-        sync_blob_interests(connection, mission, &local_interest, true, receipt).await?;
+    let peer_interest = sync_blob_interests(connection, mission, &local_interest, receipt).await?;
     if send_enabled {
         send_profile5_blob_direction(
             Profile5BlobSendDirection {
@@ -32056,7 +27613,6 @@ fn sync_iroh_post_event(
         let mutable_contact = MutableClassesContact {
             guard: &event_guard,
             interests: &mutable_interests,
-            blob_contact_mode: blob_transfer_mode.legacy(),
         };
         if remote_emission_enabled {
             sync_mutable_classes(
@@ -32124,7 +27680,6 @@ fn serve_iroh_post_event(
         let mutable_contact = MutableClassesContact {
             guard: &event_guard,
             interests: &mutable_interests,
-            blob_contact_mode: blob_transfer_mode.legacy(),
         };
         if local_emission_enabled {
             serve_mutable_classes(
@@ -32273,7 +27828,6 @@ async fn sync_authenticated_event_session(
     };
     mark_event_contact_authenticated();
     require_event_contact_semantic_v9(contact.iroh().is_some(), mission.semantic_version())?;
-    reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&contact, &mission, handshake)?;
     #[cfg(test)]
     apply_test_preaccounted_contact_items(&mut receipt)?;
@@ -34010,7 +29564,6 @@ async fn serve_mutable_reconciliation_lane(
         semantic_version,
         class,
         direction,
-        blob_contact_mode: _,
     } = lane;
     guard.check(store)?;
     let inventory = match direction {
@@ -34191,7 +29744,6 @@ async fn serve_mutable_transfer_lane(
         semantic_version,
         class,
         direction,
-        blob_contact_mode,
     } = lane;
     let capacity = mutable_transfer_capacity(receipt, semantic_version, class, direction)?;
     let mut authorization =
@@ -34204,30 +29756,15 @@ async fn serve_mutable_transfer_lane(
     loop {
         guard.check(store)?;
         let wire_budget = exchange_wire_budget(receipt)?;
-        let protect_blob_sources =
-            class == MutableClass::Blob && blob_contact_mode.finite_transfer_enabled();
-        let source_request = protect_blob_sources
-            && direction == EventDirection::ToSessionResponder
-            && !authorization.is_consumed();
-        let source_response = protect_blob_sources
-            && direction == EventDirection::ToSessionInitiator
-            && !authorization.is_consumed()
-            && !fetch_settlement.is_pending();
         let (complete, request_bytes, response_bytes) = respond_mutable_transfer_frame(
-            store,
-            guard,
             connection,
             mission,
             wire_budget,
-            direction,
-            source_request,
-            source_response,
-            |frame, opened_custody, request_wire_len, mission| match frame {
+            |frame, request_wire_len| match frame {
                 Frame::MutableOffer {
                     direction: request_direction,
                     id,
                     bytes,
-                    claim,
                 } if direction == EventDirection::ToSessionResponder
                     && request_direction == direction
                     && id.class() == class =>
@@ -34240,34 +29777,7 @@ async fn serve_mutable_transfer_lane(
                         ));
                     }
                     check_account(receipt, request_wire_len, 4_096)?;
-                    let custody = match (claim, opened_custody) {
-                        (None, None) => None,
-                        (Some(claim), Some((opened, authority))) if claim == opened => {
-                            let MutableTransferId::Blob(transfer) = id else {
-                                return Err(NodeError::Protocol(
-                                    "Blob custody authority crossed mutable classes".into(),
-                                ));
-                            };
-                            Some(ReceivedBlobCustody {
-                                claim,
-                                authority,
-                                expected_exchange_id: blob_custody_exchange_id(
-                                    mission.session_id(),
-                                    direction,
-                                    transfer,
-                                ),
-                            })
-                        }
-                        _ => {
-                            return Err(NodeError::Protocol(
-                                "decoded Blob custody claim lacks its exact protected authority"
-                                    .into(),
-                            ));
-                        }
-                    };
-                    #[cfg(test)]
-                    let custody = apply_test_blob_receive_fault(custody)?;
-                    let (disposition, verified_digest) = accept_received_mutable_for_contact(
+                    let disposition = accept_received_mutable(
                         store,
                         guard,
                         verifier,
@@ -34278,16 +29788,11 @@ async fn serve_mutable_transfer_lane(
                         },
                         id,
                         &bytes,
-                        custody,
-                        blob_contact_mode,
                     )?;
                     match disposition {
                         MutableApplyDisposition::Inserted => receipt.inserted += 1,
                         MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                         MutableApplyDisposition::DeferredCapacity => {
-                            if class == MutableClass::Blob {
-                                receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                            }
                             deferred_offers = deferred_offers.checked_add(1).ok_or_else(|| {
                                 NodeError::Protocol(
                                     "mutable capacity deferral count overflow".into(),
@@ -34296,20 +29801,12 @@ async fn serve_mutable_transfer_lane(
                         }
                     }
                     receipt.fetched += 1;
-                    #[cfg(test)]
-                    if class == MutableClass::Blob {
-                        record_test_blob_contact_result_frame();
-                    }
                     let response = Frame::MutableApplyResult {
                         direction,
                         id,
                         disposition,
-                        custody_digest: verified_digest,
                     };
-                    #[cfg(test)]
-                    let response =
-                        observe_and_fault_test_blob_settlement(store, response, verified_digest);
-                    Ok((response, false, None))
+                    Ok((response, false))
                 }
                 Frame::MutableFetch {
                     direction: request_direction,
@@ -34321,7 +29818,7 @@ async fn serve_mutable_transfer_lane(
                 {
                     guard.check(store)?;
                     authorize_transfer_item(authorization.authorize(id), receipt, "mutable fetch")?;
-                    let loaded = load_verified_mutable_for_contact_peer(
+                    let loaded = load_verified_mutable_for_peer(
                         store,
                         verifier,
                         source_snapshot,
@@ -34329,30 +29826,16 @@ async fn serve_mutable_transfer_lane(
                         peer,
                         &commitments,
                         receiver_interest,
-                        blob_contact_mode,
                     )?;
-                    let prepared = authorize_outbound_blob_claim(
-                        store,
-                        guard,
-                        mission,
-                        source_snapshot,
-                        id,
-                        direction,
-                        &loaded,
-                    )?;
-                    let claim = prepared.as_ref().map(|prepared| prepared.claim);
                     receipt.offered += 1;
-                    fetch_settlement
-                        .begin(id, prepared.as_ref().map(|prepared| prepared.digest))?;
+                    fetch_settlement.begin(id)?;
                     Ok((
                         Frame::MutableObject {
                             direction,
                             id,
-                            bytes: loaded.bytes,
-                            claim,
+                            bytes: loaded,
                         },
                         false,
-                        prepared,
                     ))
                 }
                 frame @ Frame::MutableFetchResult { .. }
@@ -34360,19 +29843,9 @@ async fn serve_mutable_transfer_lane(
                         && fetch_settlement.is_pending() =>
                 {
                     guard.check(store)?;
-                    #[cfg(test)]
-                    let authority_digest = fetch_settlement
-                        .pending
-                        .and_then(|(_, verified_digest)| verified_digest);
                     let acknowledgement =
                         fetch_settlement.acknowledge(frame, class, direction, receipt)?;
-                    #[cfg(test)]
-                    let acknowledgement = observe_and_fault_test_blob_settlement(
-                        store,
-                        acknowledgement,
-                        authority_digest,
-                    );
-                    Ok((acknowledgement, false, None))
+                    Ok((acknowledgement, false))
                 }
                 frame @ Frame::MutableFinish { .. } => {
                     let exact_remaining = match direction {
@@ -34408,7 +29881,6 @@ async fn serve_mutable_transfer_lane(
                             remaining,
                         },
                         true,
-                        None,
                     ))
                 }
                 _ => Err(NodeError::Protocol(
@@ -34431,48 +29903,24 @@ async fn serve_mutable_class(
     verifier: &mut ReferenceEnvelopeSealer,
     contact: MutableClassContact<'_>,
     receipt: &mut PeerReceipt,
-) -> Result<Option<(BlobInterest, BlobInterest)>, NodeError> {
+) -> Result<(), NodeError> {
     let MutableClassContact {
         guard,
         interests,
         class,
-        blob_contact_mode,
     } = contact;
     guard.check(store)?;
-    let (local_interest, peer_interest) = if class == MutableClass::Blob {
-        let enabled = !matches!(
-            contact_policy_or_normal()?.policy,
-            EventEmissionPolicy::ReceiveOnly
-        );
-        let local = protected_blob_interest(store, verifier, interests, enabled)?;
-        let peer = serve_blob_interests(connection, mission, &local, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::Blob(local),
-            OwnedMutableReceiveInterest::Blob(peer),
-        )
-    } else {
-        let local = interests.for_class(class)?;
-        let peer = serve_mutable_interests(connection, mission, class, &local, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::StateOrRecord(local),
-            OwnedMutableReceiveInterest::StateOrRecord(peer),
-        )
-    };
-    let source_snapshot = cached_mutable_sender_snapshot_for_contact(
-        store,
-        guard.policy(),
-        verifier,
-        class,
-        blob_contact_mode,
-    )?;
+    let local_interest = interests.for_class(class)?;
+    let peer_interest =
+        serve_mutable_interests(connection, mission, class, &local_interest, receipt).await?;
+    let source_snapshot = cached_mutable_sender_snapshot(store, guard.policy(), verifier, class)?;
     let to_responder = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: local_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&local_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionResponder,
-        blob_contact_mode,
     };
     let outcome = serve_mutable_reconciliation_lane(
         store,
@@ -34499,11 +29947,10 @@ async fn serve_mutable_class(
     let to_initiator = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: peer_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&peer_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionInitiator,
-        blob_contact_mode,
     };
     let outcome = serve_mutable_reconciliation_lane(
         store,
@@ -34526,12 +29973,7 @@ async fn serve_mutable_class(
         )
         .await?;
     }
-    Ok(match (local_interest, peer_interest) {
-        (OwnedMutableReceiveInterest::Blob(local), OwnedMutableReceiveInterest::Blob(peer)) => {
-            Some((local, peer))
-        }
-        _ => None,
-    })
+    Ok(())
 }
 
 fn serve_mutable_classes<'a>(
@@ -34560,22 +30002,9 @@ async fn serve_mutable_classes_inner(
     contact: MutableClassesContact<'_>,
     receipt: &mut PeerReceipt,
 ) -> Result<(), NodeError> {
-    let MutableClassesContact {
-        guard,
-        interests,
-        blob_contact_mode,
-    } = contact;
-    if mission.semantic_version() >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION {
-        let cache = contact_mutable_route_cache(verifier)?;
-        cleanup_ineligible_pending_blobs(store, verifier, &cache)?;
-        guard.check(store)?;
-    }
-    let mut blob_interests = None;
+    let MutableClassesContact { guard, interests } = contact;
     for &class in mutable_classes_for_semantic(mission.semantic_version()) {
-        if class == MutableClass::Blob && blob_contact_mode.is_none() {
-            continue;
-        }
-        let exchanged = serve_mutable_class(
+        serve_mutable_class(
             store,
             selected_contact,
             mission,
@@ -34584,44 +30013,7 @@ async fn serve_mutable_classes_inner(
                 guard,
                 interests,
                 class,
-                blob_contact_mode: blob_contact_mode.unwrap_or(BlobContactMode::DurableOnly),
             },
-            receipt,
-        )
-        .await?;
-        if exchanged.is_some() {
-            blob_interests = exchanged;
-        }
-    }
-    if let Some((local, peer)) = blob_interests {
-        let connection = selected_contact.require_iroh()?;
-        let blob_contact_mode = blob_contact_mode.ok_or_else(|| {
-            NodeError::Protocol("legacy Blob interests entered the profile-5 stream lane".into())
-        })?;
-        // Mirror the initiator's fixed order without role-dependent carrier
-        // authority: fetch the responder-bound range, then serve the
-        // initiator-bound range.
-        blob_ranges_stream::receive(
-            store,
-            connection,
-            mission,
-            verifier,
-            guard,
-            blob_contact_mode,
-            EventDirection::ToSessionResponder,
-            &local,
-            receipt,
-        )
-        .await?;
-        blob_ranges_stream::send(
-            store,
-            connection,
-            mission,
-            verifier,
-            guard,
-            blob_contact_mode,
-            EventDirection::ToSessionInitiator,
-            &peer,
             receipt,
         )
         .await?;
@@ -34750,7 +30142,6 @@ async fn serve_selected_event_session(
         selected_contact.iroh().is_some(),
         mission.semantic_version(),
     )?;
-    reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&selected_contact, &mission, handshake)?;
     #[cfg(test)]
     apply_test_preaccounted_contact_items(&mut receipt)?;
@@ -35405,7 +30796,11 @@ fn authorize_transfer_item(
 
 fn authorize_event_page_entry(receipt: &PeerReceipt) -> Result<(), NodeError> {
     authorize_transfer_item(true, receipt, "Event page")?;
-    if event_transfer_capacity(receipt, Some(SEMANTIC_PROTOCOL_V7))? == 0 {
+    if event_transfer_capacity(
+        receipt,
+        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+    )? == 0
+    {
         return Err(NodeError::Protocol(
             "Event page entry would consume the later-lane item reserve".into(),
         ));
@@ -35451,139 +30846,6 @@ impl RuntimeMissionSession for MissionSession {
     }
 }
 
-type OpenedBlobCustody = (BlobCustodyClaimV1, AuthenticatedBlobCustodyContactV1);
-
-fn require_opened_blob_custody(
-    frame: &Frame,
-    opened: Option<OpenedBlobCustody>,
-) -> Result<Option<OpenedBlobCustody>, NodeError> {
-    let embedded = match frame {
-        Frame::MutableOffer { claim, .. } | Frame::MutableObject { claim, .. } => claim.as_ref(),
-        _ => {
-            return Err(NodeError::Protocol(
-                "Blob source protection opened a non-source frame".into(),
-            ));
-        }
-    };
-    match (embedded, opened) {
-        (None, None) => Ok(None),
-        (Some(embedded), Some((opened, authority))) if embedded == &opened => {
-            Ok(Some((opened, authority)))
-        }
-        _ => Err(NodeError::Protocol(
-            "protected Blob source claim differs from the decoded source frame".into(),
-        )),
-    }
-}
-
-async fn request_blob_source_offer_frame<F>(
-    store: &Store,
-    guard: &EventLaneGuard,
-    connection: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
-    direction: EventDirection,
-    receipt: &mut PeerReceipt,
-    build_immediately_before_send: F,
-) -> Result<(Frame, Option<[u8; 32]>), NodeError>
-where
-    F: FnOnce(
-        &mut HybridMissionSession,
-    ) -> Result<(Frame, Option<PreparedOutboundBlobClaim>), NodeError>,
-{
-    require_contact_frame_initiation()?;
-    let wire_budget = exchange_wire_budget(receipt)?;
-    let (request, prepared) = build_immediately_before_send(mission)?;
-    let expected_digest = prepared.as_ref().map(|prepared| prepared.digest);
-    let claim = match &request {
-        Frame::MutableOffer { claim, .. } => claim.as_ref(),
-        _ => {
-            return Err(NodeError::Protocol(
-                "Blob source-offer protection received a non-offer frame".into(),
-            ));
-        }
-    };
-    let plaintext = request.encode_for_semantic_version(mission.semantic_version())?;
-    let protected_request =
-        mission.seal_blob_source_frame(blob_custody_direction(direction), claim, &plaintext)?;
-    let mut preflight_error = None;
-    let protected_response_result = connection
-        .request_with_total_limit_checked(
-            &protected_request,
-            wire_budget,
-            Box::new(|| {
-                match require_contact_frame_initiation()
-                    .and_then(|_| finalize_outbound_blob_claim(store, guard, &request, prepared))
-                {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        preflight_error = Some(error);
-                        Err(ContactError::new(
-                            ContactErrorKind::Protocol,
-                            "Blob source-offer preflight rejected write",
-                        ))
-                    }
-                }
-            }),
-        )
-        .await;
-    if let Some(error) = preflight_error {
-        return Err(error);
-    }
-    let protected_response = protected_response_result?;
-    let response = mission.open_application_frame(&protected_response)?;
-    let response = Frame::decode_for_semantic_version(&response, mission.semantic_version())?;
-    account(receipt, protected_request.len(), protected_response.len())?;
-    Ok((response, expected_digest))
-}
-
-async fn request_blob_source_fetch_frame(
-    connection: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
-    direction: EventDirection,
-    request: Frame,
-    receipt: &mut PeerReceipt,
-) -> Result<(Frame, Option<OpenedBlobCustody>), NodeError> {
-    require_contact_frame_initiation()?;
-    let wire_budget = exchange_wire_budget(receipt)?;
-    let plaintext = request.encode_for_semantic_version(mission.semantic_version())?;
-    let protected_request = mission.seal_application_frame(&plaintext)?;
-    let mut preflight_error = None;
-    let protected_response_result = connection
-        .request_with_total_limit_checked(
-            &protected_request,
-            wire_budget,
-            Box::new(|| match require_contact_frame_initiation() {
-                Ok(_) => Ok(()),
-                Err(error) => {
-                    preflight_error = Some(error);
-                    Err(ContactError::new(
-                        ContactErrorKind::Protocol,
-                        "Blob source-fetch preflight rejected write",
-                    ))
-                }
-            }),
-        )
-        .await;
-    if let Some(error) = preflight_error {
-        return Err(error);
-    }
-    let protected_response = protected_response_result?;
-    let (response, authority) =
-        mission.open_blob_source_frame(blob_custody_direction(direction), &protected_response)?;
-    #[cfg(test)]
-    if take_test_blob_receive_replay() {
-        let _ = mission
-            .open_blob_source_frame(blob_custody_direction(direction), &protected_response)?;
-        return Err(NodeError::Protocol(
-            "replayed Blob source frame unexpectedly reopened".into(),
-        ));
-    }
-    let response = Frame::decode_for_semantic_version(&response, mission.semantic_version())?;
-    let authority = require_opened_blob_custody(&response, authority)?;
-    account(receipt, protected_request.len(), protected_response.len())?;
-    Ok((response, authority))
-}
-
 async fn request_mission_frame_checked<M, F, T>(
     contact: &dyn OrderedContact,
     mission: &mut M,
@@ -35625,10 +30887,7 @@ where
     let wire_budget = exchange_wire_budget(receipt)?;
     let (request, built) = build_immediately_before_send(mission)?;
     let plaintext = request.encode_for_semantic_version(mission.hybrid().semantic_version())?;
-    #[allow(unused_mut)]
-    let mut protected_request = mission.hybrid_mut().seal_application_frame(&plaintext)?;
-    #[cfg(test)]
-    corrupt_test_blob_settlement_protection(&request, &mut protected_request);
+    let protected_request = mission.hybrid_mut().seal_application_frame(&plaintext)?;
     // The carrier invokes this check after QUIC stream acquisition and
     // immediately before invoking its first write. No bidirectional-stream
     // acquisition wait separates this custody/policy recheck from that call.
@@ -35751,24 +31010,13 @@ where
 
 #[allow(clippy::too_many_arguments)]
 async fn respond_mutable_transfer_frame<F>(
-    store: &Store,
-    guard: &EventLaneGuard,
     connection: &dyn OrderedContact,
     mission: &mut HybridMissionSession,
     wire_budget: usize,
-    direction: EventDirection,
-    source_request: bool,
-    source_response: bool,
     handler: F,
 ) -> Result<(bool, usize, usize), NodeError>
 where
-    F: FnOnce(
-            Frame,
-            Option<OpenedBlobCustody>,
-            usize,
-            &mut HybridMissionSession,
-        ) -> Result<(Frame, bool, Option<PreparedOutboundBlobClaim>), NodeError>
-        + Send,
+    F: FnOnce(Frame, usize) -> Result<(Frame, bool), NodeError> + Send,
 {
     let mut application_error = None;
     let mut request_len = None;
@@ -35783,59 +31031,14 @@ where
                 })?;
                 request_len = Some(protected_request.len());
                 let handled = (|| -> Result<Vec<u8>, NodeError> {
-                    let (plaintext, authority) = if source_request {
-                        let opened = mission.open_blob_source_frame(
-                            blob_custody_direction(direction),
-                            protected_request,
-                        )?;
-                        #[cfg(test)]
-                        if take_test_blob_receive_replay() {
-                            let _ = mission.open_blob_source_frame(
-                                blob_custody_direction(direction),
-                                protected_request,
-                            )?;
-                            return Err(NodeError::Protocol(
-                                "replayed Blob source frame unexpectedly reopened".into(),
-                            ));
-                        }
-                        opened
-                    } else {
-                        (mission.open_application_frame(protected_request)?, None)
-                    };
+                    let plaintext = mission.open_application_frame(protected_request)?;
                     let frame =
                         Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())?;
-                    let authority = if source_request {
-                        require_opened_blob_custody(&frame, authority)?
-                    } else {
-                        None
-                    };
-                    let (response, session_complete, prepared) =
-                        handler(frame, authority, protected_request.len(), mission)?;
+                    let (response, session_complete) = handler(frame, protected_request.len())?;
                     require_contact_frame_response(&response)?;
                     let response_plaintext =
                         response.encode_for_semantic_version(mission.semantic_version())?;
-                    #[allow(unused_mut)]
-                    let mut protected_response = if source_response {
-                        let claim = match &response {
-                            Frame::MutableObject { claim, .. } => claim.as_ref(),
-                            _ => {
-                                return Err(NodeError::Protocol(
-                                    "Blob source response protection received a non-object frame"
-                                        .into(),
-                                ));
-                            }
-                        };
-                        mission.seal_blob_source_frame(
-                            blob_custody_direction(direction),
-                            claim,
-                            &response_plaintext,
-                        )?
-                    } else {
-                        mission.seal_application_frame(&response_plaintext)?
-                    };
-                    #[cfg(test)]
-                    corrupt_test_blob_settlement_protection(&response, &mut protected_response);
-                    finalize_outbound_blob_claim(store, guard, &response, prepared)?;
+                    let protected_response = mission.seal_application_frame(&response_plaintext)?;
                     require_contact_policy_current()?;
                     response_len = Some(protected_response.len());
                     complete = Some(session_complete);
@@ -38312,6 +33515,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -38567,6 +33771,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -38631,6 +33836,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let selected = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -38672,6 +33878,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -38962,8 +34169,7 @@ mod tests {
                 .then_some(record)
             })
             .expect("STOP lifecycle diagnostic");
-        let current =
-            "reconciliation_classes=event,state,record,blob-v9-profile5-v7-v8-profile4-compat";
+        let current = "reconciliation_classes=event,state,record,blob-v9-profile5";
         assert!(ready.contains(current), "stale READY diagnostic: {ready}");
         assert!(stop.contains(current), "stale STOP diagnostic: {stop}");
         assert!(!ready.contains("blob-v7-v8-profile4"));
@@ -39569,192 +34775,6 @@ mod tests {
     }
 
     #[test]
-    fn mutable_v4_v6_and_blob_stream_v7_gate_budget_and_status_are_class_separated() {
-        assert!(!supports_mutable_semantic(1));
-        assert!(!supports_mutable_semantic(2));
-        assert!(!supports_mutable_semantic(3));
-        assert!(supports_mutable_semantic(4));
-        assert!(mutable_classes_for_semantic(3).is_empty());
-        assert_eq!(mutable_classes_for_semantic(4), &MUTABLE_V4_CLASSES);
-        assert_eq!(mutable_classes_for_semantic(5), &MUTABLE_V4_CLASSES);
-        assert_eq!(mutable_classes_for_semantic(6), &MUTABLE_V4_CLASSES);
-        assert_eq!(mutable_classes_for_semantic(7), &MUTABLE_V5_CLASSES);
-        assert_eq!(
-            READY_RECONCILIATION_CLASSES,
-            "event,state,record,blob-v9-profile5-v7-v8-profile4-compat,event-bridge-v6-opt-in"
-        );
-        assert_eq!(contact_reconciliation_classes(1), "event,state,record");
-        assert_eq!(contact_reconciliation_classes(4), "event,state,record");
-        assert_eq!(contact_reconciliation_classes(5), "event,state,record");
-        assert_eq!(
-            contact_reconciliation_classes(6),
-            "event,state,record,event-bridge-opt-in"
-        );
-        assert_eq!(
-            contact_reconciliation_classes(7),
-            "event,state,record,blob,event-bridge-opt-in"
-        );
-        assert!(!mutable_classes_for_semantic(1).contains(&MutableClass::Blob));
-        assert!(!mutable_classes_for_semantic(2).contains(&MutableClass::Blob));
-        assert!(!mutable_classes_for_semantic(3).contains(&MutableClass::Blob));
-        assert!(!mutable_classes_for_semantic(4).contains(&MutableClass::Blob));
-
-        let limits = selected_mutable_reconciliation_limits().expect("mutable limits");
-        assert_eq!(limits.frame_size(), MUTABLE_RECONCILIATION_FRAME_BYTES);
-        assert_eq!(limits.rounds(), MUTABLE_RECONCILIATION_ROUNDS);
-        assert_eq!(limits.cardinality(), MAX_CARDINALITY_LIMIT);
-        assert_eq!(MUTABLE_FETCH_RESULT_EXCHANGE_BYTES, 184);
-        assert_eq!(MUTABLE_LANE_FULL_GUARANTEE_BYTES, 5_325_117);
-        assert_eq!(MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES, 132);
-        assert_eq!(MUTABLE_CONTACT_RESERVE_BYTES, 21_568_340);
-        assert_eq!(MUTABLE_CONTACT_RESERVE_EXCHANGES, 532);
-        assert_eq!(BLOB_RANGE_FETCH_PLAINTEXT_BYTES, 123);
-        assert_eq!(BLOB_RANGE_PLAINTEXT_MAX_BYTES, 16_480);
-        assert_eq!(BLOB_INTEREST_PLAINTEXT_MAX_BYTES, 76_807);
-        assert_eq!(BLOB_INTEREST_EXCHANGE_MAX_BYTES, 153_718);
-        assert_eq!(BLOB_CARRIER_LANE_RESERVE_BYTES, 17_127);
-        assert_eq!(BLOB_CARRIER_LANE_RESERVE_EXCHANGES, 3);
-        assert_eq!(BLOB_CARRIER_CONTACT_RESERVE_BYTES, 34_254);
-        assert_eq!(BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES, 6);
-        assert_eq!(MUTABLE_V5_CONTACT_RESERVE_BYTES, 32_406_730);
-        assert_eq!(MUTABLE_V5_CONTACT_RESERVE_EXCHANGES, 804);
-        // Mutation caught: omitting any one of the two 211-byte v8 Blob
-        // source fields or the three 33-byte settlement digest fields.
-        assert_eq!(MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES, 211);
-        assert_eq!(MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES, 33);
-        assert_eq!(MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES, 1_049_007);
-        assert_eq!(MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES, 250);
-        assert_eq!(MUTABLE_V8_CONTACT_RESERVE_BYTES, 32_407_284);
-        for semantic_version in [5, 6] {
-            assert_eq!(
-                mutable_interest_reserve(semantic_version, MutableClass::State)
-                    .expect("v5/v6 full mutable interest reserve"),
-                mutable_interest_reserve(4, MutableClass::State)
-                    .expect("v4 full mutable interest reserve"),
-                "v5/v6 must not reserve the semantic-v7 Blob range stream"
-            );
-            assert_eq!(
-                mutable_minimal_interest_reserve(semantic_version, MutableClass::State)
-                    .expect("v5/v6 minimal mutable interest reserve"),
-                mutable_minimal_interest_reserve(4, MutableClass::State)
-                    .expect("v4 minimal mutable interest reserve"),
-                "v5/v6 deferral must not reserve the semantic-v7 Blob range stream"
-            );
-            for direction in [
-                EventDirection::ToSessionResponder,
-                EventDirection::ToSessionInitiator,
-            ] {
-                assert_eq!(
-                    mutable_future_reserve(semantic_version, MutableClass::State, direction)
-                        .expect("v5/v6 future mutable reserve"),
-                    mutable_future_reserve(4, MutableClass::State, direction)
-                        .expect("v4 future mutable reserve"),
-                    "v5/v6 future lanes must not reserve the semantic-v7 Blob range stream"
-                );
-            }
-        }
-        assert_eq!(
-            future_blob_carrier_lane_reserve(EventDirection::ToSessionResponder),
-            (3, 17_127)
-        );
-        assert_eq!(
-            future_blob_carrier_lane_reserve(EventDirection::ToSessionInitiator),
-            (0, 0)
-        );
-        assert_eq!(
-            post_event_reserve(5),
-            Some(ContactReserve {
-                items: 4,
-                protected_frames: MUTABLE_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES,
-                protected_bytes: MUTABLE_CONTACT_RESERVE_BYTES,
-            })
-        );
-        assert_eq!(
-            post_event_reserve(6),
-            Some(ContactReserve {
-                items: 6,
-                protected_frames: MUTABLE_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
-                    + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
-                protected_bytes: MUTABLE_CONTACT_RESERVE_BYTES + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
-            })
-        );
-        assert_eq!(
-            post_event_reserve(SEMANTIC_PROTOCOL_V7),
-            Some(ContactReserve {
-                items: 9,
-                protected_frames: MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
-                    + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
-                protected_bytes: MUTABLE_V5_CONTACT_RESERVE_BYTES
-                    + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
-            })
-        );
-        assert_eq!(
-            post_event_reserve(SEMANTIC_PROTOCOL_V8),
-            Some(ContactReserve {
-                items: 9,
-                protected_frames: MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES
-                    + EVENT_BRIDGE_CONTACT_RESERVE_FRAMES,
-                protected_bytes: MUTABLE_V8_CONTACT_RESERVE_BYTES
-                    + EVENT_BRIDGE_CONTACT_RESERVE_BYTES,
-            })
-        );
-        assert_eq!(MAX_CONFIGURED_PEERS, 256);
-        const {
-            assert!(MUTABLE_CONTACT_RESERVE_BYTES < MAX_CONTACT_BYTES);
-            assert!(MUTABLE_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES < MAX_CONTACT_FRAMES);
-            assert!(MUTABLE_V5_CONTACT_RESERVE_BYTES < MAX_CONTACT_BYTES);
-            assert!(MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES < MAX_CONTACT_FRAMES);
-        }
-
-        let event_complete_but_mutable_partial = PeerReceipt {
-            mutable_remaining: 1,
-            deferred_mutable_lanes: 1,
-            ..PeerReceipt::default()
-        };
-        assert!(selected_event_contact_complete(
-            &event_complete_but_mutable_partial
-        ));
-        assert_eq!(
-            contact_status(&event_complete_but_mutable_partial),
-            "partial"
-        );
-        let event_complete_but_blob_partial = PeerReceipt {
-            blob_remaining: 1,
-            mutable_remaining: 1,
-            ..PeerReceipt::default()
-        };
-        assert!(selected_event_contact_complete(
-            &event_complete_but_blob_partial
-        ));
-        assert_eq!(contact_status(&event_complete_but_blob_partial), "partial");
-
-        let v3_full_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), None).expect("v3 Event capacity");
-        let v4_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), Some(4)).expect("v4 Event capacity");
-        let v5_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), Some(5)).expect("v5 Event capacity");
-        let v6_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), Some(6)).expect("v6 Event capacity");
-        let v7_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), Some(SEMANTIC_PROTOCOL_V7))
-                .expect("v7 Event capacity");
-        assert_eq!(v3_full_event_capacity, MAX_CONTACT_ITEMS);
-        assert_eq!(v4_event_capacity, MAX_CONTACT_ITEMS - 4);
-        assert_eq!(v5_event_capacity, MAX_CONTACT_ITEMS - 4);
-        assert_eq!(v6_event_capacity, MAX_CONTACT_ITEMS - 6);
-        assert_eq!(v7_event_capacity, MAX_CONTACT_ITEMS - 9);
-        assert_eq!(
-            event_bridge_route_send_limit(MIN_EVENT_BRIDGE_SEMANTIC_VERSION),
-            MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION
-        );
-        assert_eq!(
-            event_bridge_route_send_limit(SEMANTIC_PROTOCOL_V7),
-            V7_EVENT_BRIDGE_ROUTES_PER_DIRECTION
-        );
-    }
-
-    #[test]
     fn mutable_lane_controls_bind_both_classes_directions_and_remaining() {
         for class in MUTABLE_V4_CLASSES {
             for direction in [
@@ -39980,8 +35000,8 @@ mod tests {
         let direction = EventDirection::ToSessionInitiator;
         let mut receipt = PeerReceipt::default();
         let mut settlement = MutableFetchSettlement::default();
-        settlement.begin(id, None).expect("first pending fetch");
-        assert!(settlement.begin(other_id, None).is_err());
+        settlement.begin(id).expect("first pending fetch");
+        assert!(settlement.begin(other_id).is_err());
 
         for wrong in [
             Frame::MutableFinish {
@@ -39993,19 +35013,16 @@ mod tests {
                 direction: EventDirection::ToSessionResponder,
                 id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
             Frame::MutableFetchResult {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
             Frame::MutableFetchResult {
                 direction,
                 id: cross_class,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
         ] {
             assert!(
@@ -40022,7 +35039,6 @@ mod tests {
                     direction,
                     id,
                     disposition: MutableApplyDisposition::Duplicate,
-                    custody_digest: None,
                 },
                 MutableClass::State,
                 direction,
@@ -40037,7 +35053,6 @@ mod tests {
                 direction,
                 id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             }
         );
         assert!(
@@ -40047,7 +35062,6 @@ mod tests {
                         direction,
                         id,
                         disposition: MutableApplyDisposition::Duplicate,
-                        custody_digest: None,
                     },
                     MutableClass::State,
                     direction,
@@ -40056,14 +35070,13 @@ mod tests {
                 .is_err()
         );
 
-        settlement.begin(other_id, None).expect("next fetch");
+        settlement.begin(other_id).expect("next fetch");
         let deferred_ack = settlement
             .acknowledge(
                 Frame::MutableFetchResult {
                     direction,
                     id: other_id,
                     disposition: MutableApplyDisposition::DeferredCapacity,
-                    custody_digest: None,
                 },
                 MutableClass::State,
                 direction,
@@ -40077,7 +35090,6 @@ mod tests {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             }
         );
         require_mutable_fetch_result_ack(
@@ -40085,12 +35097,10 @@ mod tests {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             direction,
             other_id,
             MutableApplyDisposition::DeferredCapacity,
-            None,
         )
         .expect("exact acknowledgement");
         assert!(
@@ -40099,12 +35109,10 @@ mod tests {
                     direction,
                     id: other_id,
                     disposition: MutableApplyDisposition::DeferredCapacity,
-                    custody_digest: None,
                 },
                 direction,
                 other_id,
                 MutableApplyDisposition::Duplicate,
-                None,
             )
             .is_err()
         );
@@ -40113,13 +35121,11 @@ mod tests {
                 direction: EventDirection::ToSessionResponder,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFetchResultAck {
                 direction,
                 id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFinished {
                 class: MutableClass::State,
@@ -40133,7 +35139,6 @@ mod tests {
                     direction,
                     other_id,
                     MutableApplyDisposition::DeferredCapacity,
-                    None,
                 )
                 .is_err()
             );
@@ -40246,593 +35251,8 @@ mod tests {
     }
 
     #[test]
-    fn v8_blob_overhead_preserves_finish_defer_and_every_other_guaranteed_lane() {
-        // Mutation caught: budgeting v8 as v7 lets a maximum finite Blob
-        // exchange consume bytes reserved for settlement, finish, or a later lane.
-        let exact = PeerReceipt {
-            handshake_frames: MAX_CONTACT_FRAMES
-                - MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES,
-            handshake_bytes: MAX_CONTACT_BYTES - MUTABLE_V8_CONTACT_RESERVE_BYTES,
-            ..PeerReceipt::default()
-        };
-        assert!(
-            mutable_class_can_start(&exact, SEMANTIC_PROTOCOL_V8, MutableClass::State)
-                .expect("exact v8 reserve")
-        );
-
-        let byte_short = PeerReceipt {
-            handshake_bytes: exact.handshake_bytes + 1,
-            ..exact
-        };
-        assert!(
-            !mutable_class_can_start(&byte_short, SEMANTIC_PROTOCOL_V8, MutableClass::State)
-                .expect("short v8 reserve")
-        );
-
-        assert_eq!(
-            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::Blob),
-            MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES
-        );
-        assert_eq!(
-            mutable_fetch_result_exchange_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::Blob),
-            MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES
-        );
-        assert_eq!(
-            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V7, MutableClass::Blob),
-            MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
-        );
-        assert_eq!(
-            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::State),
-            MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
-        );
-    }
-
-    #[test]
-    fn blob_source_and_settlement_presence_pair_only_with_authenticated_ttl_state() {
-        // Mutation caught: accepting a raw claim on durable source bytes,
-        // accepting a finite source without a claim, or settling under a
-        // digest other than the verifier-returned exact claim digest.
-        assert!(require_blob_claim_presence(None, false).is_ok());
-        assert!(require_blob_claim_presence(None, true).is_err());
-        assert!(require_blob_claim_presence(Some(1), false).is_err());
-        assert!(require_blob_claim_presence(Some(1), true).is_ok());
-
-        let expected = [0x71; 32];
-        assert!(require_blob_custody_digest(None, None).is_ok());
-        assert!(require_blob_custody_digest(None, Some(expected)).is_err());
-        assert!(require_blob_custody_digest(Some(expected), None).is_err());
-        assert!(require_blob_custody_digest(Some(expected), Some(expected)).is_ok());
-        assert!(require_blob_custody_digest(Some(expected), Some([0x72; 32])).is_err());
-    }
-
-    #[test]
-    fn blob_wrong_settlement_matrix_preserves_all_cursor_coordinates_and_logical_state() {
-        // Mutation caught: accepting any result/ack tuple other than the exact
-        // direction, transfer, disposition, and verified claim digest could
-        // move a Blob scheduler cursor past an unsettled source.
-        let services = control_test_services([0x73; 32]);
-        let authority = services.member.mission_authority_id();
-        let left_root = root("blob-wrong-settlement-left");
-        let right_root = root("blob-wrong-settlement-right");
-        fs::create_dir_all(&left_root).expect("left settlement root");
-        fs::create_dir_all(&right_root).expect("right settlement root");
-        let left = Store::open_for_mission(left_root.join(STORE_FILE), authority)
-            .expect("left settlement store");
-        let right = Store::open_for_mission(right_root.join(STORE_FILE), authority)
-            .expect("right settlement store");
-        let left_peer = services.other.identity();
-        let right_peer = services.member.identity();
-        let id = MutableTransferId::Blob(BlobTransferId::new([0x74; 32]));
-        let other_id = MutableTransferId::Blob(BlobTransferId::new([0x75; 32]));
-        let exact = [0x76; 32];
-        let stale = [0x77; 32];
-        let cross_exchange = [0x78; 32];
-        let cross_direction = [0x79; 32];
-        let cross_transfer = [0x7a; 32];
-        let direction = EventDirection::ToSessionResponder;
-        let disposition = MutableApplyDisposition::Inserted;
-        let left_digest = left.test_blob_logical_digest();
-        let right_digest = right.test_blob_logical_digest();
-        let mut offer_expected = None;
-
-        for (label, frame, expected_digest) in [
-            (
-                "finite-missing",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: None,
-                },
-                Some(exact),
-            ),
-            (
-                "wrong",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some([0x7b; 32]),
-                },
-                Some(exact),
-            ),
-            (
-                "stale-prior-contact",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(stale),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-exchange",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_exchange),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-direction-digest",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_direction),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-transfer-digest",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_transfer),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-direction-field",
-                Frame::MutableApplyResult {
-                    direction: EventDirection::ToSessionInitiator,
-                    id,
-                    disposition,
-                    custody_digest: Some(exact),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-transfer-field",
-                Frame::MutableApplyResult {
-                    direction,
-                    id: other_id,
-                    disposition,
-                    custody_digest: Some(exact),
-                },
-                Some(exact),
-            ),
-            (
-                "durable-extra",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(exact),
-                },
-                None,
-            ),
-        ] {
-            assert!(
-                settle_mutable_apply_result(
-                    &left,
-                    left_peer,
-                    MutableClass::Blob,
-                    direction,
-                    &mut offer_expected,
-                    id,
-                    frame,
-                    expected_digest
-                )
-                .is_err(),
-                "offer/apply accepted {label} settlement"
-            );
-        }
-
-        let fetch_direction = EventDirection::ToSessionInitiator;
-        let mut fetch_expected = None;
-        for (label, digest) in [
-            ("finite-missing", None),
-            ("wrong", Some([0x7b; 32])),
-            ("stale-prior-contact", Some(stale)),
-            ("cross-exchange", Some(cross_exchange)),
-            ("cross-direction", Some(cross_direction)),
-            ("cross-transfer", Some(cross_transfer)),
-        ] {
-            assert!(
-                acknowledge_mutable_fetch_result(
-                    Frame::MutableFetchResult {
-                        direction: fetch_direction,
-                        id,
-                        disposition,
-                        custody_digest: digest,
-                    },
-                    MutableClass::Blob,
-                    fetch_direction,
-                    id,
-                    Some(exact),
-                )
-                .is_err(),
-                "fetch result accepted {label} digest"
-            );
-            assert!(
-                settle_mutable_fetch_result_ack(
-                    &right,
-                    right_peer,
-                    MutableClass::Blob,
-                    fetch_direction,
-                    &mut fetch_expected,
-                    id,
-                    disposition,
-                    Frame::MutableFetchResultAck {
-                        direction: fetch_direction,
-                        id,
-                        disposition,
-                        custody_digest: digest,
-                    },
-                    Some(exact),
-                )
-                .is_err(),
-                "fetch acknowledgement accepted {label} digest"
-            );
-        }
-        assert!(
-            settle_mutable_fetch_result_ack(
-                &right,
-                right_peer,
-                MutableClass::Blob,
-                fetch_direction,
-                &mut fetch_expected,
-                id,
-                disposition,
-                Frame::MutableFetchResultAck {
-                    direction: fetch_direction,
-                    id,
-                    disposition: MutableApplyDisposition::Duplicate,
-                    custody_digest: Some(exact),
-                },
-                Some(exact),
-            )
-            .is_err(),
-            "fetch acknowledgement accepted a wrong disposition"
-        );
-
-        for (store, peer, digest) in [
-            (&left, left_peer, left_digest),
-            (&right, right_peer, right_digest),
-        ] {
-            for mode in [
-                MutableTransferCursorMode::OfferToPeer,
-                MutableTransferCursorMode::FetchFromPeer,
-            ] {
-                assert_eq!(
-                    store
-                        .mutable_transfer_cursor(peer, MutableTransferCursorClass::Blob, mode)
-                        .expect("unchanged settlement cursor"),
-                    None,
-                );
-            }
-            assert_eq!(store.test_blob_logical_digest(), digest);
-        }
-        drop((left, right));
-        fs::remove_dir_all(left_root).expect("left settlement cleanup");
-        fs::remove_dir_all(right_root).expect("right settlement cleanup");
-    }
-
-    #[tokio::test]
-    async fn mutable_blob_cursor_cas_chains_success_and_stops_without_skipping_on_mismatch() {
-        // Mutation caught: a helper-only CAS test cannot prove the live loop
-        // stops before the third item or that a reopened initiator starts its
-        // next selected sequence at the unsettled second item.
-        let services = control_test_services([0x7c; 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root("mutable-blob-cursor-cas-source");
-        let first_receiver_state = root("mutable-blob-cursor-cas-first-receiver");
-        let retry_receiver_state = root("mutable-blob-cursor-cas-retry-receiver");
-        for state in [&source_state, &first_receiver_state, &retry_receiver_state] {
-            fs::create_dir_all(state).expect("cursor CAS root");
-        }
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("cursor CAS source store"),
-        );
-        let first_receiver = Arc::new(
-            Store::open_for_mission(first_receiver_state.join(STORE_FILE), authority)
-                .expect("cursor CAS first receiver"),
-        );
-        let mut sealer = open_test_sealer(&services.member);
-        let mut ids = [
-            publish_test_finite_blob(
-                &source_store,
-                &mut sealer,
-                &services.topic,
-                &services.scope,
-                1,
-                b"cursor CAS first",
-                600_000,
-                25,
-                CustodySample {
-                    clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-                    tick_ms: 0,
-                },
-            ),
-            publish_test_finite_blob(
-                &source_store,
-                &mut sealer,
-                &services.topic,
-                &services.scope,
-                1,
-                b"cursor CAS second",
-                600_000,
-                25,
-                CustodySample {
-                    clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-                    tick_ms: 0,
-                },
-            ),
-            publish_test_finite_blob(
-                &source_store,
-                &mut sealer,
-                &services.topic,
-                &services.scope,
-                1,
-                b"cursor CAS third",
-                600_000,
-                25,
-                CustodySample {
-                    clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-                    tick_ms: 0,
-                },
-            ),
-        ];
-        ids.sort();
-        let mut competing = *ids[0].as_bytes();
-        for byte in competing.iter_mut().rev() {
-            if *byte != u8::MAX {
-                *byte += 1;
-                break;
-            }
-            *byte = 0;
-        }
-        assert!(&competing < ids[1].as_bytes());
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let first_server_harness = TestBlobSettlementHarness::with_transfer_capacity(3);
-        let first_client_harness = TestBlobSettlementHarness::with_cas_mismatch(1, competing);
-        let (first_client, first_server) = blob_contact_test_pair_with_settlement_harness(
-            first_receiver.clone(),
-            services.other.clone(),
-            interests(),
-            test_event_route_cache(&first_receiver, &services.other),
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            test_event_route_cache(&source_store, &services.member),
-            first_server_harness.clone(),
-            first_client_harness.clone(),
-        )
-        .await;
-        assert!(
-            first_client.is_err() || first_server.is_err(),
-            "CAS fault state: {:?}",
-            first_client_harness.0.lock().expect("CAS harness lock")
-        );
-        assert_eq!(
-            first_server_harness
-                .observations()
-                .iter()
-                .filter(|observation| { observation.kind == TestBlobSettlementKind::ApplyResult })
-                .map(|observation| observation.id)
-                .collect::<Vec<_>>(),
-            vec![
-                MutableTransferId::Blob(ids[0]),
-                MutableTransferId::Blob(ids[1]),
-            ],
-            "the production loop settles the first, observes the second mismatch, and never sends the third"
-        );
-        assert!(
-            first_receiver
-                .pending_blob_source(ids[0])
-                .expect("first receiver first source")
-                .is_some()
-        );
-        assert!(
-            first_receiver
-                .pending_blob_source(ids[1])
-                .expect("first receiver second source")
-                .is_some()
-        );
-        assert!(
-            first_receiver
-                .pending_blob_source(ids[2])
-                .expect("first receiver third source")
-                .is_none()
-        );
-        assert_eq!(
-            source_store
-                .mutable_transfer_cursor(
-                    services.other.identity(),
-                    MutableTransferCursorClass::Blob,
-                    MutableTransferCursorMode::OfferToPeer,
-                )
-                .expect("cursor after live mismatch"),
-            Some(competing)
-        );
-
-        drop(source_store);
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("reopened cursor CAS source"),
-        );
-        let retry_receiver = Arc::new(
-            Store::open_for_mission(retry_receiver_state.join(STORE_FILE), authority)
-                .expect("cursor CAS retry receiver"),
-        );
-        let retry_server_harness = TestBlobSettlementHarness::with_transfer_capacity(3);
-        let retry_client_harness = TestBlobSettlementHarness::with_transfer_capacity(3);
-        let (retry_client, retry_server) = blob_contact_test_pair_with_settlement_harness(
-            retry_receiver.clone(),
-            services.other.clone(),
-            interests(),
-            test_event_route_cache(&retry_receiver, &services.other),
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            test_event_route_cache(&source_store, &services.member),
-            retry_server_harness.clone(),
-            retry_client_harness,
-        )
-        .await;
-        assert!(
-            retry_client.is_ok() && retry_server.is_ok(),
-            "cursor CAS retry: client={retry_client:?}, server={retry_server:?}"
-        );
-        assert_eq!(
-            retry_server_harness.observations()[0].id,
-            MutableTransferId::Blob(ids[1]),
-            "reopened sender resumes from the unsettled second item"
-        );
-        assert!(
-            retry_receiver
-                .pending_blob_source(ids[1])
-                .expect("retry second source")
-                .is_some()
-        );
-        assert!(
-            retry_receiver
-                .pending_blob_source(ids[2])
-                .expect("retry third source")
-                .is_some()
-        );
-
-        drop((source_store, first_receiver, retry_receiver));
-        fs::remove_dir_all(source_state).expect("cursor CAS source cleanup");
-        fs::remove_dir_all(first_receiver_state).expect("cursor CAS first receiver cleanup");
-        fs::remove_dir_all(retry_receiver_state).expect("cursor CAS retry receiver cleanup");
-    }
-
-    #[test]
-    fn checked_in_blob_custody_v8_vectors_enforce_claim_frame_and_pairing_oracles() {
-        // Mutation caught: changing a canonical field, accepting malformed
-        // optional fields, losing context binding, or trusting a wrong digest.
-        let document = include_str!("../../../conformance/vectors/blob-custody-v8.tsv");
-        let exact_digest = [
-            0xf6, 0x70, 0x36, 0xc9, 0x7b, 0xaf, 0xaa, 0x55, 0x0c, 0x86, 0x15, 0xb9, 0x01, 0xe3,
-            0x0a, 0x9d, 0xbc, 0xb5, 0x55, 0x59, 0x84, 0x67, 0x89, 0x85, 0xdd, 0x52, 0x17, 0x36,
-            0xaf, 0x00, 0x54, 0x6f,
-        ];
-        let mut accepted = 0usize;
-        let mut rejected = 0usize;
-        for (line_index, line) in document.lines().enumerate() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let fields: Vec<_> = line.split('\t').collect();
-            assert_eq!(fields.len(), 4, "vector row {} shape", line_index + 1);
-            let disposition = fields[0];
-            let name = fields[1];
-            let kind = fields[2];
-            let encoded = fields[3];
-            assert_eq!(encoded.len() % 2, 0, "{name}: even hexadecimal width");
-            let bytes: Vec<u8> = (0..encoded.len())
-                .step_by(2)
-                .map(|offset| {
-                    u8::from_str_radix(&encoded[offset..offset + 2], 16)
-                        .unwrap_or_else(|_| panic!("{name}: hexadecimal byte"))
-                })
-                .collect();
-
-            let oracle_accepts = match kind {
-                "claim" => BlobCustodyClaimV1::decode(&bytes)
-                    .is_ok_and(|claim| claim.encode().as_slice() == bytes),
-                "context" => BlobCustodyClaimV1::decode(&bytes).is_ok_and(|claim| {
-                    claim.session_transcript() == [0x11; 32]
-                        && claim.exchange_id() == 0
-                        && claim.direction()
-                            == aster_mesh::BlobCustodyDirectionV1::ToSessionInitiator
-                        && claim.source_transfer_id().as_bytes() == &[0x22; 32]
-                        && claim.source_len() == 1
-                        && claim.publication_id() == [0x33; 32]
-                        && claim.blob_id().as_bytes() == &[0x44; 32]
-                        && claim.priority() == Priority::Routine
-                        && claim.ttl_ms() == 1
-                        && claim.prior_cumulative_age_ms() == 0
-                        && claim.sender_sample()
-                            == CustodySample {
-                                clock_id: [0x55; 16],
-                                tick_ms: 0,
-                            }
-                        && claim.hop_delta_ms() == 0
-                        && claim.forwarding_age_ms() == 0
-                }),
-                "source-frame" => {
-                    Frame::decode_for_semantic_version(&bytes, 8).is_ok_and(|frame| {
-                        frame
-                            .encode_for_semantic_version(8)
-                            .is_ok_and(|canonical| canonical == bytes)
-                    })
-                }
-                "durable-source-pair" | "finite-source-pair" => {
-                    Frame::decode_for_semantic_version(&bytes, 8).is_ok_and(|frame| {
-                        let claim_present = match frame {
-                            Frame::MutableOffer { claim, .. }
-                            | Frame::MutableObject { claim, .. } => claim.is_some(),
-                            _ => return false,
-                        };
-                        let ttl_ms = (kind == "finite-source-pair").then_some(1);
-                        require_blob_claim_presence(ttl_ms, claim_present).is_ok()
-                    })
-                }
-                "finite-settlement" | "durable-settlement" => {
-                    Frame::decode_for_semantic_version(&bytes, 8).is_ok_and(|frame| {
-                        let digest = match frame {
-                            Frame::MutableApplyResult { custody_digest, .. }
-                            | Frame::MutableFetchResult { custody_digest, .. }
-                            | Frame::MutableFetchResultAck { custody_digest, .. } => custody_digest,
-                            _ => return false,
-                        };
-                        let expected = (kind == "finite-settlement").then_some(exact_digest);
-                        require_blob_custody_digest(expected, digest).is_ok()
-                    })
-                }
-                _ => panic!("{name}: unknown vector kind {kind}"),
-            };
-            assert_eq!(
-                oracle_accepts,
-                disposition == "ACCEPT",
-                "{name}: vector disposition"
-            );
-            match disposition {
-                "ACCEPT" => accepted += 1,
-                "REJECT" => rejected += 1,
-                _ => panic!("{name}: unknown vector disposition {disposition}"),
-            }
-        }
-        assert_eq!((accepted, rejected), (7, 25));
-    }
-
-    #[test]
     fn received_event_page_entry_preserves_later_lane_item_reserve() {
-        let reserve = event_turn_reserve();
+        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
         let mut receipt = PeerReceipt {
             fetched: MAX_CONTACT_ITEMS - reserve.items - 1,
             ..PeerReceipt::default()
@@ -40865,51 +35285,82 @@ mod tests {
     }
 
     #[test]
-    fn v7_directional_event_limits_reserve_plan_exchange_and_later_lanes() {
-        let receipt = PeerReceipt::default();
-        let reserve = event_turn_reserve();
-        let (to_responder, to_initiator) = directional_event_schedule_limits(
-            &receipt,
-            MAX_CONTACT_ITEMS,
-            MAX_CONTACT_ITEMS,
-            1_024,
-        )
-        .expect("directional Event limits");
+    fn directional_event_limits_reserve_plan_exchange_and_later_lanes() {
+        for semantic_version in [
+            SEMANTIC_PROTOCOL_V7,
+            SEMANTIC_PROTOCOL_V8,
+            SEMANTIC_PROTOCOL_V9,
+        ] {
+            let receipt = PeerReceipt {
+                semantic_version,
+                ..PeerReceipt::default()
+            };
+            let reserve = event_turn_reserve(semantic_version);
+            assert_eq!(
+                mutable_classes_for_semantic(semantic_version),
+                &MUTABLE_V4_CLASSES
+            );
+            let (mutable_exchanges, mutable_bytes) =
+                mutable_interest_reserve(semantic_version, MutableClass::State).unwrap();
+            let (expected_exchanges, expected_bytes) = if semantic_version == SEMANTIC_PROTOCOL_V9 {
+                (
+                    PROFILE5_POST_EVENT_RESERVE_EXCHANGES,
+                    PROFILE5_POST_EVENT_RESERVE_BYTES,
+                )
+            } else {
+                (
+                    MUTABLE_CONTACT_RESERVE_EXCHANGES,
+                    MUTABLE_CONTACT_RESERVE_BYTES,
+                )
+            };
+            assert_eq!(mutable_exchanges + 1, expected_exchanges);
+            assert_eq!(
+                mutable_bytes + MUTABLE_INTEREST_EXCHANGE_MAX_BYTES,
+                expected_bytes
+            );
+            let (to_responder, to_initiator) = directional_event_schedule_limits(
+                &receipt,
+                MAX_CONTACT_ITEMS,
+                MAX_CONTACT_ITEMS,
+                1_024,
+            )
+            .expect("directional Event limits");
 
-        assert_eq!(
-            to_responder.item_capacity + to_initiator.item_capacity,
-            event_transfer_capacity(&receipt, Some(SEMANTIC_PROTOCOL_V7))
-                .expect("Event item capacity")
-        );
-        assert_eq!(
-            to_responder.frame_capacity
-                + to_initiator.frame_capacity
-                + reserve.protected_frames
-                + 2,
-            MAX_CONTACT_FRAMES
-        );
-        assert_eq!(
-            to_responder.turn_bytes
-                + to_initiator.turn_bytes
-                + reserve.protected_bytes
-                + 2 * EVENT_TURN_PLAN_MAX_PROTECTED_BYTES,
-            MAX_CONTACT_BYTES
-        );
-        assert_eq!(to_responder.max_protected_frame_bytes, 1_024);
-        assert_eq!(to_initiator.max_protected_frame_bytes, 1_024);
+            assert_eq!(
+                to_responder.item_capacity + to_initiator.item_capacity,
+                event_transfer_capacity(&receipt, Some(semantic_version))
+                    .expect("Event item capacity")
+            );
+            assert_eq!(
+                to_responder.frame_capacity
+                    + to_initiator.frame_capacity
+                    + reserve.protected_frames
+                    + 2,
+                MAX_CONTACT_FRAMES
+            );
+            assert_eq!(
+                to_responder.turn_bytes
+                    + to_initiator.turn_bytes
+                    + reserve.protected_bytes
+                    + 2 * EVENT_TURN_PLAN_MAX_PROTECTED_BYTES,
+                MAX_CONTACT_BYTES
+            );
+            assert_eq!(to_responder.max_protected_frame_bytes, 1_024);
+            assert_eq!(to_initiator.max_protected_frame_bytes, 1_024);
 
-        let (only_responder, inactive) = directional_event_schedule_limits(&receipt, 7, 0, 512)
-            .expect("one active Event direction");
-        assert_eq!(only_responder.item_capacity, 7);
-        assert_eq!(inactive.item_capacity, 0);
-        assert_eq!(inactive.frame_capacity, 0);
-        assert_eq!(inactive.turn_bytes, 0);
+            let (only_responder, inactive) = directional_event_schedule_limits(&receipt, 7, 0, 512)
+                .expect("one active Event direction");
+            assert_eq!(only_responder.item_capacity, 7);
+            assert_eq!(inactive.item_capacity, 0);
+            assert_eq!(inactive.frame_capacity, 0);
+            assert_eq!(inactive.turn_bytes, 0);
+        }
     }
 
     #[test]
     fn v7_receiver_caps_actual_turn_bytes_and_pathological_page_splitting_per_direction() {
         let receipt = PeerReceipt::default();
-        let reserve = event_turn_reserve();
+        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
         let (to_responder, to_initiator) = directional_event_schedule_limits(
             &receipt,
             MAX_CONTACT_ITEMS,
@@ -40957,7 +35408,7 @@ mod tests {
     #[test]
     fn v7_legacy_direction_limit_hides_other_direction_and_restores_receipt() {
         let planning_receipt = PeerReceipt::default();
-        let reserve = event_turn_reserve();
+        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
         let (to_responder, _) = directional_event_schedule_limits(
             &planning_receipt,
             MAX_CONTACT_ITEMS,
@@ -41725,10 +36176,8 @@ mod tests {
                         },
                         MutableTransferId::State(historical_state),
                         &historical_state_source.sealed,
-                        None,
                     )
-                    .expect("accept post-startup historical State")
-                    .0,
+                    .expect("accept post-startup historical State"),
                     MutableApplyDisposition::Inserted
                 );
 
@@ -41746,10 +36195,8 @@ mod tests {
                         },
                         MutableTransferId::State(historical_state),
                         &historical_state_source.sealed,
-                        None,
                     )
-                    .expect("accept duplicate historical State")
-                    .0,
+                    .expect("accept duplicate historical State"),
                     MutableApplyDisposition::Duplicate
                 );
 
@@ -41765,10 +36212,8 @@ mod tests {
                         },
                         MutableTransferId::Record(historical_record),
                         &historical_record_source.sealed,
-                        None,
                     )
-                    .expect("accept post-startup historical Record")
-                    .0,
+                    .expect("accept post-startup historical Record"),
                     MutableApplyDisposition::Inserted
                 );
             })
@@ -42984,6 +37429,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -43237,6 +37683,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -43445,7 +37892,7 @@ mod tests {
             };
             assert!(
                 negotiate_transfer_profiles_for_semantic_version(
-                    SEMANTIC_PROTOCOL_V7,
+                    SEMANTIC_PROTOCOL_V9,
                     &legacy,
                     &peer,
                 )
@@ -49266,12 +43713,9 @@ mod tests {
         let scope = Scope::new("test/runtime-contact").expect("Blob scope");
         let topic = Topic::new("opaque").expect("Blob topic");
         assert_eq!(store.active_scope_epoch(&scope).expect("scope epoch"), None);
-        let configured =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
+        let configured = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(topic.clone(), scope.clone(), false),
+        ]);
         let interest = protected_blob_interest(&store, &sealer, &configured, true)
             .expect("protected Blob interest");
         assert_eq!(interest.len(), 1);
@@ -49289,12 +43733,13 @@ mod tests {
                 .expect("ReceiveOnly Blob interest")
                 .is_empty()
         );
-        let unauthorized =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+        let unauthorized = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(
                 Topic::new("not-granted").expect("unauthorized topic"),
                 scope,
                 false,
-            )]);
+            ),
+        ]);
         assert!(
             protected_blob_interest(&store, &sealer, &unauthorized, true)
                 .expect("unauthorized selector is omitted")
@@ -49302,75 +43747,6 @@ mod tests {
         );
         drop(store);
         fs::remove_dir_all(state).expect("Blob-interest cleanup");
-    }
-
-    #[test]
-    fn blob_range_server_accepts_only_one_canonical_segment_settlement() {
-        let range = u64::try_from(MAX_BLOB_NETWORK_RANGE_BYTES).expect("range bound fits u64");
-        let total = range * 2 + 7;
-        assert!(canonical_blob_network_range(
-            total,
-            0,
-            u32::try_from(range).expect("range fits u32")
-        ));
-        assert!(canonical_blob_network_range(
-            total,
-            range,
-            u32::try_from(range).expect("range fits u32")
-        ));
-        assert!(canonical_blob_network_range(total, range * 2, 7));
-        assert!(!canonical_blob_network_range(total, 1, 1));
-        assert!(!canonical_blob_network_range(total, range, 1));
-        assert!(!canonical_blob_network_range(
-            total,
-            range - 1,
-            u32::try_from(range).expect("range fits u32")
-        ));
-        assert!(!canonical_blob_network_range(total, total, 1));
-        assert!(!canonical_blob_network_range(total, 0, 0));
-        assert!(!canonical_blob_network_range(
-            MAX_NETWORK_BLOB_BYTES + 1,
-            0,
-            u32::try_from(range).expect("range fits u32")
-        ));
-    }
-
-    #[test]
-    fn blob_capacity_classifier_is_exact_and_includes_causal_frontier() {
-        for error in [
-            StoreError::Blob(BlobStoreError::CausalFrontierLimitExceeded {
-                current: 1,
-                limit: 1,
-            }),
-            StoreError::Blob(BlobStoreError::NetworkStagingRowLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }),
-            StoreError::Blob(BlobStoreError::DepotByteLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }),
-        ] {
-            assert!(blob_apply_capacity_error(&error));
-        }
-        assert!(!blob_apply_capacity_error(&StoreError::Blob(
-            BlobStoreError::CompletionMismatch
-        )));
-        assert!(blob_publication_capacity_error(&StoreError::Blob(
-            BlobStoreError::CausalFrontierLimitExceeded {
-                current: 1,
-                limit: 1,
-            }
-        )));
-        assert!(!blob_publication_capacity_error(&StoreError::Blob(
-            BlobStoreError::DepotByteLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }
-        )));
     }
 
     #[test]
@@ -49384,51 +43760,6 @@ mod tests {
                 .expect("network bound")
         );
         assert_eq!(limits.blob_workers(), BLOB_WORKER_CAPACITY);
-    }
-
-    #[test]
-    fn blob_variant_deleting_maps_to_deferred_existing_wire_outcomes() {
-        let deleting = StoreError::Blob(BlobStoreError::VariantDeleting);
-        let saturated = StoreError::Blob(BlobStoreError::LeaseCapacity);
-        assert!(blob_apply_capacity_error(&deleting));
-        assert!(blob_publication_capacity_error(&deleting));
-        assert!(blob_stage_ordinary_contact_error(&deleting));
-        assert!(blob_lease_backpressure_error(&deleting));
-        assert!(blob_lease_backpressure_error(&saturated));
-    }
-
-    #[test]
-    fn blob_stage_classifier_keeps_authenticated_durable_conflicts_fatal() {
-        assert!(!blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::PendingSourceConflict,
-        )));
-        assert!(!blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::SchemaInvariant("injected durable contradiction"),
-        )));
-        assert!(blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::Verification("malformed authenticated source".into()),
-        )));
-        assert!(blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::PhysicalLineageConflict,
-        )));
-        assert!(blob_pending_completion_ordinary_error(&StoreError::Blob(
-            BlobStoreError::PendingSourceMissing
-        )));
-        for fatal in [
-            BlobStoreError::Verification("exact staged proof changed".into()),
-            BlobStoreError::NetworkBlobTooLarge {
-                total_len: 1,
-                chunk_count: 1,
-                max_total_len: 0,
-                max_chunks: 0,
-            },
-            BlobStoreError::InvalidCarrierObjectId,
-            BlobStoreError::PhysicalLineageConflict,
-        ] {
-            assert!(!blob_pending_completion_ordinary_error(&StoreError::Blob(
-                fatal
-            )));
-        }
     }
 
     fn exact_event_interest(topic: &Topic, scope: &Scope) -> EventInterest {
@@ -51014,31 +45345,19 @@ mod tests {
     }
 
     async fn defer_empty_mutable_classes(
-        credentials: &UnprotectedReferenceMission,
+        _credentials: &UnprotectedReferenceMission,
         connection: &aster_iroh::Connection,
         mission: &mut HybridMissionSession,
         receipt: &mut PeerReceipt,
     ) {
         for &class in mutable_classes_for_semantic(mission.semantic_version()) {
-            if mission.semantic_version() >= SEMANTIC_PROTOCOL_V9 && class == MutableClass::Blob {
-                continue;
-            }
-            let (request, expected) = if class == MutableClass::Blob {
-                (
-                    Frame::BlobInterest(BlobInterest::empty()),
-                    Frame::BlobInterestReply(BlobInterest::empty()),
-                )
-            } else {
-                (
-                    Frame::MutableInterest {
-                        class,
-                        interest: EventInterest::empty(),
-                    },
-                    Frame::MutableInterestReply {
-                        class,
-                        interest: EventInterest::empty(),
-                    },
-                )
+            let request = Frame::MutableInterest {
+                class,
+                interest: EventInterest::empty(),
+            };
+            let expected = Frame::MutableInterestReply {
+                class,
+                interest: EventInterest::empty(),
             };
             assert_eq!(
                 request_mission_frame(connection, mission, request, receipt)
@@ -51118,55 +45437,6 @@ mod tests {
             assert!(complete);
             account(receipt, request_bytes, response_bytes)
                 .expect("account empty Blob stream plan");
-        } else if mission.semantic_version() >= SEMANTIC_PROTOCOL_V7 {
-            let state = root("empty-blob-stream-client");
-            fs::create_dir_all(&state).unwrap();
-            let store =
-                Store::open_for_mission(state.join(STORE_FILE), credentials.mission_authority_id())
-                    .unwrap();
-            let mut verifier = open_test_sealer(credentials);
-            let guard = EventLaneGuard::capture(
-                Arc::new(RwLock::new(())).read_owned().await,
-                &store,
-                verifier.identity(),
-                mission.peer_observation().mission_id(),
-                0,
-            )
-            .unwrap();
-            let blob_contact_mode = if mission.semantic_version() == SEMANTIC_PROTOCOL_V8 {
-                BlobContactMode::CustodyV1
-            } else {
-                BlobContactMode::DurableOnly
-            };
-            blob_ranges_stream::send(
-                &store,
-                connection,
-                mission,
-                &mut verifier,
-                &guard,
-                blob_contact_mode,
-                EventDirection::ToSessionResponder,
-                &BlobInterest::empty(),
-                receipt,
-            )
-            .await
-            .unwrap();
-            blob_ranges_stream::receive(
-                &store,
-                connection,
-                mission,
-                &mut verifier,
-                &guard,
-                blob_contact_mode,
-                EventDirection::ToSessionInitiator,
-                &BlobInterest::empty(),
-                receipt,
-            )
-            .await
-            .unwrap();
-            drop(guard);
-            drop(store);
-            fs::remove_dir_all(state).unwrap();
         }
     }
 
@@ -52052,6 +46322,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -52170,6 +46441,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let blobs = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -52208,6 +46480,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -52783,6 +47056,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -52954,6 +47228,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -53127,6 +47402,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -53663,6 +47939,7 @@ mod tests {
         );
         let selected_blob = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -54608,6 +48885,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver: receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver: controls,
@@ -56307,7 +50585,7 @@ mod tests {
         let selector = SourceInterestSelector::new(topic.clone(), scope.clone(), false);
         let receiver_interests =
             MutableSourceInterests::new(vec![selector.clone()], vec![selector.clone()])
-                .with_blob(vec![selector]);
+                .with_test_blob_policy(vec![selector]);
         let source_config = NodeConfig {
             state: source_state,
             bind: source_address,
@@ -57398,12 +51676,9 @@ mod tests {
 
         let source_address = SocketAddr::from(([127, 0, 0, 1], 0));
         let receiver_address = source_address;
-        let interests =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
+        let interests = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(topic.clone(), scope.clone(), false),
+        ]);
         let source_config = NodeConfig {
             state: source_state.clone(),
             bind: source_address,
@@ -59472,6 +53747,7 @@ mod tests {
         write: bool,
         exercise_nonterminal_exit: bool,
         shutdown_while_blocked: bool,
+        blob_policy_while_blocked: bool,
     ) {
         use std::num::NonZeroU64;
 
@@ -59483,7 +53759,9 @@ mod tests {
             control_admin::RevocationRequest,
         };
 
-        let state = root(if shutdown_while_blocked {
+        let state = root(if blob_policy_while_blocked {
+            "blob-policy-behind-subscription"
+        } else if shutdown_while_blocked {
             "application-policy-lease-blocked-shutdown"
         } else if exercise_nonterminal_exit {
             "application-policy-lease-nonterminal-exit"
@@ -59497,10 +53775,26 @@ mod tests {
             .expect("owner-only policy-lease state");
         let services = control_test_services(if write { [0xd1; 32] } else { [0xd2; 32] });
         let policy_lock = Arc::new(RwLock::new(()));
-        let blocking_lease = policy_lock.clone().write_owned().await;
+        let blocking_lease = if blob_policy_while_blocked {
+            ApplicationPolicyLease::Read {
+                _guard: policy_lock.clone().read_owned().await,
+            }
+        } else {
+            ApplicationPolicyLease::Write {
+                _guard: policy_lock.clone().write_owned().await,
+            }
+        };
         let (application_sender, application_receiver) =
             mpsc::channel(APPLICATION_COMMAND_CAPACITY);
         let application_admission = Arc::new(AtomicBool::new(true));
+        let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+        let blobs = SelectedBlobHandle::new(
+            application_sender.clone(),
+            blob_policy_sender,
+            application_admission.clone(),
+            services.authority.identity(),
+            services.authority.mission_authority_id(),
+        );
         let (control_sender, control_receiver) = mpsc::channel(CONTROL_COMMAND_CAPACITY);
         let (ordered_event_contact_sender, ordered_event_contact_receiver) =
             mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
@@ -59535,6 +53829,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -59610,6 +53905,31 @@ mod tests {
             .await
             .expect("application lease poll deadline")
             .expect("application lease polled");
+
+        if blob_policy_while_blocked {
+            let interests = vec![aster_redb_store::BlobReceiveInterest::new(
+                services.topic.clone(),
+                services.scope.clone(),
+            )];
+            timeout(
+                Duration::from_secs(3),
+                blobs.replace_blob_receive_interests(interests.clone()),
+            )
+            .await
+            .expect("Blob policy must bypass the queued subscription and active contact lease")
+            .unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(3), blobs.blob_receive_interests())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                interests
+            );
+            assert!(
+                lease_observer.try_recv().is_err(),
+                "ordinary subscription must remain blocked"
+            );
+        }
 
         if exercise_nonterminal_exit {
             let contact = Arc::new(StalledOrderedContact::default());
@@ -59715,25 +54035,31 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_read_policy_lease_retains_fifo_position() {
-        assert_application_policy_lease_retains_fifo_position(false, false, false).await;
+        assert_application_policy_lease_retains_fifo_position(false, false, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_write_policy_lease_retains_fifo_position() {
-        assert_application_policy_lease_retains_fifo_position(true, false, false).await;
+        assert_application_policy_lease_retains_fifo_position(true, false, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_policy_lease_survives_nonterminal_scheduler_exit() {
-        assert_application_policy_lease_retains_fifo_position(false, true, false).await;
+        assert_application_policy_lease_retains_fifo_position(false, true, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_policy_lease_shutdown_drops_blocked_waiter() {
-        assert_application_policy_lease_retains_fifo_position(false, false, true).await;
+        assert_application_policy_lease_retains_fifo_position(false, false, true, false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn blob_receive_policy_bypasses_queued_subscription_and_contact_lease() {
+        assert_application_policy_lease_retains_fifo_position(true, false, false, true).await;
     }
 
     #[tokio::test]
@@ -60001,6 +54327,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -61289,86 +55616,8 @@ mod tests {
             .transfer_id
     }
 
-    fn assert_single_blob_recovery_retries_identical<F>(
-        cache: &AuthenticatedEventRouteCache,
-        expected_attempt: F,
-    ) where
-        F: Fn(&TestBlobAdmissionTrace) -> bool,
-    {
-        let trace = cache.blob_admission_trace();
-        let cleanup = trace
-            .iter()
-            .position(|step| matches!(step, TestBlobAdmissionTrace::RoutineCleanupComplete))
-            .expect("recovery trace includes routine cleanup");
-        assert!(cleanup > 0, "cleanup follows the rejected admission");
-        assert!(expected_attempt(&trace[cleanup - 1]));
-        assert_eq!(
-            trace.get(cleanup + 1),
-            Some(&TestBlobAdmissionTrace::PressureComplete)
-        );
-        assert_eq!(
-            trace.get(cleanup + 2),
-            Some(&TestBlobAdmissionTrace::CacheReconciled)
-        );
-        let retried = trace
-            .get(cleanup + 3)
-            .expect("recovery trace includes one admission retry");
-        assert!(expected_attempt(retried));
-        assert_eq!(
-            &trace[cleanup - 1],
-            retried,
-            "the retry must use the identical authenticated input"
-        );
-        assert_eq!(
-            trace
-                .iter()
-                .filter(|step| matches!(step, TestBlobAdmissionTrace::RoutineCleanupComplete))
-                .count(),
-            1
-        );
-        assert_eq!(
-            trace
-                .iter()
-                .filter(|step| matches!(step, TestBlobAdmissionTrace::PressureComplete))
-                .count(),
-            1
-        );
-        assert_eq!(
-            trace
-                .iter()
-                .filter(|step| matches!(step, TestBlobAdmissionTrace::CacheReconciled))
-                .count(),
-            1
-        );
-    }
-
-    fn completed_test_blob_plan(
-        store: &Store,
-        sealer: &mut ReferenceEnvelopeSealer,
-        source: BlobTransferId,
-    ) -> VerifiedBlobTransferPlan {
-        let stored = store
-            .get_blob(source)
-            .expect("completed test Blob lookup")
-            .expect("completed test Blob");
-        let route = sealer
-            .verify_blob(&stored.sealed)
-            .expect("verify completed test Blob route");
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = sealer
-            .verify_blob_content(route, &stored.sealed)
-            .expect("verify completed test Blob content")
-        else {
-            panic!("completed test Blob lost content access");
-        };
-        blob.transfer_plan(&manifest_bytes)
-            .expect("completed test Blob plan")
-    }
-
     #[test]
-    fn pressure_cache_reconciliation_removes_pending_memo_and_rejects_wrong_verifier() {
+    fn pressure_cache_reconciliation_removes_pending_claim_and_rejects_wrong_verifier() {
         let state = root("blob-pressure-cache-reconciliation");
         fs::create_dir_all(&state).expect("pressure cache state");
         let services = control_test_services([0xf1; 32]);
@@ -61384,7 +55633,7 @@ mod tests {
             &services.topic,
             &services.scope,
             1,
-            b"pressure pending memo fixture",
+            b"pressure pending claim fixture",
         );
         let unrelated = publish_test_blob(
             &store,
@@ -61399,66 +55648,42 @@ mod tests {
 
         let stored = store
             .get_blob(evicted)
-            .expect("memo fixture lookup")
-            .expect("memo fixture source");
+            .expect("claim fixture lookup")
+            .expect("claim fixture source");
         let route = verifier
             .verify_blob(&stored.sealed)
-            .expect("memo fixture route");
+            .expect("claim fixture route");
         let BlobContentVerification::ContentVerified {
             blob,
             manifest_bytes,
         } = verifier
             .verify_blob_content(route, &stored.sealed)
-            .expect("memo fixture content")
+            .expect("claim fixture content")
         else {
-            panic!("memo fixture lost content grant")
+            panic!("claim fixture lost content grant")
         };
         let projection = store
             .blob_source_projection(evicted)
-            .expect("memo fixture projection lookup")
-            .expect("memo fixture projection");
+            .expect("claim fixture projection lookup")
+            .expect("claim fixture projection");
         let depot_completion = store
             .blob_depot()
             .and_then(|mut depot| depot.completed_blob(&blob, &manifest_bytes))
-            .expect("memo fixture depot completion");
-        let content_completion = {
-            let depot = store.blob_depot().expect("memo fixture content depot");
-            let mut service = verifier
-                .blob_service_with_store(blob.scope(), blob.topic(), blob.key_epoch(), depot)
-                .expect("memo fixture content service");
-            service
-                .install_verified_manifest(&blob, &manifest_bytes)
-                .expect("activate memo fixture manifest");
-            service
-                .verify_blob_content_completion(&blob, &manifest_bytes)
-                .expect("memo fixture content completion")
-        };
+            .expect("claim fixture depot completion");
         let mut pending_claim = AuthenticatedBlobRouteClaim::from_verified(
             &store,
             &blob,
             &stored.sealed,
             &projection.source,
             projection.retention,
-            Some(depot_completion.clone()),
+            Some(depot_completion),
         )
         .expect("synthetic pending cache claim");
         pending_claim.retention = BlobSourceRetention::Pending;
         pending_claim.depot_completion = None;
         cache
-            .insert_blob(&verifier, pending_claim.clone())
+            .insert_blob(&verifier, pending_claim)
             .expect("cache pending claim");
-        cache
-            .insert_pending_blob_completion(
-                &verifier,
-                PendingBlobCompletionMemo::new(
-                    &pending_claim,
-                    depot_completion,
-                    content_completion,
-                )
-                .expect("valid pending completion memo"),
-            )
-            .expect("cache pending completion memo");
-
         let unrelated_stored = store
             .get_blob(unrelated)
             .expect("unrelated source lookup")
@@ -61505,952 +55730,16 @@ mod tests {
             Err(NodeError::Protocol(_))
         ));
         assert!(cache.has_blob_claim_for_test(evicted));
-        assert!(
-            cache
-                .get_pending_blob_completion(&verifier, evicted)
-                .expect("memo after rejected verifier")
-                .is_some()
-        );
 
         cache
             .remove_evicted_blobs(&verifier, &[evicted], &lifecycle)
             .expect("remove exact evicted cache state");
         assert!(!cache.has_blob_claim_for_test(evicted));
-        assert!(
-            cache
-                .get_pending_blob_completion(&verifier, evicted)
-                .expect("memo after exact removal")
-                .is_none()
-        );
         assert!(cache.has_blob_claim_for_test(unrelated));
 
         drop(lifecycle);
         drop(store);
         fs::remove_dir_all(state).expect("pressure cache cleanup");
-    }
-
-    #[tokio::test]
-    async fn remote_blob_pressure_reconciles_completed_cache_and_retries_once() {
-        // Break caught: carrier admission cannot recover a lower-priority
-        // physical variant while its completed authenticated route remains
-        // serveable, nor may it spin through a hidden retry loop.
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("pressure receiver mission");
-        let source_mission = missions.pop().expect("pressure source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        assert_eq!(receiver.credentials.mission_authority_id(), authority);
-        let topic = Topic::new("opaque").expect("pressure Blob topic");
-        let scope = Scope::new("test/runtime-contact").expect("pressure Blob scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-pressure-remote-source");
-        let receiver_state = root("blob-pressure-remote-receiver");
-        fs::create_dir_all(&source_state).expect("remote pressure source state");
-        fs::create_dir_all(&receiver_state).expect("remote pressure receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("remote pressure source store"),
-        );
-        let receiver_path = receiver_state.join(STORE_FILE);
-        let receiver_store = Arc::new(
-            Store::open_with_limits_and_blob_depot_limits_for_mission(
-                &receiver_path,
-                StoreLimits::default(),
-                BlobDepotLimits::new(1_000_000, 1, 2).expect("one-chunk remote pressure limits"),
-                authority,
-            )
-            .expect("remote pressure receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let evicted = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x61; 24 * 1024],
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x62; 24 * 1024],
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        assert!(receiver_cache.has_blob_claim_for_test(evicted));
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-
-        let mut fetched_ranges = 0usize;
-        for _ in 0..16 {
-            let (receiver_receipt, _) = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            fetched_ranges = fetched_ranges.saturating_add(receiver_receipt.blob_ranges_fetched);
-            if receiver_store
-                .get_blob(incoming)
-                .expect("incoming remote pressure lookup")
-                .is_some()
-            {
-                break;
-            }
-        }
-
-        assert!(fetched_ranges > 0);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 2);
-        assert_eq!(receiver_cache.blob_carrier_append_attempts(), 2);
-        assert_eq!(receiver_cache.blob_carrier_commit_attempts(), 1);
-        assert_eq!(receiver_cache.blob_promotion_attempts(), 1);
-        assert_single_blob_recovery_retries_identical(
-            &receiver_cache,
-            |step| matches!(step, TestBlobAdmissionTrace::Stage(source) if *source == incoming),
-        );
-        assert!(!receiver_cache.has_blob_claim_for_test(evicted));
-        assert!(receiver_cache.has_blob_claim_for_test(incoming));
-        assert!(
-            receiver_store
-                .get_blob(incoming)
-                .expect("completed incoming remote pressure lookup")
-                .is_some()
-        );
-        assert!(matches!(
-            receiver_store.get_blob(evicted),
-            Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-        ));
-
-        drop(receiver_cache);
-        drop(receiver_store);
-        let reopened = Store::open_with_limits_and_blob_depot_limits_for_mission(
-            &receiver_path,
-            StoreLimits::default(),
-            BlobDepotLimits::new(1_000_000, 1, 2)
-                .expect("reopened one-chunk remote pressure limits"),
-            authority,
-        )
-        .expect("reopen remote pressure receiver");
-        let reopened_cache = test_event_route_cache(&reopened, &receiver.credentials);
-        assert!(!reopened_cache.has_blob_claim_for_test(evicted));
-        assert!(reopened_cache.has_blob_claim_for_test(incoming));
-
-        drop(source_store);
-        drop(reopened);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("remote pressure cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_staging_pressure_evicts_actual_pending_memo_before_one_retry() {
-        // Break caught: staging pressure must retire an actual durable pending
-        // source and clear its real completion memo, not merely remove a
-        // synthetic pending-shaped claim over completed publication state.
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("staging receiver mission");
-        let source_mission = missions.pop().expect("staging source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("staging pressure topic");
-        let scope = Scope::new("test/runtime-contact").expect("staging pressure scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-staging-pressure-source");
-        let receiver_state = root("blob-staging-pressure-receiver");
-        fs::create_dir_all(&source_state).expect("staging pressure source state");
-        fs::create_dir_all(&receiver_state).expect("staging pressure receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("staging pressure source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_with_limits_and_blob_depot_limits_for_mission(
-                receiver_state.join(STORE_FILE),
-                StoreLimits::default(),
-                BlobDepotLimits::new(1_000_000, 2, 2)
-                    .expect("two physical staging-pressure variants"),
-                authority,
-            )
-            .expect("staging pressure receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let unrelated = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x73; 4 * 1024],
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let pending = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x74; 8 * 1024],
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let promotion_fault = install_test_blob_contact_fault(
-            receiver.credentials.identity(),
-            TestBlobContactFault::HoldPromotion,
-        );
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-
-        let mut memo = None;
-        for _ in 0..16 {
-            let _ = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            memo = receiver_cache
-                .get_pending_blob_completion(&receiver_verifier, pending)
-                .expect("actual pending completion memo lookup");
-            if memo.is_some() {
-                break;
-            }
-        }
-        assert!(
-            memo.is_some(),
-            "pending completion absent: fault={} stage={} append={} commit={} promotion={} recovery={} pending={}",
-            promotion_fault.fired.load(Ordering::Acquire),
-            receiver_cache.blob_stage_admission_attempts(),
-            receiver_cache.blob_carrier_append_attempts(),
-            receiver_cache.blob_carrier_commit_attempts(),
-            receiver_cache.blob_promotion_attempts(),
-            receiver_cache.blob_capacity_recovery_attempts(),
-            receiver_store
-                .pending_blob_source(pending)
-                .expect("diagnostic pending source lookup")
-                .is_some(),
-        );
-        let memo = memo.expect("checked actual pending completion memo");
-        assert!(promotion_fault.fired.load(Ordering::Acquire));
-        assert!(
-            receiver_store
-                .pending_blob_source(pending)
-                .expect("actual pending source lookup")
-                .is_some()
-        );
-        assert!(receiver_cache.has_blob_claim_for_test(pending));
-        assert!(receiver_cache.has_blob_claim_for_test(unrelated));
-
-        drop(receiver_cache);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        receiver_cache
-            .insert_pending_blob_completion(&receiver_verifier, memo)
-            .expect("restore actual pending memo into active cache");
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x75; 8 * 1024],
-        );
-        drop(source_cache);
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-
-        for _ in 0..16 {
-            let _ = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            if receiver_cache.has_blob_claim_for_test(incoming) {
-                break;
-            }
-        }
-
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 2);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert_single_blob_recovery_retries_identical(
-            &receiver_cache,
-            |step| matches!(step, TestBlobAdmissionTrace::Stage(source) if *source == incoming),
-        );
-        assert!(!receiver_cache.has_blob_claim_for_test(pending));
-        assert!(
-            receiver_cache
-                .get_pending_blob_completion(&receiver_verifier, pending)
-                .expect("evicted pending memo lookup")
-                .is_none()
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(pending)
-                .expect("evicted pending source lookup")
-                .is_none()
-        );
-        assert!(receiver_cache.has_blob_claim_for_test(unrelated));
-        assert!(receiver_cache.has_blob_claim_for_test(incoming));
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("staging pressure cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_carrier_commit_uses_staged_reservation_without_pressure() {
-        // Staging reserves the exact incoming depot chunk. Filling all remaining
-        // capacity afterwards cannot make carrier commit fail for capacity, so
-        // this boundary must neither run pressure recovery nor retry.
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("commit receiver mission");
-        let source_mission = missions.pop().expect("commit source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("commit pressure topic");
-        let scope = Scope::new("test/runtime-contact").expect("commit pressure scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-carrier-commit-pressure-source");
-        let receiver_state = root("blob-carrier-commit-pressure-receiver");
-        fs::create_dir_all(&source_state).expect("commit pressure source state");
-        fs::create_dir_all(&receiver_state).expect("commit pressure receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("commit pressure source store"),
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x7b; 4 * 1024],
-        );
-        let incoming_sealed = source_store
-            .get_blob(incoming)
-            .expect("commit pressure incoming lookup")
-            .expect("commit pressure incoming source")
-            .sealed;
-        let receiver_store = Arc::new(
-            Store::open_with_limits_and_blob_depot_limits_for_mission(
-                receiver_state.join(STORE_FILE),
-                StoreLimits::default(),
-                BlobDepotLimits::new(1_000_000, 3, 3)
-                    .expect("three reserved commit-pressure variants"),
-                authority,
-            )
-            .expect("commit pressure receiver store"),
-        );
-        let staging_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        stage_test_pending_blob(
-            &receiver_store,
-            &staging_cache,
-            &receiver.credentials,
-            incoming,
-            &incoming_sealed,
-        );
-        drop(staging_cache);
-
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let evicted = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x7c; 4 * 1024],
-        );
-        let unrelated = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x7d; 4 * 1024],
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        assert!(
-            receiver_store
-                .pending_blob_source(incoming)
-                .expect("commit pressure pending lookup")
-                .is_some()
-        );
-
-        for _ in 0..16 {
-            let _ = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            if receiver_store
-                .get_blob(incoming)
-                .expect("committed incoming lookup")
-                .is_some()
-            {
-                break;
-            }
-        }
-
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 0);
-        assert_eq!(receiver_cache.blob_carrier_append_attempts(), 1);
-        assert_eq!(receiver_cache.blob_carrier_commit_attempts(), 1);
-        assert_eq!(receiver_cache.blob_promotion_attempts(), 1);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 0);
-        assert!(receiver_cache.has_blob_claim_for_test(evicted));
-        assert!(receiver_cache.has_blob_claim_for_test(unrelated));
-        assert!(receiver_cache.has_blob_claim_for_test(incoming));
-        assert!(
-            receiver_store
-                .get_blob(evicted)
-                .expect("reserved commit leaves lower-priority route")
-                .is_some()
-        );
-        assert!(
-            receiver_store
-                .get_blob(incoming)
-                .expect("completed committed incoming lookup")
-                .is_some()
-        );
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("commit pressure cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_promotion_pressure_reconciles_and_retries_once() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("promotion receiver mission");
-        let source_mission = missions.pop().expect("promotion source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("promotion pressure topic");
-        let scope = Scope::new("test/runtime-contact").expect("promotion pressure scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-promotion-pressure-source");
-        let receiver_state = root("blob-promotion-pressure-receiver");
-        fs::create_dir_all(&source_state).expect("promotion pressure source state");
-        fs::create_dir_all(&receiver_state).expect("promotion pressure receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("promotion pressure source store"),
-        );
-        let constrained = StoreLimits::new(
-            MAX_CONTROL_ITEMS + CUSTODY_EMERGENCY_ITEM_RESERVE + 6,
-            DEFAULT_MAX_TOTAL_PAYLOAD_BYTES,
-        )
-        .expect("three completed Blobs at the promotion boundary");
-        let receiver_store = Arc::new(
-            Store::open_with_limits_for_mission(
-                receiver_state.join(STORE_FILE),
-                constrained,
-                authority,
-            )
-            .expect("promotion pressure receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let evicted = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x76; 4 * 1024],
-        );
-        let unrelated = publish_test_blob_with_priority_and_operation_suffix(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x76; 4 * 1024],
-            b"/promotion-unrelated-1",
-        );
-        let unrelated_two = publish_test_blob_with_priority_and_operation_suffix(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x76; 4 * 1024],
-            b"/promotion-unrelated-2",
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x77; 4 * 1024],
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-
-        for _ in 0..16 {
-            let _ = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            if receiver_store
-                .pending_blob_source(incoming)
-                .expect("promotion pending source lookup")
-                .is_none()
-                && receiver_store
-                    .get_blob(incoming)
-                    .expect("promotion incoming lookup")
-                    .is_some()
-            {
-                break;
-            }
-        }
-
-        assert!(
-            receiver_store
-                .pending_blob_source(incoming)
-                .expect("final promotion pending lookup")
-                .is_none(),
-            "promotion remained pending: stage={} append={} commit={} promotion={} recovery={} low_claim={} low_projection={} unrelated_claims=({}, {})",
-            receiver_cache.blob_stage_admission_attempts(),
-            receiver_cache.blob_carrier_append_attempts(),
-            receiver_cache.blob_carrier_commit_attempts(),
-            receiver_cache.blob_promotion_attempts(),
-            receiver_cache.blob_capacity_recovery_attempts(),
-            receiver_cache.has_blob_claim_for_test(evicted),
-            receiver_store
-                .blob_source_projection(evicted)
-                .expect("diagnostic low projection")
-                .is_some(),
-            receiver_cache.has_blob_claim_for_test(unrelated),
-            receiver_cache.has_blob_claim_for_test(unrelated_two),
-        );
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 1);
-        assert_eq!(receiver_cache.blob_carrier_append_attempts(), 1);
-        assert_eq!(receiver_cache.blob_carrier_commit_attempts(), 1);
-        assert_eq!(receiver_cache.blob_promotion_attempts(), 2);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert_single_blob_recovery_retries_identical(
-            &receiver_cache,
-            |step| matches!(step, TestBlobAdmissionTrace::Promotion(source) if *source == incoming),
-        );
-        assert!(!receiver_cache.has_blob_claim_for_test(evicted));
-        assert!(receiver_cache.has_blob_claim_for_test(unrelated));
-        assert!(receiver_cache.has_blob_claim_for_test(unrelated_two));
-        assert!(receiver_cache.has_blob_claim_for_test(incoming));
-        assert!(
-            receiver_store
-                .get_blob(incoming)
-                .expect("completed promotion incoming lookup")
-                .is_some()
-        );
-        assert!(matches!(
-            receiver_store.get_blob(evicted),
-            Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-        ));
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("promotion pressure cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_staging_retry_propagates_injected_invariant() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("staging retry receiver mission");
-        let source_mission = missions.pop().expect("staging retry source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("staging retry topic");
-        let scope = Scope::new("test/runtime-contact").expect("staging retry scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-staging-retry-invariant-source");
-        let receiver_state = root("blob-staging-retry-invariant-receiver");
-        fs::create_dir_all(&source_state).expect("staging retry source state");
-        fs::create_dir_all(&receiver_state).expect("staging retry receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("staging retry source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("staging retry receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let evicted = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x81; 4 * 1024],
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x82; 4 * 1024],
-        );
-        let retry_fault = install_test_blob_contact_fault(
-            receiver.credentials.identity(),
-            TestBlobContactFault::StageCapacityThenRetryCoherence,
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-
-        let (receiver_result, _) = blob_contact_test_pair_with_caches_results(
-            Arc::clone(&source_store),
-            source_mission.credentials.clone(),
-            interests(),
-            Arc::clone(&source_cache),
-            Arc::clone(&receiver_store),
-            receiver.credentials.clone(),
-            interests(),
-            Arc::clone(&receiver_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-
-        assert!(matches!(
-            receiver_result,
-            Err(NodeError::FatalBlobCoherence(ref message))
-                if message.contains("staging retry coherence failure")
-        ));
-        assert!(retry_fault.exhausted());
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 2);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert!(!receiver_cache.has_blob_claim_for_test(evicted));
-        assert!(!receiver_cache.has_blob_claim_for_test(incoming));
-
-        drop(source_cache);
-        drop(receiver_cache);
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("staging retry cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_promotion_retry_propagates_injected_invariant() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("promotion retry receiver mission");
-        let source_mission = missions.pop().expect("promotion retry source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("promotion retry topic");
-        let scope = Scope::new("test/runtime-contact").expect("promotion retry scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-promotion-retry-invariant-source");
-        let receiver_state = root("blob-promotion-retry-invariant-receiver");
-        fs::create_dir_all(&source_state).expect("promotion retry source state");
-        fs::create_dir_all(&receiver_state).expect("promotion retry receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("promotion retry source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("promotion retry receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let evicted = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Routine,
-            &[0x85; 4 * 1024],
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Flash,
-            &[0x85; 4 * 1024],
-        );
-        let retry_fault = install_test_blob_contact_fault(
-            receiver.credentials.identity(),
-            TestBlobContactFault::PromotionCapacityThenRetryCoherence,
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-
-        let mut receiver_error = None;
-        for _ in 0..16 {
-            let (receiver_result, _) = blob_contact_test_pair_with_caches_results(
-                Arc::clone(&source_store),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                Arc::clone(&receiver_store),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            if let Err(error) = receiver_result {
-                receiver_error = Some(error);
-                break;
-            }
-        }
-
-        assert!(
-            matches!(
-                &receiver_error,
-                Some(NodeError::FatalBlobCoherence(message))
-                    if message.contains("promotion retry coherence failure")
-            ),
-            "unexpected promotion retry result: {receiver_error:?}; fault_exhausted={} stage={} append={} commit={} promotion={} recovery={} pending={} incoming_claim={} evicted_claim={}",
-            retry_fault.exhausted(),
-            receiver_cache.blob_stage_admission_attempts(),
-            receiver_cache.blob_carrier_append_attempts(),
-            receiver_cache.blob_carrier_commit_attempts(),
-            receiver_cache.blob_promotion_attempts(),
-            receiver_cache.blob_capacity_recovery_attempts(),
-            receiver_store
-                .pending_blob_source(incoming)
-                .expect("promotion retry pending diagnostic")
-                .is_some(),
-            receiver_cache.has_blob_claim_for_test(incoming),
-            receiver_cache.has_blob_claim_for_test(evicted),
-        );
-        assert!(retry_fault.exhausted());
-        assert_eq!(receiver_cache.blob_stage_admission_attempts(), 1);
-        assert_eq!(receiver_cache.blob_carrier_append_attempts(), 0);
-        assert_eq!(receiver_cache.blob_carrier_commit_attempts(), 0);
-        assert_eq!(receiver_cache.blob_promotion_attempts(), 2);
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert!(!receiver_cache.has_blob_claim_for_test(evicted));
-        assert!(!receiver_cache.has_blob_claim_for_test(incoming));
-
-        drop(source_cache);
-        drop(receiver_cache);
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("promotion retry cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn remote_blob_insufficient_pressure_preserves_original_deferral_without_retry() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("insufficient receiver mission");
-        let source_mission = missions.pop().expect("insufficient source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").expect("insufficient Blob topic");
-        let scope = Scope::new("test/runtime-contact").expect("insufficient Blob scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-pressure-insufficient-source");
-        let receiver_state = root("blob-pressure-insufficient-receiver");
-        fs::create_dir_all(&source_state).expect("insufficient source state");
-        fs::create_dir_all(&receiver_state).expect("insufficient receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("insufficient source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_with_limits_and_blob_depot_limits_for_mission(
-                receiver_state.join(STORE_FILE),
-                StoreLimits::default(),
-                BlobDepotLimits::new(1_000_000, 4, 1).expect("insufficient one-variant limits"),
-                authority,
-            )
-            .expect("insufficient receiver store"),
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        let retained = publish_test_blob_with_priority(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Priority,
-            &[0x71; 8 * 1024],
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let incoming = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            Priority::Priority,
-            &[0x72; 8 * 1024],
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-
-        let (receiver_receipt, _) = blob_contact_test_pair_with_caches(
-            source_store.clone(),
-            source_mission.credentials.clone(),
-            interests(),
-            source_cache,
-            receiver_store.clone(),
-            receiver.credentials.clone(),
-            interests(),
-            Arc::clone(&receiver_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-
-        assert_eq!(receiver_cache.blob_capacity_recovery_attempts(), 1);
-        assert!(receiver_receipt.blob_deferred > 0);
-        assert!(receiver_cache.has_blob_claim_for_test(retained));
-        assert!(!receiver_cache.has_blob_claim_for_test(incoming));
-        assert!(
-            receiver_store
-                .get_blob(retained)
-                .expect("retained equal-priority lookup")
-                .is_some()
-        );
-        assert!(
-            receiver_store
-                .get_blob(incoming)
-                .expect("unadmitted equal-priority lookup")
-                .is_none()
-        );
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("insufficient pressure cleanup");
-        }
     }
 
     #[test]
@@ -62772,138 +56061,6 @@ mod tests {
     }
 
     #[test]
-    fn completed_blob_claim_rejects_mixed_capability_and_repairs_retention_exactly() {
-        let state = root("blob-completion-capability-binding");
-        fs::create_dir_all(&state).expect("completion capability state");
-        let services = control_test_services([0xdb; 32]);
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("completion capability store");
-        let mut verifier = open_test_sealer(&services.member);
-        let source_a = publish_test_blob(
-            &store,
-            &mut verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            b"first exact completed Blob capability",
-        );
-        let source_b = publish_test_blob(
-            &store,
-            &mut verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            b"second distinct completed Blob capability",
-        );
-        let stored_a = store
-            .get_blob(source_a)
-            .expect("first completed lookup")
-            .expect("first completed Blob");
-        let route_a = verifier
-            .verify_blob(&stored_a.sealed)
-            .expect("first completed route");
-        let BlobContentVerification::ContentVerified {
-            blob: blob_a,
-            manifest_bytes: manifest_a,
-        } = verifier
-            .verify_blob_content(route_a, &stored_a.sealed)
-            .expect("first completed content")
-        else {
-            panic!("first completed Blob lost content access")
-        };
-        let stored_b = store
-            .get_blob(source_b)
-            .expect("second completed lookup")
-            .expect("second completed Blob");
-        let route_b = verifier
-            .verify_blob(&stored_b.sealed)
-            .expect("second completed route");
-        let BlobContentVerification::ContentVerified {
-            blob: blob_b,
-            manifest_bytes: manifest_b,
-        } = verifier
-            .verify_blob_content(route_b, &stored_b.sealed)
-            .expect("second completed content")
-        else {
-            panic!("second completed Blob lost content access")
-        };
-        let completion_b = store
-            .blob_depot()
-            .and_then(|mut depot| depot.completed_blob(&blob_b, &manifest_b))
-            .expect("second exact depot completion");
-        let completion_a = store
-            .blob_depot()
-            .and_then(|mut depot| depot.completed_blob(&blob_a, &manifest_a))
-            .expect("first exact depot completion");
-        let projection_a = store
-            .blob_source_projection(source_a)
-            .expect("first projection lookup")
-            .expect("first completed projection");
-        assert!(matches!(
-            AuthenticatedBlobRouteClaim::from_verified(
-                &store,
-                &blob_a,
-                &stored_a.sealed,
-                &projection_a.source,
-                projection_a.retention,
-                Some(completion_b),
-            ),
-            Err(NodeError::Protocol(_))
-        ));
-
-        let mut stale_pending = AuthenticatedBlobRouteClaim::from_verified(
-            &store,
-            &blob_a,
-            &stored_a.sealed,
-            &projection_a.source,
-            projection_a.retention,
-            Some(completion_a),
-        )
-        .expect("inject stale pending cache class");
-        stale_pending.retention = BlobSourceRetention::Pending;
-        stale_pending.depot_completion = None;
-        let cache = AuthenticatedEventRouteCache::empty_for_store(&verifier, &store)
-            .expect("retention repair cache");
-        cache
-            .insert_blob(&verifier, stale_pending)
-            .expect("cache stale pending class");
-        let repaired = repair_blob_sender_cache_miss(
-            &store,
-            &mut verifier,
-            &cache,
-            &projection_a.source,
-            BlobContactMode::DurableOnly,
-        )
-        .expect("repair completed cache class")
-        .expect("completed source remains retained");
-        assert!(repaired.matches_retention(projection_a.retention));
-        assert!(repaired.depot_completion.is_some());
-        let cached = cache
-            .get_blob(&verifier, source_a)
-            .expect("repaired cache lookup")
-            .expect("repaired cache claim");
-        assert!(cached.matches_retention(projection_a.retention));
-        assert!(cached.depot_completion.is_some());
-        store
-            .blob_depot()
-            .and_then(|mut depot| {
-                depot.recheck_completion(
-                    cached
-                        .depot_completion
-                        .as_ref()
-                        .expect("completed cache capability"),
-                )
-            })
-            .expect("repaired completion remains physically valid");
-        drop(manifest_a);
-        drop(store);
-        fs::remove_dir_all(state).expect("completion capability cleanup");
-    }
-
-    #[test]
     fn startup_mints_one_lightweight_completion_per_distinct_blob_variant() {
         let state = root("blob-startup-distinct-variant-completions");
         fs::create_dir_all(&state).expect("startup distinct-variant state");
@@ -62946,982 +56103,10 @@ mod tests {
         fs::remove_dir_all(state).expect("startup distinct-variant cleanup");
     }
 
-    #[test]
-    fn network_blob_postcommit_cache_failures_are_actor_fatal() {
-        let services = control_test_services([0xdc; 32]);
-        let source_state = root("blob-postcommit-fatal-source");
-        let receiver_state = root("blob-postcommit-fatal-receiver");
-        for state in [&source_state, &receiver_state] {
-            fs::create_dir_all(state).expect("postcommit fatal state");
-        }
-        let source_store = Store::open_for_mission(
-            source_state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("postcommit source store");
-        let receiver_store = Store::open_for_mission(
-            receiver_state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("postcommit receiver store");
-        let mut source_verifier = open_test_sealer(&services.member);
-        let source = publish_test_blob(
-            &source_store,
-            &mut source_verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            &[0x5c; 32 * 1024],
-        );
-        let sealed = source_store
-            .get_blob(source)
-            .expect("postcommit source lookup")
-            .expect("postcommit source")
-            .sealed;
-        let mut receiver_verifier = open_test_sealer(&services.other);
-        let route = receiver_verifier
-            .verify_blob(&sealed)
-            .expect("postcommit received route");
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = receiver_verifier
-            .verify_blob_content(route, &sealed)
-            .expect("postcommit received content")
-        else {
-            panic!("postcommit receiver lacks content grant")
-        };
-        let plan = blob
-            .transfer_plan(&manifest_bytes)
-            .expect("postcommit received plan");
-        let policy = receiver_store
-            .control_policy_snapshot()
-            .expect("postcommit receiver policy");
-        assert_eq!(
-            receiver_store
-                .stage_verified_blob_source_with_policy(&policy, &blob, &sealed, &plan)
-                .expect("durable pending stage"),
-            BlobSourceStageOutcome::Inserted
-        );
-        let mut exhausted =
-            AuthenticatedEventRouteCache::empty_for_store(&receiver_verifier, &receiver_store)
-                .expect("exhausted stage cache");
-        exhausted.blob_capacity = 0;
-        let stage_error = cache_staged_blob_after_transition(
-            &receiver_store,
-            &mut receiver_verifier,
-            &exhausted,
-            source,
-            &blob,
-            &manifest_bytes,
-            &sealed,
-        )
-        .expect_err("post-stage cache failure must be fatal");
-        assert!(matches!(stage_error, NodeError::FatalBlobCoherence(_)));
-        assert!(actor_fatal_contact_error(
-            &stage_error,
-            receiver_verifier.identity()
-        ));
-
-        let cache =
-            AuthenticatedEventRouteCache::empty_for_store(&receiver_verifier, &receiver_store)
-                .expect("abort reconciliation cache");
-        let projection = receiver_store
-            .blob_source_projection(source)
-            .expect("pending projection lookup")
-            .expect("pending projection");
-        let pending = AuthenticatedBlobRouteClaim::from_verified(
-            &receiver_store,
-            &blob,
-            &sealed,
-            &projection.source,
-            projection.retention,
-            None,
-        )
-        .expect("pending exact cache claim");
-        cache
-            .insert_blob(&receiver_verifier, pending.clone())
-            .expect("cache pending exact claim");
-        let mut conflicting_abort = pending;
-        conflicting_abort.metadata_fingerprint[0] ^= 0x80;
-        let lifecycle = cache.lock_blob_lifecycle().expect("abort lifecycle lock");
-        assert!(
-            receiver_store
-                .abort_pending_blob_source(source)
-                .expect("durable pending abort")
-        );
-        let abort_error = reconcile_blob_cache_after_successful_pending_abort(
-            &receiver_store,
-            &mut receiver_verifier,
-            &cache,
-            &conflicting_abort,
-            &lifecycle,
-        )
-        .expect_err("post-abort cache failure must be fatal");
-        assert!(matches!(abort_error, NodeError::FatalBlobCoherence(_)));
-        assert!(actor_fatal_contact_error(
-            &abort_error,
-            receiver_verifier.identity()
-        ));
-        drop(lifecycle);
-
-        let completed = source_store
-            .get_blob(source)
-            .expect("completed promotion source lookup")
-            .expect("completed promotion source");
-        let projection = source_store
-            .blob_source_projection(source)
-            .expect("completed promotion projection lookup")
-            .expect("completed promotion projection");
-        let route = source_verifier
-            .verify_blob(&completed.sealed)
-            .expect("promotion source route");
-        let BlobContentVerification::ContentVerified {
-            blob: source_blob,
-            manifest_bytes: source_manifest,
-        } = source_verifier
-            .verify_blob_content(route, &completed.sealed)
-            .expect("promotion source content")
-        else {
-            panic!("promotion source lost content grant")
-        };
-        let completion = source_store
-            .blob_depot()
-            .and_then(|mut depot| depot.completed_blob(&source_blob, &source_manifest))
-            .expect("promotion source completion");
-        let promotion_cache =
-            AuthenticatedEventRouteCache::empty_for_store(&source_verifier, &source_store)
-                .expect("promotion cache");
-        let mut conflicting_promotion = AuthenticatedBlobRouteClaim::from_verified(
-            &source_store,
-            &source_blob,
-            &completed.sealed,
-            &projection.source,
-            projection.retention,
-            Some(completion.clone()),
-        )
-        .expect("inject pre-promotion cache claim");
-        conflicting_promotion.retention = BlobSourceRetention::Pending;
-        conflicting_promotion.depot_completion = None;
-        conflicting_promotion.manifest_digest[0] ^= 0x40;
-        promotion_cache
-            .insert_blob(&source_verifier, conflicting_promotion)
-            .expect("cache conflicting pre-promotion claim");
-        let promotion_error = cache_promoted_blob_after_contact_transition(
-            &source_store,
-            &source_verifier,
-            &promotion_cache,
-            source,
-            &source_blob,
-            completion,
-            BlobContactMode::DurableOnly,
-        )
-        .expect_err("post-promotion cache failure must be fatal");
-        assert!(matches!(promotion_error, NodeError::FatalBlobCoherence(_)));
-        assert!(actor_fatal_contact_error(
-            &promotion_error,
-            source_verifier.identity()
-        ));
-
-        drop(receiver_store);
-        drop(source_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("postcommit fatal cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn oversized_blob_direct_range_is_withheld_before_authentication_or_depot_access() {
-        let services = control_test_services([0xdd; 32]);
-        let state = root("oversized-direct-blob-range");
-        fs::create_dir_all(&state).expect("oversized direct-range state");
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("oversized direct-range store");
-        let mut publisher = open_test_sealer(&services.member);
-        let source = publish_test_blob(
-            &store,
-            &mut publisher,
-            &services.topic,
-            &services.scope,
-            1,
-            &[0x39; 32 * 1024],
-        );
-        let oversized_len = MAX_NETWORK_BLOB_BYTES
-            .checked_add(1)
-            .expect("network Blob bound has increment space");
-        let oversized_source = publish_test_blob(
-            &store,
-            &mut publisher,
-            &services.topic,
-            &services.scope,
-            1,
-            &[0x3a; 32 * 1024],
-        );
-        assert_ne!(source, oversized_source);
-        let range_capacity = install_test_blob_contact_fault(
-            services.member.identity(),
-            TestBlobContactFault::RangeLeaseCapacity,
-        );
-        let StartupEventVerification {
-            mut verifier,
-            historical_verifier,
-            cache,
-            policy: _,
-        } = open_startup_event_verifier_and_cache(&store, &services.member)
-            .expect("bounded direct-range startup proof");
-        drop(historical_verifier);
-        let stored = store
-            .get_blob(source)
-            .expect("bounded direct-range source lookup")
-            .expect("bounded direct-range source");
-        let route = verifier
-            .verify_blob(&stored.sealed)
-            .expect("bounded direct-range route");
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = verifier
-            .verify_blob_content(route, &stored.sealed)
-            .expect("bounded direct-range content")
-        else {
-            panic!("bounded direct-range source lost content grant")
-        };
-        let plan = blob
-            .transfer_plan(&manifest_bytes)
-            .expect("bounded direct-range plan");
-        let object = BlobCarrierObjectId::new(
-            plan.carrier_id(0)
-                .expect("bounded direct-range carrier")
-                .wire_bytes(),
-        )
-        .expect("bounded direct-range object");
-        let total_len = plan
-            .carrier_total_len(object.as_bytes())
-            .expect("bounded direct-range total");
-        let requested_len = u32::try_from(
-            total_len
-                .min(u64::try_from(MAX_BLOB_NETWORK_RANGE_BYTES).expect("range bound fits u64")),
-        )
-        .expect("bounded request length");
-
-        let configured =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]);
-        let peer_verifier = open_test_sealer(&services.other);
-        let peer_interest = protected_blob_interest(&store, &peer_verifier, &configured, true)
-            .expect("bounded peer Blob interest");
-        let proof = *peer_interest
-            .selector(&services.topic, &services.scope)
-            .expect("bounded peer selector")
-            .content_proof();
-
-        let (initiator, client_hello) = ReferenceSessionInitiator::start(
-            services
-                .other
-                .fresh_bundle()
-                .expect("direct-range peer session bundle"),
-        )
-        .expect("start direct-range peer session");
-        let responder = ReferenceSessionResponder::open(
-            services
-                .member
-                .fresh_bundle()
-                .expect("direct-range source session bundle"),
-        )
-        .expect("open direct-range source session");
-        let (responder, server_hello) = responder
-            .receive_client(&client_hello)
-            .expect("source authenticates direct-range peer hello");
-        let (initiator, client_auth) = initiator
-            .receive_server(&server_hello)
-            .expect("peer authenticates direct-range source hello");
-        let (source_session, server_finished) = responder
-            .receive_client_auth(&client_auth)
-            .expect("source authenticates direct-range peer session");
-        let _peer_session = initiator
-            .receive_finished(&server_finished)
-            .expect("peer authenticates direct-range source session");
-        let peer = source_session.peer_identity();
-        let commitments = source_session.peer_route_grant_commitments().to_vec();
-        assert_eq!(peer, services.other.identity());
-
-        let lane_lock = Arc::new(RwLock::new(()));
-        let lane_guard = EventLaneGuard::capture(
-            lane_lock.read_owned().await,
-            &store,
-            verifier.identity(),
-            peer,
-            0,
-        )
-        .expect("bounded direct-range lane guard");
-        let original = cache
-            .get_blob(&verifier, source)
-            .expect("bounded direct-range cache lookup")
-            .expect("bounded direct-range cache claim");
-        let oversized = cache
-            .get_blob(&verifier, oversized_source)
-            .expect("oversized direct-range cache lookup")
-            .expect("oversized direct-range cache claim")
-            .with_total_len_for_test(oversized_len);
-        cache
-            .insert_blob_claim_for_test(&verifier, oversized.clone())
-            .expect("inject synthetic oversized direct-range claim");
-        assert_eq!(oversized.total_len, oversized_len);
-        assert!(!blob_claim_fits_network_bound(&oversized));
-        let malformed = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                serve_verified_blob_range(
-                    &store,
-                    &lane_guard,
-                    &mut verifier,
-                    peer,
-                    &commitments,
-                    &peer_interest,
-                    source,
-                    object,
-                    total_len,
-                    1,
-                    1,
-                    &proof,
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect_err("unaligned one-byte direct range is rejected");
-        assert!(matches!(malformed, NodeError::Protocol(_)));
-        assert_eq!(cache.blob_range_source_authentications(), 0);
-        assert_eq!(cache.blob_range_depot_rechecks(), 0);
-
-        assert!(blob_projection_fits_network_bound(&original.projection()));
-        assert!(!blob_projection_fits_network_bound(&oversized.projection()));
-        assert_eq!(cache.blob_source_row_loads(), 0);
-        assert_eq!(cache.blob_source_authentications(), 0);
-        assert_eq!(cache.blob_source_depot_authenticated_opens(), 0);
-        let oversized_snapshot = AuthenticatedMutableSenderSnapshot::new_blob(BTreeMap::from([(
-            oversized_source,
-            oversized,
-        )]));
-        let oversized_source_error = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                load_verified_mutable_for_peer(
-                    &store,
-                    &mut verifier,
-                    &oversized_snapshot,
-                    MutableTransferId::Blob(oversized_source),
-                    peer,
-                    &commitments,
-                    MutableReceiveInterest::Blob(&peer_interest),
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect_err("oversized source envelope is withheld before exact row work");
-        assert!(matches!(oversized_source_error, NodeError::Protocol(_)));
-        assert_eq!(cache.blob_source_row_loads(), 0);
-        assert_eq!(cache.blob_source_authentications(), 0);
-        assert_eq!(cache.blob_source_depot_authenticated_opens(), 0);
-        let withheld = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                serve_verified_blob_range(
-                    &store,
-                    &lane_guard,
-                    &mut verifier,
-                    peer,
-                    &commitments,
-                    &peer_interest,
-                    oversized_source,
-                    object,
-                    total_len,
-                    0,
-                    requested_len,
-                    &proof,
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect("oversized direct source request is ordinary unavailability");
-        assert!(withheld.is_none());
-        assert_eq!(cache.blob_range_source_authentications(), 0);
-        assert_eq!(cache.blob_range_depot_rechecks(), 0);
-
-        let saturated = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                serve_verified_blob_range(
-                    &store,
-                    &lane_guard,
-                    &mut verifier,
-                    peer,
-                    &commitments,
-                    &peer_interest,
-                    source,
-                    object,
-                    total_len,
-                    0,
-                    requested_len,
-                    &proof,
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect("range lease saturation is ordinary unavailability");
-        assert!(saturated.is_none());
-        assert!(range_capacity.fired.load(Ordering::Acquire));
-
-        let served = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                serve_verified_blob_range(
-                    &store,
-                    &lane_guard,
-                    &mut verifier,
-                    peer,
-                    &commitments,
-                    &peer_interest,
-                    source,
-                    object,
-                    total_len,
-                    0,
-                    requested_len,
-                    &proof,
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect("bounded direct source request remains serviceable")
-            .expect("bounded direct source range");
-        assert_eq!(served.len(), requested_len as usize);
-        assert_eq!(cache.blob_range_source_authentications(), 2);
-        assert_eq!(cache.blob_range_depot_rechecks(), 2);
-
-        let bounded_snapshot =
-            AuthenticatedMutableSenderSnapshot::new_blob(BTreeMap::from([(source, original)]));
-        let served_source = CONTACT_EVENT_ROUTE_CACHE
-            .scope(cache.clone(), async {
-                load_verified_mutable_for_peer(
-                    &store,
-                    &mut verifier,
-                    &bounded_snapshot,
-                    MutableTransferId::Blob(source),
-                    peer,
-                    &commitments,
-                    MutableReceiveInterest::Blob(&peer_interest),
-                    BlobContactMode::DurableOnly,
-                )
-            })
-            .await
-            .expect("bounded source envelope remains serviceable");
-        assert_eq!(served_source, stored.sealed);
-        assert_eq!(cache.blob_source_row_loads(), 1);
-        assert_eq!(cache.blob_source_authentications(), 1);
-        assert_eq!(cache.blob_source_depot_authenticated_opens(), 0);
-
-        drop(store);
-        fs::remove_dir_all(state).expect("oversized direct-range cleanup");
-    }
-
-    #[test]
-    #[ignore = "qualification allocates and encrypts a valid local Blob above the 64 MiB network limit"]
-    fn qualify_valid_local_blob_above_network_limit() {
-        let services = control_test_services([0xdc; 32]);
-        let state = root("qualify-local-blob-above-network-limit");
-        fs::create_dir_all(&state).expect("oversized qualification state");
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("oversized qualification store");
-        let mut publisher = open_test_sealer(&services.member);
-        let oversized_len = MAX_NETWORK_BLOB_BYTES
-            .checked_add(1)
-            .expect("network Blob bound has increment space");
-        let plaintext =
-            vec![0x3a; usize::try_from(oversized_len).expect("network Blob bound fits usize")];
-        let source = publish_test_blob(
-            &store,
-            &mut publisher,
-            &services.topic,
-            &services.scope,
-            1,
-            &plaintext,
-        );
-        let retained = store
-            .blob_source_projection(source)
-            .expect("oversized qualification projection")
-            .expect("oversized qualification retained source");
-        assert_eq!(retained.source.total_len, oversized_len);
-        assert!(!blob_projection_fits_network_bound(&retained.source));
-
-        drop(store);
-        fs::remove_dir_all(state).expect("oversized qualification cleanup");
-    }
-
-    macro_rules! blob_contact_coherence_cases {
-        ($($name:ident => $fault:expr),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_blob_contact_coherence_fault($fault).await;
-                }
-            )+
-        };
-    }
-
-    blob_contact_coherence_cases! {
-        live_blob_contact_post_stage_fault_sends_no_result_and_closes_actor => TestBlobContactFault::PostStage,
-        live_blob_contact_post_promotion_fault_sends_no_result_and_closes_actor => TestBlobContactFault::PostPromotion,
-        live_blob_contact_post_abort_fault_sends_no_result_and_closes_actor => TestBlobContactFault::PostAbort,
-        live_blob_contact_sender_projection_mismatch_sends_no_result_and_closes_actor => TestBlobContactFault::SenderProjectionMismatch,
-        live_blob_contact_sender_sealed_mismatch_sends_no_result_and_closes_actor => TestBlobContactFault::SenderSealedMismatch,
-        live_blob_contact_range_postcheck_fault_sends_no_result_and_closes_actor => TestBlobContactFault::RangePostcheck,
-        live_blob_contact_pending_completion_fault_sends_no_result_and_closes_actor => TestBlobContactFault::PendingCompletion,
-        live_blob_contact_stage_coherence_fault_sends_no_result_and_closes_actor => TestBlobContactFault::StageCoherence,
-        live_blob_contact_append_coherence_fault_sends_no_result_and_closes_actor => TestBlobContactFault::AppendCoherence,
-    }
-
-    async fn assert_blob_contact_coherence_fault(fault: TestBlobContactFault) {
-        use crate::application::ApplicationErrorKind;
-
-        let root = root(&format!("live-blob-contact-fatal-{fault:?}"));
-        let source_state = root.join("source");
-        let receiver_state = root.join("receiver");
-        fs::create_dir_all(&root).expect("contact-fatal Blob root");
-        let services = control_test_services([0xf0 + fault as u8; 32]);
-        let source_mission = IssuedMission {
-            identity: services.member.identity(),
-            credentials: services.member,
-        };
-        let receiver_mission = IssuedMission {
-            identity: services.other.identity(),
-            credentials: services.other,
-        };
-        let source_carrier = {
-            let identity = NodeIdentity::load_or_create(&source_state)
-                .expect("contact-fatal source carrier identity");
-            let id = identity.id();
-            drop(identity);
-            id
-        };
-        let receiver_carrier = {
-            let identity = NodeIdentity::load_or_create(&receiver_state)
-                .expect("contact-fatal receiver carrier identity");
-            let id = identity.id();
-            drop(identity);
-            id
-        };
-        #[cfg(unix)]
-        for state in [&source_state, &receiver_state] {
-            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
-                .expect("owner-only contact-fatal state");
-        }
-        let topic = services.topic;
-        let scope = services.scope;
-        // These hooks exercise the semantic-v8/Profile-4 compatibility lane.
-        // Seed that historical storage shape directly: the public Blob API now
-        // creates only native Profile-5 packs and must not manufacture a legacy
-        // projection for a v8 contact.
-        let source_store = Store::open_for_mission(
-            source_state.join(STORE_FILE),
-            source_mission.credentials.mission_authority_id(),
-        )
-        .expect("open contact-fatal source fixture");
-        publish_test_blob(
-            &source_store,
-            &mut open_test_sealer(&source_mission.credentials),
-            &topic,
-            &scope,
-            1,
-            &vec![0x6d; MAX_BLOB_NETWORK_RANGE_BYTES + 1],
-        );
-        drop(source_store);
-
-        let target_is_source = matches!(
-            fault,
-            TestBlobContactFault::SenderProjectionMismatch
-                | TestBlobContactFault::SenderSealedMismatch
-                | TestBlobContactFault::RangePostcheck
-        );
-        let fault_state = install_test_blob_contact_fault(
-            if target_is_source {
-                source_mission.identity
-            } else {
-                receiver_mission.identity
-            },
-            fault,
-        );
-        let source_address = SocketAddr::from(([127, 0, 0, 1], 0));
-        let receiver_address = source_address;
-        let interests =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
-        let source_config = NodeConfig {
-            state: source_state,
-            bind: source_address,
-            mission: source_mission.credentials,
-            peers: vec![MissionExpectedPeer {
-                carrier: ExpectedPeer {
-                    id: receiver_carrier,
-                    address: receiver_address,
-                },
-                mission: receiver_mission.identity,
-            }],
-            mutable_interests: interests.clone(),
-            sync_interval: Duration::from_millis(10),
-            run_for: None,
-            application: NodeApplication::Relay,
-        };
-        let receiver_config = NodeConfig {
-            state: receiver_state,
-            bind: receiver_address,
-            mission: receiver_mission.credentials,
-            peers: vec![MissionExpectedPeer {
-                carrier: ExpectedPeer {
-                    id: source_carrier,
-                    address: source_address,
-                },
-                mission: source_mission.identity,
-            }],
-            mutable_interests: interests,
-            sync_interval: Duration::from_millis(10),
-            run_for: None,
-            application: NodeApplication::Relay,
-        };
-        let (source_running, receiver_running) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(start_test_pair(
-                source_config,
-                receiver_config,
-                source_carrier,
-                receiver_carrier,
-            )),
-        )
-        .await;
-        let (faulted, peer) = if target_is_source {
-            (source_running, receiver_running)
-        } else {
-            (receiver_running, source_running)
-        };
-        let retained = faulted.selected_events();
-        let error = timeout(Duration::from_secs(20), faulted.wait())
-            .await
-            .unwrap_or_else(|_| panic!("{fault:?} did not terminate its actor"))
-            .expect_err("contact coherence fault must terminate the actor");
-        assert!(
-            matches!(error, NodeError::FatalBlobCoherence(_)),
-            "unexpected {fault:?} terminal error: {error}"
-        );
-        assert!(
-            fault_state.fired.load(Ordering::Acquire),
-            "{fault:?} injection did not reach its durable transition; actor terminated with {error}"
-        );
-        assert_eq!(
-            fault_state
-                .result_frames_after_fault
-                .load(Ordering::Acquire),
-            0,
-            "{fault:?} constructed a result/ACK after the fatal transition"
-        );
-        assert_eq!(
-            retained
-                .status()
-                .await
-                .expect_err("faulted actor closes retained application admission")
-                .kind(),
-            ApplicationErrorKind::StateUnavailable
-        );
-        let _ = timeout(Duration::from_secs(5), peer.shutdown())
-            .await
-            .unwrap_or_else(|_| panic!("{fault:?} peer did not quiesce"));
-        fs::remove_dir_all(root).expect("contact-fatal Blob cleanup");
-    }
-
-    include!("runtime/blob_ranges_stream_lanes_tests.rs");
-    include!("runtime/blob_ranges_stream_boundary_tests.rs");
-    include!("runtime/blob_ranges_stream_live_tests.rs");
-
-    #[tokio::test]
-    async fn blob_ranges_stream_completes_multiple_ranges_in_one_contact() {
-        blob_ranges_stream_completion_case(None).await;
-    }
-
-    #[tokio::test]
-    async fn blob_ranges_stream_interrupted_after_first_append_reopens_missing_only() {
-        blob_ranges_stream_completion_case(Some(false)).await;
-    }
-
-    #[tokio::test]
-    async fn blob_ranges_stream_interrupted_before_first_append_reopens_missing_only() {
-        blob_ranges_stream_completion_case(Some(true)).await;
-    }
-
-    async fn blob_ranges_stream_completion_case(interrupt: Option<bool>) {
-        let mut missions = issue_missions(2);
-        let a = missions.pop().unwrap();
-        let b = missions.pop().unwrap();
-        let authority = a.credentials.mission_authority_id();
-        let topic = Topic::new("opaque").unwrap();
-        let scope = Scope::new("test/runtime-contact").unwrap();
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let a_root = root(&format!("blob-stream-source-{interrupt:?}"));
-        let b_root = root(&format!("blob-stream-receiver-{interrupt:?}"));
-        fs::create_dir_all(&a_root).unwrap();
-        fs::create_dir_all(&b_root).unwrap();
-        let a_store =
-            Arc::new(Store::open_for_mission(a_root.join(STORE_FILE), authority).unwrap());
-        let mut b_store =
-            Arc::new(Store::open_for_mission(b_root.join(STORE_FILE), authority).unwrap());
-        let plaintext = vec![0x5a; MAX_BLOB_NETWORK_RANGE_BYTES + 1];
-        let source = publish_test_blob(
-            &a_store,
-            &mut open_test_sealer(&a.credentials),
-            &topic,
-            &scope,
-            1,
-            &plaintext,
-        );
-        assert_eq!(
-            b_store
-                .blob_carrier_fetch_cursor(a.credentials.identity())
-                .unwrap(),
-            None,
-            "carrier cursor starts unset before any authenticated terminal"
-        );
-        let mut committed_prefix = 0;
-        if let Some(before_append) = interrupt {
-            let fault = blob_ranges_stream_test::install(&a_store, &b_store, before_append);
-            let transfer = tokio::spawn({
-                let a_store = a_store.clone();
-                let b_store = b_store.clone();
-                let a_mission = a.credentials.clone();
-                let b_mission = b.credentials.clone();
-                let interests = interests();
-                async move {
-                    blob_contact_test_pair(
-                        a_store,
-                        a_mission,
-                        interests.clone(),
-                        b_store,
-                        b_mission,
-                        interests,
-                    )
-                    .await
-                }
-            });
-            tokio::time::timeout(Duration::from_secs(10), async {
-                fault.sender_paused.notified().await;
-                fault.receiver_paused.notified().await;
-            })
-            .await
-            .expect("both endpoints paused with first range in flight and no terminal");
-            let pending = b_store.pending_blob_source(source).unwrap().unwrap();
-            let status = pending.carriers.iter().find_map(|carrier| {
-                b_store
-                    .blob_carrier_prefix_status(source, carrier.object)
-                    .unwrap()
-            });
-            committed_prefix = status.map_or(0, |status| status.prefix_len());
-            assert_eq!(
-                committed_prefix,
-                if before_append {
-                    0
-                } else {
-                    MAX_BLOB_NETWORK_RANGE_BYTES as u64
-                }
-            );
-            assert!(b_store.get_blob(source).unwrap().is_none());
-            assert_eq!(
-                b_store
-                    .blob_carrier_fetch_cursor(a.credentials.identity())
-                    .unwrap(),
-                None,
-                "accepted prefix without a terminal is cursor-neutral"
-            );
-            fault.release_sender.notify_one();
-            fault.release_receiver.notify_one();
-            assert!(
-                transfer.await.is_err(),
-                "in-flight contact must fail, not settle"
-            );
-            blob_ranges_stream_test::remove(&a_store);
-            blob_ranges_stream_test::remove(&b_store);
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while Arc::strong_count(&b_store) != 1 || Arc::strong_count(&a_store) != 1 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("failed contact releases both Store handles");
-            drop(b_store);
-            b_store =
-                Arc::new(Store::open_for_mission(b_root.join(STORE_FILE), authority).unwrap());
-            let pending = b_store.pending_blob_source(source).unwrap().unwrap();
-            let prefix: u64 = pending
-                .carriers
-                .iter()
-                .filter_map(|carrier| {
-                    b_store
-                        .blob_carrier_prefix_status(source, carrier.object)
-                        .unwrap()
-                })
-                .map(|status| status.prefix_len())
-                .sum();
-            assert_eq!(prefix, committed_prefix);
-        }
-        let plan =
-            completed_test_blob_plan(&a_store, &mut open_test_sealer(&a.credentials), source);
-        let carrier_ids: Vec<_> = plan.carrier_ids().collect();
-        assert_eq!(
-            carrier_ids.len(),
-            1,
-            "multi-range completion fixture uses one carrier"
-        );
-        let encrypted_total = plan
-            .carrier_total_len(&carrier_ids[0].wire_bytes())
-            .unwrap();
-        let expected_ranges =
-            (encrypted_total - committed_prefix).div_ceil(MAX_BLOB_NETWORK_RANGE_BYTES as u64);
-        let (received, _, sender_cache, _) = blob_contact_test_pair(
-            a_store.clone(),
-            a.credentials.clone(),
-            interests(),
-            b_store.clone(),
-            b.credentials.clone(),
-            interests(),
-        )
-        .await;
-        assert_eq!(
-            received.blob_ranges_fetched as u64, expected_ranges,
-            "resume fetches exactly the missing ciphertext ranges: {received:?}"
-        );
-        assert_eq!(sender_cache.blob_range_source_authentications(), 1);
-        assert_eq!(
-            sender_cache.blob_range_depot_rechecks(),
-            received.blob_ranges_fetched as u64
-        );
-        if interrupt.is_some() {
-            assert_eq!(received.fetched, 0, "resume reuses authenticated source");
-        }
-        assert_eq!(
-            received.blob_bytes_fetched as u64,
-            encrypted_total - committed_prefix
-        );
-        assert_eq!(
-            received.duplicates, 0,
-            "resume requests only missing ciphertext"
-        );
-        assert_eq!(b_store.blob_inventory().unwrap(), vec![source]);
-        let terminal_cursor = b_store
-            .blob_carrier_fetch_cursor(a.credentials.identity())
-            .unwrap()
-            .expect("valid terminal rotates the exact object cursor once");
-        assert_eq!(terminal_cursor.source(), source);
-        let stored = b_store.get_blob(source).unwrap().unwrap();
-        let mut sealer = open_test_sealer(&b.credentials);
-        let route = sealer.verify_blob(&stored.sealed).unwrap();
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = sealer.verify_blob_content(route, &stored.sealed).unwrap()
-        else {
-            panic!("content grant")
-        };
-        let mut service = sealer
-            .blob_service_with_store(&scope, &topic, 1, b_store.blob_depot().unwrap())
-            .unwrap();
-        service
-            .install_verified_manifest(&blob, &manifest_bytes)
-            .unwrap();
-        let mut actual = Vec::new();
-        service
-            .reader_for_verified(&blob)
-            .unwrap()
-            .stream_into(&mut actual)
-            .unwrap();
-        assert_eq!(actual, plaintext);
-        drop(service);
-        drop(a_store);
-        drop(b_store);
-        fs::remove_dir_all(a_root).unwrap();
-        fs::remove_dir_all(b_root).unwrap();
-    }
-
-    async fn blob_contact_test_pair(
-        server_store: Arc<Store>,
-        server_mission: UnprotectedReferenceMission,
-        server_interests: MutableSourceInterests,
-        client_store: Arc<Store>,
-        client_mission: UnprotectedReferenceMission,
-        client_interests: MutableSourceInterests,
-    ) -> (
-        PeerReceipt,
-        PeerReceipt,
-        Arc<AuthenticatedEventRouteCache>,
-        Arc<AuthenticatedEventRouteCache>,
-    ) {
-        let server_cache = test_event_route_cache(&server_store, &server_mission);
-        let client_cache = test_event_route_cache(&client_store, &client_mission);
-        let (client_receipt, server_receipt) = blob_contact_test_pair_with_caches(
-            server_store,
-            server_mission,
-            server_interests,
-            Arc::clone(&server_cache),
-            client_store,
-            client_mission,
-            client_interests,
-            Arc::clone(&client_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-        (client_receipt, server_receipt, server_cache, client_cache)
-    }
+    use super::blob_receive_policy_test_hooks::Boundary as StreamBoundary;
+    include!("runtime/blob_receive_policy_tests.rs");
 
     const BLOB_CONTACT_TEST_CLIENT_CLOCK_ID: [u8; 16] = [0xb2; 16];
-
-    fn prime_remote_blob_policy_for_pressure(store: &Store) {
-        const BLOB_MAINTENANCE_CLASSES: u64 = 6;
-        const POLICY_SETUP_AND_COMPLETION_UNITS: u64 = 6;
-        let stats = store.blob_stats().expect("remote pressure priming stats");
-        let root_count = stats
-            .publications
-            .checked_add(stats.pending_sources)
-            .expect("remote pressure priming root count fits u64");
-        let bound = BLOB_MAINTENANCE_CLASSES
-            .checked_mul(
-                root_count
-                    .checked_add(POLICY_SETUP_AND_COMPLETION_UNITS)
-                    .expect("remote pressure priming unit count fits u64"),
-            )
-            .expect("remote pressure priming turn bound fits u64");
-        let sample = CustodySample {
-            clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-            tick_ms: 0,
-        };
-        for _ in 0..bound {
-            store
-                .run_blob_maintenance_turn_with_sample(
-                    blob_maintenance_runtime_budget(),
-                    Some(sample),
-                )
-                .expect("prime remote Blob policy before pressure retry");
-        }
-    }
 
     #[allow(clippy::too_many_arguments)]
     async fn blob_contact_test_pair_with_caches(
@@ -63984,101 +56169,8 @@ mod tests {
         Result<CompletedPeerContact, NodeError>,
         Result<CompletedPeerContact, NodeError>,
     ) {
-        blob_contact_test_pair_with_caches_results_and_finalization_delays(
-            server_store,
-            server_mission,
-            server_interests,
-            server_cache,
-            client_store,
-            client_mission,
-            client_interests,
-            client_cache,
-            server_bridge,
-            client_bridge,
-            server_reconciliation_exchanges_before_defer,
-            client_reconciliation_exchanges_before_defer,
-            preaccounted_contact_items,
-            None,
-            None,
-            0,
-            0,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn blob_contact_test_pair_with_settlement_harness(
-        server_store: Arc<Store>,
-        server_mission: UnprotectedReferenceMission,
-        server_interests: MutableSourceInterests,
-        server_cache: Arc<AuthenticatedEventRouteCache>,
-        client_store: Arc<Store>,
-        client_mission: UnprotectedReferenceMission,
-        client_interests: MutableSourceInterests,
-        client_cache: Arc<AuthenticatedEventRouteCache>,
-        server_harness: TestBlobSettlementHarness,
-        client_harness: TestBlobSettlementHarness,
-    ) -> (
-        Result<CompletedPeerContact, NodeError>,
-        Result<CompletedPeerContact, NodeError>,
-    ) {
-        blob_contact_test_pair_with_caches_results_and_finalization_delays(
-            server_store,
-            server_mission,
-            server_interests,
-            server_cache,
-            client_store,
-            client_mission,
-            client_interests,
-            client_cache,
-            None,
-            None,
-            None,
-            None,
-            0,
-            None,
-            None,
-            0,
-            0,
-            None,
-            None,
-            Some(server_harness),
-            Some(client_harness),
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn blob_contact_test_pair_with_caches_results_and_finalization_delays(
-        server_store: Arc<Store>,
-        server_mission: UnprotectedReferenceMission,
-        server_interests: MutableSourceInterests,
-        server_cache: Arc<AuthenticatedEventRouteCache>,
-        client_store: Arc<Store>,
-        client_mission: UnprotectedReferenceMission,
-        client_interests: MutableSourceInterests,
-        client_cache: Arc<AuthenticatedEventRouteCache>,
-        server_bridge: Option<SelectedEventBridgeHandle>,
-        client_bridge: Option<SelectedEventBridgeHandle>,
-        server_reconciliation_exchanges_before_defer: Option<usize>,
-        client_reconciliation_exchanges_before_defer: Option<usize>,
-        preaccounted_contact_items: usize,
-        server_finalization_delay_ms: Option<u64>,
-        client_finalization_delay_ms: Option<u64>,
-        server_clock_tick_ms: u64,
-        client_clock_tick_ms: u64,
-        server_receive_fault: Option<TestBlobReceiveFault>,
-        client_receive_fault: Option<TestBlobReceiveFault>,
-        server_settlement_harness: Option<TestBlobSettlementHarness>,
-        client_settlement_harness: Option<TestBlobSettlementHarness>,
-    ) -> (
-        Result<CompletedPeerContact, NodeError>,
-        Result<CompletedPeerContact, NodeError>,
-    ) {
+        server_interests.seed_blob_fixture(&server_store, Some(&server_cache));
+        client_interests.seed_blob_fixture(&client_store, Some(&client_cache));
         let (server_owner, server) = bind_owned_direct_test_endpoint().await;
         let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_policy = Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal));
@@ -64089,45 +56181,27 @@ mod tests {
             let peer = MissionPeerBinding::new(client.id(), client_mission.identity());
             let allowed = BTreeSet::from([client.id()]);
             async move {
-                let connection = endpoint
-                    .accept(&allowed)
-                    .await
-                    .expect("accept Blob carrier");
-                TEST_BLOB_SETTLEMENT_HARNESS
+                let connection = endpoint.accept(&allowed).await.expect("accept carrier");
+                TEST_PREACCOUNTED_CONTACT_ITEMS
                     .scope(
-                        server_settlement_harness.unwrap_or_default(),
-                        TEST_BLOB_RECEIVE_FAULT.scope(
-                            std::cell::Cell::new(server_receive_fault),
-                            TEST_BLOB_FINALIZATION_DELAY_MS.scope(
-                                std::cell::Cell::new(server_finalization_delay_ms),
-                                TEST_PREACCOUNTED_CONTACT_ITEMS.scope(
-                                    std::cell::Cell::new(preaccounted_contact_items),
-                                    with_test_contact_hooks(
-                                        server_reconciliation_exchanges_before_defer,
-                                        Vec::new(),
-                                        Box::pin(serve_connection_with_forwarding(
-                                            InboundContact {
-                                                store: server_store,
-                                                connection,
-                                                mission: server_mission,
-                                                expected_peer: Some(peer),
-                                                #[cfg(feature = "nearby-discovery")]
-                                                automatic_admission: None,
-                                                policy_lock: Arc::new(RwLock::new(())),
-                                                emission_policy: server_policy,
-                                                custody_clock: NodeCustodyClock::injected(
-                                                    [0xb1; 16],
-                                                    server_clock_tick_ms,
-                                                    0,
-                                                ),
-                                                event_route_cache: server_cache,
-                                                event_bridge: server_bridge,
-                                                mutable_interests: server_interests,
-                                            },
-                                        )),
-                                    ),
-                                ),
-                            ),
+                        std::cell::Cell::new(preaccounted_contact_items),
+                        with_test_contact_hooks(
+                            server_reconciliation_exchanges_before_defer,
+                            Vec::new(),
+                            Box::pin(serve_connection_with_forwarding(InboundContact {
+                                store: server_store,
+                                connection,
+                                mission: server_mission,
+                                expected_peer: Some(peer),
+                                #[cfg(feature = "nearby-discovery")]
+                                automatic_admission: None,
+                                policy_lock: Arc::new(RwLock::new(())),
+                                emission_policy: server_policy,
+                                custody_clock: NodeCustodyClock::injected([0xb1; 16], 0, 0),
+                                event_route_cache: server_cache,
+                                event_bridge: server_bridge,
+                                mutable_interests: server_interests,
+                            })),
                         ),
                     )
                     .await
@@ -64136,54 +56210,45 @@ mod tests {
         let snapshot = client_policy.snapshot().expect("client policy snapshot");
         let client_receipt = with_default_test_semantic_version(
             SEMANTIC_PROTOCOL_V8,
-            TEST_BLOB_SETTLEMENT_HARNESS.scope(
-                client_settlement_harness.unwrap_or_default(),
-                TEST_BLOB_RECEIVE_FAULT.scope(
-                    std::cell::Cell::new(client_receive_fault),
-                    TEST_BLOB_FINALIZATION_DELAY_MS.scope(
-                        std::cell::Cell::new(client_finalization_delay_ms),
-                        TEST_PREACCOUNTED_CONTACT_ITEMS.scope(
-                            std::cell::Cell::new(preaccounted_contact_items),
-                            with_test_contact_hooks(
-                                client_reconciliation_exchanges_before_defer,
-                                Vec::new(),
-                                Box::pin(sync_once_with_forwarding(
-                                    &client,
-                                    OutboundContact {
-                                        store: client_store,
-                                        mission: client_mission,
-                                        peer: MissionExpectedPeer {
-                                            carrier: ExpectedPeer {
-                                                id: server.id(),
-                                                address: port_loopback(&server),
-                                            },
-                                            mission: server_mission_id,
-                                        }
-                                        .into(),
-                                        #[cfg(feature = "nearby-discovery")]
-                                        automatic_admission: None,
-                                        policy_lock: Arc::new(RwLock::new(())),
-                                        emission_policy: client_policy,
-                                        emission_snapshot: snapshot,
-                                        custody_clock: NodeCustodyClock::injected(
-                                            BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-                                            client_clock_tick_ms,
-                                            0,
-                                        ),
-                                        event_route_cache: client_cache,
-                                        event_bridge: client_bridge,
-                                        mutable_interests: client_interests,
-                                        controlled_relay: None,
-                                    },
-                                )),
+            TEST_PREACCOUNTED_CONTACT_ITEMS.scope(
+                std::cell::Cell::new(preaccounted_contact_items),
+                with_test_contact_hooks(
+                    client_reconciliation_exchanges_before_defer,
+                    Vec::new(),
+                    Box::pin(sync_once_with_forwarding(
+                        &client,
+                        OutboundContact {
+                            store: client_store,
+                            mission: client_mission,
+                            peer: MissionExpectedPeer {
+                                carrier: ExpectedPeer {
+                                    id: server.id(),
+                                    address: port_loopback(&server),
+                                },
+                                mission: server_mission_id,
+                            }
+                            .into(),
+                            #[cfg(feature = "nearby-discovery")]
+                            automatic_admission: None,
+                            policy_lock: Arc::new(RwLock::new(())),
+                            emission_policy: client_policy,
+                            emission_snapshot: snapshot,
+                            custody_clock: NodeCustodyClock::injected(
+                                BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
+                                0,
+                                0,
                             ),
-                        ),
-                    ),
+                            event_route_cache: client_cache,
+                            event_bridge: client_bridge,
+                            mutable_interests: client_interests,
+                            controlled_relay: None,
+                        },
+                    )),
                 ),
             ),
         )
         .await;
-        let server_receipt = server_task.await.expect("Blob server task");
+        let server_receipt = server_task.await.expect("server task");
         client_owner
             .shutdown()
             .await
@@ -64349,7 +56414,7 @@ mod tests {
         let full_event_capacity =
             event_transfer_capacity(&PeerReceipt::default(), Some(SEMANTIC_PROTOCOL_V7))
                 .expect("v7 Event capacity");
-        assert_eq!(full_event_capacity, MAX_CONTACT_ITEMS - 9);
+        assert_eq!(full_event_capacity, MAX_CONTACT_ITEMS - 6);
         let preaccounted_contact_items = full_event_capacity
             .checked_sub(EVENT_PAGE_TEST_CAPACITY)
             .expect("test Event capacity fits the production bound");
@@ -64391,7 +56456,7 @@ mod tests {
             let selector =
                 || SourceInterestSelector::new(topic.clone(), source_scope.clone(), false);
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
+                .with_test_blob_policy(vec![selector()])
         };
         let source_cache = test_event_route_cache(&source_store, &source_mission);
         let receiver_cache = test_event_route_cache(&receiver_store, &receiver_mission);
@@ -64434,8 +56499,8 @@ mod tests {
         assert!(source_receipt.bridge_remaining > 0);
         assert_eq!(receiver_receipt.bridge_applied, 1);
         assert_eq!(receiver_receipt.bridge_delivered, 1);
-        assert!(receiver_receipt.blob_ranges_fetched > 0);
-        assert!(receiver_receipt.blob_bytes_fetched > 0);
+        assert_eq!(receiver_receipt.blob_ranges_fetched, 0);
+        assert_eq!(receiver_receipt.blob_bytes_fetched, 0);
         assert!(
             receiver_store
                 .get_event(bridge_sources[0])
@@ -64458,14 +56523,14 @@ mod tests {
             receiver_store
                 .get_blob(blob_id)
                 .expect("receiver Blob lookup")
-                .is_some()
+                .is_none()
         );
         assert_eq!(
             receiver_store
                 .blob_stats()
                 .expect("receiver Blob stats")
                 .publications,
-            1
+            0
         );
 
         let (deferred_receiver, deferred_source) = blob_contact_test_pair_with_caches(
@@ -64571,7 +56636,7 @@ mod tests {
                 SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false)
             };
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
+                .with_test_blob_policy(vec![selector()])
         };
         let source_cache = test_event_route_cache(&source_store, &services.member);
         let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
@@ -64627,7 +56692,7 @@ mod tests {
             receiver_store
                 .get_blob(blob_id)
                 .expect("receiver Blob lookup")
-                .is_some()
+                .is_none()
         );
 
         drop(source_store);
@@ -64637,89 +56702,37 @@ mod tests {
     }
 
     #[test]
-    fn semantic_blob_profile_four_resolves_to_version_scoped_contact_mode() {
-        // Mutation caught: deriving finite eligibility from semantic-v8 alone
-        // or suppressing transfer after authenticated profile-4 negotiation
-        // would expose or starve the wrong source set.
-        let negotiated = |semantic_version, offer: TransferProfileOfferV1| {
-            let negotiated =
-                negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer)
-                    .expect("test transfer profiles negotiate");
-            V7TransferProfiles {
-                negotiated,
-                digest: [0; 32],
-            }
-        };
-        for semantic_version in [
-            MIN_BLOB_NETWORK_SEMANTIC_VERSION,
-            MIN_BLOB_NETWORK_SEMANTIC_VERSION + 1,
-        ] {
-            let mode = BlobTransferMode::from_authenticated_profiles(semantic_version, None)
-                .expect("v5-v6 durable-only Blob mode");
-            assert_eq!(mode, BlobTransferMode::Legacy(BlobContactMode::DurableOnly));
-            assert!(
-                !mode
-                    .legacy()
-                    .expect("legacy mode")
-                    .finite_transfer_enabled()
+    fn blob_selection_requires_semantic_v9_and_profile5() {
+        for semantic_version in [5, 6] {
+            assert_eq!(
+                BlobTransferMode::from_authenticated_profiles(semantic_version, None).unwrap(),
+                BlobTransferMode::Absent,
             );
         }
-        let v7 = negotiated(
+        for semantic_version in [
             SEMANTIC_PROTOCOL_V7,
-            TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V7)
-                .expect("v7 transfer offer"),
-        );
-        assert_eq!(
-            BlobTransferMode::from_authenticated_profiles(SEMANTIC_PROTOCOL_V7, Some(&v7))
-                .expect("v7 Blob mode"),
-            BlobTransferMode::Legacy(BlobContactMode::DurableOnly)
-        );
-        assert!(
-            negotiate_transfer_profiles_for_semantic_version(
-                SEMANTIC_PROTOCOL_V8,
-                &TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V8)
-                    .expect("v8 transfer offer"),
-                &TransferProfileOfferV1::legacy_only(),
-            )
-            .is_err(),
-            "semantic v8 must not fall back to the removed Blob carrier"
-        );
-        let v8_custody = negotiated(
             SEMANTIC_PROTOCOL_V8,
-            TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V8)
-                .expect("v8 transfer offer"),
-        );
-        let custody_mode =
-            BlobTransferMode::from_authenticated_profiles(SEMANTIC_PROTOCOL_V8, Some(&v8_custody))
-                .expect("v8 custody-capable stream mode");
-        assert_eq!(
-            custody_mode,
-            BlobTransferMode::Legacy(BlobContactMode::CustodyV1)
-        );
-        assert!(
-            custody_mode
-                .legacy()
-                .expect("legacy custody mode")
-                .finite_transfer_enabled()
-        );
-        assert!(matches!(
-            BlobTransferMode::from_authenticated_profiles(
-                SEMANTIC_PROTOCOL_V8 + 1,
-                Some(&v8_custody),
-            ),
-            Err(NodeError::Protocol(_))
-        ));
-
-        let v9_stream = negotiated(
             SEMANTIC_PROTOCOL_V9,
-            TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9)
-                .expect("v9 transfer offer"),
-        );
-        let stream_mode =
-            BlobTransferMode::from_authenticated_profiles(SEMANTIC_PROTOCOL_V9, Some(&v9_stream))
-                .expect("v9 streaming Blob mode");
-        assert_eq!(stream_mode, BlobTransferMode::StreamV1);
-        assert!(stream_mode.legacy().is_none());
+        ] {
+            let offer = TransferProfileOfferV1::for_semantic_version(semantic_version).unwrap();
+            let negotiated =
+                negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer)
+                    .unwrap();
+            let profiles = V7TransferProfiles {
+                negotiated,
+                digest: [0; 32],
+            };
+            assert_eq!(
+                BlobTransferMode::from_authenticated_profiles(semantic_version, Some(&profiles))
+                    .unwrap(),
+                if semantic_version == SEMANTIC_PROTOCOL_V9 {
+                    BlobTransferMode::StreamV1
+                } else {
+                    BlobTransferMode::Absent
+                },
+            );
+            assert!(BlobTransferMode::from_authenticated_profiles(semantic_version, None).is_err());
+        }
     }
 
     #[test]
@@ -64781,11 +56794,9 @@ mod tests {
         let peer_interest = protected_blob_interest(
             store.as_ref(),
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .expect("canonical peer interest");
@@ -64886,11 +56897,9 @@ mod tests {
         let interested = protected_blob_interest(
             &store,
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .unwrap();
@@ -65042,11 +57051,9 @@ mod tests {
         let peer_interest = protected_blob_interest(
             &store,
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .expect("finite peer interest");
@@ -65069,40 +57076,6 @@ mod tests {
         fs::remove_dir_all(state).expect("finite canonical inventory cleanup");
     }
 
-    #[test]
-    fn legacy_blob_remains_profile4_eligible_for_v8() {
-        // A retained Profile-4 publication remains available to a v8 peer, but
-        // its 64-KiB chunk projection must not be reinterpreted as a native
-        // Profile-5 pack.
-        let services = control_test_services([0xa6; 32]);
-        let state = root("canonical-dual-profile-eligibility");
-        fs::create_dir_all(&state).expect("dual-profile state");
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            services.member.mission_authority_id(),
-        )
-        .expect("dual-profile store");
-        let mut verifier = open_test_sealer(&services.member);
-        let publication = publish_test_blob(
-            &store,
-            &mut verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            &[0x7a; 2 * 64 * 1024],
-        );
-        let retained = store
-            .blob_source_projection(publication)
-            .expect("dual-profile projection")
-            .expect("dual-profile retained source");
-
-        assert!(blob_projection_fits_network_bound(&retained.source));
-        assert!(!blob_projection_fits_profile5_bound(&retained.source));
-
-        drop(store);
-        fs::remove_dir_all(state).expect("dual-profile cleanup");
-    }
-
     #[derive(Default)]
     struct NativeProfile5LifecycleScenario {
         ttl_ms: Option<u64>,
@@ -65114,6 +57087,9 @@ mod tests {
         expire_before_promotion: bool,
         revoke_before_promotion: bool,
         cancel_pending_data: bool,
+        cancel_receive_policy: bool,
+        cancel_during_checkpoint: bool,
+        cancel_at_finish: bool,
         sender_finalization_delay_ms: Option<u64>,
         source_clock_tick_ms: u64,
         fixture_override: Option<(&'static str, u8)>,
@@ -65135,6 +57111,48 @@ mod tests {
         if let Err(panic) = joined {
             std::panic::resume_unwind(panic);
         }
+    }
+
+    #[test]
+    fn blob_receive_policy_cancels_native_pipeline_while_sender_is_blocked() {
+        run_native_profile5_test(Box::pin(
+            assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
+                NativeProfile5LifecycleScenario {
+                    cancel_pending_data: true,
+                    cancel_receive_policy: true,
+                    fixture_override: Some(("policy-blocked-sender", 0x91)),
+                    ..Default::default()
+                },
+            ),
+        ));
+    }
+
+    #[test]
+    fn blob_receive_policy_waits_for_blocked_native_checkpoint_without_promoting() {
+        run_native_profile5_test(Box::pin(
+            assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
+                NativeProfile5LifecycleScenario {
+                    cancel_receive_policy: true,
+                    cancel_during_checkpoint: true,
+                    fixture_override: Some(("policy-blocked-checkpoint", 0x93)),
+                    ..Default::default()
+                },
+            ),
+        ));
+    }
+
+    #[test]
+    fn blob_receive_policy_cancels_native_finish_before_promotion() {
+        run_native_profile5_test(Box::pin(
+            assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
+                NativeProfile5LifecycleScenario {
+                    cancel_receive_policy: true,
+                    cancel_at_finish: true,
+                    fixture_override: Some(("policy-blocked-finish", 0x96)),
+                    ..Default::default()
+                },
+            ),
+        ));
     }
 
     #[test]
@@ -65385,6 +57403,9 @@ mod tests {
             expire_before_promotion,
             revoke_before_promotion,
             cancel_pending_data,
+            cancel_receive_policy,
+            cancel_during_checkpoint,
+            cancel_at_finish,
             sender_finalization_delay_ms,
             source_clock_tick_ms,
             fixture_override,
@@ -65608,7 +57629,9 @@ mod tests {
         let pipeline_probe = (expire_before_promotion
             || revoke_before_promotion
             || fail_after_receives.is_some()
-            || cancel_pending_data)
+            || cancel_pending_data
+            || cancel_during_checkpoint
+            || cancel_at_finish)
             .then(|| {
                 crate::stream_pipeline::PipelineTestProbe::install(
                     crate::stream_pipeline::StreamJobId::from_bytes(receiver_job),
@@ -65953,6 +57976,17 @@ mod tests {
             None
         };
 
+        let storage_gate = (cancel_during_checkpoint || cancel_at_finish).then(|| {
+            blob_receive_policy_test_hooks::install_boundary(
+                &source_store,
+                &target_store,
+                if cancel_at_finish {
+                    StreamBoundary::NativeReceiveTerminal
+                } else {
+                    StreamBoundary::NativeCheckpoint
+                },
+            )
+        });
         let sender_adapter = Arc::clone(&adapter);
         let sender_store = Arc::clone(&source_store);
         let sender_source = Arc::clone(&source);
@@ -65977,6 +58011,24 @@ mod tests {
         } else {
             tokio::spawn(sender_inner)
         };
+        let receive_policy_lease = if cancel_receive_policy {
+            target_route_cache
+                .blob_receive_policy
+                .replace(
+                    Arc::clone(&target_store),
+                    vec![aster_redb_store::BlobReceiveInterest::new(
+                        services.topic.clone(),
+                        services.scope.clone(),
+                    )],
+                )
+                .await
+                .unwrap();
+            target_route_cache
+                .blob_receive_policy
+                .register(&services.topic, &services.scope)
+        } else {
+            None
+        };
         let receiver_adapter = Arc::clone(&adapter);
         let receiver_store = Arc::clone(&target_store);
         let receiver_offer = Arc::clone(&offer);
@@ -65999,6 +58051,16 @@ mod tests {
                 (result, target_verifier)
             }),
         );
+        let receiver_inner = async move {
+            match receive_policy_lease {
+                Some(receive) => {
+                    blob_stream::ACTIVE_RECEIVE
+                        .scope(receive, receiver_inner)
+                        .await
+                }
+                None => receiver_inner.await,
+            }
+        };
         let receiver_handle = if let Some(hook) = promotion_hook {
             tokio::spawn(async move {
                 blob_stream::tests::with_native_profile5_prepromotion_hook(hook, receiver_inner)
@@ -66007,6 +58069,66 @@ mod tests {
         } else {
             tokio::spawn(receiver_inner)
         };
+
+        if let Some(gate) = storage_gate {
+            timeout(Duration::from_secs(10), gate.receiver_paused.notified())
+                .await
+                .expect("blocking checkpoint reached");
+            let setter = tokio::spawn({
+                let policy = target_route_cache.blob_receive_policy.clone();
+                let store = Arc::clone(&target_store);
+                async move { policy.replace(store, Vec::new()).await }
+            });
+            timeout(Duration::from_secs(5), async {
+                while !target_route_cache.blob_receive_policy.snapshot().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("policy switches while checkpoint is blocked");
+            if cancel_during_checkpoint {
+                assert!(
+                    !setter.is_finished(),
+                    "success must wait for the blocking commit"
+                );
+            }
+            {
+                let (released, changed) = &gate.storage_release;
+                *released.lock().unwrap() = true;
+                changed.notify_all();
+            }
+            timeout(Duration::from_secs(5), setter)
+                .await
+                .expect("setter joins outstanding commit")
+                .unwrap()
+                .unwrap();
+            let (received, _) = receiver_handle.await.unwrap();
+            assert!(received.is_err());
+            assert!(sender_handle.await.unwrap().is_err());
+            assert!(
+                target_store.get_blob(publication).unwrap().is_none(),
+                "cancelled commit must not promote"
+            );
+            let (_, checkpoint) = target_store
+                .resume_blob_upload_by_publication_id(publication_stream_id)
+                .unwrap()
+                .unwrap();
+            assert!(
+                checkpoint.durable_pack_checkpoint().is_some(),
+                "admitted database commit finishes before success"
+            );
+            drop(checkpoint);
+            let probe = pipeline_probe.as_ref().unwrap();
+            assert_eq!(probe.active_workers(), 0);
+            assert_eq!(probe.joined_workers(), probe.worker_exits());
+            blob_receive_policy_test_hooks::remove(&source_store);
+            blob_receive_policy_test_hooks::remove(&target_store);
+            drop(target_store);
+            drop(source_store);
+            fs::remove_dir_all(source_state).unwrap();
+            fs::remove_dir_all(target_state).unwrap();
+            return;
+        }
 
         if let Some(control) = pending_data_control {
             control.wait_entered().await;
@@ -66020,6 +58142,18 @@ mod tests {
             })
             .await
             .expect("native receiver map worker becomes active before cancellation");
+            if cancel_receive_policy {
+                timeout(
+                    Duration::from_secs(5),
+                    target_route_cache
+                        .blob_receive_policy
+                        .replace(Arc::clone(&target_store), Vec::new()),
+                )
+                .await
+                .expect("policy cancellation must join receiver without sender progress")
+                .unwrap();
+                assert_eq!(cancellation_probe.active_workers(), 0);
+            }
             sender_handle.abort();
             let cancelled = sender_handle
                 .await
@@ -66725,118 +58859,10 @@ mod tests {
         fs::remove_dir_all(target_state).expect("native Profile-5 target cleanup");
     }
 
-    #[tokio::test]
-    async fn custody_runtime_inventory_and_exact_load_omit_unsupported_received_provenance() {
-        // Mutation caught: using the all-visible visitor or projection for a
-        // custody contact inventories and reloads finite state whose received
-        // provenance was never admitted under exact semantic-v8/profile-4.
-        let services = control_test_services([0xc7; 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root("unsupported-custody-provenance-source");
-        let target_state = root("unsupported-custody-provenance-target");
-        fs::create_dir_all(&source_state).expect("unsupported source root");
-        fs::create_dir_all(&target_state).expect("unsupported target root");
-        let source = Store::open_for_mission(source_state.join(STORE_FILE), authority)
-            .expect("unsupported source store");
-        let target = Store::open_for_mission(target_state.join(STORE_FILE), authority)
-            .expect("unsupported target store");
-        let mut source_verifier = open_test_sealer(&services.member);
-        let transfer = publish_test_finite_blob(
-            &source,
-            &mut source_verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            b"unsupported received finite provenance",
-            600_000,
-            25,
-            CustodySample {
-                clock_id: [0xb1; 16],
-                tick_ms: 0,
-            },
-        );
-        let stored = source
-            .get_blob(transfer)
-            .expect("unsupported source lookup")
-            .expect("unsupported source exists");
-        let mut target_verifier = open_test_sealer(&services.other);
-        let route = target_verifier
-            .verify_blob(&stored.sealed)
-            .expect("unsupported source route verification");
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = target_verifier
-            .verify_blob_content(route, &stored.sealed)
-            .expect("unsupported source content verification")
-        else {
-            panic!("unsupported source lost content grant")
-        };
-        let plan = blob
-            .transfer_plan(&manifest_bytes)
-            .expect("unsupported source transfer plan");
-        let policy = target
-            .control_policy_snapshot()
-            .expect("unsupported target policy");
-        target
-            .test_stage_finite_blob_source_with_network_provenance_for_policy(
-                &policy,
-                &blob,
-                &stored.sealed,
-                &plan,
-                25,
-                CustodySample {
-                    clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-                    tick_ms: 0,
-                },
-                SEMANTIC_PROTOCOL_V8 + 1,
-                TransferProfileId::BlobRangesStreamV1 as u16,
-            )
-            .expect("stage unsupported received provenance");
-        let all_visible = target
-            .blob_source_projection(transfer)
-            .expect("all-visible unsupported projection")
-            .expect("unsupported provenance remains locally retained");
-        let digest = target.test_blob_logical_digest();
-        let cache = Arc::new(AuthenticatedEventRouteCache::empty(&target_verifier));
-
-        let snapshot = CONTACT_EVENT_ROUTE_CACHE
-            .scope(Arc::clone(&cache), async {
-                cached_mutable_sender_snapshot_for_contact(
-                    &target,
-                    &policy,
-                    &mut target_verifier,
-                    MutableClass::Blob,
-                    BlobContactMode::CustodyV1,
-                )
-            })
-            .await
-            .expect("custody snapshot omits unsupported provenance");
-        assert!(snapshot.blob_claim(transfer).is_none());
-        let repaired = repair_blob_sender_cache_miss(
-            &target,
-            &mut target_verifier,
-            &cache,
-            &all_visible.source,
-            BlobContactMode::CustodyV1,
-        )
-        .expect("custody exact cache repair omits unsupported provenance");
-        assert!(repaired.is_none());
-        assert!(matches!(
-            blob_source_projection_for_contact(&target, transfer, BlobContactMode::CustodyV1),
-            Err(StoreError::Blob(BlobStoreError::ReadPlanChanged))
-        ));
-        assert_eq!(target.test_blob_logical_digest(), digest);
-
-        drop((source, target));
-        fs::remove_dir_all(source_state).expect("unsupported source cleanup");
-        fs::remove_dir_all(target_state).expect("unsupported target cleanup");
-    }
-
     #[test]
     fn startup_restores_authenticated_local_finite_blob_evidence() {
         // Mutation caught: rebuilding the general local Blob cache from the
-        // contact-only durable projection silently discards authenticated
+        // contact-only view silently discards authenticated
         // finite evidence and makes legacy cleanup misclassify it as retired.
         let services = control_test_services([0xe5; 32]);
         let state = root("finite-blob-startup-cache");
@@ -66918,3754 +58944,6 @@ mod tests {
 
         drop(store);
         fs::remove_dir_all(state).expect("finite startup cleanup");
-    }
-
-    async fn assert_v5_v6_blob_intent_fails_before_blob_io(semantic_version: u16) {
-        // Mutation caught: silently omitting configured Blob intent on v5/v6,
-        // or retaining the removed one-range source/carrier lane, would either
-        // complete this contact or mutate Blob state before rejection.
-        let services = control_test_services([0xe3; 32]);
-        let authority = services.member.mission_authority_id();
-        assert_eq!(services.other.mission_authority_id(), authority);
-        let scope = services.scope.clone();
-        let topic = services.topic.clone();
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root(&format!("v{semantic_version}-legacy-blob-source"));
-        let receiver_state = root(&format!("v{semantic_version}-legacy-blob-receiver"));
-        fs::create_dir_all(&source_state).expect("legacy source state");
-        fs::create_dir_all(&receiver_state).expect("legacy receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("legacy source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("legacy receiver store"),
-        );
-        let mut source_sealer = open_test_sealer(&services.member);
-        let sample = CustodySample {
-            clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-            tick_ms: 0,
-        };
-        let finite = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            1,
-            b"finite must be omitted from legacy Blob contact",
-            600_000,
-            0,
-            sample,
-        );
-        let durable = publish_test_blob(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            1,
-            b"durable must progress despite omitted finite Blob",
-        );
-        let ineligible = publish_test_blob(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            1,
-            &[0xe4; 96 * 1024],
-        );
-        let ineligible_sealed = source_store
-            .get_blob(ineligible)
-            .expect("legacy ineligible source lookup")
-            .expect("legacy ineligible source")
-            .sealed;
-        let mut receiver_verifier = open_test_sealer(&services.other);
-        let receiver_cache = Arc::new(
-            AuthenticatedEventRouteCache::empty_for_store(&receiver_verifier, &receiver_store)
-                .expect("legacy ineligible receiver cache"),
-        );
-        stage_test_pending_blob(
-            &receiver_store,
-            &receiver_cache,
-            &services.other,
-            ineligible,
-            &ineligible_sealed,
-        );
-        let ineligible_plan =
-            completed_test_blob_plan(&source_store, &mut source_sealer, ineligible);
-        let ineligible_carrier = {
-            let mut depot = source_store
-                .blob_depot()
-                .expect("legacy ineligible source depot");
-            aster_mesh::BlobStore::begin_blob_with_lineage(
-                &mut depot,
-                ineligible_plan.manifest(),
-                ineligible_plan.physical_lineage(),
-            )
-            .expect("activate legacy ineligible carrier plan");
-            ineligible_plan
-                .build_carrier(&mut depot, 0)
-                .expect("build legacy ineligible carrier")
-        };
-        let ineligible_object =
-            BlobCarrierObjectId::new(ineligible_carrier.object_id().wire_bytes())
-                .expect("legacy ineligible carrier object");
-        let ineligible_total = u64::try_from(ineligible_carrier.bytes().len())
-            .expect("legacy ineligible carrier length");
-        let ineligible_prefix_len = ineligible_carrier
-            .bytes()
-            .len()
-            .min(MAX_BLOB_NETWORK_RANGE_BYTES);
-        assert!(ineligible_prefix_len < ineligible_carrier.bytes().len());
-        let receiver_policy = receiver_store
-            .control_policy_snapshot()
-            .expect("legacy ineligible receiver policy");
-        receiver_store
-            .append_blob_carrier_prefix_with_policy(
-                &receiver_policy,
-                ineligible,
-                ineligible_object,
-                ineligible_total,
-                0,
-                &ineligible_carrier.bytes()[..ineligible_prefix_len],
-            )
-            .expect("append legacy ineligible pending prefix");
-        let pending_before = receiver_store
-            .pending_blob_source(ineligible)
-            .expect("legacy ineligible pending source before contact")
-            .expect("legacy ineligible pending row");
-        let prefix_before = receiver_store
-            .blob_carrier_prefix_status(ineligible, ineligible_object)
-            .expect("legacy ineligible prefix before contact")
-            .expect("legacy ineligible prefix row");
-
-        let recipients = vec![
-            ScopeRekeyRecipient::member(
-                services.authority.identity(),
-                vec![services.topic.clone()],
-            )
-            .expect("legacy authority rekey recipient"),
-            ScopeRekeyRecipient::member(services.member.identity(), vec![services.topic.clone()])
-                .expect("legacy source rekey recipient"),
-            ScopeRekeyRecipient::member(services.other.identity(), vec![services.topic.clone()])
-                .expect("legacy receiver rekey recipient"),
-        ];
-        let mut authority = open_test_sealer(&services.authority);
-        let (rekey, _) = authority
-            .seal_chained_scope_rekey_control_from_registry(
-                &services.registry,
-                0,
-                services.scope.clone(),
-                1,
-                recipients,
-                1,
-                None,
-            )
-            .expect("seal legacy same-epoch rekey");
-        let rekey_id = ControlTransferId::new(
-            authority
-                .verify_control(&rekey)
-                .expect("verify legacy same-epoch rekey")
-                .envelope_id(),
-        );
-        for (store, verifier, peer) in [
-            (
-                source_store.as_ref(),
-                &mut source_sealer,
-                services.authority.identity(),
-            ),
-            (
-                receiver_store.as_ref(),
-                &mut receiver_verifier,
-                services.authority.identity(),
-            ),
-        ] {
-            assert_eq!(
-                accept_received_control(store, verifier, peer, rekey_id, &rekey)
-                    .expect("activate legacy same-epoch rekey")
-                    .activated,
-                1
-            );
-        }
-        let source_cache = test_event_route_cache(&source_store, &services.member);
-        source_store
-            .blob_source_projection(finite)
-            .expect("finite source projection")
-            .expect("finite source exists");
-        let source_stats_before = source_store
-            .blob_stats()
-            .expect("legacy source stats before contact");
-        let receiver_stats_before = receiver_store
-            .blob_stats()
-            .expect("legacy receiver stats before contact");
-        assert_eq!(
-            source_store
-                .blob_carrier_fetch_cursor(services.other.identity())
-                .expect("source cursor before contact"),
-            None
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_fetch_cursor(services.member.identity())
-                .expect("receiver cursor before contact"),
-            None
-        );
-
-        let (receiver_result, source_result) = with_test_semantic_version(
-            semantic_version,
-            Box::pin(blob_contact_test_pair_with_caches_results(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                source_cache,
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                receiver_cache,
-                None,
-                None,
-                None,
-                None,
-                0,
-            )),
-        )
-        .await;
-
-        for (role, result) in [("receiver", receiver_result), ("source", source_result)] {
-            match result {
-                Err(NodeError::Protocol(message)) => assert_eq!(
-                    message,
-                    "Blob transfer intent requires authenticated semantic protocol v7 or later",
-                    "{role} exact v5/v6 Blob rejection"
-                ),
-                other => panic!(
-                    "{role} v{semantic_version} Blob-intent contact did not fail exactly: {other:?}"
-                ),
-            }
-        }
-        assert!(
-            receiver_store
-                .blob_source_projection(finite)
-                .expect("legacy finite receiver projection")
-                .is_none(),
-            "legacy reconciliation must not disclose or stage finite Blob authority"
-        );
-        assert!(
-            receiver_store
-                .blob_source_projection(durable)
-                .expect("legacy durable receiver projection")
-                .is_none(),
-            "removed v5/v6 carrier must not stage durable Blob state"
-        );
-        assert_eq!(
-            source_store
-                .blob_stats()
-                .expect("source stats after contact"),
-            source_stats_before,
-            "unsupported carrier must not mutate source Blob state"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_stats()
-                .expect("receiver stats after contact"),
-            receiver_stats_before,
-            "unsupported carrier must not mutate receiver Blob state"
-        );
-        assert_eq!(
-            receiver_store
-                .pending_blob_source(ineligible)
-                .expect("legacy ineligible pending source after contact")
-                .expect("legacy ineligible pending row retained"),
-            pending_before,
-            "v5/v6 contact must not clean an ineligible pending Blob row"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_prefix_status(ineligible, ineligible_object)
-                .expect("legacy ineligible prefix after contact")
-                .expect("legacy ineligible prefix retained"),
-            prefix_before,
-            "v5/v6 contact must not remove or rewrite an ineligible Blob prefix"
-        );
-        assert_eq!(
-            source_store
-                .blob_carrier_fetch_cursor(services.other.identity())
-                .expect("source cursor after contact"),
-            None
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_fetch_cursor(services.member.identity())
-                .expect("receiver cursor after contact"),
-            None
-        );
-
-        let (receiver_non_blob, source_non_blob) = with_test_semantic_version(
-            semantic_version,
-            Box::pin(blob_contact_test_pair_with_caches_results(
-                source_store.clone(),
-                services.member.clone(),
-                MutableSourceInterests::default(),
-                test_event_route_cache(&source_store, &services.member),
-                receiver_store.clone(),
-                services.other.clone(),
-                MutableSourceInterests::default(),
-                test_event_route_cache(&receiver_store, &services.other),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )),
-        )
-        .await;
-        assert!(
-            receiver_non_blob.is_ok() && source_non_blob.is_ok(),
-            "v{semantic_version} non-Blob contact must remain supported: receiver={receiver_non_blob:?}, source={source_non_blob:?}"
-        );
-
-        drop(source_store);
-        drop(receiver_store);
-        fs::remove_dir_all(source_state).expect("legacy source cleanup");
-        fs::remove_dir_all(receiver_state).expect("legacy receiver cleanup");
-    }
-
-    async fn complete_v8_finite_blob_carrier(
-        source_is_server: bool,
-        services: &ControlTestServices,
-        source_store: &Arc<Store>,
-        receiver_store: &Arc<Store>,
-        finite: BlobTransferId,
-        mut fetched_ranges: usize,
-    ) -> usize {
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        for _ in 0..16 {
-            if receiver_store
-                .pending_blob_source(finite)
-                .expect("custody pending source progress lookup")
-                .is_none()
-            {
-                break;
-            }
-            let (client, server, _, _) = if source_is_server {
-                Box::pin(blob_contact_test_pair(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                ))
-                .await
-            } else {
-                Box::pin(blob_contact_test_pair(
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                ))
-                .await
-            };
-            fetched_ranges = fetched_ranges.saturating_add(if source_is_server {
-                client.blob_ranges_fetched
-            } else {
-                server.blob_ranges_fetched
-            });
-        }
-        fetched_ranges
-    }
-
-    #[tokio::test]
-    async fn v5_v6_blob_intent_fails_explicitly_before_blob_io() {
-        for semantic_version in 5..=6 {
-            assert!(
-                reject_unsupported_blob_intent(
-                    semantic_version,
-                    &MutableSourceInterests::default()
-                )
-                .is_ok(),
-                "v{semantic_version} non-Blob contacts remain supported"
-            );
-            assert_v5_v6_blob_intent_fails_before_blob_io(semantic_version).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn v8_custody_blob_offer_object_and_carrier_promote_exact_publication() {
-        // Mutation caught: leaving profile-4 finite transfer suppressed, using
-        // an unprotected/raw claim, or staging before exact claim verification
-        // would fail one of the two real source directions or admit no finite
-        // pending authority at all.
-        let mut prior_offer_digest = None;
-        let mut prior_fetch_digest = None;
-        for source_is_server in [true, false] {
-            let services = control_test_services(if source_is_server {
-                [0xd1; 32]
-            } else {
-                [0xd2; 32]
-            });
-            let authority = services.member.mission_authority_id();
-            let source_state = root(if source_is_server {
-                "v8-custody-object-source"
-            } else {
-                "v8-custody-offer-source"
-            });
-            let receiver_state = root(if source_is_server {
-                "v8-custody-object-receiver"
-            } else {
-                "v8-custody-offer-receiver"
-            });
-            fs::create_dir_all(&source_state).expect("custody source state");
-            fs::create_dir_all(&receiver_state).expect("custody receiver state");
-            let source_store = Arc::new(
-                Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                    .expect("custody source store"),
-            );
-            let receiver_store = Arc::new(
-                Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                    .expect("custody receiver store"),
-            );
-            let mut source_sealer = open_test_sealer(&services.member);
-            let source_clock_id = if source_is_server {
-                [0xb1; 16]
-            } else {
-                BLOB_CONTACT_TEST_CLIENT_CLOCK_ID
-            };
-            let plaintext = vec![if source_is_server { 0xd1 } else { 0xd2 }; 96 * 1024];
-            let finite = publish_test_finite_blob(
-                &source_store,
-                &mut source_sealer,
-                &services.topic,
-                &services.scope,
-                1,
-                &plaintext,
-                600_000,
-                25,
-                CustodySample {
-                    clock_id: source_clock_id,
-                    tick_ms: 0,
-                },
-            );
-            let interests = || {
-                MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                    services.topic.clone(),
-                    services.scope.clone(),
-                    false,
-                )])
-            };
-            let server_harness = TestBlobSettlementHarness::default();
-            let client_harness = TestBlobSettlementHarness::default();
-            let contact = if source_is_server {
-                blob_contact_test_pair_with_settlement_harness(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    test_event_route_cache(&source_store, &services.member),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                    test_event_route_cache(&receiver_store, &services.other),
-                    server_harness.clone(),
-                    client_harness.clone(),
-                )
-                .await
-            } else {
-                blob_contact_test_pair_with_settlement_harness(
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                    test_event_route_cache(&receiver_store, &services.other),
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    test_event_route_cache(&source_store, &services.member),
-                    server_harness.clone(),
-                    client_harness.clone(),
-                )
-                .await
-            };
-            assert!(contact.0.is_ok(), "custody client contact: {:?}", contact.0);
-            assert!(contact.1.is_ok(), "custody server contact: {:?}", contact.1);
-            let observations = server_harness
-                .observations()
-                .into_iter()
-                .chain(client_harness.observations())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                observations.len(),
-                if source_is_server { 2 } else { 1 },
-                "settlement observations: {observations:?}"
-            );
-            assert!(observations.iter().any(|observation| {
-                observation.kind
-                    == if source_is_server {
-                        TestBlobSettlementKind::FetchResult
-                    } else {
-                        TestBlobSettlementKind::ApplyResult
-                    }
-            }));
-            assert_eq!(
-                observations
-                    .iter()
-                    .filter(|observation| {
-                        observation.kind == TestBlobSettlementKind::FetchResultAck
-                    })
-                    .count(),
-                usize::from(source_is_server),
-                "the real fetch lane must expose its acknowledgement boundary"
-            );
-            for observation in &observations {
-                assert_eq!(observation.id, MutableTransferId::Blob(finite));
-                assert_eq!(observation.disposition, MutableApplyDisposition::Inserted);
-                assert!(observation.authority_digest.is_some());
-                assert_eq!(observation.emitted_digest, observation.authority_digest);
-            }
-            let exact_digest = observations[0]
-                .authority_digest
-                .expect("finite settlement authority digest");
-            if source_is_server {
-                prior_fetch_digest = Some(exact_digest);
-                assert!(
-                    observations
-                        .iter()
-                        .all(|observation| { observation.authority_digest == Some(exact_digest) })
-                );
-            } else {
-                prior_offer_digest = Some(exact_digest);
-            }
-            let contact = (
-                contact.0.expect("custody client contact").receipt,
-                contact.1.expect("custody server contact").receipt,
-            );
-            assert!(
-                receiver_store
-                    .blob_source_projection(finite)
-                    .expect("custody receiver projection")
-                    .is_some(),
-                "verified finite source must stage in both offer/object directions: client={:?}, server={:?}",
-                contact.0,
-                contact.1,
-            );
-            let pending_after_first_contact = receiver_store
-                .pending_blob_source(finite)
-                .expect("custody receiver pending projection")
-                .is_some();
-            let (receiver_receipt, source_receipt) = if source_is_server {
-                (&contact.0, &contact.1)
-            } else {
-                (&contact.1, &contact.0)
-            };
-            assert_eq!(receiver_receipt.inserted, 1);
-            assert_eq!(receiver_receipt.duplicates, 0);
-            assert!(receiver_receipt.blob_ranges_fetched > 0);
-            assert!(
-                receiver_receipt.blob_ranges_fetched <= blob_ranges_stream::MAX_RANGES,
-                "one contact must stay inside the authenticated multi-range bound"
-            );
-            assert!(receiver_receipt.blob_bytes_fetched > 0);
-            assert_eq!(
-                source_receipt.offered, 2,
-                "the source offers one authenticated source and serves one multi-range carrier turn"
-            );
-            let source_peer = services.other.identity();
-            let receiver_peer = services.member.identity();
-            let expected = Some(*finite.as_bytes());
-            assert_eq!(
-                source_store
-                    .mutable_transfer_cursor(
-                        source_peer,
-                        MutableTransferCursorClass::Blob,
-                        MutableTransferCursorMode::OfferToPeer,
-                    )
-                    .expect("source offer cursor"),
-                (!source_is_server).then_some(expected).flatten(),
-                "the offer sender advances only after its exact apply result"
-            );
-            assert_eq!(
-                source_store
-                    .mutable_transfer_cursor(
-                        source_peer,
-                        MutableTransferCursorClass::Blob,
-                        MutableTransferCursorMode::FetchFromPeer,
-                    )
-                    .expect("source fetch cursor"),
-                None,
-                "the source never owns the requester fetch cursor in this contact"
-            );
-            assert_eq!(
-                receiver_store
-                    .mutable_transfer_cursor(
-                        receiver_peer,
-                        MutableTransferCursorClass::Blob,
-                        MutableTransferCursorMode::OfferToPeer,
-                    )
-                    .expect("receiver offer cursor"),
-                None,
-                "the receiver never owns the source offer cursor in this contact"
-            );
-            assert_eq!(
-                receiver_store
-                    .mutable_transfer_cursor(
-                        receiver_peer,
-                        MutableTransferCursorClass::Blob,
-                        MutableTransferCursorMode::FetchFromPeer,
-                    )
-                    .expect("receiver fetch cursor"),
-                source_is_server.then_some(expected).flatten(),
-                "the requester advances only after the exact fetch result acknowledgement"
-            );
-            let fetched_ranges = Box::pin(complete_v8_finite_blob_carrier(
-                source_is_server,
-                &services,
-                &source_store,
-                &receiver_store,
-                finite,
-                receiver_receipt.blob_ranges_fetched,
-            ))
-            .await;
-            assert!(
-                if pending_after_first_contact {
-                    fetched_ranges > receiver_receipt.blob_ranges_fetched
-                } else {
-                    fetched_ranges == receiver_receipt.blob_ranges_fetched
-                },
-                "convergence must continue only when bounded first-contact work remains"
-            );
-            assert!(
-                receiver_store
-                    .pending_blob_source(finite)
-                    .expect("custody completed pending lookup")
-                    .is_none(),
-                "completed finite carrier must consume its exact pending state"
-            );
-            let completed = receiver_store
-                .blob_source_projection(finite)
-                .expect("custody completed projection lookup")
-                .expect("custody completed projection");
-            assert!(matches!(
-                completed.retention,
-                BlobSourceRetention::Completed { .. }
-            ));
-            assert_eq!(
-                completed.source.semantic_id,
-                source_store
-                    .blob_source_projection(finite)
-                    .expect("custody source projection lookup")
-                    .expect("custody source projection")
-                    .source
-                    .semantic_id,
-                "promotion must retain the exact signed publication identity"
-            );
-            assert!(
-                receiver_store
-                    .blob_carrier_fetch_cursor(services.member.identity())
-                    .expect("custody carrier cursor")
-                    .is_some(),
-                "the receiver must durably retain its settled carrier boundary"
-            );
-            let stored = receiver_store
-                .get_blob(finite)
-                .expect("custody promoted source lookup")
-                .expect("custody promoted source");
-            let mut receiver_verifier = open_test_sealer(&services.other);
-            let route = receiver_verifier
-                .verify_blob(&stored.sealed)
-                .expect("custody promoted route verification");
-            let BlobContentVerification::ContentVerified {
-                blob,
-                manifest_bytes,
-            } = receiver_verifier
-                .verify_blob_content(route, &stored.sealed)
-                .expect("custody promoted content verification")
-            else {
-                panic!("custody promoted source lost its content grant")
-            };
-            let depot = receiver_store
-                .blob_depot_for_authenticated_read(
-                    &receiver_store
-                        .completed_retained_blob(
-                            &completed.source,
-                            completed.retention,
-                            &blob,
-                            &manifest_bytes,
-                            &stored.sealed,
-                        )
-                        .expect("custody promoted completion capability"),
-                )
-                .expect("custody promoted read depot");
-            let mut service = receiver_verifier
-                .blob_service_with_store(&services.scope, &services.topic, 1, depot)
-                .expect("custody promoted Blob service");
-            let mut restored = Vec::new();
-            service
-                .reader_for_verified(&blob)
-                .and_then(|mut reader| reader.stream_into(&mut restored))
-                .expect("custody promoted plaintext read");
-            assert_eq!(restored, plaintext);
-            drop(service);
-            drop(source_store);
-            drop(receiver_store);
-            fs::remove_dir_all(source_state).expect("custody source cleanup");
-            fs::remove_dir_all(receiver_state).expect("custody receiver cleanup");
-        }
-        let prior_offer_digest = prior_offer_digest.expect("prior real offer digest");
-        let prior_fetch_digest = prior_fetch_digest.expect("prior real fetch digest");
-        assert_ne!(prior_offer_digest, prior_fetch_digest);
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum FiniteBlobLifetimeBoundary {
-        PendingRecheck,
-        Service,
-        PostInstallCompletion,
-        Promotion,
-    }
-
-    macro_rules! finite_blob_lifetime_cases {
-        ($($name:ident => ($label:literal, $boundary:expr, $fault:expr)),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_finite_blob_lifetime_case($label, $boundary, $fault).await;
-                }
-            )+
-        };
-    }
-
-    finite_blob_lifetime_cases! {
-        finite_blob_pending_expiry_is_ordinary => ("pending-expiry", FiniteBlobLifetimeBoundary::PendingRecheck, TestBlobContactFault::PendingLifetimeExpiry),
-        finite_blob_pending_discontinuity_is_ordinary => ("pending-discontinuity", FiniteBlobLifetimeBoundary::PendingRecheck, TestBlobContactFault::PendingLifetimeDiscontinuity),
-        finite_blob_service_expiry_is_ordinary => ("service-expiry", FiniteBlobLifetimeBoundary::Service, TestBlobContactFault::ServiceLifetimeExpiry),
-        finite_blob_service_discontinuity_is_ordinary => ("service-discontinuity", FiniteBlobLifetimeBoundary::Service, TestBlobContactFault::ServiceLifetimeDiscontinuity),
-        finite_blob_completion_expiry_is_ordinary => ("completion-expiry", FiniteBlobLifetimeBoundary::PostInstallCompletion, TestBlobContactFault::CompletionLifetimeExpiry),
-        finite_blob_completion_discontinuity_is_ordinary => ("completion-discontinuity", FiniteBlobLifetimeBoundary::PostInstallCompletion, TestBlobContactFault::CompletionLifetimeDiscontinuity),
-        finite_blob_promotion_expiry_is_ordinary => ("promotion-expiry", FiniteBlobLifetimeBoundary::Promotion, TestBlobContactFault::PromotionLifetimeExpiry),
-        finite_blob_promotion_discontinuity_is_ordinary => ("promotion-discontinuity", FiniteBlobLifetimeBoundary::Promotion, TestBlobContactFault::PromotionLifetimeDiscontinuity),
-    }
-
-    fn next_blob_progress_attempt(label: &str, attempts: &mut usize) {
-        assert!(
-            *attempts < blob_ranges_stream::MAX_RANGES,
-            "{label}: Blob setup did not reach its asserted boundary after the production maximum of {} range attempts",
-            blob_ranges_stream::MAX_RANGES
-        );
-        *attempts += 1;
-    }
-
-    async fn assert_finite_blob_lifetime_case(
-        label: &str,
-        boundary: FiniteBlobLifetimeBoundary,
-        fault: TestBlobContactFault,
-    ) {
-        // Mutation caught: interpreting Store-owned expiry or continuity loss
-        // as authenticated-state corruption aborts the retained pending source
-        // and prefix, advances its carrier turn, or terminates the node actor.
-        let case_seed = 0x90_u8.wrapping_add(fault as u8);
-        let services = control_test_services([case_seed; 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root(&format!("finite-lifetime-{label}-source"));
-        let receiver_state = root(&format!("finite-lifetime-{label}-receiver"));
-        fs::create_dir_all(&source_state).expect("lifetime source root");
-        fs::create_dir_all(&receiver_state).expect("lifetime receiver root");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("lifetime source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("lifetime receiver store"),
-        );
-        let mut source_verifier = open_test_sealer(&services.member);
-        let transfer = publish_test_finite_blob(
-            &source_store,
-            &mut source_verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            &vec![0xa0_u8.wrapping_add(fault as u8); MAX_BLOB_NETWORK_RANGE_BYTES + 1],
-            600_000,
-            25,
-            CustodySample {
-                clock_id: [0xb1; 16],
-                tick_ms: 0,
-            },
-        );
-        let source_stored = source_store
-            .get_blob(transfer)
-            .expect("lifetime source lookup")
-            .expect("lifetime source exists");
-        let source_route = source_verifier
-            .verify_blob(&source_stored.sealed)
-            .expect("lifetime source route verification");
-        let BlobContentVerification::ContentVerified {
-            blob: source_blob,
-            manifest_bytes: source_manifest,
-        } = source_verifier
-            .verify_blob_content(source_route, &source_stored.sealed)
-            .expect("lifetime source content verification")
-        else {
-            panic!("lifetime source lost content grant")
-        };
-        let source_plan = source_blob
-            .transfer_plan(&source_manifest)
-            .expect("lifetime source transfer plan");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-
-        let initial_fault = blob_ranges_stream_test::install_boundary(
-            &source_store,
-            &receiver_store,
-            false,
-            blob_ranges_stream_test::Boundary::AppendCapacity,
-        );
-        initial_fault.release_sender.notify_one();
-        initial_fault.release_receiver.notify_one();
-        let (first_receiver, _, _, _) = blob_contact_test_pair(
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            receiver_store.clone(),
-            services.other.clone(),
-            interests(),
-        )
-        .await;
-        assert!(initial_fault.fired.load(Ordering::Acquire));
-        blob_ranges_stream_test::remove(&source_store);
-        blob_ranges_stream_test::remove(&receiver_store);
-        assert!(
-            (1..=blob_ranges_stream::MAX_RANGES).contains(&first_receiver.blob_ranges_fetched),
-            "{label}: bounded first multi-range turn"
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(transfer)
-                .expect("lifetime initial pending lookup")
-                .is_some(),
-            "{label}: multi-range source remains pending"
-        );
-
-        if boundary == FiniteBlobLifetimeBoundary::PostInstallCompletion {
-            let policy = receiver_store
-                .control_policy_snapshot()
-                .expect("lifetime completion setup policy");
-            let mut completion_boundary_ready = false;
-            let mut attempts = 0;
-            while !completion_boundary_ready {
-                next_blob_progress_attempt(label, &mut attempts);
-                let carriers = receiver_store
-                    .pending_blob_carrier_work_with_policy(&policy, transfer, &source_plan)
-                    .expect("lifetime completion setup work");
-                let cursor = receiver_store
-                    .blob_carrier_fetch_cursor(services.member.identity())
-                    .expect("lifetime completion setup cursor");
-                let next = cursor
-                    .and_then(|cursor| {
-                        carriers.iter().find(|status| {
-                            (status.source(), status.object()) > (cursor.source(), cursor.object())
-                        })
-                    })
-                    .or_else(|| carriers.first())
-                    .expect("lifetime completion setup retained work");
-                if next
-                    .exact_complement()
-                    .is_some_and(|range| range.end == next.total_len())
-                {
-                    completion_boundary_ready = true;
-                    continue;
-                }
-                let setup_fault = blob_ranges_stream_test::install_boundary(
-                    &source_store,
-                    &receiver_store,
-                    false,
-                    blob_ranges_stream_test::Boundary::AppendCapacity,
-                );
-                setup_fault.release_sender.notify_one();
-                setup_fault.release_receiver.notify_one();
-                let prepared = blob_contact_test_pair(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                )
-                .await;
-                assert!(setup_fault.fired.load(Ordering::Acquire));
-                blob_ranges_stream_test::remove(&source_store);
-                blob_ranges_stream_test::remove(&receiver_store);
-                assert!(
-                    (1..=blob_ranges_stream::MAX_RANGES).contains(&prepared.0.blob_ranges_fetched),
-                    "{label}: bounded setup multi-range turn"
-                );
-            }
-            assert!(
-                completion_boundary_ready,
-                "{label}: bounded completion setup"
-            );
-        }
-
-        if boundary == FiniteBlobLifetimeBoundary::Promotion {
-            let hold = install_test_blob_contact_fault(
-                services.other.identity(),
-                TestBlobContactFault::HoldPromotion,
-            );
-            let source_cache = test_event_route_cache(&source_store, &services.member);
-            let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-            let mut attempts = 0;
-            while !hold.fired.load(Ordering::Acquire) {
-                next_blob_progress_attempt(label, &mut attempts);
-                let held = blob_contact_test_pair_with_caches_results(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    Arc::clone(&source_cache),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                    Arc::clone(&receiver_cache),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                )
-                .await;
-                assert!(held.0.is_ok() && held.1.is_ok(), "{label}: hold promotion");
-            }
-            assert!(hold.fired.load(Ordering::Acquire), "{label}: hold fault");
-        }
-
-        let before_stats = receiver_store
-            .blob_stats()
-            .expect("lifetime retained stats before fault");
-        assert_eq!(
-            before_stats.pending_sources, 1,
-            "{label}: retained pending row"
-        );
-        if boundary == FiniteBlobLifetimeBoundary::Promotion {
-            assert_eq!(
-                before_stats.carrier_prefixes, 0,
-                "{label}: no prefix after hold"
-            );
-        } else {
-            assert_ne!(before_stats.carrier_prefixes, 0, "{label}: retained prefix");
-        }
-        let carrier_cursor_before = receiver_store
-            .blob_carrier_fetch_cursor(services.member.identity())
-            .expect("lifetime carrier cursor before fault");
-        let receiver_digest_before = receiver_store.test_blob_logical_digest();
-        let fault_identity = if boundary == FiniteBlobLifetimeBoundary::Service {
-            services.member.identity()
-        } else {
-            services.other.identity()
-        };
-        let fault_state = install_test_blob_contact_fault(fault_identity, fault);
-        let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-        let (client_result, server_result) = blob_contact_test_pair_with_caches_results(
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            test_event_route_cache(&source_store, &services.member),
-            receiver_store.clone(),
-            services.other.clone(),
-            interests(),
-            Arc::clone(&receiver_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-
-        assert!(
-            fault_state.fired.load(Ordering::Acquire),
-            "{label}: fault fired"
-        );
-        if let Err(error) = &client_result {
-            assert!(
-                !actor_fatal_contact_error(error, services.other.identity()),
-                "{label}: client lifetime loss became actor-fatal: {error}"
-            );
-        }
-        if let Err(error) = &server_result {
-            assert!(
-                !actor_fatal_contact_error(error, services.member.identity()),
-                "{label}: server lifetime loss became actor-fatal: {error}"
-            );
-        }
-        assert!(
-            client_result.is_ok() && server_result.is_ok(),
-            "{label}: omission/unavailability should settle normally: client={client_result:?}, server={server_result:?}"
-        );
-        if matches!(
-            boundary,
-            FiniteBlobLifetimeBoundary::PendingRecheck | FiniteBlobLifetimeBoundary::Service
-        ) {
-            assert_eq!(
-                client_result
-                    .as_ref()
-                    .expect("checked successful lifetime contact")
-                    .receipt
-                    .blob_ranges_fetched,
-                0,
-                "{label}: lifetime loss cannot open a later range"
-            );
-        }
-
-        let after_stats = receiver_store
-            .blob_stats()
-            .expect("lifetime retained stats after fault");
-        let receiver_settles_lifetime = matches!(
-            boundary,
-            FiniteBlobLifetimeBoundary::PostInstallCompletion
-                | FiniteBlobLifetimeBoundary::Promotion
-        );
-        let receiver_settles_expiry = label.ends_with("-expiry") && receiver_settles_lifetime;
-        if receiver_settles_expiry {
-            assert_eq!(after_stats.pending_sources, 0, "{label}: exact retirement");
-            assert_eq!(
-                after_stats.carrier_prefixes, 0,
-                "{label}: prefix retirement"
-            );
-            assert!(
-                !receiver_cache.has_blob_claim_for_test(transfer),
-                "{label}: retired pending authority removes its cache claim"
-            );
-        } else {
-            assert_eq!(
-                after_stats.pending_sources, before_stats.pending_sources,
-                "{label}"
-            );
-            assert_eq!(
-                after_stats.carrier_prefixes, before_stats.carrier_prefixes,
-                "{label}"
-            );
-            assert!(
-                receiver_cache.has_blob_claim_for_test(transfer),
-                "{label}: retained pending authority must keep its cache claim"
-            );
-        }
-        let carrier_cursor_after = receiver_store
-            .blob_carrier_fetch_cursor(services.member.identity())
-            .expect("lifetime carrier cursor after fault");
-        assert_eq!(
-            carrier_cursor_after, carrier_cursor_before,
-            "{label}: the bounded fault fixture remains on its exact carrier object"
-        );
-        let fault_digest = fault_state
-            .logical_digest_after_fault()
-            .unwrap_or_else(|| panic!("{label}: fault-boundary logical digest"));
-        if boundary == FiniteBlobLifetimeBoundary::Service {
-            assert_eq!(
-                source_store.test_blob_logical_digest(),
-                fault_digest,
-                "{label}"
-            );
-            assert_eq!(
-                receiver_store.test_blob_logical_digest(),
-                receiver_digest_before,
-                "{label}: unavailable multi-range data must not mutate requester state"
-            );
-            assert!(
-                receiver_store
-                    .pending_blob_source(transfer)
-                    .expect("service-loss requester pending lookup")
-                    .is_some()
-            );
-            assert_eq!(
-                fault_state
-                    .result_frames_after_fault
-                    .load(Ordering::Acquire),
-                0,
-                "{label}: multi-range unavailability emits no removed result/ACK frame"
-            );
-        } else if !receiver_settles_lifetime {
-            assert_eq!(
-                receiver_store.test_blob_logical_digest(),
-                fault_digest,
-                "{label}"
-            );
-            assert!(
-                receiver_store
-                    .pending_blob_source(transfer)
-                    .expect("lifetime-invisible pending lookup")
-                    .is_none(),
-                "{label}: invisible finite work remains non-forwardable"
-            );
-            assert_eq!(
-                fault_state
-                    .result_frames_after_fault
-                    .load(Ordering::Acquire),
-                0,
-                "{label}: no result/ACK follows the failed boundary"
-            );
-        } else {
-            assert_ne!(
-                receiver_store.test_blob_logical_digest(),
-                fault_digest,
-                "{label}: terminal lifetime settlement must persist after the injected transition"
-            );
-            assert!(
-                receiver_store
-                    .pending_blob_source(transfer)
-                    .expect("settled lifetime pending lookup")
-                    .is_none(),
-                "{label}: settled finite work remains non-forwardable"
-            );
-            assert_eq!(
-                fault_state
-                    .result_frames_after_fault
-                    .load(Ordering::Acquire),
-                0,
-                "{label}: no result/ACK follows the settled boundary"
-            );
-        }
-
-        drop((source_store, receiver_store));
-        fs::remove_dir_all(source_state).expect("lifetime source cleanup");
-        fs::remove_dir_all(receiver_state).expect("lifetime receiver cleanup");
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum FiniteBlobLateLoadWindow {
-        OutboundLoad,
-        PostStage,
-        FinalComparison,
-        PendingCacheRepair,
-        CompletedPostStageCapability,
-        CompletedPostStageFinalComparison,
-        CompletedCacheRepairCapability,
-        CompletedCacheRepairFinalComparison,
-        ServiceLoad,
-        PostPromotionLoad,
-    }
-
-    macro_rules! finite_blob_late_load_cases {
-        ($($name:ident => ($label:literal, $window:expr, $fault:expr)),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_finite_blob_late_load_case($label, $window, $fault).await;
-                }
-            )+
-        };
-    }
-
-    finite_blob_late_load_cases! {
-        finite_blob_outbound_load_expiry_is_ordinary => ("outbound-load-expiry", FiniteBlobLateLoadWindow::OutboundLoad, TestBlobContactFault::OutboundLoadLifetimeExpiry),
-        finite_blob_outbound_load_discontinuity_is_ordinary => ("outbound-load-discontinuity", FiniteBlobLateLoadWindow::OutboundLoad, TestBlobContactFault::OutboundLoadLifetimeDiscontinuity),
-        finite_blob_post_stage_expiry_is_ordinary => ("post-stage-expiry", FiniteBlobLateLoadWindow::PostStage, TestBlobContactFault::PostStageLifetimeExpiry),
-        finite_blob_post_stage_discontinuity_is_ordinary => ("post-stage-discontinuity", FiniteBlobLateLoadWindow::PostStage, TestBlobContactFault::PostStageLifetimeDiscontinuity),
-        finite_blob_final_comparison_expiry_is_ordinary => ("final-comparison-expiry", FiniteBlobLateLoadWindow::FinalComparison, TestBlobContactFault::FinalComparisonLifetimeExpiry),
-        finite_blob_final_comparison_discontinuity_is_ordinary => ("final-comparison-discontinuity", FiniteBlobLateLoadWindow::FinalComparison, TestBlobContactFault::FinalComparisonLifetimeDiscontinuity),
-        finite_blob_pending_cache_repair_expiry_is_ordinary => ("pending-cache-repair-expiry", FiniteBlobLateLoadWindow::PendingCacheRepair, TestBlobContactFault::PendingCacheRepairLifetimeExpiry),
-        finite_blob_pending_cache_repair_discontinuity_is_ordinary => ("pending-cache-repair-discontinuity", FiniteBlobLateLoadWindow::PendingCacheRepair, TestBlobContactFault::PendingCacheRepairLifetimeDiscontinuity),
-        finite_blob_completed_post_stage_capability_expiry_is_ordinary => ("completed-post-stage-capability-expiry", FiniteBlobLateLoadWindow::CompletedPostStageCapability, TestBlobContactFault::CompletedPostStageCapabilityLifetimeExpiry),
-        finite_blob_completed_post_stage_capability_discontinuity_is_ordinary => ("completed-post-stage-capability-discontinuity", FiniteBlobLateLoadWindow::CompletedPostStageCapability, TestBlobContactFault::CompletedPostStageCapabilityLifetimeDiscontinuity),
-        finite_blob_completed_post_stage_final_comparison_expiry_is_ordinary => ("completed-post-stage-final-comparison-expiry", FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison, TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeExpiry),
-        finite_blob_completed_post_stage_final_comparison_discontinuity_is_ordinary => ("completed-post-stage-final-comparison-discontinuity", FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison, TestBlobContactFault::CompletedPostStageFinalComparisonLifetimeDiscontinuity),
-        finite_blob_completed_cache_repair_capability_expiry_is_ordinary => ("completed-cache-repair-capability-expiry", FiniteBlobLateLoadWindow::CompletedCacheRepairCapability, TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeExpiry),
-        finite_blob_completed_cache_repair_capability_discontinuity_is_ordinary => ("completed-cache-repair-capability-discontinuity", FiniteBlobLateLoadWindow::CompletedCacheRepairCapability, TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeDiscontinuity),
-        finite_blob_completed_cache_repair_final_comparison_expiry_is_ordinary => ("completed-cache-repair-final-comparison-expiry", FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison, TestBlobContactFault::CompletedCacheRepairFinalComparisonLifetimeExpiry),
-        finite_blob_completed_cache_repair_final_comparison_discontinuity_is_ordinary => ("completed-cache-repair-final-comparison-discontinuity", FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison, TestBlobContactFault::CompletedCacheRepairFinalComparisonLifetimeDiscontinuity),
-        finite_blob_service_load_expiry_is_ordinary => ("service-load-expiry", FiniteBlobLateLoadWindow::ServiceLoad, TestBlobContactFault::ServiceLoadLifetimeExpiry),
-        finite_blob_service_load_discontinuity_is_ordinary => ("service-load-discontinuity", FiniteBlobLateLoadWindow::ServiceLoad, TestBlobContactFault::ServiceLoadLifetimeDiscontinuity),
-        finite_blob_post_promotion_load_expiry_is_ordinary => ("post-promotion-load-expiry", FiniteBlobLateLoadWindow::PostPromotionLoad, TestBlobContactFault::PostPromotionLoadLifetimeExpiry),
-        finite_blob_post_promotion_load_discontinuity_is_ordinary => ("post-promotion-load-discontinuity", FiniteBlobLateLoadWindow::PostPromotionLoad, TestBlobContactFault::PostPromotionLoadLifetimeDiscontinuity),
-    }
-
-    async fn assert_finite_blob_late_load_case(
-        label: &str,
-        window: FiniteBlobLateLoadWindow,
-        fault: TestBlobContactFault,
-    ) {
-        // Mutation caught: the first contact projection may be visible while a
-        // subsequent exact load observes Store-owned expiry or continuity
-        // loss. Those late transitions withhold this unit; they are not cache
-        // corruption and must not settle a cursor or expose a later item.
-        let case_seed = 0xa8_u8.wrapping_add(fault as u8);
-        let services = control_test_services([case_seed; 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root(&format!("finite-late-lifetime-{label}-source"));
-        let receiver_state = root(&format!("finite-late-lifetime-{label}-receiver"));
-        fs::create_dir_all(&source_state).expect("late lifetime source root");
-        fs::create_dir_all(&receiver_state).expect("late lifetime receiver root");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("late lifetime source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("late lifetime receiver store"),
-        );
-        let mut source_verifier = open_test_sealer(&services.member);
-        let transfer = publish_test_finite_blob(
-            &source_store,
-            &mut source_verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            &vec![0xc0_u8.wrapping_add(fault as u8); MAX_BLOB_NETWORK_RANGE_BYTES + 1],
-            600_000,
-            25,
-            CustodySample {
-                clock_id: [0xb1; 16],
-                tick_ms: 0,
-            },
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-
-        let completed_source_window = matches!(
-            window,
-            FiniteBlobLateLoadWindow::CompletedPostStageCapability
-                | FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison
-        );
-        if completed_source_window {
-            let initial_fault = blob_ranges_stream_test::install_boundary(
-                &source_store,
-                &receiver_store,
-                false,
-                blob_ranges_stream_test::Boundary::AppendCapacity,
-            );
-            initial_fault.release_sender.notify_one();
-            initial_fault.release_receiver.notify_one();
-            let (first_receiver, _, _, _) = blob_contact_test_pair(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-            )
-            .await;
-            assert!(initial_fault.fired.load(Ordering::Acquire));
-            blob_ranges_stream_test::remove(&source_store);
-            blob_ranges_stream_test::remove(&receiver_store);
-            assert!(
-                (1..=blob_ranges_stream::MAX_RANGES).contains(&first_receiver.blob_ranges_fetched),
-                "{label}: bounded first multi-range turn"
-            );
-            let fetched = Box::pin(complete_v8_finite_blob_carrier(
-                true,
-                &services,
-                &source_store,
-                &receiver_store,
-                transfer,
-                first_receiver.blob_ranges_fetched,
-            ))
-            .await;
-            assert!(fetched > 1, "{label}: completed-source carrier ranges");
-            let completed = receiver_store
-                .blob_source_projection(transfer)
-                .expect("late completed-source receiver projection")
-                .expect("late completed-source receiver row");
-            assert!(matches!(
-                completed.retention,
-                BlobSourceRetention::Completed { .. }
-            ));
-            source_store
-                .reconcile_mutable_transfer_cursor_peers(&[])
-                .expect("reset completed-source sender cursors");
-            receiver_store
-                .reconcile_mutable_transfer_cursor_peers(&[])
-                .expect("reset completed-source receiver cursors");
-        } else if !matches!(
-            window,
-            FiniteBlobLateLoadWindow::OutboundLoad
-                | FiniteBlobLateLoadWindow::PostStage
-                | FiniteBlobLateLoadWindow::FinalComparison
-        ) {
-            let initial_fault = blob_ranges_stream_test::install_boundary(
-                &source_store,
-                &receiver_store,
-                false,
-                blob_ranges_stream_test::Boundary::AppendCapacity,
-            );
-            initial_fault.release_sender.notify_one();
-            initial_fault.release_receiver.notify_one();
-            let (first_receiver, _, _, _) = blob_contact_test_pair(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-            )
-            .await;
-            assert!(initial_fault.fired.load(Ordering::Acquire));
-            blob_ranges_stream_test::remove(&source_store);
-            blob_ranges_stream_test::remove(&receiver_store);
-            assert!(
-                (1..=blob_ranges_stream::MAX_RANGES).contains(&first_receiver.blob_ranges_fetched),
-                "{label}: bounded first multi-range turn"
-            );
-            assert!(
-                receiver_store
-                    .pending_blob_source(transfer)
-                    .expect("late lifetime initial pending lookup")
-                    .is_some(),
-                "{label}: initial contact retains pending carrier authority"
-            );
-        }
-
-        if window == FiniteBlobLateLoadWindow::PostPromotionLoad {
-            let hold = install_test_blob_contact_fault(
-                services.other.identity(),
-                TestBlobContactFault::HoldPromotion,
-            );
-            let source_cache = test_event_route_cache(&source_store, &services.member);
-            let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-            let mut attempts = 0;
-            while !hold.fired.load(Ordering::Acquire) {
-                next_blob_progress_attempt(label, &mut attempts);
-                let held = blob_contact_test_pair_with_caches_results(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    Arc::clone(&source_cache),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                    Arc::clone(&receiver_cache),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                )
-                .await;
-                assert!(
-                    held.0.is_ok() && held.1.is_ok(),
-                    "{label}: promotion hold contact: client={:?}, server={:?}",
-                    held.0,
-                    held.1
-                );
-            }
-            assert!(hold.fired.load(Ordering::Acquire), "{label}: hold fired");
-        }
-
-        if matches!(
-            window,
-            FiniteBlobLateLoadWindow::PendingCacheRepair
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison
-        ) {
-            let source_expiry = matches!(
-                fault,
-                TestBlobContactFault::PendingCacheRepairLifetimeExpiry
-                    | TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeExpiry
-                    | TestBlobContactFault::CompletedCacheRepairFinalComparisonLifetimeExpiry
-            );
-            let source_sample = if source_expiry {
-                CustodySample {
-                    clock_id: [0xb1; 16],
-                    tick_ms: 1_000_000,
-                }
-            } else {
-                let mut clock_id = [0xb1; 16];
-                clock_id[0] ^= 0x80;
-                CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                }
-            };
-            source_store
-                .test_observe_blob_custody_sample(source_sample)
-                .expect("late cache repair source lifetime observation");
-        }
-
-        let receiver_stats_before = receiver_store
-            .blob_stats()
-            .expect("late lifetime receiver stats before fault");
-        match window {
-            FiniteBlobLateLoadWindow::OutboundLoad => {
-                assert_eq!(receiver_stats_before.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-            }
-            FiniteBlobLateLoadWindow::PostStage | FiniteBlobLateLoadWindow::FinalComparison => {
-                assert_eq!(receiver_stats_before.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-            }
-            FiniteBlobLateLoadWindow::CompletedPostStageCapability
-            | FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison
-            | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-            | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison => {
-                assert_eq!(receiver_stats_before.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-                assert_eq!(receiver_stats_before.publications, 1, "{label}");
-            }
-            FiniteBlobLateLoadWindow::ServiceLoad => {
-                assert_eq!(receiver_stats_before.pending_sources, 1, "{label}");
-                assert_ne!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-            }
-            FiniteBlobLateLoadWindow::PendingCacheRepair => {
-                assert_eq!(receiver_stats_before.pending_sources, 1, "{label}");
-                assert_ne!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-            }
-            FiniteBlobLateLoadWindow::PostPromotionLoad => {
-                assert_eq!(receiver_stats_before.pending_sources, 1, "{label}");
-                assert_eq!(receiver_stats_before.carrier_prefixes, 0, "{label}");
-            }
-        }
-        let source_offer_before = source_store
-            .mutable_transfer_cursor(
-                services.other.identity(),
-                MutableTransferCursorClass::Blob,
-                MutableTransferCursorMode::OfferToPeer,
-            )
-            .expect("late lifetime source offer cursor before fault");
-        let receiver_fetch_before = receiver_store
-            .mutable_transfer_cursor(
-                services.member.identity(),
-                MutableTransferCursorClass::Blob,
-                MutableTransferCursorMode::FetchFromPeer,
-            )
-            .expect("late lifetime receiver fetch cursor before fault");
-        let carrier_cursor_before = receiver_store
-            .blob_carrier_fetch_cursor(services.member.identity())
-            .expect("late lifetime carrier cursor before fault");
-        let receiver_digest_before = receiver_store.test_blob_logical_digest();
-        let fault_identity = if matches!(
-            window,
-            FiniteBlobLateLoadWindow::PendingCacheRepair
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison
-                | FiniteBlobLateLoadWindow::PostPromotionLoad
-                | FiniteBlobLateLoadWindow::PostStage
-                | FiniteBlobLateLoadWindow::FinalComparison
-                | FiniteBlobLateLoadWindow::CompletedPostStageCapability
-                | FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison
-        ) {
-            services.other.identity()
-        } else {
-            services.member.identity()
-        };
-        let fault_state = install_test_blob_contact_fault(fault_identity, fault);
-        let source_cache = test_event_route_cache(&source_store, &services.member);
-        let receiver_cache = if matches!(
-            window,
-            FiniteBlobLateLoadWindow::PendingCacheRepair
-                | FiniteBlobLateLoadWindow::CompletedPostStageCapability
-                | FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison
-        ) {
-            let receiver_verifier = open_test_sealer(&services.other);
-            Arc::new(
-                AuthenticatedEventRouteCache::empty_for_store(&receiver_verifier, &receiver_store)
-                    .expect("late pending repair empty receiver cache"),
-            )
-        } else {
-            test_event_route_cache(&receiver_store, &services.other)
-        };
-        let (client_result, server_result) = blob_contact_test_pair_with_caches_results(
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            Arc::clone(&source_cache),
-            receiver_store.clone(),
-            services.other.clone(),
-            interests(),
-            Arc::clone(&receiver_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-
-        assert!(
-            fault_state.fired.load(Ordering::Acquire),
-            "{label}: fault fired"
-        );
-        if let Err(error) = &client_result {
-            assert!(
-                !actor_fatal_contact_error(error, services.other.identity()),
-                "{label}: client late lifetime loss became actor-fatal: {error}"
-            );
-        }
-        if let Err(error) = &server_result {
-            assert!(
-                !actor_fatal_contact_error(error, services.member.identity()),
-                "{label}: server late lifetime loss became actor-fatal: {error}"
-            );
-        }
-        if matches!(
-            window,
-            FiniteBlobLateLoadWindow::PendingCacheRepair
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-                | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison
-                | FiniteBlobLateLoadWindow::ServiceLoad
-        ) {
-            assert!(
-                client_result.is_ok() && server_result.is_ok(),
-                "{label}: service Unavailable settles normally: client={client_result:?}, server={server_result:?}"
-            );
-            assert_eq!(
-                client_result
-                    .as_ref()
-                    .expect("checked successful late lifetime contact")
-                    .receipt
-                    .blob_ranges_fetched,
-                0,
-                "{label}: no later carrier unit is exposed"
-            );
-        } else {
-            assert!(
-                client_result.is_err() || server_result.is_err(),
-                "{label}: withheld exact unit must not be acknowledged"
-            );
-        }
-
-        assert_eq!(
-            source_store
-                .mutable_transfer_cursor(
-                    services.other.identity(),
-                    MutableTransferCursorClass::Blob,
-                    MutableTransferCursorMode::OfferToPeer,
-                )
-                .expect("late lifetime source offer cursor after fault"),
-            source_offer_before,
-            "{label}: failed source unit cannot advance its offer cursor"
-        );
-        assert_eq!(
-            receiver_store
-                .mutable_transfer_cursor(
-                    services.member.identity(),
-                    MutableTransferCursorClass::Blob,
-                    MutableTransferCursorMode::FetchFromPeer,
-                )
-                .expect("late lifetime receiver fetch cursor after fault"),
-            receiver_fetch_before,
-            "{label}: failed source unit cannot advance its fetch cursor"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_fetch_cursor(services.member.identity())
-                .expect("late lifetime carrier cursor after fault"),
-            carrier_cursor_before,
-            "{label}: failed carrier unit cannot advance its carrier cursor"
-        );
-        let fault_digest = fault_state
-            .logical_digest_after_fault()
-            .unwrap_or_else(|| panic!("{label}: late lifetime logical digest"));
-        let receiver_stats_after = receiver_store
-            .blob_stats()
-            .expect("late lifetime receiver stats after fault");
-        match window {
-            FiniteBlobLateLoadWindow::OutboundLoad => {
-                assert_eq!(
-                    source_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}"
-                );
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    receiver_digest_before,
-                    "{label}: skipped outbound load cannot mutate the receiver"
-                );
-                assert_eq!(receiver_stats_after, receiver_stats_before, "{label}");
-                assert!(source_cache.has_blob_claim_for_test(transfer), "{label}");
-                assert!(matches!(
-                    source_store.get_blob(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: skipped exact load emits no result"
-                );
-            }
-            FiniteBlobLateLoadWindow::PostStage | FiniteBlobLateLoadWindow::FinalComparison => {
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}: post-stage comparison cannot mutate retained state"
-                );
-                assert_eq!(receiver_stats_after.pending_sources, 1, "{label}");
-                assert_eq!(receiver_stats_after.carrier_prefixes, 0, "{label}");
-                assert_eq!(receiver_stats_after.publications, 0, "{label}");
-                assert!(
-                    !receiver_cache.has_blob_claim_for_test(transfer),
-                    "{label}: lifetime-withheld stage cannot cache the source"
-                );
-                assert!(matches!(
-                    receiver_store.custody_v1_pending_blob_source(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: no result/ACK follows post-stage withholding"
-                );
-            }
-            FiniteBlobLateLoadWindow::CompletedPostStageCapability
-            | FiniteBlobLateLoadWindow::CompletedPostStageFinalComparison => {
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}: completed post-stage withholding cannot mutate after its fault boundary"
-                );
-                assert_eq!(receiver_stats_after.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_after.carrier_prefixes, 0, "{label}");
-                assert_eq!(
-                    receiver_stats_after.publications,
-                    u64::from(
-                        fault != TestBlobContactFault::CompletedPostStageCapabilityLifetimeExpiry
-                    ),
-                    "{label}: only pre-capability expiry performs deterministic retirement"
-                );
-                assert!(
-                    !receiver_cache.has_blob_claim_for_test(transfer),
-                    "{label}: lifetime-withheld completed duplicate cannot cache the source"
-                );
-                assert!(matches!(
-                    receiver_store.get_blob(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: no result/ACK follows completed post-stage withholding"
-                );
-            }
-            FiniteBlobLateLoadWindow::ServiceLoad => {
-                assert_eq!(
-                    source_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}"
-                );
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    receiver_digest_before,
-                    "{label}: unavailable exact range cannot mutate the requester"
-                );
-                assert_eq!(receiver_stats_after, receiver_stats_before, "{label}");
-                assert!(receiver_cache.has_blob_claim_for_test(transfer), "{label}");
-                assert!(
-                    receiver_store
-                        .pending_blob_source(transfer)
-                        .expect("late service requester pending lookup")
-                        .is_some(),
-                    "{label}: requester retains pending source and prefix"
-                );
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: multi-range unavailability emits no removed result/ACK frame"
-                );
-            }
-            FiniteBlobLateLoadWindow::PendingCacheRepair => {
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}: cache repair cannot mutate retained pending state"
-                );
-                assert_eq!(receiver_stats_after, receiver_stats_before, "{label}");
-                assert!(
-                    !receiver_cache.has_blob_claim_for_test(transfer),
-                    "{label}: lifetime-withheld repair cannot cache the pending source"
-                );
-                assert!(matches!(
-                    receiver_store.custody_v1_pending_blob_source(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: withheld repair emits no Blob result"
-                );
-            }
-            FiniteBlobLateLoadWindow::CompletedCacheRepairCapability
-            | FiniteBlobLateLoadWindow::CompletedCacheRepairFinalComparison => {
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}: completed cache repair cannot mutate after its fault boundary"
-                );
-                assert_eq!(receiver_stats_after.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_after.carrier_prefixes, 0, "{label}");
-                assert_eq!(
-                    receiver_stats_after.publications,
-                    u64::from(
-                        fault != TestBlobContactFault::CompletedCacheRepairCapabilityLifetimeExpiry
-                    ),
-                    "{label}: only pre-capability expiry performs deterministic retirement"
-                );
-                assert!(
-                    !receiver_cache.has_blob_claim_for_test(transfer),
-                    "{label}: lifetime-withheld completed repair cannot cache the source"
-                );
-                assert!(matches!(
-                    receiver_store.get_blob(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: withheld completed repair emits no Blob result"
-                );
-            }
-            FiniteBlobLateLoadWindow::PostPromotionLoad => {
-                assert_eq!(
-                    receiver_store.test_blob_logical_digest(),
-                    fault_digest,
-                    "{label}"
-                );
-                assert_eq!(receiver_stats_after.pending_sources, 0, "{label}");
-                assert_eq!(receiver_stats_after.carrier_prefixes, 0, "{label}");
-                assert_eq!(receiver_stats_after.publications, 1, "{label}");
-                assert!(
-                    !receiver_cache.has_blob_claim_for_test(transfer),
-                    "{label}: stale pending cache proof is withheld after Store commit"
-                );
-                assert!(matches!(
-                    receiver_store.get_blob(transfer),
-                    Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired))
-                ));
-                assert_eq!(
-                    fault_state
-                        .result_frames_after_fault
-                        .load(Ordering::Acquire),
-                    0,
-                    "{label}: no success result follows post-commit withholding"
-                );
-            }
-        }
-
-        drop((source_store, receiver_store));
-        fs::remove_dir_all(source_state).expect("late lifetime source cleanup");
-        fs::remove_dir_all(receiver_state).expect("late lifetime receiver cleanup");
-    }
-
-    #[tokio::test]
-    async fn durable_blob_settlement_frames_observe_digest_absence() {
-        let services = control_test_services([0xdf; 32]);
-        let authority = services.member.mission_authority_id();
-        let server_state = root("v8-durable-settlement-observation-server");
-        let client_state = root("v8-durable-settlement-observation-client");
-        fs::create_dir_all(&server_state).expect("durable settlement server root");
-        fs::create_dir_all(&client_state).expect("durable settlement client root");
-        let server_store = Arc::new(
-            Store::open_for_mission(server_state.join(STORE_FILE), authority)
-                .expect("durable settlement server store"),
-        );
-        let client_store = Arc::new(
-            Store::open_for_mission(client_state.join(STORE_FILE), authority)
-                .expect("durable settlement client store"),
-        );
-        let mut server_sealer = open_test_sealer(&services.member);
-        let mut client_sealer = open_test_sealer(&services.other);
-        let server_blob = publish_test_blob(
-            &server_store,
-            &mut server_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            b"durable fetch settlement observation",
-        );
-        let client_blob = publish_test_blob(
-            &client_store,
-            &mut client_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            b"durable apply settlement observation",
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let server_harness = TestBlobSettlementHarness::default();
-        let client_harness = TestBlobSettlementHarness::default();
-        let durable_contact = blob_contact_test_pair_with_settlement_harness(
-            server_store.clone(),
-            services.member.clone(),
-            interests(),
-            test_event_route_cache(&server_store, &services.member),
-            client_store.clone(),
-            services.other.clone(),
-            interests(),
-            test_event_route_cache(&client_store, &services.other),
-            server_harness.clone(),
-            client_harness.clone(),
-        )
-        .await;
-        assert!(
-            durable_contact.0.is_ok() && durable_contact.1.is_ok(),
-            "durable two-direction settlement: client={:?}, server={:?}",
-            durable_contact.0,
-            durable_contact.1
-        );
-        let durable_observations = server_harness
-            .observations()
-            .into_iter()
-            .chain(client_harness.observations())
-            .collect::<Vec<_>>();
-        assert_eq!(durable_observations.len(), 3);
-        assert!(durable_observations.iter().all(|observation| {
-            observation.authority_digest.is_none() && observation.emitted_digest.is_none()
-        }));
-        assert!(durable_observations.iter().any(|observation| {
-            observation.kind == TestBlobSettlementKind::ApplyResult
-                && observation.id == MutableTransferId::Blob(client_blob)
-        }));
-        assert!(durable_observations.iter().any(|observation| {
-            observation.kind == TestBlobSettlementKind::FetchResult
-                && observation.id == MutableTransferId::Blob(server_blob)
-        }));
-        assert!(durable_observations.iter().any(|observation| {
-            observation.kind == TestBlobSettlementKind::FetchResultAck
-                && observation.id == MutableTransferId::Blob(server_blob)
-        }));
-        drop((server_store, client_store));
-        fs::remove_dir_all(server_state).expect("durable settlement server cleanup");
-        fs::remove_dir_all(client_state).expect("durable settlement client cleanup");
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum BlobWrongSettlementCase {
-        ApplyMissingDigest,
-        ApplyStaleRealDigest,
-        ApplyForgedDisposition,
-        FetchResultCrossDirectionDigest,
-        FetchResultForgedDisposition,
-        FetchAckCrossTransferDigest,
-        FetchAckWrongDisposition,
-    }
-
-    macro_rules! blob_wrong_settlement_cases {
-        ($($name:ident => $case:expr),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_blob_wrong_settlement_case($case).await;
-                }
-            )+
-        };
-    }
-
-    blob_wrong_settlement_cases! {
-        blob_apply_missing_digest_uses_real_claim_and_production_handler => BlobWrongSettlementCase::ApplyMissingDigest,
-        blob_apply_stale_real_digest_uses_real_claim_and_production_handler => BlobWrongSettlementCase::ApplyStaleRealDigest,
-        blob_apply_forged_disposition_uses_real_claim_and_production_handler => BlobWrongSettlementCase::ApplyForgedDisposition,
-        blob_fetch_result_cross_direction_digest_uses_real_claim_and_production_handler => BlobWrongSettlementCase::FetchResultCrossDirectionDigest,
-        blob_fetch_result_forged_disposition_uses_real_claim_and_production_handler => BlobWrongSettlementCase::FetchResultForgedDisposition,
-        blob_fetch_ack_cross_transfer_digest_uses_real_claim_and_production_handler => BlobWrongSettlementCase::FetchAckCrossTransferDigest,
-        blob_fetch_ack_wrong_disposition_uses_real_claim_and_production_handler => BlobWrongSettlementCase::FetchAckWrongDisposition,
-    }
-
-    async fn real_blob_settlement_digest(seed: u8, kind: TestBlobSettlementKind) -> [u8; 32] {
-        let source_is_server = kind != TestBlobSettlementKind::ApplyResult;
-        let services = control_test_services([0x70_u8.wrapping_add(seed); 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root(&format!("settlement-donor-{seed}-{kind:?}-source"));
-        let receiver_state = root(&format!("settlement-donor-{seed}-{kind:?}-receiver"));
-        fs::create_dir_all(&source_state).expect("settlement donor source root");
-        fs::create_dir_all(&receiver_state).expect("settlement donor receiver root");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("settlement donor source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("settlement donor receiver store"),
-        );
-        let mut source_sealer = open_test_sealer(&services.member);
-        let source_clock_id = if source_is_server {
-            [0xb1; 16]
-        } else {
-            BLOB_CONTACT_TEST_CLIENT_CLOCK_ID
-        };
-        publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            format!("settlement-donor-{seed}-{kind:?}").as_bytes(),
-            600_000,
-            25,
-            CustodySample {
-                clock_id: source_clock_id,
-                tick_ms: 0,
-            },
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let server_harness = TestBlobSettlementHarness::default();
-        let client_harness = TestBlobSettlementHarness::default();
-        let (client_result, server_result) = if source_is_server {
-            blob_contact_test_pair_with_settlement_harness(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                test_event_route_cache(&source_store, &services.member),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                test_event_route_cache(&receiver_store, &services.other),
-                server_harness.clone(),
-                client_harness.clone(),
-            )
-            .await
-        } else {
-            blob_contact_test_pair_with_settlement_harness(
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                test_event_route_cache(&receiver_store, &services.other),
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                test_event_route_cache(&source_store, &services.member),
-                server_harness.clone(),
-                client_harness.clone(),
-            )
-            .await
-        };
-        assert!(
-            client_result.is_ok() && server_result.is_ok(),
-            "settlement donor contact failed: client={client_result:?}, server={server_result:?}"
-        );
-        let observation = server_harness
-            .observations()
-            .into_iter()
-            .chain(client_harness.observations())
-            .find(|observation| observation.kind == kind)
-            .unwrap_or_else(|| panic!("settlement donor omitted {kind:?}"));
-        let digest = observation
-            .authority_digest
-            .unwrap_or_else(|| panic!("settlement donor {kind:?} omitted its real claim digest"));
-        assert_eq!(observation.emitted_digest, Some(digest));
-        drop((source_store, receiver_store));
-        fs::remove_dir_all(source_state).expect("settlement donor source cleanup");
-        fs::remove_dir_all(receiver_state).expect("settlement donor receiver cleanup");
-        digest
-    }
-
-    async fn assert_blob_wrong_settlement_case(case: BlobWrongSettlementCase) {
-        // Mutation caught: a helper-only validator test can pass while a live
-        // call site emits the wrong claim digest/disposition, advances a
-        // cursor, or continues to a later item after rejection.
-        let (label, kind, configured_mutation) = match case {
-            BlobWrongSettlementCase::ApplyMissingDigest => (
-                "apply-missing-digest",
-                TestBlobSettlementKind::ApplyResult,
-                TestBlobSettlementMutation::MissingDigest,
-            ),
-            BlobWrongSettlementCase::ApplyStaleRealDigest => (
-                "apply-stale-real-digest",
-                TestBlobSettlementKind::ApplyResult,
-                TestBlobSettlementMutation::ReplaceDigest([0xa1; 32]),
-            ),
-            BlobWrongSettlementCase::ApplyForgedDisposition => (
-                "apply-forged-disposition",
-                TestBlobSettlementKind::ApplyResult,
-                TestBlobSettlementMutation::CorruptProtectedDisposition,
-            ),
-            BlobWrongSettlementCase::FetchResultCrossDirectionDigest => (
-                "fetch-result-cross-direction-digest",
-                TestBlobSettlementKind::FetchResult,
-                TestBlobSettlementMutation::ReplaceDigest([0xa2; 32]),
-            ),
-            BlobWrongSettlementCase::FetchResultForgedDisposition => (
-                "fetch-result-forged-disposition",
-                TestBlobSettlementKind::FetchResult,
-                TestBlobSettlementMutation::CorruptProtectedDisposition,
-            ),
-            BlobWrongSettlementCase::FetchAckCrossTransferDigest => (
-                "fetch-ack-cross-transfer-digest",
-                TestBlobSettlementKind::FetchResultAck,
-                TestBlobSettlementMutation::ReplaceDigest([0xa3; 32]),
-            ),
-            BlobWrongSettlementCase::FetchAckWrongDisposition => (
-                "fetch-ack-wrong-disposition",
-                TestBlobSettlementKind::FetchResultAck,
-                TestBlobSettlementMutation::ReplaceDisposition(MutableApplyDisposition::Duplicate),
-            ),
-        };
-
-        let wrong_real_digest = if matches!(
-            configured_mutation,
-            TestBlobSettlementMutation::ReplaceDigest(_)
-        ) {
-            Some(real_blob_settlement_digest(case as u8, kind).await)
-        } else {
-            None
-        };
-        let mutation = wrong_real_digest.map_or(configured_mutation, |digest| {
-            TestBlobSettlementMutation::ReplaceDigest(digest)
-        });
-        let source_is_server = kind != TestBlobSettlementKind::ApplyResult;
-        let services = control_test_services([0xe0_u8.wrapping_add(case as u8); 32]);
-        let authority = services.member.mission_authority_id();
-        let source_state = root(&format!("settlement-{label}-source"));
-        let receiver_state = root(&format!("settlement-{label}-receiver"));
-        fs::create_dir_all(&source_state).expect("wrong settlement source root");
-        fs::create_dir_all(&receiver_state).expect("wrong settlement receiver root");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("wrong settlement source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("wrong settlement receiver store"),
-        );
-        let mut source_sealer = open_test_sealer(&services.member);
-        let source_clock_id = if source_is_server {
-            [0xb1; 16]
-        } else {
-            BLOB_CONTACT_TEST_CLIENT_CLOCK_ID
-        };
-        let first = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            format!("{label}-first").as_bytes(),
-            600_000,
-            25,
-            CustodySample {
-                clock_id: source_clock_id,
-                tick_ms: 0,
-            },
-        );
-        let second = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            format!("{label}-later").as_bytes(),
-            600_000,
-            25,
-            CustodySample {
-                clock_id: source_clock_id,
-                tick_ms: 0,
-            },
-        );
-        let mut ordered = [first, second];
-        ordered.sort();
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let fault = TestBlobSettlementFault { kind, mutation };
-        let server_harness = if kind == TestBlobSettlementKind::ApplyResult
-            || kind == TestBlobSettlementKind::FetchResultAck
-        {
-            TestBlobSettlementHarness::with_fault(fault)
-        } else {
-            TestBlobSettlementHarness::default()
-        };
-        let client_harness = if kind == TestBlobSettlementKind::FetchResult {
-            TestBlobSettlementHarness::with_fault(fault)
-        } else {
-            TestBlobSettlementHarness::default()
-        };
-        let (client_result, server_result) = if source_is_server {
-            blob_contact_test_pair_with_settlement_harness(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                test_event_route_cache(&source_store, &services.member),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                test_event_route_cache(&receiver_store, &services.other),
-                server_harness.clone(),
-                client_harness.clone(),
-            )
-            .await
-        } else {
-            blob_contact_test_pair_with_settlement_harness(
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                test_event_route_cache(&receiver_store, &services.other),
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                test_event_route_cache(&source_store, &services.member),
-                server_harness.clone(),
-                client_harness.clone(),
-            )
-            .await
-        };
-        assert!(
-            client_result.is_err() || server_result.is_err(),
-            "{label} must fail through the real protected lane"
-        );
-        let observations = server_harness
-            .observations()
-            .into_iter()
-            .chain(client_harness.observations())
-            .collect::<Vec<_>>();
-        let targeted = observations
-            .iter()
-            .find(|observation| observation.kind == kind)
-            .unwrap_or_else(|| panic!("{label}: targeted production frame observed"));
-        let current_digest = targeted
-            .authority_digest
-            .unwrap_or_else(|| panic!("{label}: verified/minted claim digest"));
-        assert_eq!(targeted.emitted_digest, Some(current_digest));
-        if let Some(wrong_digest) = wrong_real_digest {
-            assert_ne!(
-                wrong_digest, current_digest,
-                "{label}: replacement must come from a distinct real claim context"
-            );
-        }
-        let staged = observations
-            .iter()
-            .find(|observation| {
-                observation.kind
-                    == if source_is_server {
-                        TestBlobSettlementKind::FetchResult
-                    } else {
-                        TestBlobSettlementKind::ApplyResult
-                    }
-            })
-            .expect("receiver staging boundary observation");
-        assert_eq!(
-            receiver_store.test_blob_logical_digest(),
-            staged.logical_digest,
-            "{label}: rejection permits only the preceding authenticated stage"
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(ordered[0])
-                .expect("staged source after wrong settlement")
-                .is_some(),
-            "{label}: legitimate staging precedes the forged settlement"
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(ordered[1])
-                .expect("later source after wrong settlement")
-                .is_none(),
-            "{label}: no later item may mutate"
-        );
-        for (store, peer) in [
-            (&source_store, services.other.identity()),
-            (&receiver_store, services.member.identity()),
-        ] {
-            for mode in [
-                MutableTransferCursorMode::OfferToPeer,
-                MutableTransferCursorMode::FetchFromPeer,
-            ] {
-                assert_eq!(
-                    store
-                        .mutable_transfer_cursor(peer, MutableTransferCursorClass::Blob, mode,)
-                        .expect("wrong settlement cursor"),
-                    None,
-                    "{label}: all four cursor coordinates remain unchanged"
-                );
-            }
-        }
-        drop((source_store, receiver_store));
-        fs::remove_dir_all(source_state).expect("wrong settlement source cleanup");
-        fs::remove_dir_all(receiver_state).expect("wrong settlement receiver cleanup");
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum BlobTestDirection {
-        SourceObject,
-        SourceOffer,
-    }
-
-    impl BlobTestDirection {
-        fn source_is_server(self) -> bool {
-            self == Self::SourceObject
-        }
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum BlobFinalizationKind {
-        Overrun,
-        Expiry,
-    }
-
-    macro_rules! blob_finalization_cases {
-        ($($name:ident => ($kind:expr, $direction:expr)),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_blob_finalization_case($kind, $direction).await;
-                }
-            )+
-        };
-    }
-
-    blob_finalization_cases! {
-        v8_blob_object_finalization_rejects_overrun_then_retries => (BlobFinalizationKind::Overrun, BlobTestDirection::SourceObject),
-        v8_blob_offer_finalization_rejects_overrun_then_retries => (BlobFinalizationKind::Overrun, BlobTestDirection::SourceOffer),
-        v8_blob_object_finalization_rejects_expiry => (BlobFinalizationKind::Expiry, BlobTestDirection::SourceObject),
-        v8_blob_offer_finalization_rejects_expiry => (BlobFinalizationKind::Expiry, BlobTestDirection::SourceOffer),
-    }
-
-    async fn assert_blob_finalization_case(
-        kind: BlobFinalizationKind,
-        direction: BlobTestDirection,
-    ) {
-        // Mutation caught: sampling only when the claim is built would let a
-        // delayed sealed offer/object escape after its authenticated age
-        // charge, while reusing the consumed claim would make retry unsafe.
-        let (case, ttl_ms, delay_ms) = match kind {
-            BlobFinalizationKind::Overrun => {
-                ("overrun", 600_000, MAX_CUSTODY_FINALIZATION_CHARGE_MS + 1)
-            }
-            BlobFinalizationKind::Expiry => ("expiry", 80, 30),
-        };
-        let source_is_server = direction.source_is_server();
-        let services = control_test_services(if source_is_server {
-            [0xd3; 32]
-        } else {
-            [0xd4; 32]
-        });
-        let authority = services.member.mission_authority_id();
-        let side = if source_is_server { "object" } else { "offer" };
-        let source_state = root(&format!("v8-final-{case}-{side}-source"));
-        let receiver_state = root(&format!("v8-final-{case}-{side}-receiver"));
-        fs::create_dir_all(&source_state).expect("finalization source state");
-        fs::create_dir_all(&receiver_state).expect("finalization receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("finalization source store"),
-        );
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("finalization receiver store"),
-        );
-        let source_cache = test_event_route_cache(&source_store, &services.member);
-        let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-        let source_clock_id = if source_is_server {
-            [0xb1; 16]
-        } else {
-            BLOB_CONTACT_TEST_CLIENT_CLOCK_ID
-        };
-        let mut source_sealer = open_test_sealer(&services.member);
-        let finite = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            b"carrier-adjacent finite Blob source",
-            ttl_ms,
-            25,
-            CustodySample {
-                clock_id: source_clock_id,
-                tick_ms: 0,
-            },
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let (
-            server_store,
-            server_mission,
-            server_cache,
-            client_store,
-            client_mission,
-            client_cache,
-        ) = if source_is_server {
-            (
-                Arc::clone(&source_store),
-                services.member.clone(),
-                Arc::clone(&source_cache),
-                Arc::clone(&receiver_store),
-                services.other.clone(),
-                Arc::clone(&receiver_cache),
-            )
-        } else {
-            (
-                Arc::clone(&receiver_store),
-                services.other.clone(),
-                Arc::clone(&receiver_cache),
-                Arc::clone(&source_store),
-                services.member.clone(),
-                Arc::clone(&source_cache),
-            )
-        };
-        let (client_result, server_result) =
-            blob_contact_test_pair_with_caches_results_and_finalization_delays(
-                Arc::clone(&server_store),
-                server_mission.clone(),
-                interests(),
-                Arc::clone(&server_cache),
-                Arc::clone(&client_store),
-                client_mission.clone(),
-                interests(),
-                Arc::clone(&client_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-                source_is_server.then_some(delay_ms),
-                (!source_is_server).then_some(delay_ms),
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-            )
-            .await;
-        assert!(
-            client_result.is_err() || server_result.is_err(),
-            "{case} {side} must abandon the sealed frame"
-        );
-        assert!(
-            receiver_store
-                .blob_source_projection(finite)
-                .expect("rejected finalization receiver projection")
-                .is_none(),
-            "{case} {side} must reject before any wire Blob source reaches the peer"
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(finite)
-                .expect("rejected finalization pending projection")
-                .is_none()
-        );
-
-        if case == "overrun" {
-            let (retry_client, retry_server) =
-                blob_contact_test_pair_with_caches_results_and_finalization_delays(
-                    server_store,
-                    server_mission,
-                    interests(),
-                    server_cache,
-                    client_store,
-                    client_mission,
-                    interests(),
-                    client_cache,
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                    None,
-                    None,
-                    if source_is_server { delay_ms } else { 0 },
-                    if source_is_server { 0 } else { delay_ms },
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await;
-            assert!(
-                retry_client.is_ok() && retry_server.is_ok(),
-                "fresh {case} {side} claim must retry safely: client={retry_client:?}, server={retry_server:?}"
-            );
-            assert!(
-                receiver_store
-                    .blob_source_projection(finite)
-                    .expect("retry retained projection")
-                    .is_some(),
-                "fresh retry must retain the source after the consumed rejected claim; Slice 5D may also complete its bounded carrier"
-            );
-        }
-        drop(source_store);
-        drop(receiver_store);
-        fs::remove_dir_all(source_state).expect("finalization source cleanup");
-        fs::remove_dir_all(receiver_state).expect("finalization receiver cleanup");
-    }
-
-    macro_rules! blob_receive_rejection_cases {
-        ($($name:ident => ($direction:expr, $fault:expr)),+ $(,)?) => {
-            $(
-                #[tokio::test]
-                async fn $name() {
-                    assert_blob_receive_rejection_case($direction, $fault).await;
-                }
-            )+
-        };
-    }
-
-    blob_receive_rejection_cases! {
-        v8_blob_object_missing_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::Missing),
-        v8_blob_object_tampered_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::Tampered),
-        v8_blob_object_cross_session_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::CrossSession),
-        v8_blob_object_cross_direction_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::CrossDirection),
-        v8_blob_object_cross_exchange_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::CrossExchange),
-        v8_blob_object_cross_transfer_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::CrossTransfer),
-        v8_blob_object_cross_length_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::CrossLength),
-        v8_blob_object_immutable_mismatch_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::ImmutableMismatch),
-        v8_blob_object_replay_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceObject, TestBlobReceiveFault::Replay),
-        v8_blob_offer_missing_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::Missing),
-        v8_blob_offer_tampered_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::Tampered),
-        v8_blob_offer_cross_session_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::CrossSession),
-        v8_blob_offer_cross_direction_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::CrossDirection),
-        v8_blob_offer_cross_exchange_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::CrossExchange),
-        v8_blob_offer_cross_transfer_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::CrossTransfer),
-        v8_blob_offer_cross_length_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::CrossLength),
-        v8_blob_offer_immutable_mismatch_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::ImmutableMismatch),
-        v8_blob_offer_replay_rejection_is_receiver_state_neutral => (BlobTestDirection::SourceOffer, TestBlobReceiveFault::Replay),
-    }
-
-    #[tokio::test]
-    async fn split_blob_fault_case_cleanup_allows_a_second_case_after_injected_error() {
-        assert_blob_receive_rejection_case_named(
-            "cleanup-first",
-            BlobTestDirection::SourceObject,
-            TestBlobReceiveFault::Missing,
-        )
-        .await;
-        assert_blob_receive_rejection_case_named(
-            "cleanup-second",
-            BlobTestDirection::SourceOffer,
-            TestBlobReceiveFault::Tampered,
-        )
-        .await;
-    }
-
-    async fn assert_blob_receive_rejection_case(
-        direction: BlobTestDirection,
-        fault: TestBlobReceiveFault,
-    ) {
-        assert_blob_receive_rejection_case_named("standalone", direction, fault).await;
-    }
-
-    async fn assert_blob_receive_rejection_case_named(
-        fixture: &str,
-        direction: BlobTestDirection,
-        fault: TestBlobReceiveFault,
-    ) {
-        // Task-2 owns byte-grammar permutations. This real-contact matrix starts
-        // after a successful protected open (except the explicit replay case)
-        // and proves every context rejection precedes durable staging.
-        let source_is_server = direction.source_is_server();
-        let services = control_test_services(if source_is_server {
-            [0xd5; 32]
-        } else {
-            [0xd6; 32]
-        });
-        let authority = services.member.mission_authority_id();
-        let side = if source_is_server { "object" } else { "offer" };
-        let source_state = root(&format!("v8-negative-{fixture}-{side}-{fault:?}-source"));
-        fs::create_dir_all(&source_state).expect("negative source state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("negative source store"),
-        );
-        let source_cache = test_event_route_cache(&source_store, &services.member);
-        let source_clock_id = if source_is_server {
-            [0xb1; 16]
-        } else {
-            BLOB_CONTACT_TEST_CLIENT_CLOCK_ID
-        };
-        let mut source_sealer = open_test_sealer(&services.member);
-        let finite = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            b"protected Blob rejection matrix source",
-            600_000,
-            25,
-            CustodySample {
-                clock_id: source_clock_id,
-                tick_ms: 0,
-            },
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let receiver_state = root(&format!("v8-negative-{fixture}-{side}-{fault:?}-receiver"));
-        fs::create_dir_all(&receiver_state).expect("negative receiver state");
-        let receiver_path = receiver_state.join(STORE_FILE);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority).expect("negative receiver store"),
-        );
-        let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-        let receiver_peer = services.member.identity();
-        let blob_digest_before = receiver_store.test_blob_logical_digest();
-        let stats_before = receiver_store.blob_stats().expect("negative stats before");
-        let offer_cursor_before = receiver_store
-            .mutable_transfer_cursor(
-                receiver_peer,
-                MutableTransferCursorClass::Blob,
-                MutableTransferCursorMode::OfferToPeer,
-            )
-            .expect("negative offer cursor before");
-        let fetch_cursor_before = receiver_store
-            .mutable_transfer_cursor(
-                receiver_peer,
-                MutableTransferCursorClass::Blob,
-                MutableTransferCursorMode::FetchFromPeer,
-            )
-            .expect("negative fetch cursor before");
-        let carrier_cursor_before = receiver_store
-            .blob_carrier_fetch_cursor(receiver_peer)
-            .expect("negative carrier cursor before");
-
-        let (
-            server_store,
-            server_mission,
-            server_cache,
-            client_store,
-            client_mission,
-            client_cache,
-        ) = if source_is_server {
-            (
-                Arc::clone(&source_store),
-                services.member.clone(),
-                Arc::clone(&source_cache),
-                Arc::clone(&receiver_store),
-                services.other.clone(),
-                Arc::clone(&receiver_cache),
-            )
-        } else {
-            (
-                Arc::clone(&receiver_store),
-                services.other.clone(),
-                Arc::clone(&receiver_cache),
-                Arc::clone(&source_store),
-                services.member.clone(),
-                Arc::clone(&source_cache),
-            )
-        };
-        let (client_result, server_result) =
-            blob_contact_test_pair_with_caches_results_and_finalization_delays(
-                server_store,
-                server_mission,
-                interests(),
-                server_cache,
-                client_store,
-                client_mission,
-                interests(),
-                client_cache,
-                None,
-                None,
-                None,
-                None,
-                0,
-                None,
-                None,
-                0,
-                0,
-                (!source_is_server).then_some(fault),
-                source_is_server.then_some(fault),
-                None,
-                None,
-            )
-            .await;
-        assert!(
-            client_result.is_err() || server_result.is_err(),
-            "{fault:?} {side} must reject the protected source"
-        );
-        assert_eq!(
-            receiver_store.blob_stats().expect("negative stats after"),
-            stats_before,
-            "{fault:?} {side} changed the receiver Blob projection"
-        );
-        assert!(
-            receiver_store
-                .blob_source_projection(finite)
-                .expect("negative source projection")
-                .is_none()
-        );
-        assert!(
-            receiver_store
-                .pending_blob_source(finite)
-                .expect("negative pending projection")
-                .is_none()
-        );
-        assert!(!receiver_cache.has_blob_claim_for_test(finite));
-        assert_eq!(
-            receiver_store
-                .mutable_transfer_cursor(
-                    receiver_peer,
-                    MutableTransferCursorClass::Blob,
-                    MutableTransferCursorMode::OfferToPeer,
-                )
-                .expect("negative offer cursor after"),
-            offer_cursor_before,
-        );
-        assert_eq!(
-            receiver_store
-                .mutable_transfer_cursor(
-                    receiver_peer,
-                    MutableTransferCursorClass::Blob,
-                    MutableTransferCursorMode::FetchFromPeer,
-                )
-                .expect("negative fetch cursor after"),
-            fetch_cursor_before,
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_fetch_cursor(receiver_peer)
-                .expect("negative carrier cursor after"),
-            carrier_cursor_before,
-        );
-        assert_eq!(
-            receiver_store.test_blob_logical_digest(),
-            blob_digest_before,
-            "{fault:?} {side} changed exact Blob logical state"
-        );
-        drop(receiver_store);
-        fs::remove_dir_all(receiver_state).expect("negative receiver cleanup");
-        drop(source_store);
-        fs::remove_dir_all(source_state).expect("negative source cleanup");
-    }
-
-    #[tokio::test]
-    async fn v7_blob_stream_preserves_withheld_finite_pending_and_progresses_durable_carrier() {
-        // Mutation caught: v7 durable-only cleanup, carrier scheduling, or
-        // contact-triggered capacity recovery over all visible sources would
-        // resume, rewrite, abort, retire, or promote finite completed/pending
-        // state instead of cleanly deferring and later progressing durable work.
-        let services = control_test_services([0xe4; 32]);
-        let authority = services.member.mission_authority_id();
-        assert_eq!(services.other.mission_authority_id(), authority);
-        let source_state = root("v8-legacy-pending-source");
-        let receiver_state = root("v8-legacy-pending-receiver");
-        fs::create_dir_all(&source_state).expect("legacy pending source state");
-        fs::create_dir_all(&receiver_state).expect("legacy pending receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("legacy pending source store"),
-        );
-        let receiver_path = receiver_state.join(STORE_FILE);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority)
-                .expect("legacy pending receiver store"),
-        );
-        let mut source_sealer = open_test_sealer(&services.member);
-        let source_sample = CustodySample {
-            clock_id: [0xb1; 16],
-            tick_ms: 0,
-        };
-        let receiver_sample = CustodySample {
-            clock_id: BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
-            tick_ms: 0,
-        };
-        let finite = publish_test_finite_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            &[0x5c; 96 * 1024],
-            600_000,
-            0,
-            source_sample,
-        );
-        let finite_sealed = source_store
-            .get_blob(finite)
-            .expect("finite legacy source load")
-            .expect("finite legacy source")
-            .sealed;
-        let mut receiver_verifier = open_test_sealer(&services.other);
-        let finite_completed = publish_test_finite_blob(
-            &receiver_store,
-            &mut receiver_verifier,
-            &services.topic,
-            &services.scope,
-            1,
-            b"finite completed capacity sentinel",
-            600_000,
-            0,
-            receiver_sample,
-        );
-        let finite_completed_before = receiver_store
-            .blob_source_projection(finite_completed)
-            .expect("finite completed projection before capacity contact")
-            .expect("finite completed retained before capacity contact");
-        let finite_route = receiver_verifier
-            .verify_blob(&finite_sealed)
-            .expect("verify finite legacy pending route");
-        let BlobContentVerification::ContentVerified {
-            blob: finite_blob,
-            manifest_bytes: finite_manifest,
-        } = receiver_verifier
-            .verify_blob_content(finite_route, &finite_sealed)
-            .expect("verify finite legacy pending content")
-        else {
-            panic!("receiver lacks finite Blob content grant");
-        };
-        let finite_plan = finite_blob
-            .transfer_plan(&finite_manifest)
-            .expect("finite legacy pending plan");
-        let receiver_policy = receiver_store
-            .control_policy_snapshot()
-            .expect("finite legacy receiver policy");
-        assert_eq!(
-            receiver_store
-                .test_stage_verified_finite_blob_source_with_policy(
-                    &receiver_policy,
-                    &finite_blob,
-                    &finite_sealed,
-                    &finite_plan,
-                    0,
-                    receiver_sample,
-                )
-                .expect("stage finite legacy pending source"),
-            BlobSourceStageOutcome::Inserted
-        );
-        let (finite_carrier, finite_carrier_bytes) = {
-            let mut depot = source_store.blob_depot().expect("finite source depot");
-            aster_mesh::BlobStore::begin_blob_with_lineage(
-                &mut depot,
-                finite_plan.manifest(),
-                finite_plan.physical_lineage(),
-            )
-            .expect("activate finite source carrier plan");
-            let carriers = (0..finite_plan.manifest().chunk_count())
-                .map(|index| {
-                    finite_plan
-                        .build_carrier(&mut depot, index)
-                        .expect("build finite source carrier")
-                })
-                .collect::<Vec<_>>();
-            let total = carriers
-                .iter()
-                .try_fold(0u64, |total, carrier| {
-                    total.checked_add(
-                        u64::try_from(carrier.bytes().len()).expect("finite carrier length"),
-                    )
-                })
-                .expect("finite carrier byte total");
-            (
-                carriers
-                    .into_iter()
-                    .next()
-                    .expect("finite plan has a first carrier"),
-                total,
-            )
-        };
-        let finite_object = BlobCarrierObjectId::new(finite_carrier.object_id().wire_bytes())
-            .expect("finite carrier object");
-        let finite_total =
-            u64::try_from(finite_carrier.bytes().len()).expect("finite carrier total length");
-        let finite_prefix_len = finite_carrier
-            .bytes()
-            .len()
-            .min(MAX_BLOB_NETWORK_RANGE_BYTES);
-        assert!(finite_prefix_len < finite_carrier.bytes().len());
-        let finite_remaining_before = finite_carrier_bytes
-            .checked_sub(u64::try_from(finite_prefix_len).expect("finite prefix length"))
-            .expect("finite remaining carrier bytes");
-        let finite_prefix_before = match receiver_store
-            .append_blob_carrier_prefix_with_policy(
-                &receiver_policy,
-                finite,
-                finite_object,
-                finite_total,
-                0,
-                &finite_carrier.bytes()[..finite_prefix_len],
-            )
-            .expect("append finite pending prefix before restart")
-        {
-            BlobCarrierAppendOutcome::Appended(status)
-            | BlobCarrierAppendOutcome::Duplicate(status) => status,
-        };
-        drop(receiver_store);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority)
-                .expect("reopen legacy pending receiver store"),
-        );
-        let finite_before = receiver_store
-            .blob_source_projection(finite)
-            .expect("finite pending projection before contact")
-            .expect("finite pending before contact");
-        assert_eq!(finite_before.retention, BlobSourceRetention::Pending);
-
-        let durable = publish_test_blob_with_priority(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            Priority::Flash,
-            &[0x6d; 96 * 1024],
-        );
-        let append_fault = blob_ranges_stream_test::install_boundary(
-            &source_store,
-            &receiver_store,
-            false,
-            blob_ranges_stream_test::Boundary::AppendCapacity,
-        );
-        append_fault.release_sender.notify_one();
-        append_fault.release_receiver.notify_one();
-        let source_cache = test_event_route_cache(&source_store, &services.member);
-        let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
-        assert!(receiver_cache.has_blob_claim_for_test(finite));
-        assert!(receiver_cache.has_blob_claim_for_test(finite_completed));
-        prime_remote_blob_policy_for_pressure(&receiver_store);
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let (receiver_receipt, _) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V7,
-            Box::pin(blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )),
-        )
-        .await;
-
-        assert!(append_fault.fired.load(Ordering::Acquire));
-        blob_ranges_stream_test::remove(&source_store);
-        blob_ranges_stream_test::remove(&receiver_store);
-        assert!(receiver_cache.has_blob_claim_for_test(finite));
-        assert!(receiver_cache.has_blob_claim_for_test(finite_completed));
-        assert_eq!(
-            receiver_store
-                .blob_source_projection(finite)
-                .expect("finite pending projection after contact")
-                .expect("finite pending retained after contact"),
-            finite_before,
-            "legacy startup cleanup and carrier selection must not mutate withheld finite pending authority"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_prefix_status(finite, finite_object)
-                .expect("finite pending prefix after legacy contact")
-                .expect("finite pending prefix retained after legacy contact"),
-            finite_prefix_before,
-            "v7 durable-only service must not resume or rewrite withheld finite prefix progress"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_source_projection(finite_completed)
-                .expect("finite completed projection after capacity contact")
-                .expect("finite completed retained after capacity contact"),
-            finite_completed_before,
-            "contact capacity recovery must not retire or rewrite finite completed authority"
-        );
-        assert!(
-            receiver_receipt.blob_deferred > 0,
-            "finite-only pressure recovery must cleanly defer the durable append"
-        );
-
-        let (receiver_receipt, _) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V7,
-            Box::pin(blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                services.member.clone(),
-                interests(),
-                source_cache,
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-                receiver_cache,
-                None,
-                None,
-                None,
-                None,
-                0,
-            )),
-        )
-        .await;
-        assert_eq!(
-            receiver_store
-                .blob_source_projection(finite)
-                .expect("finite pending projection after durable retry")
-                .expect("finite pending retained after durable retry"),
-            finite_before
-        );
-        assert_eq!(
-            receiver_store
-                .blob_carrier_prefix_status(finite, finite_object)
-                .expect("finite prefix after durable retry")
-                .expect("finite prefix retained after durable retry"),
-            finite_prefix_before
-        );
-        assert_eq!(
-            receiver_store
-                .blob_source_projection(finite_completed)
-                .expect("finite completed projection after durable retry")
-                .expect("finite completed retained after durable retry"),
-            finite_completed_before
-        );
-        assert!(
-            receiver_store
-                .blob_source_projection(durable)
-                .expect("durable pending projection after contact")
-                .is_some(),
-            "withheld finite pending work must not starve durable source staging"
-        );
-        assert!(receiver_receipt.blob_ranges_fetched > 0);
-        assert!(receiver_receipt.blob_bytes_fetched > 0);
-
-        // Drain only the durable source over the semantic-v7 stream. The
-        // pre-existing finite prefix and its exact
-        // lifecycle fingerprint must remain byte-for-byte stable.
-        for _ in 0..16 {
-            let retained = receiver_store
-                .blob_source_projection(durable)
-                .expect("durable v7 convergence projection")
-                .expect("durable v7 convergence source");
-            if matches!(retained.retention, BlobSourceRetention::Completed { .. }) {
-                break;
-            }
-            let (receiver_receipt, _, _, _) = with_test_semantic_version(
-                SEMANTIC_PROTOCOL_V7,
-                Box::pin(blob_contact_test_pair(
-                    source_store.clone(),
-                    services.member.clone(),
-                    interests(),
-                    receiver_store.clone(),
-                    services.other.clone(),
-                    interests(),
-                )),
-            )
-            .await;
-            assert!(
-                receiver_receipt.blob_ranges_fetched <= blob_ranges_stream::MAX_RANGES,
-                "v7 durable-only stream stays inside the authenticated range bound"
-            );
-            assert_eq!(
-                receiver_store
-                    .blob_source_projection(finite)
-                    .expect("finite pending projection during v7 convergence")
-                    .expect("finite pending retained during v7 convergence"),
-                finite_before
-            );
-            assert_eq!(
-                receiver_store
-                    .blob_carrier_prefix_status(finite, finite_object)
-                    .expect("finite prefix during v7 convergence")
-                    .expect("finite prefix retained during v7 convergence"),
-                finite_prefix_before
-            );
-        }
-        assert!(matches!(
-            receiver_store
-                .blob_source_projection(durable)
-                .expect("durable legacy completion projection")
-                .expect("durable legacy completion source")
-                .retention,
-            BlobSourceRetention::Completed { .. }
-        ));
-
-        // Restart after the v7 contacts, then negotiate authenticated v8
-        // custody. Eligibility comes from the durable pending row rather than
-        // an in-memory lease or the preceding contact's profile.
-        drop(receiver_store);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority)
-                .expect("reopen finite pending receiver for custody resume"),
-        );
-        let resumed_policy = receiver_store
-            .control_policy_snapshot()
-            .expect("custody resume receiver policy");
-        assert_eq!(
-            receiver_store
-                .custody_v1_blob_source_projection(finite)
-                .expect("custody resume exact retained projection")
-                .expect("custody resume finite source")
-                .source,
-            finite_before.source
-        );
-        let resume_cursor = receiver_store
-            .blob_carrier_fetch_cursor(services.member.identity())
-            .expect("custody resume cursor");
-        assert_eq!(
-            receiver_store
-                .next_pending_blob_source_with_policy(
-                    &resumed_policy,
-                    resume_cursor.map(|cursor| cursor.source()),
-                )
-                .expect("custody resume pending selection")
-                .map(|projection| projection.transfer_id),
-            Some(finite),
-            "Store custody selection must wrap from the settled durable cursor"
-        );
-        let (resumed, resume_source, _, _) = blob_contact_test_pair(
-            source_store.clone(),
-            services.member.clone(),
-            MutableSourceInterests::default(),
-            receiver_store.clone(),
-            services.other.clone(),
-            interests(),
-        )
-        .await;
-        assert_eq!(
-            resumed
-                .negotiated_transfer_profiles
-                .map(|profiles| profiles[3]),
-            Some(TransferProfileId::BlobRangesStreamV1 as u16),
-            "resume must negotiate the finite-capable Blob profile"
-        );
-        assert_eq!(resumed.fetched, 0, "resume must not restage the source");
-        assert!(
-            (1..=blob_ranges_stream::MAX_RANGES).contains(&resumed.blob_ranges_fetched),
-            "bounded custody resume receiver={resumed:?} source={resume_source:?}"
-        );
-        assert!(resumed.blob_bytes_fetched > 0);
-        match receiver_store
-            .blob_carrier_prefix_status(finite, finite_object)
-            .expect("finite prefix after custody resume")
-        {
-            Some(status) => assert_eq!(
-                status.prefix_len(),
-                finite_prefix_before.prefix_len()
-                    + u64::try_from(resumed.blob_bytes_fetched)
-                        .expect("resumed finite range length"),
-                "custody resume must append at the exact durable complement"
-            ),
-            None => {
-                let fetched = u64::try_from(resumed.blob_bytes_fetched)
-                    .expect("committed resumed finite range length");
-                let first_remaining = finite_total
-                    .checked_sub(finite_prefix_before.prefix_len())
-                    .expect("first finite carrier remaining bytes");
-                assert!(
-                    (first_remaining..=finite_remaining_before).contains(&fetched),
-                    "a multi-range resume must consume the first exact complement without exceeding all remaining carriers"
-                );
-                if receiver_store
-                    .pending_blob_source(finite)
-                    .expect("finite pending state after multi-range resume")
-                    .is_none()
-                {
-                    assert_eq!(
-                        fetched, finite_remaining_before,
-                        "promotion requires every remaining carrier byte"
-                    );
-                }
-            }
-        }
-
-        for _ in 0..16 {
-            let retained = receiver_store
-                .blob_source_projection(finite)
-                .expect("finite custody convergence projection")
-                .expect("finite custody convergence source");
-            if matches!(retained.retention, BlobSourceRetention::Completed { .. }) {
-                break;
-            }
-            let _ = blob_contact_test_pair(
-                source_store.clone(),
-                services.member.clone(),
-                MutableSourceInterests::default(),
-                receiver_store.clone(),
-                services.other.clone(),
-                interests(),
-            )
-            .await;
-        }
-        let finite_completed = receiver_store
-            .blob_source_projection(finite)
-            .expect("finite custody completion projection")
-            .expect("finite custody completion source");
-        assert!(matches!(
-            finite_completed.retention,
-            BlobSourceRetention::Completed { .. }
-        ));
-        assert_eq!(
-            finite_completed.source.metadata_fingerprint, finite_before.source.metadata_fingerprint,
-            "promotion must preserve the exact staged lifecycle/provenance fingerprint"
-        );
-
-        drop(source_store);
-        drop(receiver_store);
-        fs::remove_dir_all(source_state).expect("legacy pending source cleanup");
-        fs::remove_dir_all(receiver_state).expect("legacy pending receiver cleanup");
-    }
-
-    #[tokio::test]
-    async fn blob_source_carrier_reopen_resumes_exact_complement_from_different_peer() {
-        let mut missions = issue_missions(3);
-        let c = missions.pop().expect("mission C");
-        let b = missions.pop().expect("mission B");
-        let a = missions.pop().expect("mission A");
-        let authority = a.credentials.mission_authority_id();
-        assert_eq!(b.credentials.mission_authority_id(), authority);
-        assert_eq!(c.credentials.mission_authority_id(), authority);
-        let scope = Scope::new("test/runtime-contact").expect("Blob scope");
-        let topic = Topic::new("opaque").expect("Blob topic");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let a_state = root("blob-e2e-a");
-        let b_state = root("blob-e2e-b");
-        let c_state = root("blob-e2e-c");
-        for state in [&a_state, &b_state, &c_state] {
-            fs::create_dir_all(state).expect("Blob E2E state");
-        }
-        let a_store = Arc::new(
-            Store::open_for_mission(a_state.join(STORE_FILE), authority).expect("store A"),
-        );
-        let b_store = Arc::new(
-            Store::open_for_mission(b_state.join(STORE_FILE), authority).expect("store B"),
-        );
-        let c_path = c_state.join(STORE_FILE);
-        let c_store = Arc::new(Store::open_for_mission(&c_path, authority).expect("store C"));
-        let mut a_sealer = open_test_sealer(&a.credentials);
-        let plaintext = vec![0x5a; MAX_BLOB_NETWORK_RANGE_BYTES + 1];
-        let source = publish_test_blob(&a_store, &mut a_sealer, &topic, &scope, 1, &plaintext);
-
-        // B is only the alternate completed peer for the resume assertion.
-        // Populate it in one ordinary contact; directional lane scheduling has
-        // dedicated coverage in the six-lane test.
-        let (b_complete, _, source_cache, _) = blob_contact_test_pair(
-            a_store.clone(),
-            a.credentials.clone(),
-            interests(),
-            b_store.clone(),
-            b.credentials.clone(),
-            interests(),
-        )
-        .await;
-        assert_eq!(b_complete.fetched, 1);
-        assert!(b_complete.blob_ranges_fetched > 1);
-        assert_eq!(source_cache.blob_source_depot_authenticated_opens(), 0);
-        assert_eq!(
-            b_store
-                .blob_stats()
-                .expect("B completed Blob stats")
-                .publications,
-            1
-        );
-
-        let fault = blob_ranges_stream_test::install_boundary(
-            &a_store,
-            &c_store,
-            false,
-            blob_ranges_stream_test::Boundary::AppendCapacity,
-        );
-        fault.release_sender.notify_one();
-        fault.release_receiver.notify_one();
-        let (c_first, _, source_cache, _) = blob_contact_test_pair(
-            a_store.clone(),
-            a.credentials.clone(),
-            interests(),
-            c_store.clone(),
-            c.credentials.clone(),
-            interests(),
-        )
-        .await;
-        assert!(fault.fired.load(Ordering::Acquire));
-        blob_ranges_stream_test::remove(&a_store);
-        blob_ranges_stream_test::remove(&c_store);
-        assert_eq!(
-            source_cache.blob_source_depot_authenticated_opens(),
-            0,
-            "source-envelope admission defers physical access to bounded range serving",
-        );
-        assert_eq!(c_first.fetched, 1, "C fetches the source exactly once");
-        assert_eq!(c_first.blob_ranges_fetched, 1);
-        assert_eq!(
-            c_store
-                .blob_stats()
-                .expect("C partial Blob stats")
-                .publications,
-            0,
-            "staged Blob source is not application-visible"
-        );
-        let pending = c_store
-            .pending_blob_source(source)
-            .expect("C pending source lookup")
-            .expect("C pending source");
-        let progressed = pending
-            .carriers
-            .iter()
-            .find_map(|carrier| {
-                c_store
-                    .blob_carrier_prefix_status(source, carrier.object)
-                    .expect("C prefix status")
-                    .filter(|status| status.prefix_len() > 0)
-            })
-            .expect("C durable partial prefix");
-        let prefix_before_reopen = progressed.prefix_len();
-        let progressed_object = progressed.object();
-
-        drop(a_store);
-        drop(c_store);
-        let c_store =
-            Arc::new(Store::open_for_mission(&c_path, authority).expect("reopen store C"));
-        let reopened = c_store
-            .blob_carrier_prefix_status(source, progressed_object)
-            .expect("reopened C prefix")
-            .expect("reopened prefix survives");
-        assert_eq!(reopened.prefix_len(), prefix_before_reopen);
-
-        let (c_resume, _, source_cache, _) = blob_contact_test_pair(
-            b_store.clone(),
-            b.credentials.clone(),
-            interests(),
-            c_store.clone(),
-            c.credentials.clone(),
-            interests(),
-        )
-        .await;
-        assert_eq!(source_cache.blob_source_depot_authenticated_opens(), 0);
-        assert_eq!(
-            c_resume.fetched, 0,
-            "different completed peer must not retransmit the staged source"
-        );
-        assert!(c_resume.blob_ranges_fetched > 0);
-        assert_eq!(c_resume.duplicates, 0);
-        let plan =
-            completed_test_blob_plan(&b_store, &mut open_test_sealer(&b.credentials), source);
-        let total: u64 = plan
-            .carrier_ids()
-            .map(|object| plan.carrier_total_len(&object.wire_bytes()).unwrap())
-            .sum();
-        assert_eq!(
-            c_resume.blob_bytes_fetched as u64,
-            total - prefix_before_reopen,
-            "different peer fetches exactly the durable complement in one stream"
-        );
-        let final_stats = c_store.blob_stats().expect("C final Blob stats");
-        assert_eq!(final_stats.publications, 1);
-        assert_eq!(final_stats.pending_sources, 0);
-        assert_eq!(final_stats.carrier_prefixes, 0);
-        assert_eq!(
-            c_store.blob_inventory().expect("C Blob inventory"),
-            vec![source]
-        );
-        let stored = c_store
-            .get_blob(source)
-            .expect("C completed Blob lookup")
-            .expect("C completed Blob");
-        let mut c_sealer = open_test_sealer(&c.credentials);
-        let route = c_sealer
-            .verify_blob(&stored.sealed)
-            .expect("C verifies completed Blob route");
-        let BlobContentVerification::ContentVerified {
-            blob,
-            manifest_bytes,
-        } = c_sealer
-            .verify_blob_content(route, &stored.sealed)
-            .expect("C verifies completed Blob content")
-        else {
-            panic!("C completed Blob lost content grant");
-        };
-        let depot = c_store.blob_depot().expect("C completed Blob depot");
-        let mut service = c_sealer
-            .blob_service_with_store(&scope, &topic, 1, depot)
-            .expect("C completed Blob service");
-        service
-            .install_verified_manifest(&blob, &manifest_bytes)
-            .expect("C activates completed Blob manifest");
-        let mut output = Vec::new();
-        service
-            .reader_for_verified(&blob)
-            .and_then(|mut reader| reader.stream_into(&mut output))
-            .expect("C streams completed Blob plaintext");
-        assert_eq!(output, plaintext);
-        drop(service);
-
-        drop(b_store);
-        drop(c_store);
-        for state in [a_state, b_state, c_state] {
-            fs::remove_dir_all(state).expect("Blob E2E cleanup");
-        }
-    }
-
-    #[tokio::test]
-    async fn capacity_deferred_blob_completion_is_verified_once_per_runtime() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("capacity receiver mission");
-        let source_mission = missions.pop().expect("capacity source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        assert_eq!(receiver.credentials.mission_authority_id(), authority);
-        let topic = Topic::new("opaque").expect("capacity Blob topic");
-        let scope = Scope::new("test/runtime-contact").expect("capacity Blob scope");
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )])
-        };
-        let source_state = root("blob-capacity-memo-source");
-        let receiver_state = root("blob-capacity-memo-receiver");
-        fs::create_dir_all(&source_state).expect("capacity Blob source state");
-        fs::create_dir_all(&receiver_state).expect("capacity Blob receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority)
-                .expect("capacity Blob source store"),
-        );
-        let receiver_path = receiver_state.join(STORE_FILE);
-        let constrained_limits = StoreLimits::new(
-            MAX_CONTROL_ITEMS + CUSTODY_EMERGENCY_ITEM_RESERVE + 1,
-            DEFAULT_MAX_TOTAL_PAYLOAD_BYTES,
-        )
-        .expect("one ordinary-item Blob receiver limits");
-        let receiver_store = Arc::new(
-            Store::open_with_limits_for_mission(&receiver_path, constrained_limits, authority)
-                .expect("capacity Blob receiver store"),
-        );
-        let mut source_verifier = open_test_sealer(&source_mission.credentials);
-        let source = publish_test_blob(
-            &source_store,
-            &mut source_verifier,
-            &topic,
-            &scope,
-            1,
-            &[0x7c; 32 * 1024],
-        );
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        publish_test_state(
-            &receiver_store,
-            &mut receiver_verifier,
-            &topic,
-            &scope,
-            b"capacity/occupied",
-            b"occupied",
-        );
-        let source_cache = test_event_route_cache(&source_store, &source_mission.credentials);
-        let commit_capacity = install_test_blob_contact_fault(
-            receiver.credentials.identity(),
-            TestBlobContactFault::CommitLeaseCapacity,
-        );
-        let receiver_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-
-        let mut deferrals = 0usize;
-        let mut completion_deferrals = 0usize;
-        for _ in 0..16 {
-            let (receipt, _) = blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.credentials.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver.credentials.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-            .await;
-            deferrals = deferrals.saturating_add(receipt.blob_deferred);
-            let completion_verifications =
-                receiver_cache.pending_blob_full_completion_verifications();
-            if completion_verifications != 0 {
-                assert_eq!(
-                    completion_verifications, 1,
-                    "capacity retry reuses one exact completion/content proof"
-                );
-                completion_deferrals = completion_deferrals.saturating_add(receipt.blob_deferred);
-            } else if commit_capacity.fired.load(Ordering::Acquire) {
-                assert!(
-                    receiver_store
-                        .pending_blob_source(source)
-                        .expect("lease-deferred source lookup")
-                        .is_some(),
-                    "worker-lease saturation preserves the pending source"
-                );
-            }
-            if completion_deferrals >= 2 {
-                break;
-            }
-        }
-        assert!(
-            deferrals >= 3,
-            "lease saturation plus two publication-capacity retries defer"
-        );
-        assert!(
-            completion_deferrals >= 2,
-            "two contacts observe publication-capacity deferral"
-        );
-        assert!(
-            commit_capacity.fired.load(Ordering::Acquire),
-            "carrier commit lease saturation was exercised end to end"
-        );
-        assert_eq!(
-            receiver_cache.pending_blob_full_completion_verifications(),
-            1
-        );
-        let deferred_stats = receiver_store
-            .blob_stats()
-            .expect("capacity-deferred Blob stats");
-        assert_eq!(deferred_stats.publications, 0);
-        assert_eq!(deferred_stats.pending_sources, 1);
-        assert!(
-            receiver_store
-                .pending_blob_source(source)
-                .expect("capacity-deferred source lookup")
-                .is_some()
-        );
-
-        drop(receiver_cache);
-        drop(receiver_store);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority)
-                .expect("reopen Blob receiver with released item capacity"),
-        );
-        let restarted_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
-        assert_eq!(
-            restarted_cache.pending_blob_full_completion_verifications(),
-            0,
-            "restart drops the in-memory completion memo"
-        );
-        let (resumed, _) = blob_contact_test_pair_with_caches(
-            source_store.clone(),
-            source_mission.credentials.clone(),
-            interests(),
-            Arc::clone(&source_cache),
-            receiver_store.clone(),
-            receiver.credentials.clone(),
-            interests(),
-            Arc::clone(&restarted_cache),
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-        .await;
-        assert_eq!(resumed.blob_deferred, 0);
-        assert_eq!(
-            restarted_cache.pending_blob_full_completion_verifications(),
-            1,
-            "restart freshly proves the pending physical/content completion"
-        );
-        let completed_stats = receiver_store
-            .blob_stats()
-            .expect("restarted completed Blob stats");
-        assert_eq!(completed_stats.publications, 1);
-        assert_eq!(completed_stats.pending_sources, 0);
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("capacity Blob cleanup");
-        }
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum PendingBlobInvalidation {
-        SameEpochLineage,
-        EpochAdvance,
-        PublisherRevocation,
-    }
-
-    #[tokio::test]
-    async fn stale_pending_blob_cleanup_removes_visibility_but_retains_reserved_staging() {
-        assert_stale_pending_blob_cleanup(PendingBlobInvalidation::SameEpochLineage).await;
-    }
-
-    #[tokio::test]
-    async fn stale_pending_blob_epoch_advance_cleanup_retains_reserved_staging() {
-        assert_stale_pending_blob_cleanup(PendingBlobInvalidation::EpochAdvance).await;
-    }
-
-    #[tokio::test]
-    async fn stale_pending_blob_publisher_revocation_cleanup_retains_reserved_staging() {
-        assert_stale_pending_blob_cleanup(PendingBlobInvalidation::PublisherRevocation).await;
-    }
-
-    async fn assert_stale_pending_blob_cleanup(invalidation: PendingBlobInvalidation) {
-        let (seed, label, current_epoch) = match invalidation {
-            PendingBlobInvalidation::SameEpochLineage => ([0xc1; 32], "same-epoch-lineage", 1),
-            PendingBlobInvalidation::EpochAdvance => ([0xc2; 32], "epoch-advance", 2),
-            PendingBlobInvalidation::PublisherRevocation => ([0xc3; 32], "publisher-revocation", 1),
-        };
-        let services = control_test_services(seed);
-        let authority_id = services.authority.mission_authority_id();
-        let authority_peer = services.authority.identity();
-        let source_id = services.member.identity();
-        let source_state = root(&format!("blob-cleanup-{label}-source"));
-        let receiver_state = root(&format!("blob-cleanup-{label}-receiver"));
-        fs::create_dir_all(&source_state).expect("stale Blob source state");
-        fs::create_dir_all(&receiver_state).expect("stale Blob receiver state");
-        let source_store = Arc::new(
-            Store::open_for_mission(source_state.join(STORE_FILE), authority_id)
-                .expect("stale Blob source store"),
-        );
-        let receiver_path = receiver_state.join(STORE_FILE);
-        let receiver_store = Arc::new(
-            Store::open_for_mission(&receiver_path, authority_id)
-                .expect("stale Blob receiver store"),
-        );
-        let mut source_sealer = open_test_sealer(&services.member);
-        let source = publish_test_blob(
-            &source_store,
-            &mut source_sealer,
-            &services.topic,
-            &services.scope,
-            1,
-            &vec![0x6d; MAX_BLOB_NETWORK_RANGE_BYTES + 1],
-        );
-        let interests = || {
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )])
-        };
-        let fault = blob_ranges_stream_test::install_boundary(
-            &source_store,
-            &receiver_store,
-            false,
-            blob_ranges_stream_test::Boundary::AppendCapacity,
-        );
-        fault.release_sender.notify_one();
-        fault.release_receiver.notify_one();
-        let (partial, _, _, _) = blob_contact_test_pair(
-            source_store.clone(),
-            services.member.clone(),
-            interests(),
-            receiver_store.clone(),
-            services.other.clone(),
-            interests(),
-        )
-        .await;
-        assert!(fault.fired.load(Ordering::Acquire));
-        blob_ranges_stream_test::remove(&source_store);
-        blob_ranges_stream_test::remove(&receiver_store);
-        assert_eq!(partial.fetched, 1, "{label} stages one exact source");
-        assert_eq!(partial.blob_ranges_fetched, 1);
-        let staged = receiver_store
-            .blob_stats()
-            .expect("stale Blob staged stats");
-        assert_eq!(staged.publications, 0);
-        assert_eq!(staged.pending_sources, 1);
-        assert_eq!(staged.carrier_prefixes, 1);
-        assert!(staged.network_staging_bytes > 0);
-        assert!(staged.reserved_file_bytes > 0);
-
-        let mut authority = open_test_sealer(&services.authority);
-        let control = match invalidation {
-            PendingBlobInvalidation::SameEpochLineage | PendingBlobInvalidation::EpochAdvance => {
-                let recipients = vec![
-                    ScopeRekeyRecipient::member(
-                        services.authority.identity(),
-                        vec![services.topic.clone()],
-                    )
-                    .expect("authority Blob rekey recipient"),
-                    ScopeRekeyRecipient::member(
-                        services.member.identity(),
-                        vec![services.topic.clone()],
-                    )
-                    .expect("source Blob rekey recipient"),
-                    ScopeRekeyRecipient::member(
-                        services.other.identity(),
-                        vec![services.topic.clone()],
-                    )
-                    .expect("receiver Blob rekey recipient"),
-                ];
-                authority
-                    .seal_chained_scope_rekey_control_from_registry(
-                        &services.registry,
-                        0,
-                        services.scope.clone(),
-                        current_epoch,
-                        recipients,
-                        1,
-                        None,
-                    )
-                    .expect("seal stale-pending Blob rekey")
-                    .0
-            }
-            PendingBlobInvalidation::PublisherRevocation => authority
-                .seal_chained_revocation_control(source_id, 1, 1, None)
-                .expect("seal stale-pending Blob publisher revocation"),
-        };
-        let control_id = ControlTransferId::new(
-            authority
-                .verify_control(&control)
-                .expect("verify stale-pending control")
-                .envelope_id(),
-        );
-        let mut receiver_verifier = open_test_sealer(&services.other);
-        let accepted = accept_received_control(
-            &receiver_store,
-            &mut receiver_verifier,
-            authority_peer,
-            control_id,
-            &control,
-        )
-        .expect("activate stale-pending control");
-        assert_eq!(accepted.activated, 1);
-
-        drop(receiver_store);
-        let receiver_store =
-            Store::open_for_mission(&receiver_path, authority_id).expect("reopen stale store");
-        let mut startup = open_startup_event_verifier_and_cache(&receiver_store, &services.other)
-            .expect("startup cleans stale pending Blob");
-        let cleaned = receiver_store
-            .blob_stats()
-            .expect("cleaned pending Blob stats");
-        assert_eq!(cleaned.publications, 0);
-        assert_eq!(
-            cleaned.variants, 1,
-            "{label} retains the exact unfinished lineage fence"
-        );
-        assert_eq!(cleaned.committed_chunks, 0);
-        assert_eq!(cleaned.committed_file_bytes, 0);
-        assert_eq!(cleaned.pending_sources, 0);
-        assert_eq!(cleaned.carrier_prefixes, 0);
-        assert_eq!(cleaned.network_staging_bytes, 0);
-        assert_eq!(
-            cleaned.reserved_file_bytes, staged.reserved_file_bytes,
-            "{label} retains bounded quota-charged depot staging until future GC"
-        );
-        assert!(
-            startup
-                .cache
-                .get_blob(&startup.verifier, source)
-                .expect("inspect exact cleaned Blob claim")
-                .is_none(),
-            "{label} removes the exact non-durable cache claim"
-        );
-
-        let valid = publish_test_blob(
-            &receiver_store,
-            &mut startup.verifier,
-            &services.topic,
-            &services.scope,
-            current_epoch,
-            b"valid Blob work after exact stale cleanup",
-        );
-        let post_valid = receiver_store
-            .blob_stats()
-            .expect("post-cleanup valid Blob stats");
-        assert_eq!(
-            post_valid.publications, 1,
-            "{label} does not poison later Blob work"
-        );
-        assert_eq!(post_valid.committed_chunks, 1);
-        assert_eq!(
-            post_valid.reserved_file_bytes,
-            staged
-                .reserved_file_bytes
-                .checked_add(post_valid.committed_file_bytes)
-                .expect("post-cleanup reservation sum"),
-            "{label} charges both abandoned staging and the valid completed chunk"
-        );
-        drop(startup);
-        drop(receiver_store);
-
-        let receiver_store =
-            Store::open_for_mission(&receiver_path, authority_id).expect("second clean reopen");
-        let reopened = open_startup_event_verifier_and_cache(&receiver_store, &services.other)
-            .expect("cleaned Blob store remains restartable");
-        assert!(
-            reopened
-                .cache
-                .get_blob(&reopened.verifier, source)
-                .expect("inspect old source after second reopen")
-                .is_none()
-        );
-        assert!(
-            matches!(
-                reopened
-                    .cache
-                    .get_blob(&reopened.verifier, valid)
-                    .expect("inspect valid source after second reopen")
-                    .expect("valid source remains authenticated")
-                    .retention,
-                BlobSourceRetention::Completed { .. }
-            ),
-            "valid source remains completed after the second reopen"
-        );
-        assert_eq!(
-            receiver_store
-                .blob_stats()
-                .expect("second clean reopen stats")
-                .pending_sources,
-            0
-        );
-        assert_eq!(
-            receiver_store
-                .blob_stats()
-                .expect("second clean reopen retained staging stats")
-                .reserved_file_bytes,
-            post_valid.reserved_file_bytes,
-            "aborted staging and valid completed reservations survive restart"
-        );
-
-        drop(reopened);
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("stale Blob cleanup state removal");
-        }
     }
 
     #[test]
@@ -70830,307 +59108,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn blob_lifecycle_lock_serializes_delayed_projection_insert_and_abort() {
-        let mut missions = issue_missions(2);
-        let receiver = missions.pop().expect("lifecycle receiver mission");
-        let source_mission = missions.pop().expect("lifecycle source mission");
-        let authority = source_mission.credentials.mission_authority_id();
-        let source_state = root("blob-lifecycle-source");
-        let receiver_state = root("blob-lifecycle-receiver");
-        fs::create_dir_all(&source_state).expect("lifecycle source state");
-        fs::create_dir_all(&receiver_state).expect("lifecycle receiver state");
-        let source_store = Store::open_for_mission(source_state.join(STORE_FILE), authority)
-            .expect("lifecycle source store");
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("lifecycle receiver store"),
-        );
-        let topic = Topic::new("opaque").expect("lifecycle topic");
-        let scope = Scope::new("test/runtime-contact").expect("lifecycle scope");
-        let mut source_sealer = open_test_sealer(&source_mission.credentials);
-        let source = publish_test_blob(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            1,
-            &[0x6c; 32 * 1024],
-        );
-        let sealed = source_store
-            .get_blob(source)
-            .expect("lifecycle source lookup")
-            .expect("lifecycle source")
-            .sealed;
-        let verifier = open_test_sealer(&receiver.credentials);
-        let cache = Arc::new(
-            AuthenticatedEventRouteCache::empty_for_store(&verifier, &receiver_store)
-                .expect("lifecycle cache"),
-        );
-
-        let (projection_ready_tx, projection_ready_rx) = std_mpsc::sync_channel(0);
-        let (allow_cache_insert_tx, allow_cache_insert_rx) = std_mpsc::sync_channel(0);
-        let admission = {
-            let store = receiver_store.clone();
-            let cache = cache.clone();
-            let mission = receiver.credentials.clone();
-            let sealed = sealed.clone();
-            thread::spawn(move || {
-                let mut verifier = open_test_sealer(&mission);
-                let route = verifier
-                    .verify_blob(&sealed)
-                    .expect("verify delayed lifecycle route");
-                let BlobContentVerification::ContentVerified {
-                    blob,
-                    manifest_bytes,
-                } = verifier
-                    .verify_blob_content(route, &sealed)
-                    .expect("verify delayed lifecycle content")
-                else {
-                    panic!("delayed lifecycle Blob lost content access");
-                };
-                let plan = blob
-                    .transfer_plan(&manifest_bytes)
-                    .expect("delayed lifecycle plan");
-                let policy = store
-                    .control_policy_snapshot()
-                    .expect("delayed lifecycle policy");
-                let _lifecycle = cache
-                    .lock_blob_lifecycle()
-                    .expect("delayed admission lifecycle lock");
-                assert!(matches!(
-                    store
-                        .stage_verified_blob_source_with_policy(&policy, &blob, &sealed, &plan)
-                        .expect("delayed lifecycle stage"),
-                    BlobSourceStageOutcome::Inserted
-                ));
-                let projection = store
-                    .blob_source_projection(source)
-                    .expect("delayed lifecycle projection lookup")
-                    .expect("delayed lifecycle projection");
-                let claim = AuthenticatedBlobRouteClaim::from_verified(
-                    &store,
-                    &blob,
-                    &sealed,
-                    &projection.source,
-                    projection.retention,
-                    None,
-                )
-                .expect("delayed lifecycle claim");
-                projection_ready_tx
-                    .send(())
-                    .expect("report delayed lifecycle projection");
-                allow_cache_insert_rx
-                    .recv()
-                    .expect("release delayed lifecycle cache insert");
-                cache
-                    .insert_blob(&verifier, claim.clone())
-                    .expect("delayed lifecycle cache insert");
-                claim
-            })
-        };
-        projection_ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("delayed admission reaches its projection");
-
-        let (abort_started_tx, abort_started_rx) = std_mpsc::sync_channel(0);
-        let (abort_done_tx, abort_done_rx) = std_mpsc::channel();
-        let abort = {
-            let store = receiver_store.clone();
-            let cache = cache.clone();
-            let mission = receiver.credentials.clone();
-            thread::spawn(move || {
-                let mut verifier = open_test_sealer(&mission);
-                abort_started_tx
-                    .send(())
-                    .expect("report serialized abort start");
-                let lifecycle = cache
-                    .lock_blob_lifecycle()
-                    .expect("serialized abort lifecycle lock");
-                let claim = cache
-                    .get_blob(&verifier, source)
-                    .expect("serialized abort claim lookup")
-                    .expect("admission inserted before serialized abort");
-                assert!(
-                    store
-                        .abort_pending_blob_source(source)
-                        .expect("serialized durable abort")
-                );
-                reconcile_blob_cache_after_successful_pending_abort(
-                    &store,
-                    &mut verifier,
-                    &cache,
-                    &claim,
-                    &lifecycle,
-                )
-                .expect("serialized abort cache reconciliation");
-                abort_done_tx
-                    .send(())
-                    .expect("report serialized abort completion");
-            })
-        };
-        abort_started_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("serialized abort starts");
-        assert!(matches!(
-            abort_done_rx.recv_timeout(Duration::from_millis(100)),
-            Err(std_mpsc::RecvTimeoutError::Timeout)
-        ));
-        allow_cache_insert_tx
-            .send(())
-            .expect("release delayed cache insertion");
-        admission.join().expect("delayed admission thread");
-        abort_done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("serialized abort completes after admission");
-        abort.join().expect("serialized abort thread");
-
-        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
-        assert!(
-            receiver_store
-                .blob_source_projection(source)
-                .expect("post-race source projection")
-                .is_none()
-        );
-        assert!(
-            cache
-                .get_blob(&receiver_verifier, source)
-                .expect("post-race cache lookup")
-                .is_none()
-        );
-        assert_eq!(cache.blob_claim_count(), 0, "abort leaves no cache orphan");
-
-        let restaged = stage_test_pending_blob(
-            &receiver_store,
-            &cache,
-            &receiver.credentials,
-            source,
-            &sealed,
-        );
-        assert_eq!(
-            cache.blob_claim_count(),
-            1,
-            "restage consumes one cache slot"
-        );
-        assert_eq!(
-            cleanup_ineligible_pending_blobs(&receiver_store, &mut receiver_verifier, &cache,)
-                .expect("post-race cleanup"),
-            0
-        );
-        let policy = receiver_store
-            .control_policy_snapshot()
-            .expect("post-race contact policy");
-        let projection = receiver_store
-            .pending_blob_source_inventory_with_policy(&policy)
-            .expect("post-race contact inventory")
-            .into_iter()
-            .find(|projection| projection.transfer_id == source)
-            .expect("post-race contact sees restaged source");
-        let contact_claim = repair_blob_sender_cache_miss(
-            &receiver_store,
-            &mut receiver_verifier,
-            &cache,
-            &projection,
-            BlobContactMode::DurableOnly,
-        )
-        .expect("post-race contact cache check")
-        .expect("post-race contact retains exact source");
-        assert_eq!(contact_claim, restaged);
-
-        drop(source_store);
-        drop(receiver_store);
-        for state in [source_state, receiver_state] {
-            fs::remove_dir_all(state).expect("Blob lifecycle cleanup");
-        }
-    }
-
-    #[test]
-    fn terminal_source_rotation_uses_maximum_object_before_later_candidate() {
-        let mut missions = issue_missions(2);
-        let peer = missions.pop().expect("scheduler peer mission");
-        let owner = missions.pop().expect("scheduler owner mission");
-        let state = root("terminal-blob-source-rotation");
-        fs::create_dir_all(&state).expect("terminal Blob fairness state");
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            owner.credentials.mission_authority_id(),
-        )
-        .expect("terminal Blob fairness store");
-        let topic = Topic::new("opaque").expect("terminal Blob topic");
-        let scope = Scope::new("test/runtime-contact").expect("terminal Blob scope");
-        let mut sealer = open_test_sealer(&owner.credentials);
-        let (completed_source, completed_plan, manifest_last, maximum) = (0u8..32)
-            .find_map(|salt| {
-                let plaintext = vec![salt; 96 * 1024];
-                let source = publish_test_blob(&store, &mut sealer, &topic, &scope, 1, &plaintext);
-                let plan = completed_test_blob_plan(&store, &mut sealer, source);
-                let carriers = plan
-                    .carrier_ids()
-                    .map(|object| {
-                        BlobCarrierObjectId::new(object.wire_bytes())
-                            .expect("terminal fairness carrier ID")
-                    })
-                    .collect::<Vec<_>>();
-                let manifest_last = carriers.last().copied()?;
-                let maximum = carriers.iter().copied().max()?;
-                (carriers.len() > 1 && manifest_last != maximum).then_some((
-                    source,
-                    plan,
-                    manifest_last,
-                    maximum,
-                ))
-            })
-            .expect("deterministic multi-carrier plan with manifest-last below maximum");
-        let later_source = BlobTransferId::new([0xff; 32]);
-        assert!(completed_source < later_source);
-        let mut later_object_bytes = [0xff; 33];
-        later_object_bytes[0] = 2;
-        let later_object = BlobCarrierObjectId::new(later_object_bytes).expect("later carrier ID");
-        let peer_id = peer.credentials.identity();
-
-        advance_terminal_blob_source_cursor(
-            &store,
-            &completed_plan,
-            completed_source,
-            Some((peer_id, None)),
-        )
-        .expect("terminal source rotation advances its scheduler cursor");
-        let cursor = store
-            .blob_carrier_fetch_cursor(peer_id)
-            .expect("terminal source-rotation cursor")
-            .expect("terminal source rotation persisted a cursor");
-        assert_eq!(cursor.source(), completed_source);
-        assert_ne!(manifest_last, maximum);
-        assert_eq!(cursor.object(), maximum);
-
-        let mut candidates = vec![
-            BlobRangeCandidate {
-                source: completed_source,
-                object: manifest_last,
-                total_len: 1,
-                offset: 0,
-                requested_len: 1,
-                proof: [0x41; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-            },
-            BlobRangeCandidate {
-                source: later_source,
-                object: later_object,
-                total_len: 1,
-                offset: 0,
-                requested_len: 1,
-                proof: [0x42; crate::frame::BLOB_CONTENT_PROOF_BYTES],
-            },
-        ];
-        candidates.sort_unstable_by_key(|candidate| (candidate.source, candidate.object));
-        let selected =
-            select_blob_range_candidate(&candidates, Some(cursor)).expect("later candidate");
-        assert_eq!(selected.source, later_source);
-        assert_eq!(selected.object, later_object);
-
-        drop(store);
-        fs::remove_dir_all(state).expect("terminal Blob fairness cleanup");
-    }
-
     struct TestForwardingNode {
         store: Arc<Store>,
         mission: UnprotectedReferenceMission,
@@ -71150,10 +59127,9 @@ mod tests {
         cache
     }
 
-    fn legacy_event_with_blob_stream_offer() -> TransferProfileOfferV1 {
+    fn legacy_event_offer() -> TransferProfileOfferV1 {
         TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (LaneId::Event, vec![TransferProfileId::LegacyV6]),
@@ -71634,6 +59610,8 @@ mod tests {
             reconciliation_exchanges_before_defer: client_defer,
             preopen_custody_races: client_races,
         } = client_node;
+        server_interests.seed_blob_fixture(&server_store, None);
+        client_interests.seed_blob_fixture(&client_store, None);
         let server_event_route_cache = test_event_route_cache(&server_store, &server_mission);
         let client_event_route_cache = test_event_route_cache(&client_store, &client_mission);
         let server_event_inserted = Arc::new(AtomicBool::new(false));
@@ -72473,7 +60451,7 @@ mod tests {
         let (client, server) = with_test_semantic_version(
             SEMANTIC_PROTOCOL_V8,
             Box::pin(with_test_transfer_profile_offer(
-                legacy_event_with_blob_stream_offer(),
+                legacy_event_offer(),
                 contact_test_pair_with_forwarding_results(
                     TestForwardingNode {
                         store: server_store.clone(),
@@ -72590,7 +60568,7 @@ mod tests {
         let (client, server) = with_test_semantic_version(
             SEMANTIC_PROTOCOL_V8,
             Box::pin(with_test_transfer_profile_offer(
-                legacy_event_with_blob_stream_offer(),
+                legacy_event_offer(),
                 contact_test_pair_with_forwarding_results(
                     TestForwardingNode {
                         store: server_store.clone(),
@@ -73074,7 +61052,7 @@ mod tests {
         let (client, server) = with_test_semantic_version(
             SEMANTIC_PROTOCOL_V8,
             Box::pin(with_test_transfer_profile_offer(
-                legacy_event_with_blob_stream_offer(),
+                legacy_event_offer(),
                 contact_test_pair_with_forwarding_results(
                     TestForwardingNode {
                         store: server_store.clone(),
@@ -73556,7 +61534,7 @@ mod tests {
             TransferProfileId::EventPagesV1 as u16,
             TransferProfileId::LegacyV6 as u16,
             TransferProfileId::LegacyV6 as u16,
-            TransferProfileId::BlobRangesStreamV1 as u16,
+            0,
             TransferProfileId::LegacyV6 as u16,
         ]);
         assert_eq!(
@@ -75343,7 +63321,7 @@ mod tests {
         let (first_receiver, first_source) = with_test_semantic_version(
             SEMANTIC_PROTOCOL_V8,
             Box::pin(with_test_transfer_profile_offer(
-                legacy_event_with_blob_stream_offer(),
+                legacy_event_offer(),
                 contact_test_pair_with_forwarding(
                     TestForwardingNode {
                         store: source_store.clone(),

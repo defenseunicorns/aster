@@ -430,6 +430,7 @@ pub(crate) struct AttemptOpenRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StreamTransportError {
+    Cancelled,
     Ineligible,
     Timeout,
     Closed,
@@ -461,6 +462,8 @@ pub(crate) trait StreamAttempt: Send + Sync {
 }
 
 pub(crate) trait StreamReceiveAttempt: Send + Sync {
+    /// Signals both halves without waiting for a mutex held by network I/O.
+    fn cancel_receive(&self);
     fn receive_data(&self) -> AdapterFuture<'_, Option<Vec<u8>>>;
     fn send_control<'a>(&'a self, frame: &'a [u8]) -> AdapterFuture<'a, ()>;
     fn finish_control(&self) -> AdapterFuture<'_, ()>;
@@ -542,39 +545,98 @@ impl IrohSenderAttempt {
 }
 
 struct IrohReceiverAttempt {
+    cancelled: tokio::sync::watch::Sender<bool>,
     data: Mutex<BoundedReceiveStream>,
     control: Mutex<BoundedSendStream>,
 }
 
+struct IrohControlOperation<'a> {
+    stream: tokio::sync::MutexGuard<'a, BoundedSendStream>,
+    complete: bool,
+}
+impl Drop for IrohControlOperation<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            let _ = self.stream.cancel();
+        }
+    }
+}
+struct IrohReceiveOperation<'a> {
+    stream: tokio::sync::MutexGuard<'a, BoundedReceiveStream>,
+    complete: bool,
+}
+impl Drop for IrohReceiveOperation<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            let _ = self.stream.cancel();
+        }
+    }
+}
 impl StreamReceiveAttempt for IrohReceiverAttempt {
+    fn cancel_receive(&self) {
+        self.cancelled.send_replace(true);
+        if let Ok(mut data) = self.data.try_lock() {
+            let _ = data.cancel();
+        }
+        if let Ok(mut control) = self.control.try_lock() {
+            let _ = control.cancel();
+        }
+    }
     fn receive_data(&self) -> AdapterFuture<'_, Option<Vec<u8>>> {
         Box::pin(async move {
-            self.data
-                .lock()
-                .await
-                .read_frame()
-                .await
-                .map_err(map_iroh_error)
+            let mut cancelled = self.cancelled.subscribe();
+            let read = async {
+                let mut operation = IrohReceiveOperation {
+                    stream: self.data.lock().await,
+                    complete: false,
+                };
+                let result = operation.stream.read_frame().await.map_err(map_iroh_error);
+                operation.complete = result.is_ok();
+                result
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|value| *value) => Err(StreamTransportError::Cancelled),
+                result = read => result,
+            }
         })
     }
     fn send_control<'a>(&'a self, frame: &'a [u8]) -> AdapterFuture<'a, ()> {
         Box::pin(async move {
-            self.control
-                .lock()
-                .await
-                .write_frame(frame)
-                .await
-                .map_err(map_iroh_error)
+            let mut cancelled = self.cancelled.subscribe();
+            let send = async {
+                let mut operation = IrohControlOperation {
+                    stream: self.control.lock().await,
+                    complete: false,
+                };
+                let result = operation
+                    .stream
+                    .write_frame(frame)
+                    .await
+                    .map_err(map_iroh_error);
+                operation.complete = result.is_ok();
+                result
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|value| *value) => Err(StreamTransportError::Cancelled),
+                result = send => result,
+            }
         })
     }
     fn finish_control(&self) -> AdapterFuture<'_, ()> {
         Box::pin(async move {
-            self.control
-                .lock()
-                .await
-                .finish()
-                .await
-                .map_err(map_iroh_error)
+            let mut cancelled = self.cancelled.subscribe();
+            tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|value| *value) => Err(StreamTransportError::Cancelled),
+                result = async {
+                    let mut operation = IrohControlOperation { stream: self.control.lock().await, complete: false };
+                    let result = operation.stream.finish().await.map_err(map_iroh_error);
+                    operation.complete = result.is_ok();
+                    result
+                } => result,
+            }
         })
     }
 }
@@ -678,6 +740,7 @@ impl StreamTransportAdapter for IrohQuicV1Adapter {
                 .await
                 .map_err(map_iroh_error)?;
             Ok(Arc::new(IrohReceiverAttempt {
+                cancelled: tokio::sync::watch::channel(false).0,
                 data: Mutex::new(pair.data),
                 control: Mutex::new(pair.control),
             }) as Arc<dyn StreamReceiveAttempt>)
@@ -687,6 +750,7 @@ impl StreamTransportAdapter for IrohQuicV1Adapter {
 
 fn map_iroh_error(error: aster_iroh::CarrierError) -> StreamTransportError {
     match error {
+        aster_iroh::CarrierError::TransferCancelled => StreamTransportError::Cancelled,
         aster_iroh::CarrierError::Timeout(_) => StreamTransportError::Timeout,
         aster_iroh::CarrierError::FrameTooLarge { .. }
         | aster_iroh::CarrierError::TurnTooLarge { .. } => StreamTransportError::Bounds,

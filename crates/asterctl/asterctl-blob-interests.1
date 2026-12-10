@@ -1,0 +1,56 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room — Privileged
+.TH ASTERCTL-BLOB-INTERESTS 1 "2026-12-07" "Aster" "User Commands"
+.SH NAME
+asterctl-blob-interests \- read or replace Blob receive interests
+.SH SYNOPSIS
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests list
+.br
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests set
+.I TOPIC@SCOPE ...
+.br
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob interests clear
+.SH DESCRIPTION
+Blob receive interests specify the topic/scope pairs from which the node
+can download Blobs. Use them to limit traffic on nodes with limited bandwidth
+or to restrict downloads for security reasons.
+Receive interests do not restrict uploads to other nodes.
+The node saves the list in the mission database and restores it before
+network communication starts.
+.PP
+The update completes after the node saves and applies the list and stops
+downloads that no longer match. Other transfers continue.
+.SH COMMANDS
+.PP
+.B list
+.RS 4
+Show the current interest list.
+.RE
+.PP
+.B set TOPIC@SCOPE ...
+.RS 4
+Replace the complete list. Specify between 1 and 256 unique pairs.
+.RE
+.PP
+.B clear
+.RS 4
+Remove all interests and stop Blob downloads. Keep stored data.
+.RE
+.SH OPTIONS
+.TP
+.B --json
+Show the interest list as JSON.
+.PP
+See \fBasterctl\fR(1) for connection, authentication, and timeout options.
+.SH SEE ALSO
+.BR asterctl-blob (1),
+.BR asterctl (1),
+.BR asterctl-blob-publish (1),
+.BR asterctl-blob-read (1)

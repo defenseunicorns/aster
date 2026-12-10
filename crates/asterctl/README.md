@@ -497,3 +497,24 @@ Rejections and read failures may include local troubleshooting hints.
 Mutation timeouts still report an unknown outcome: the agent may have committed
 the request. Retry `publish` or `subscribe` only with the same operation key and
 identical parameters and payload; retry `unsubscribe` with the same subscription ID.
+
+## Blob receive interests
+
+```sh
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests list
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests set imagery.maps@mission/team/alpha
+asterctl --token-file "$ASTER_CLIENT_TOKEN_FILE" blob interests clear
+```
+
+`set` requires at least one selector and replaces the entire list.
+
+The mission database stores Blob receive interests. The node restores them before
+mesh startup. Use `GetBlobInterests` to read the complete list and `SetBlobInterests`
+to replace it. An empty list receives no Blobs. The maximum is 256 unique exact
+topic/scope pairs; descendant scopes are not implicit.
+
+A successful replacement means the node has saved the list in the mission database,
+applied it, and stopped removed receives, including their storage workers.
+Unrelated transfers, serving, and stored data remain available. A dropped client
+waiter does not undo an admitted update; read the list or retry the complete
+replacement to resolve an uncertain result. The list survives restart.

@@ -7,7 +7,6 @@
     "bind": "0.0.0.0:8183",
     "sync_interval_ms": 500,
     "emission_policy": "normal",
-    "blob_interests": [],
     "peers": []
   },
   "credentials": {

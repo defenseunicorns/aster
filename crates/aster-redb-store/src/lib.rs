@@ -48,6 +48,7 @@
 #![forbid(unsafe_code)]
 
 mod blob;
+mod blob_receive_interests;
 mod blob_subscription;
 mod bridge_event;
 mod custody;
@@ -58,6 +59,7 @@ mod record_subscription;
 mod state_subscription;
 
 pub use blob::*;
+pub use blob_receive_interests::*;
 pub use blob_subscription::*;
 pub use bridge_event::*;
 pub use custody::*;
@@ -3547,6 +3549,8 @@ impl SecurityProfilePolicyBinding {
 /// Failures from the durable accepted-item authority.
 #[derive(Debug)]
 pub enum StoreError {
+    /// A local Blob receive-interest snapshot is invalid or corrupt.
+    BlobReceiveInterests(&'static str),
     /// The storage engine rejected an operation.
     Backend(redb::Error),
     /// Blob publication metadata, policy, or physical-depot failure.
@@ -4585,6 +4589,9 @@ impl fmt::Display for StoreError {
                 formatter,
                 "mutable-transfer cursor row count {current} is at limit {limit}"
             ),
+            Self::BlobReceiveInterests(reason) => {
+                write!(formatter, "invalid Blob receive interests: {reason}")
+            }
             Self::MutableTransferCursorInvariant(reason) => write!(
                 formatter,
                 "durable mutable-transfer cursor invariant failed: {reason}"
@@ -25246,6 +25253,7 @@ fn parse_id(table: &'static str, bytes: &[u8]) -> Result<ItemId, StoreError> {
 
 #[cfg(test)]
 mod tests {
+    mod blob_receive_interests;
     mod event_client_ownership;
     mod event_operation_audit;
     mod event_operation_migration;

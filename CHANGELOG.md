@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Blob receive startup configuration (`mesh.blob_interests`, `--blob-interest`,
+  and `MutableSourceInterests::with_blob`), without migration or fallback.
+
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
+
+- Blob receive interests stored in the mission database with atomic full-list
+  replacement and cancellation that waits for storage workers. Added `GetBlobInterests`,
+  `SetBlobInterests`, and `asterctl blob interests list|set|clear`. Empty policies
+  receive no Blobs; stored data and serving remain available.
 
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh

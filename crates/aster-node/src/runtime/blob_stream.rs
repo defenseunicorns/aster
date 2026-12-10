@@ -8,7 +8,7 @@ use crate::{
     mission::HybridMissionSession,
     stream_pipeline::{
         MappedPartition, PipelineError, PipelineLimits, PipelineReport, StreamJobId,
-        StreamPartition, run_ordered_channel_pipeline_from,
+        StreamPartition, run_ordered_channel_pipeline_from_cancellable,
     },
     stream_transfer::{
         MAX_STREAM_CHECKPOINT_BATCH_BYTES, PROFILE5_IDLE_TIMEOUT,
@@ -43,6 +43,38 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zeroize::Zeroize;
 
+tokio::task_local! {
+    pub(super) static ACTIVE_RECEIVE: Arc<super::blob_receive_policy::Receive>;
+}
+
+fn receive_lease() -> Option<Arc<super::blob_receive_policy::Receive>> {
+    ACTIVE_RECEIVE.try_with(Arc::clone).ok()
+}
+
+fn check_receive_policy() -> Result<(), BlobNetworkError> {
+    if receive_lease().is_some_and(|receive| receive.is_cancelled()) {
+        return Err(BlobNetworkError::with_source(
+            BlobNetworkStage::Transport,
+            "Blob receive policy",
+            crate::stream_transport::StreamTransportError::Cancelled,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn is_cancelled(error: &BlobNetworkError) -> bool {
+    error
+        .source
+        .as_ref()
+        .and_then(|source| source.downcast_ref::<crate::stream_transport::StreamTransportError>())
+        .is_some_and(|error| {
+            matches!(
+                error,
+                crate::stream_transport::StreamTransportError::Cancelled
+            )
+        })
+}
+
 #[cfg(test)]
 tokio::task_local! {
     static TEST_NATIVE_PROFILE5_CHECKPOINT_BATCH_BYTES: u32;
@@ -60,10 +92,14 @@ pub(super) fn spawn_native_profile5_checkpoint(
     expected: Box<BlobUploadCheckpoint>,
     durable: BlobPackCheckpoint,
 ) -> tokio::task::JoinHandle<Result<Box<BlobUploadCheckpoint>, StoreError>> {
+    let receive = receive_lease();
     tokio::task::spawn_blocking(move || {
+        let _receive = receive;
         // A blocking commit survives cancellation of the receive future. Keep
         // the physical writer owned until that commit has published its bytes.
         let _ownership = sink;
+        #[cfg(test)]
+        super::blob_receive_policy_test_hooks::checkpoint_boundary(&store);
         store
             .checkpoint_blob_upload(&policy, &reservation, *expected, durable)
             .map(Box::new)
@@ -131,7 +167,10 @@ impl Drop for SenderDataCancellation {
 }
 
 #[cfg(any(test, feature = "device-validation"))]
-use crate::stream_transfer::{PROFILE5_ATTEMPT_TIMEOUT, profile5_attempt_bounds};
+use crate::{
+    stream_pipeline::run_ordered_channel_pipeline_from,
+    stream_transfer::{PROFILE5_ATTEMPT_TIMEOUT, profile5_attempt_bounds},
+};
 #[cfg(any(test, feature = "device-validation"))]
 use aster_mesh::{BlobStreamOpen, BlobStreamSegmentOpener};
 #[cfg(any(test, feature = "device-validation"))]
@@ -415,8 +454,19 @@ async fn await_authenticated_progress<T>(
     future: impl Future<Output = Result<T, crate::stream_transport::StreamTransportError>>,
 ) -> Result<T, BlobNetworkError> {
     let _contact_deadline = super::enter_authenticated_contact_idle_deadline(PROFILE5_IDLE_TIMEOUT);
-    let value = tokio::time::timeout(PROFILE5_IDLE_TIMEOUT, future)
-        .await
+    check_receive_policy()?;
+    let receive = receive_lease();
+    let cancelled = async {
+        match receive {
+            Some(receive) => receive.cancelled().await,
+            None => std::future::pending().await,
+        }
+    };
+    let value = tokio::select! {
+        biased;
+        _ = cancelled => return Err(BlobNetworkError::with_source(BlobNetworkStage::Transport, context, crate::stream_transport::StreamTransportError::Cancelled)),
+        result = tokio::time::timeout(PROFILE5_IDLE_TIMEOUT, future) => result,
+    }
         .map_err(|_| transport_failure(context, "authenticated progress idle timeout"))?
         .map_err(|error| {
             BlobNetworkError::with_source(BlobNetworkStage::Transport, context, error)
@@ -1363,6 +1413,14 @@ async fn send_native_profile5_pack(
     let StreamFrame::Accept(accept) = codec.decode(&accept)? else {
         return Err("first native Profile-5 control frame was not ACCEPT".into());
     };
+    #[cfg(test)]
+    if let Some(fault) = super::blob_receive_policy_test_hooks::get(&store)
+        && fault.boundary == super::blob_receive_policy_test_hooks::Boundary::NativeReceivePolicy
+        && fault.sender_store == Arc::as_ptr(&store) as usize
+    {
+        fault.sender_paused.notify_one();
+        fault.release_sender.notified().await;
+    }
     let resumed_from = accept.durable_offset;
     let first_segment =
         profile5_segment_for_wire_offset(open_value.total_len(), source.wire_len, resumed_from)?;
@@ -1793,6 +1851,7 @@ async fn settle_existing_native_profile5_pack(
         return Err("promoted native Profile-5 retry did not request settlement".into());
     };
     run_native_profile5_prepromotion_hook();
+    check_receive_policy()?;
     let finite = pending_custody
         .map(|(verified, received_sample)| {
             let promotion_sample = super::contact_custody_sample()
@@ -2238,110 +2297,121 @@ async fn receive_native_profile5_pack(
     let mut job = [0_u8; 16];
     job.copy_from_slice(&transfer_open.transfer_id[..16]);
     let pipeline_job = StreamJobId::from_bytes(job);
+    let (pipeline_cancel, pipeline_cancellation) = tokio::sync::watch::channel(false);
+    let pipeline_receive = receive_lease();
     let mut pipeline_task = tokio::spawn(async move {
-        let sink = Arc::new(std::sync::Mutex::new((writer, sink_initial, resumed_from)));
-        let sink_for_pipeline = Arc::clone(&sink);
-        let report = run_ordered_channel_pipeline_from(
-            pipeline_job,
-            partition_rx,
-            next_index,
-            PipelineLimits::new(4, 8, 16 * 1024 * 1024, 8)
-                .map_err(|_| PipelineError::InvalidLimits)?,
-            move |partition| {
-                let index = partition.index();
-                let wire_end = partition.source_end();
-                let record = partition.into_bytes();
-                let (header, _plaintext, leaves) = opener
-                    .open_encoded(&record[4..])
-                    .map_err(|error| PipelineError::MapFailed(error.to_string()))?;
-                if header.index() != index {
-                    return Err(PipelineError::MapFailed(
-                        "native Profile-5 segment index differs".into(),
-                    ));
-                }
-                Ok((record, header, leaves, wire_end))
-            },
-            move |mapped: MappedPartition<_>| {
-                let (record, header, leaves, wire_end) = mapped.into_value();
-                let sink = Arc::clone(&sink_for_pipeline);
-                let store = Arc::clone(&sink_store);
-                let reservation = sink_reservation.clone();
-                let durable_tx = durable_tx.clone();
-                Box::pin(async move {
-                    let checkpoint = {
-                        let mut state = sink
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let (writer, projected, last_checkpoint_wire) = &mut *state;
-                        writer
-                            .append_record(&record[4..], leaves)
-                            .map_err(|error| PipelineError::SinkFailed(error.to_string()))?;
-                        let plaintext_end = header
-                            .offset()
-                            .checked_add(u64::from(header.plaintext_len()))
-                            .ok_or_else(|| {
-                                PipelineError::SinkFailed(
-                                    "native Profile-5 plaintext progress overflow".into(),
-                                )
-                            })?;
-                        if wire_end.saturating_sub(*last_checkpoint_wire)
-                            >= u64::from(checkpoint_batch_bytes)
-                            || plaintext_end == total_plaintext
-                        {
-                            Some((
-                                projected.clone(),
-                                writer.checkpoint().map_err(|error| {
-                                    PipelineError::SinkFailed(error.to_string())
-                                })?,
-                            ))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((expected, durable)) = checkpoint {
-                        let projected = spawn_native_profile5_checkpoint(
-                            Arc::clone(&sink),
-                            store,
-                            sink_policy,
-                            reservation,
-                            expected.clone(),
-                            durable,
-                        )
-                        .await
-                        .map_err(|error| PipelineError::SinkFailed(error.to_string()))?
-                        .map_err(|error| PipelineError::SinkFailed(error.to_string()))?;
-                        let mut state = sink
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let (_, current, last_checkpoint_wire) = &mut *state;
-                        if *current != expected {
-                            return Err(PipelineError::SinkFailed(
-                                "native Profile-5 checkpoint authority changed".into(),
-                            ));
-                        }
-                        *current = projected.clone();
-                        *last_checkpoint_wire = wire_end;
-                        durable_tx
-                            .send(NativeProfile5DurableProgress {
-                                wire_offset: wire_end,
-                                checkpoint: projected,
-                            })
-                            .map_err(|_| {
-                                PipelineError::SinkFailed(
-                                    "native Profile-5 checkpoint receiver closed".into(),
-                                )
-                            })?;
+        let pipeline = async move {
+            let sink = Arc::new(std::sync::Mutex::new((writer, sink_initial, resumed_from)));
+            let sink_for_pipeline = Arc::clone(&sink);
+            let report = run_ordered_channel_pipeline_from_cancellable(
+                pipeline_job,
+                partition_rx,
+                next_index,
+                PipelineLimits::new(4, 8, 16 * 1024 * 1024, 8)
+                    .map_err(|_| PipelineError::InvalidLimits)?,
+                move |partition| {
+                    let index = partition.index();
+                    let wire_end = partition.source_end();
+                    let record = partition.into_bytes();
+                    let (header, _plaintext, leaves) = opener
+                        .open_encoded(&record[4..])
+                        .map_err(|error| PipelineError::MapFailed(error.to_string()))?;
+                    if header.index() != index {
+                        return Err(PipelineError::MapFailed(
+                            "native Profile-5 segment index differs".into(),
+                        ));
                     }
-                    Ok(())
-                })
-            },
-        )
-        .await?;
-        let (writer, projected, _) = Arc::try_unwrap(sink)
-            .map_err(|_| PipelineError::WorkerPanicked)?
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok::<_, PipelineError>(Box::new((report, Box::new(writer), projected)))
+                    Ok((record, header, leaves, wire_end))
+                },
+                move |mapped: MappedPartition<_>| {
+                    let (record, header, leaves, wire_end) = mapped.into_value();
+                    let sink = Arc::clone(&sink_for_pipeline);
+                    let store = Arc::clone(&sink_store);
+                    let reservation = sink_reservation.clone();
+                    let durable_tx = durable_tx.clone();
+                    Box::pin(async move {
+                        check_receive_policy()
+                            .map_err(|error| PipelineError::SinkFailed(error.to_string()))?;
+                        let checkpoint = {
+                            let mut state = sink
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let (writer, projected, last_checkpoint_wire) = &mut *state;
+                            writer
+                                .append_record(&record[4..], leaves)
+                                .map_err(|error| PipelineError::SinkFailed(error.to_string()))?;
+                            let plaintext_end = header
+                                .offset()
+                                .checked_add(u64::from(header.plaintext_len()))
+                                .ok_or_else(|| {
+                                    PipelineError::SinkFailed(
+                                        "native Profile-5 plaintext progress overflow".into(),
+                                    )
+                                })?;
+                            if wire_end.saturating_sub(*last_checkpoint_wire)
+                                >= u64::from(checkpoint_batch_bytes)
+                                || plaintext_end == total_plaintext
+                            {
+                                Some((
+                                    projected.clone(),
+                                    writer.checkpoint().map_err(|error| {
+                                        PipelineError::SinkFailed(error.to_string())
+                                    })?,
+                                ))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((expected, durable)) = checkpoint {
+                            let projected = spawn_native_profile5_checkpoint(
+                                Arc::clone(&sink),
+                                store,
+                                sink_policy,
+                                reservation,
+                                expected.clone(),
+                                durable,
+                            )
+                            .await
+                            .map_err(|error| PipelineError::SinkFailed(error.to_string()))?
+                            .map_err(|error| PipelineError::SinkFailed(error.to_string()))?;
+                            let mut state = sink
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let (_, current, last_checkpoint_wire) = &mut *state;
+                            if *current != expected {
+                                return Err(PipelineError::SinkFailed(
+                                    "native Profile-5 checkpoint authority changed".into(),
+                                ));
+                            }
+                            *current = projected.clone();
+                            *last_checkpoint_wire = wire_end;
+                            durable_tx
+                                .send(NativeProfile5DurableProgress {
+                                    wire_offset: wire_end,
+                                    checkpoint: projected,
+                                })
+                                .map_err(|_| {
+                                    PipelineError::SinkFailed(
+                                        "native Profile-5 checkpoint receiver closed".into(),
+                                    )
+                                })?;
+                        }
+                        Ok(())
+                    })
+                },
+                Some(pipeline_cancellation),
+            )
+            .await?;
+            let (writer, projected, _) = Arc::try_unwrap(sink)
+                .map_err(|_| PipelineError::WorkerPanicked)?
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Ok::<_, PipelineError>(Box::new((report, Box::new(writer), projected)))
+        };
+        match pipeline_receive {
+            Some(receive) => ACTIVE_RECEIVE.scope(receive, pipeline).await,
+            None => pipeline.await,
+        }
     });
 
     let mut parser = NativeProfile5RecordParser::new(next_index, resumed_from);
@@ -2416,7 +2486,16 @@ async fn receive_native_profile5_pack(
         PipelineError::SinkFailed(_) => durability_failure("commit native Profile-5 pack", error),
         _ => failure("run native Profile-5 receive pipeline", error),
     };
+    let cancellation = receive_lease();
     let (receive_result, pipeline_result) = tokio::select! {
+        biased;
+        _ = async { match cancellation { Some(receive) => receive.cancelled().await, None => std::future::pending().await } } => {
+            pipeline_cancel.send_replace(true);
+            drop(receive);
+            let _ = pipeline_task.await;
+            check_receive_policy()?;
+            unreachable!("cancelled receive must fail policy check");
+        }
         received = &mut receive => {
             match received {
                 Ok(received) => {
@@ -2427,7 +2506,8 @@ async fn receive_native_profile5_pack(
                     (received, pipeline)
                 }
                 Err(error) => {
-                    pipeline_task.abort();
+                    pipeline_cancel.send_replace(true);
+                    drop(receive);
                     let _ = pipeline_task.await;
                     return Err(error);
                 }
@@ -2443,6 +2523,18 @@ async fn receive_native_profile5_pack(
     };
     let (mut codec, mut state, checkpoints) = receive_result;
     let (pipeline, writer, projected) = *pipeline_result;
+    #[cfg(test)]
+    if let Some(fault) = super::blob_receive_policy_test_hooks::get(&store)
+        && fault.boundary == super::blob_receive_policy_test_hooks::Boundary::NativeReceiveTerminal
+        && fault.sender_store != Arc::as_ptr(&store) as usize
+    {
+        fault.receiver_paused.notify_one();
+        await_authenticated_progress("wait for native FINISH test boundary", async {
+            fault.release_receiver.notified().await;
+            Ok(())
+        })
+        .await?;
+    }
     let encoded_finish =
         await_authenticated_progress("receive native Profile-5 finish", attempt.receive_data())
             .await?
@@ -2470,7 +2562,10 @@ async fn receive_native_profile5_pack(
     let finish_store = Arc::clone(&store);
     let finish_policy = *policy;
     let finish_reservation = reservation.clone();
+    check_receive_policy()?;
+    let finish_receive = receive_lease();
     let projected = tokio::task::spawn_blocking(move || {
+        let _receive = finish_receive;
         let completion = (|| {
             let projected = *projected;
             let completion = writer
@@ -2505,6 +2600,7 @@ async fn receive_native_profile5_pack(
     .map_err(|error| failure("join native Profile-5 pack completion", error))?
     .map_err(|error| lifecycle_failure("complete native Profile-5 pack", error))?;
     run_native_profile5_prepromotion_hook();
+    check_receive_policy()?;
     let imported_custody = match imported_custody {
         Some((verified, received_sample)) => {
             let promotion_sample = super::contact_custody_sample()
@@ -2703,15 +2799,34 @@ pub(crate) async fn receive_canonical_blob_profile5(
                 error,
             )
         })?;
-    let attempt = await_authenticated_progress(
-        "accept native Profile-5 transport attempt",
+    // Pending acceptance owns no storage authority. Let the bounded carrier
+    // exchange settle so a cancelled offer resets only its own stream pair,
+    // without abandoning a stream that could be mistaken for the reverse turn.
+    let attempt = tokio::time::timeout(
+        PROFILE5_IDLE_TIMEOUT,
         adapter.accept_attempt(AttemptOpenRequest {
             deadline: Instant::now() + profile5_attempt_hard_timeout(profile_ceiling),
             max_data_bytes,
             max_control_bytes,
         }),
     )
-    .await?;
+    .await
+    .map_err(|error| failure("accept native Profile-5 transport attempt", error))?
+    .map_err(|error| {
+        BlobNetworkError::with_source(
+            BlobNetworkStage::Transport,
+            "accept native Profile-5 transport attempt",
+            error,
+        )
+    })?;
+    if let Some(receive) = receive_lease() {
+        let attempt = Arc::clone(&attempt);
+        receive.attach_transport(Arc::new(move || attempt.cancel_receive()));
+        if !receive.begin_storage() {
+            check_receive_policy()?;
+        }
+    }
+    check_receive_policy()?;
     let mut codec = MissionBlobRecordCodec {
         mission,
         profile_digest,
@@ -4169,6 +4284,9 @@ pub(crate) mod tests {
     }
 
     impl StreamReceiveAttempt for MemoryReceiverAttempt {
+        fn cancel_receive(&self) {
+            let _ = self.control.send(None);
+        }
         fn receive_data(&self) -> AdapterFuture<'_, Option<Vec<u8>>> {
             Box::pin(async move {
                 let receive = self.receives.fetch_add(1, Ordering::SeqCst);
@@ -4479,6 +4597,7 @@ pub(crate) mod tests {
     }
 
     impl StreamReceiveAttempt for TerminalReceiveAttempt {
+        fn cancel_receive(&self) {}
         fn receive_data(&self) -> AdapterFuture<'_, Option<Vec<u8>>> {
             Box::pin(async move {
                 self.events.lock().unwrap().push("data-eof");

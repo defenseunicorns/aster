@@ -1,0 +1,28 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room — Privileged
+.TH ASTERCTL-BLOB 1 "2026-12-08" "Aster" "User Commands"
+.SH NAME
+asterctl-blob \- control Blob operations
+.SH SYNOPSIS
+.B asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B blob
+.I COMMAND
+.RI [ COMMAND-OPTIONS ]
+.SH DESCRIPTION
+The blob command group controls Blob operations on an Aster node.
+.SH COMMANDS
+.PP
+.B interests
+.RS 4
+List, replace, or clear Blob receive interests. See
+.BR asterctl-blob-interests (1).
+.RE
+.SH OPTIONS
+See
+.BR asterctl (1)
+for global options.
+.SH SEE ALSO
+.BR asterctl (1),
+.BR asterctl-blob-interests (1)
