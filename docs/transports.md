@@ -96,7 +96,7 @@ internally. The `aster-node` runtime owns semantic-v9/profile-5 streaming.
 | Current semantic BTLE | MTU-aware link, unicast plus an advertisement primitive, disconnect handling, platform `BleRadio` seam | Selected-node integration; a shipped Android, iOS, Linux, or controller-specific radio driver; complete one-to-many profile |
 | LoRa, serial, file | The requirements and semantic design do not preclude them | No selected adapters ship |
 
-See [conformance](validation/conformance.md); code presence alone is not deployment credit.
+Code presence alone is not deployment credit.
 
 ## Selected direct-Iroh contact
 
@@ -613,6 +613,4 @@ compatibility is not downgrade-resistance evidence.
 - Capture every enabled physical carrier and compare it with the privacy
   canaries in [Security](security.md).
 - Run the relevant loss, bandwidth, restart, alternate-peer, and large-Blob
-  scenarios in [Conformance](validation/conformance.md).
-- Treat every open item in [Conformance](validation/conformance.md) as an explicit
-  acceptance decision, not an implied guarantee.
+  scenarios.

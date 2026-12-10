@@ -1,5 +1,5 @@
 //! Real selected-stack Blob benchmark; production defaults, synthetic identities.
-//! See docs/validation/blob-benchmark.md for timing boundaries and reproduction.
+
 use aster_iroh::{EndpointId, ExpectedPeer};
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
 use aster_node::{

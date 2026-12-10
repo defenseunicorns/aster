@@ -16,8 +16,8 @@ constrained, and disconnected operation.
 > Aster is an evaluation-stage reference implementation, not a
 > production-authorized system. Event, State, Record, and Blob have live Rust
 > APIs; Event and Blob also have a local agent API. Review the
-> [current implementation boundary](#current-implementation-boundary),
-> [security gates](docs/security.md), and [conformance status](docs/validation/conformance.md) before
+> [current implementation boundary](#current-implementation-boundary)
+> and [security gates](docs/security.md) before
 > planning a deployment.
 
 The current public Blob capability boundary is machine checked:
@@ -213,9 +213,7 @@ local implementation detail: it adds no wire-visible batch size or receipt.
 ## Product readiness
 
 Implemented APIs do not establish deployment readiness. Review the
-[security boundaries](docs/security.md) and
-[conformance status](docs/validation/conformance.md) alongside the
-platform-specific validation records below.
+[security boundaries](docs/security.md).
 
 ## When Aster fits
 
@@ -242,7 +240,7 @@ conventional database or broker will usually be simpler.
 | Understand trust and component boundaries | [Selected architecture](docs/architecture.md) |
 | Connect nodes or evaluate carriers | [Carriers and contacts](docs/transports.md) |
 | Implement compatible protocol bytes | [Protocol](docs/protocol.md) and [security objects](docs/envelope.md) |
-| Assess progress or readiness | [Implementation boundary](#current-implementation-boundary), [conformance](docs/validation/conformance.md), and [security](docs/security.md) |
+| Assess progress or readiness | [Implementation boundary](#current-implementation-boundary) and [security](docs/security.md) |
 | Deploy the Compose container profile | [Compose operator procedure](docs/release/docker-compose.md) and [schema v2](docs/reference/aster-agent-config-v2.md) |
 | Install and operate a packaged node | [Human operator guide](docs/operator-guide.md) |
 | Browse current product documentation | [Documentation map](docs/README.md) |
@@ -266,9 +264,6 @@ conventional database or broker will usually be simpler.
 mise install
 mise run check
 ```
-
-See [CI and local validation](docs/validation/ci.md) for narrower checks and the
-precise claim attached to each gate.
 
 ## License
 
