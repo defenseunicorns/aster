@@ -116,22 +116,6 @@ class TranscriptContractTests(unittest.TestCase):
             with self.assertRaises(CHECKER.ReceiptViolation):
                 CHECKER.validate_stderr(invalid, {})
 
-    def test_historical_v1_transcript_stays_distinct_from_numbered_v2(self) -> None:
-        path = Path(__file__).parent / "historical/check-selected-linux-event-custody-receipt.py"
-        spec = importlib.util.spec_from_file_location("historical_linux_custody", path)
-        self.assertIsNotNone(spec)
-        historical = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(historical)
-        lines = transcript_lines()
-        fields = [field for field in lines[0].split("\t") if not field.startswith("publication_model=")]
-        lines[0] = "\t".join(fields).replace(CHECKER.TRANSCRIPT_SCHEMA, historical.TRANSCRIPT_SCHEMA)
-        data = encoded(lines)
-        historical.validate_transcript(data)
-        with self.assertRaises(CHECKER.ReceiptViolation):
-            CHECKER.validate_transcript(data)
-        self.assertEqual(historical.SCHEMA, "aster-selected-linux-event-custody-receipt/v1")
-        self.assertNotIn("participants/origin/state/linux-custody-publication.redb", historical.SECRET_FILES)
-
     def setUp(self) -> None:
         self.lines = transcript_lines()
 

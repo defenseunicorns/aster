@@ -69,8 +69,6 @@ ADMITTED_SOURCE_PATHS = tuple(
             "crates/aster-core/src/source_event.rs", "crates/aster-iroh/Cargo.toml",
             "crates/aster-iroh/src/lib.rs", "crates/aster-node/Cargo.toml",
             "crates/aster-node/src/publication_journal.rs",
-            "tools/historical/check-selected-live-event-receipt.py",
-            "tools/historical/check-selected-linux-event-custody-receipt.py",
             "crates/aster-node/src/application.rs", "crates/aster-node/src/frame.rs",
             "crates/aster-node/src/identity.rs", "crates/aster-node/src/lib.rs",
             "crates/aster-node/src/mission.rs", "crates/aster-node/src/runtime.rs",
@@ -1002,7 +1000,6 @@ def project(source: Path, raw_root: Path) -> bytes:
 
 def parse_args(arguments: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--historical-v1", action="store_true", help="verify or project the unchanged historical v1 format")
     parser.add_argument("receipt", nargs="?", default="-", help="receipt to validate, or '-' to project")
     parser.add_argument("--raw-root", required=True, type=Path)
     parser.add_argument("--source", required=True, type=Path)
@@ -1014,19 +1011,7 @@ def parse_args(arguments: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(arguments: list[str] | None = None) -> None:
-    selected_arguments = list(sys.argv[1:] if arguments is None else arguments)
-    if "--historical-v1" in selected_arguments:
-        import importlib.util
-        selected_arguments.remove("--historical-v1")
-        path = Path(__file__).parent / "historical" / Path(__file__).name
-        spec = importlib.util.spec_from_file_location("aster_historical_receipt", path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("historical receipt validator unavailable")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.main(selected_arguments)
-        return
-    options = parse_args(selected_arguments)
+    options = parse_args(arguments)
     try:
         source = Path(os.path.abspath(os.fspath(options.source)))
         raw_root = Path(os.path.abspath(os.fspath(options.raw_root)))
