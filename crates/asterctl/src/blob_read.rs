@@ -4,7 +4,7 @@ use std::{fs::File, io::Write as _, path::PathBuf};
 #[cfg(target_os = "linux")]
 use std::{ffi::OsString, path::Path};
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob-read
+pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob read
                 --id ID --topic TOPIC --scope SCOPE --output PATH
 
 Read an authenticated Blob to a new local file without overwriting an existing path.
@@ -81,16 +81,16 @@ impl Read {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.id.is_empty() {
-            return Err("--id is required; see blob-read --help");
+            return Err("--id is required; see blob read --help");
         }
         if self.topic.is_empty() {
-            return Err("--topic is required; see blob-read --help");
+            return Err("--topic is required; see blob read --help");
         }
         if self.scope.is_empty() {
-            return Err("--scope is required; see blob-read --help");
+            return Err("--scope is required; see blob read --help");
         }
         if self.output.is_none() {
-            return Err("--output is required; see blob-read --help");
+            return Err("--output is required; see blob read --help");
         }
         Ok(())
     }
