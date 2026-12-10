@@ -1,7 +1,7 @@
 use crate::cleanup::{
     CleanupCapacityError, CleanupLease, CleanupLeaseError, CleanupQuarantine, process_quarantine,
 };
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_contact::TransientLocator;
 use aster_node::{
     AuthorizedEventAdapterPort, AuthorizedEventRoster, EventCarrierConstraint,
@@ -192,10 +192,10 @@ pub(crate) struct RuntimePayload {
     iroh_owner: Option<RetainedResource<aster_iroh::IrohEndpointOwner, aster_iroh::IrohError>>,
     iroh_port: Option<aster_iroh::IrohNodePort>,
     iroh_route: Option<AuthorizedEventAdapterPort>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     btle:
         Option<RetainedResource<crate::btle::RunningLinuxBtle, crate::btle::LinuxBtleStartupError>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     btle_credential_authority: Option<Box<dyn Send>>,
     cleanup_error: Option<AsterRuntimeShutdownError>,
     #[cfg(test)]
@@ -216,9 +216,9 @@ impl RuntimePayload {
             iroh_owner: None,
             iroh_port: None,
             iroh_route: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle_credential_authority: None,
             cleanup_error: None,
             #[cfg(test)]
@@ -243,7 +243,10 @@ impl RuntimePayload {
         {
             return Retirement::Unconfirmed;
         }
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         let mut aggregate_retirement = Retirement::Confirmed;
+        #[cfg(not(all(feature = "linux-btle", target_os = "linux")))]
+        let aggregate_retirement = Retirement::Confirmed;
 
         #[cfg(test)]
         {
@@ -257,7 +260,7 @@ impl RuntimePayload {
             }
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         if let Some(btle) = self.btle.as_mut() {
             let result = btle
                 .retire_with_quarantine_if(
@@ -322,7 +325,7 @@ impl RuntimePayload {
 
     fn copy_unconfirmed_cleanup_error(&self) -> Option<AsterRuntimeShutdownError> {
         match self.cleanup_error.as_ref()? {
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             AsterRuntimeShutdownError::LinuxBtle(error)
                 if linux_btle_cleanup_retirement(error) == Retirement::Quarantined =>
             {
@@ -332,7 +335,7 @@ impl RuntimePayload {
             | AsterRuntimeShutdownError::CleanupLease
             | AsterRuntimeShutdownError::Node(_)
             | AsterRuntimeShutdownError::Iroh(_) => None,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             AsterRuntimeShutdownError::LinuxBtle(_) => None,
         }
     }
@@ -426,25 +429,25 @@ impl RuntimePayload {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     fn install_btle(&mut self, btle: crate::btle::RunningLinuxBtle) {
         debug_assert!(self.btle.is_none());
         self.btle = Some(RetainedResource::new(btle));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     fn install_btle_credential_authority(&mut self, authority: Option<Box<dyn Send>>) {
         debug_assert!(self.btle_credential_authority.is_none());
         self.btle_credential_authority = authority;
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, feature = "linux-btle", target_os = "linux"))]
     fn btle(&self) -> Option<&crate::btle::RunningLinuxBtle> {
         self.btle.as_ref().and_then(RetainedResource::as_ref)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 pub(crate) fn linux_btle_cleanup_retirement(
     error: &crate::btle::LinuxBtleStartupError,
 ) -> Retirement {
@@ -498,7 +501,7 @@ pub enum AsterRuntimeShutdownError {
     CleanupLease,
     Node(NodeError),
     Iroh(aster_iroh::IrohError),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     LinuxBtle(crate::btle::LinuxBtleStartupError),
 }
 
@@ -509,7 +512,7 @@ impl fmt::Display for AsterRuntimeShutdownError {
             Self::CleanupLease => formatter.write_str("runtime cleanup lease release failed"),
             Self::Node(error) => write!(formatter, "{error}"),
             Self::Iroh(error) => write!(formatter, "{error}"),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             Self::LinuxBtle(error) => write!(formatter, "{error}"),
         }
     }
@@ -520,7 +523,7 @@ impl Error for AsterRuntimeShutdownError {
         match self {
             Self::Node(error) => Some(error),
             Self::Iroh(error) => Some(error),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             Self::LinuxBtle(error) => Some(error),
             Self::RetirementUnconfirmed | Self::CleanupLease => None,
         }
@@ -533,7 +536,7 @@ impl AsterRuntimeShutdownError {
         match self {
             Self::Node(_) | Self::Iroh(_) => true,
             Self::RetirementUnconfirmed | Self::CleanupLease => false,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             Self::LinuxBtle(error) => !error.cleanup_is_unconfirmed(),
         }
     }
@@ -655,7 +658,7 @@ impl StartingAsterRuntime {
             .node()
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     fn install_btle(&mut self, btle: crate::btle::RunningLinuxBtle) {
         self.payload
             .as_mut()
@@ -663,7 +666,7 @@ impl StartingAsterRuntime {
             .install_btle(btle);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     fn install_btle_credential_authority(&mut self, authority: Option<Box<dyn Send>>) {
         self.payload
             .as_mut()
@@ -671,7 +674,7 @@ impl StartingAsterRuntime {
             .install_btle_credential_authority(authority);
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, feature = "linux-btle", target_os = "linux"))]
     pub(crate) fn install_btle_credential_authority_for_test(
         &mut self,
         authority: impl Send + 'static,
@@ -760,7 +763,7 @@ impl RunningAsterRuntime {
             .iroh_port()
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, feature = "linux-btle", target_os = "linux"))]
     pub(crate) fn linux_btle(&self) -> Option<&crate::btle::RunningLinuxBtle> {
         self.payload
             .as_ref()
@@ -776,18 +779,24 @@ impl RunningAsterRuntime {
 
         loop {
             let payload = self.payload.as_ref().expect("running runtime payload");
-            let mut owner_fault = payload.node().software_owner_is_finished()
+            let owner_fault = payload.node().software_owner_is_finished()
                 || payload
                     .iroh_port
                     .as_ref()
                     .is_some_and(|port| port.validate_live().is_err());
+            #[cfg(any(
+                test,
+                feature = "test-support",
+                all(feature = "linux-btle", target_os = "linux")
+            ))]
+            let mut owner_fault = owner_fault;
             #[cfg(any(test, feature = "test-support"))]
             {
                 owner_fault |= payload
                     .injected_software_fault
                     .load(std::sync::atomic::Ordering::Acquire);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             {
                 owner_fault |= payload
                     .btle
@@ -812,7 +821,7 @@ impl RunningAsterRuntime {
         }
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(test, feature = "linux-btle", target_os = "linux"))]
     pub(crate) fn inject_linux_btle_owner_exit_for_test(&self) {
         self.payload
             .as_ref()
@@ -844,7 +853,7 @@ pub struct AsterRuntimeConfig {
     pub node: TransportNeutralNodeConfig,
     pub authorized_events: AuthorizedEventRoster,
     pub iroh: Option<crate::iroh::IrohStartup>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     pub btle: Option<crate::btle::LinuxBtleStartup>,
 }
 
@@ -856,7 +865,7 @@ pub enum AsterRuntimeStartupError {
     Node(NodeError),
     EventRoutes(EventRouteAuthorizationError),
     Iroh(crate::iroh::IrohStartupError),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     LinuxBtle(crate::btle::LinuxBtleStartupError),
     AdmissionCommit,
 }
@@ -870,7 +879,7 @@ impl fmt::Display for AsterRuntimeStartupError {
             Self::Node(error) => write!(formatter, "{error}"),
             Self::EventRoutes(error) => write!(formatter, "{error}"),
             Self::Iroh(error) => write!(formatter, "{error}"),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             Self::LinuxBtle(error) => write!(formatter, "{error}"),
             Self::AdmissionCommit => formatter.write_str("transport admission commit failed"),
         }
@@ -883,7 +892,7 @@ impl Error for AsterRuntimeStartupError {
             Self::Node(error) => Some(error),
             Self::EventRoutes(error) => Some(error),
             Self::Iroh(error) => Some(error),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             Self::LinuxBtle(error) => Some(error),
             Self::CleanupCapacity
             | Self::RollbackUnconfirmed
@@ -973,7 +982,7 @@ async fn start_aster_runtime_with(
         iroh.validate_configuration()
             .map_err(AsterRuntimeStartupError::Iroh)?;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     if let Some(btle) = config.btle.as_ref() {
         btle.validate_authority(
             config.node.mission.identity(),
@@ -1050,7 +1059,7 @@ async fn assemble_reserved_runtime(
         node,
         authorized_events,
         iroh,
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle,
     } = config;
     let iroh_binding = if let Some(iroh) = iroh {
@@ -1125,7 +1134,7 @@ async fn assemble_reserved_runtime(
             .map_err(AsterRuntimeStartupError::EventRoutes)?;
         starting.install_iroh_route(route);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     if let Some(mut btle) = btle {
         starting.install_btle_credential_authority(btle.take_credential_authority());
         let peer = btle.carrier.peer_mission_id();
@@ -1196,7 +1205,7 @@ fn validate_exact_event_routes(
             ));
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     if let Some(btle) = config.btle.as_ref() {
         expected += 1;
         let peer = btle.carrier.peer_mission_id();

@@ -9,22 +9,26 @@ publish = false
 autobins = false
 
 [features]
+default = ["linux-btle"]
 agent-startup-internal = []
+linux-btle = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "dep:bluer"]
 nearby-discovery = ["aster-node/nearby-discovery"]
 test-support = []
 
 [[bin]]
 name = "aster-btle-ring1"
 path = "src/bin/aster-btle-ring1.rs"
+required-features = ["linux-btle"]
 
 [[bin]]
 name = "aster-btle-event"
 path = "src/bin/aster-btle-event.rs"
+required-features = ["linux-btle"]
 
 [dependencies]
-aster-ble-linux = { path = "../aster-ble-linux" }
-aster-contact = { path = "../aster-contact" }
-aster-host = { path = "../aster-host" }
+aster-ble-linux = { path = "../aster-ble-linux", optional = true }
+aster-contact = { path = "../aster-contact", optional = true }
+aster-host = { path = "../aster-host", optional = true }
 aster-iroh = { path = "../aster-iroh" }
 aster-mesh = { package = "aster-core", path = "../aster-core", default-features = false, features = ["reference-session"] }
 aster-node = { path = "../aster-node", features = ["transport-startup-internal"] }
@@ -34,7 +38,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-bluer.workspace = true
+bluer = { workspace = true, optional = true }
 
 [dev-dependencies]
 aster-ble-linux = { path = "../aster-ble-linux", features = ["test-support"] }

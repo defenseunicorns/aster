@@ -108,6 +108,7 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
             "/run/secrets/aster-client-token",
             "/run/secrets/aster-mission-activation",
             "/run/secrets/aster-provisioning-bundle",
+            "/run/secrets/aster-credential-policy",
         ]
     );
     assert_eq!(runtime["volumes"].as_array().unwrap().len(), 1);
@@ -131,7 +132,15 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
     assert!(preflight.get("volumes").is_none());
-    assert_eq!(secret_targets(preflight).len(), 3);
+    assert_eq!(
+        secret_targets(preflight),
+        [
+            "/run/secrets/aster-client-token",
+            "/run/secrets/aster-mission-activation",
+            "/run/secrets/aster-provisioning-bundle",
+            "/run/secrets/aster-credential-policy",
+        ]
+    );
 
     let verify = &services["verify"];
     assert_eq!(verify["network_mode"], "service:aster-agent");
@@ -179,7 +188,7 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
     assert!(asterctl["volumes"][0].get("read_only").is_none());
 
     let secrets = model["secrets"].as_object().expect("top-level secrets");
-    assert_eq!(secrets.len(), 4);
+    assert_eq!(secrets.len(), 5);
     for (name, file) in [
         ("aster-client-token", "aster-client-token"),
         ("aster-mission-activation", "aster-mission-activation"),
@@ -194,6 +203,10 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
     assert_eq!(
         secrets["aster-operator-client-token"]["file"],
         "/srv/aster/client-token-input"
+    );
+    assert_eq!(
+        secrets["aster-credential-policy"]["file"],
+        "/srv/aster/credential-policy.json"
     );
     assert!(
         secrets["aster-operator-client-token"]
@@ -223,6 +236,10 @@ fn render_compose_model(project: &str) -> Value {
         .env("ASTER_STATE_DIR", "/srv/aster/state-test")
         .env("ASTER_TRANSFER_DIR", "/srv/aster/transfer-test")
         .env("ASTER_TOKEN_INPUT", "/srv/aster/client-token-input")
+        .env(
+            "ASTER_CREDENTIAL_POLICY_FILE",
+            "/srv/aster/credential-policy.json",
+        )
         .env(
             "ASTER_AGENT_IMAGE_DIGEST",
             "registry.example/aster-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111",

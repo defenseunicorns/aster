@@ -55,6 +55,10 @@
         {
           "source": "aster-provisioning-bundle",
           "target": "/run/secrets/aster-provisioning-bundle"
+        },
+        {
+          "source": "aster-credential-policy",
+          "target": "/run/secrets/aster-credential-policy"
         }
       ]
     },
@@ -107,6 +111,10 @@
         {
           "source": "aster-provisioning-bundle",
           "target": "/run/secrets/aster-provisioning-bundle"
+        },
+        {
+          "source": "aster-credential-policy",
+          "target": "/run/secrets/aster-credential-policy"
         }
       ],
       "volumes": [
@@ -257,6 +265,9 @@
     },
     "aster-provisioning-bundle": {
       "file": "${ASTER_CREDENTIAL_GENERATION_DIR:?required}/aster-provisioning-bundle"
+    },
+    "aster-credential-policy": {
+      "file": "${ASTER_CREDENTIAL_POLICY_FILE:?required}"
     },
     "aster-operator-client-token": {
       "file": "${ASTER_TOKEN_INPUT:?required}"

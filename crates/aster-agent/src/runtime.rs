@@ -33,7 +33,7 @@ use aster_host::{
 use aster_systemd_credentials::SystemdBtleRosterCredentialLoader;
 #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
 use aster_transport_startup::btle::BtleAttemptSchedule;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
 use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
@@ -102,7 +102,11 @@ struct GenerationObserver {
 
 #[derive(Default)]
 struct GenerationOptions {
-    #[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+    #[cfg(all(
+        feature = "sdk-test-support",
+        feature = "systemd-provider",
+        target_os = "linux"
+    ))]
     btle_factory: Option<Box<TestBtleFactory>>,
     #[cfg(feature = "sdk-test-support")]
     replacement_gate: Option<ReplacementGate>,
@@ -122,7 +126,11 @@ enum ReplacementBoundary {
     BeforeReady,
 }
 
-#[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+#[cfg(all(
+    feature = "sdk-test-support",
+    feature = "systemd-provider",
+    target_os = "linux"
+))]
 type TestBtleFactory = dyn FnMut(
         &TransportNeutralNodeConfig,
         crate::config::ValidatedBtlePolicy,
@@ -430,7 +438,11 @@ where
     .await
 }
 
-#[cfg(all(feature = "sdk-test-support", target_os = "linux"))]
+#[cfg(all(
+    feature = "sdk-test-support",
+    feature = "systemd-provider",
+    target_os = "linux"
+))]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_credentials_and_btle_factory<L, S, F>(
     config: ValidatedRuntimeConfig,
@@ -928,7 +940,7 @@ fn compose_runtime_config<L>(
     config: &ValidatedRuntimeConfig,
     credentials: &StartupCredentials,
     loader: &mut L,
-    generation_options: &mut GenerationOptions,
+    _generation_options: &mut GenerationOptions,
 ) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError>
 where
     L: ProvisioningSecretLoader + ?Sized,
@@ -985,9 +997,9 @@ where
         None
     };
 
-    #[cfg(target_os = "linux")]
-    let btle = compose_linux_btle(config, &node, &mut routes, generation_options)?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    let btle = compose_linux_btle(config, &node, &mut routes, _generation_options)?;
+    #[cfg(not(all(feature = "systemd-provider", target_os = "linux")))]
     if config.btle_policy().is_some() {
         return Err(AgentRuntimeError::Configuration(
             ConfigReason::InvalidBtlePolicy,
@@ -1001,7 +1013,7 @@ where
             node,
             authorized_events,
             iroh,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
             btle,
         },
         config.forwarding().clone(),
@@ -1078,22 +1090,6 @@ fn compose_linux_btle(
         )
         .with_credential_authority(authority),
     ))
-}
-
-#[cfg(all(not(feature = "systemd-provider"), target_os = "linux"))]
-fn compose_linux_btle(
-    config: &ValidatedRuntimeConfig,
-    _node: &TransportNeutralNodeConfig,
-    _routes: &mut Vec<AuthorizedEventRoute>,
-    _generation_options: &mut GenerationOptions,
-) -> Result<Option<LinuxBtleStartup>, AgentRuntimeError> {
-    if config.btle_policy().is_some() {
-        Err(AgentRuntimeError::Configuration(
-            ConfigReason::InvalidBtlePolicy,
-        ))
-    } else {
-        Ok(None)
-    }
 }
 
 #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
@@ -1385,7 +1381,7 @@ fn classify_runtime_startup(error: AsterRuntimeStartupError) -> AgentRuntimeErro
         | AsterRuntimeStartupError::AdmissionCommit => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
         AsterRuntimeStartupError::LinuxBtle(_) => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }

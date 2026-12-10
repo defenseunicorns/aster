@@ -54,10 +54,10 @@ fn iroh_startup(state: &PathBuf, peer_mission_id: [u8; 32]) -> IrohStartup {
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use crate::btle::{BtleAttemptSchedule, LinuxBtleStartup};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn btle_startup(
     local_mission_id: [u8; 32],
     local_mission_authority_id: [u8; 32],
@@ -137,7 +137,7 @@ fn node_config(state: PathBuf) -> TransportNeutralNodeConfig {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[test]
 fn shutdown_error_reports_confirmed_retirement_separately_from_cleanup_custody() {
     assert!(
@@ -215,7 +215,7 @@ async fn cleanup_reservation_precedes_identity_creation() {
             }])
             .expect("create exact Iroh route"),
             iroh: Some(iroh),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle: None,
         },
         &quarantine,
@@ -251,7 +251,7 @@ async fn cancellation_before_startup_commit_rolls_back_reserved_generation() {
             node: node_config(state.clone()),
             authorized_events: AuthorizedEventRoster::try_new([]).expect("empty roster"),
             iroh: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle: None,
         },
         &quarantine,
@@ -323,7 +323,7 @@ async fn route_preflight_precedes_cleanup_reservation() {
             node: node_config(state.clone()),
             authorized_events: AuthorizedEventRoster::try_new([]).expect("create empty roster"),
             iroh: Some(iroh_startup(&state, peer)),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle: None,
         },
         &quarantine,
@@ -378,7 +378,7 @@ async fn coordinated_iroh_rejects_nearby_discovery_before_cleanup_reservation() 
             }])
             .expect("create exact Iroh route"),
             iroh: Some(iroh),
-            #[cfg(target_os = "linux")]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle: None,
         },
         &quarantine,
@@ -400,7 +400,7 @@ async fn coordinated_iroh_rejects_nearby_discovery_before_cleanup_reservation() 
     fs::remove_dir_all(state).expect("remove nearby-preflight state");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn zero_btle_priority_fails_before_cleanup_reservation() {
     let quarantine = CleanupQuarantine::isolated(1);
@@ -454,7 +454,7 @@ async fn no_transport_runtime_commits_and_accepts_durable_event_publication() {
         node: node_config(state.clone()),
         authorized_events: AuthorizedEventRoster::try_new([]).expect("empty roster is valid"),
         iroh: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -532,7 +532,7 @@ async fn coordinated_event_peer_allows_other_configured_iroh_peer() {
             SelectedForwardingConfig::default(),
             selected_peer,
         )),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -753,7 +753,7 @@ async fn iroh_only_runtime_retains_owner_and_secure_event_route() {
         }])
         .expect("valid Iroh-only roster"),
         iroh: Some(iroh),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -839,7 +839,7 @@ async fn pending_node_reaches_custody_milestone_before_endpoint_bind() {
     fs::remove_dir_all(state).expect("pending node test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn mismatched_btle_local_authority_fails_before_node_or_radio_acquisition() {
     let state = test_state("btle-local-authority-rejected");
@@ -908,7 +908,7 @@ async fn occupied_iroh_bind_rolls_back_already_owned_pending_node() {
         }])
         .expect("valid occupied-bind roster"),
         iroh: Some(iroh),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -929,7 +929,7 @@ async fn occupied_iroh_bind_rolls_back_already_owned_pending_node() {
         node: node_config(state.clone()),
         authorized_events: AuthorizedEventRoster::try_new([]).expect("empty roster"),
         iroh: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -941,7 +941,7 @@ async fn occupied_iroh_bind_rolls_back_already_owned_pending_node() {
     fs::remove_dir_all(state).expect("bind rollback cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn btle_only_runtime_retains_unavailable_owner_under_node_authority() {
     let state = test_state("btle-only");
@@ -977,7 +977,7 @@ async fn btle_only_runtime_retains_unavailable_owner_under_node_authority() {
     fs::remove_dir_all(state).expect("BTLE-only test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn operational_btle_unavailable_does_not_signal_software_fault() {
     // Break caught: treating adapter Unavailable as owner loss would rebuild a
@@ -1025,7 +1025,7 @@ async fn unexpected_node_owner_exit_signals_software_fault() {
         node: node_config(state.clone()),
         authorized_events: AuthorizedEventRoster::try_new([]).expect("empty roster"),
         iroh: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         btle: None,
     })
     .await
@@ -1040,7 +1040,7 @@ async fn unexpected_node_owner_exit_signals_software_fault() {
     fs::remove_dir_all(state).expect("node owner-exit test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn unexpected_btle_owner_exit_signals_software_fault() {
     // Break caught: a terminal aggregate owner could otherwise leave the
@@ -1074,7 +1074,7 @@ async fn unexpected_btle_owner_exit_signals_software_fault() {
     fs::remove_dir_all(state).expect("BTLE owner-exit test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn btle_credential_authority_is_retained_until_aggregate_retirement() {
     struct AuthorityProbe(Arc<AtomicBool>);
@@ -1114,7 +1114,7 @@ async fn btle_credential_authority_is_retained_until_aggregate_retirement() {
     fs::remove_dir_all(state).expect("BTLE authority custody test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn unconfirmed_cleanup_retains_btle_authority_in_outer_quarantine() {
     struct AuthorityProbe(Arc<AtomicBool>);
@@ -1145,7 +1145,7 @@ async fn unconfirmed_cleanup_retains_btle_authority_in_outer_quarantine() {
     assert!(dropped.load(Ordering::Acquire));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn combined_runtime_consumes_two_routes_for_one_semantic_peer() {
     let state = test_state("combined");
@@ -1200,7 +1200,7 @@ async fn combined_runtime_consumes_two_routes_for_one_semantic_peer() {
     fs::remove_dir_all(state).expect("combined test cleanup");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test]
 async fn combined_runtime_accepts_distinct_validated_transport_peers() {
     // Break caught: the composition layer must not invent a same-peer rule
