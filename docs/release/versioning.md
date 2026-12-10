@@ -7,8 +7,7 @@ version. All Aster workspace crates inherit it, including the libraries,
 `aster-agent`, `asterctl`, and `asteradm`.
 
 - **Debian** uses the Debian representation of the project version and a
-  separate packaging revision. For example, `0.1.0-alpha.1` is packaged as
-  `0.1.0~alpha.1-1`. Record the package version in
+  separate packaging revision. Record the package version in
   [debian/changelog](../../debian/changelog). A packaging-only change advances
   the Debian revision independently.
 - **Compose** identifies the images for a release by source revision and image
@@ -47,6 +46,28 @@ procedures, or artifact records.
 | Peer interoperability | Supported wire and negotiated protocol versions, and what mixed-version peers can do together |
 | Storage | Accepted schemas and [migration and rollback details](#migration) |
 | Distribution | Corresponding Debian package version and Compose release manifest, where applicable |
+
+### Example for `0.1.0-alpha.1`
+
+This example uses the source revision and arm64 CI package from the
+[two-Pi package lab](../quickstart/two-raspberry-pi-ci-package-lab.md#1-get-the-exact-ci-package).
+`Unverified` marks rows where that record gives no compatibility result.
+
+| Item | Recorded value | Basis or scope |
+| --- | --- | --- |
+| Rust workspace version | `0.1.0-alpha.1` | Cargo manifest at source revision `71669176` |
+| C ABI version | `1` | ABI declared in that source revision |
+| RPC client compatibility | Unverified | The lab used a disposable Event client |
+| CLI compatibility | Unverified | The lab used the CLI supplied by the same package |
+| Agent configuration schema | `1` | Configuration accepted by both packaged agents |
+| Replication wire version | `1` | Wire version declared in that source revision |
+| Negotiated semantic versions | `1`–`6` | Versions offered by that source revision |
+| Peer interoperability | Two-way Event delivery | Both peers ran the same arm64 build |
+| Debian package version | `0.1.0~alpha.1-1` | arm64 CI run `35210078468` |
+| Compose artifact | Unverified | The lab used Debian packages |
+| Storage schema compatibility | Unverified | The lab started with clean systems |
+| Upgrade from an earlier release | Unverified | The lab used fresh installs |
+| Rollback | Unverified | The lab exercised reboot with the same build |
 
 ## Migration
 
