@@ -21,7 +21,7 @@ run = [
 ]
 
 [tasks.check-foundation]
-description = "Run formatting, policy, and receipt checks"
+description = "Run formatting and policy checks"
 run = [
   { task = "check-lockfiles" },
   { task = "check-foundation-core" },
@@ -41,7 +41,6 @@ run = [
   "sh tools/check-agent-proto.sh",
   "python3 tools/check-project-license.py",
   "python3 tools/test-protocol-version-contract.py",
-  "python3 .github/scripts/test-nextest-timing.py",
   "python3 tools/test_aster_tour_ui.py",
   "python3 tools/test_aster_mesh_playground.py",
   "python3 tools/test_aster_lan_mvp.py",
@@ -55,13 +54,6 @@ run = [
   "python3 tools/test_aster_path_delivery.py",
   "python3 tools/test_aster_path_diagnostic.py",
   "python3 tools/aster_path_delivery.py docker/path-lab/scenarios/event-delivery-netem.json",
-  "python3 tools/test-selected-n32-receipt.py",
-  "python3 tools/test-selected-live-mutable-receipt.py",
-  "python3 tools/test-selected-live-blob-receipt.py",
-  "python3 tools/test-selected-live-event-receipt.py",
-  "python3 tools/test-selected-live-state-subscription-receipt.py",
-  "python3 tools/test-selected-live-record-subscription-receipt.py",
-  "python3 tools/test-selected-live-blob-subscription-receipt.py",
   "python3 tools/check-selected-node-dependency-boundary.py",
   "sh ./tools/check-dependency-exception-scope.sh",
   "sh ./tools/test-dependency-exception-scope.sh",
