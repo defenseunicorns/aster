@@ -1417,13 +1417,13 @@ mod tests {
     fn blob_profiles_reject_wrong_lane_and_duplicates() {
         let stream_on_event = TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
+            (LaneId::Blob, vec![TransferProfileId::BlobStreamV1]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (
                 LaneId::Event,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
                     TransferProfileId::EventPagesV1,
                 ],
             ),
@@ -1435,8 +1435,8 @@ mod tests {
             (
                 LaneId::Blob,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
+                    TransferProfileId::BlobStreamV1,
                 ],
             ),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
@@ -1805,7 +1805,7 @@ mod tests {
             .unwrap()
             .1 = vec![TransferProfileId::LegacyV6];
         let peer = TransferProfileOfferV1::from_lanes(peer_lanes);
-        peer.encode().unwrap();
+        assert!(peer.encode().is_err());
         let selected = negotiate_transfer_profiles(&current, &current).unwrap();
         assert_eq!(selected.profile(LaneId::Blob).unwrap() as u16, 5);
         assert_eq!(TransferProfileId::decode(3), None);
@@ -1813,9 +1813,7 @@ mod tests {
         reserved[9] = 2;
         reserved[10..12].copy_from_slice(&3u16.to_be_bytes());
         reserved.splice(12..12, 1u16.to_be_bytes());
-        let reserved = TransferProfileOfferV1::decode(&reserved).unwrap();
-        assert!(negotiate_transfer_profiles(&current, &reserved).is_err());
-        assert!(negotiate_transfer_profiles(&reserved, &current).is_err());
+        assert!(TransferProfileOfferV1::decode(&reserved).is_err());
         for (left, right) in [(&current, &peer), (&peer, &current)] {
             assert!(negotiate_transfer_profiles(left, right).is_err());
         }

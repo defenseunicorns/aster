@@ -21,10 +21,7 @@ use crate::blob::{
     BlobId, BlobPhysicalLineage, BlobRouteCommitment, BlobStore, BlobStoreConfig,
     ReferenceBlobService,
 };
-use crate::blob_custody::{
-    AuthenticatedBlobCustodyContactV1, BlobCustodyClaimV1, BlobCustodyDirectionV1,
-    blob_custody_lane_record_context,
-};
+use crate::blob_custody::BlobCustodyDirectionV1;
 use crate::blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
     AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2,
@@ -100,7 +97,6 @@ const SEMANTIC_PROTOCOL_V4: u16 = super::SEMANTIC_PROTOCOL_V4;
 #[cfg(test)]
 const SEMANTIC_PROTOCOL_V5: u16 = super::SEMANTIC_PROTOCOL_V5;
 const SEMANTIC_PROTOCOL_V7: u16 = super::SEMANTIC_PROTOCOL_V7;
-const SEMANTIC_PROTOCOL_V8: u16 = super::SEMANTIC_PROTOCOL_V8;
 const SEMANTIC_PROTOCOL_V9: u16 = super::SEMANTIC_PROTOCOL_V9;
 const TRANSFER_PROFILE_OFFER_FRAME_PREFIX: &[u8; 5] = b"ASM\x01\xd1";
 const SUITE_ID: u16 = super::HYBRID_SUITE_ID;
@@ -5102,41 +5098,6 @@ impl ReferenceAuthenticatedSession {
         self.session_id
     }
 
-    /// Mints one non-clone outbound Blob custody context from the completed
-    /// semantic/profile negotiation and this endpoint's authenticated role.
-    pub fn mint_blob_custody_send_context(
-        &self,
-        direction: BlobCustodyDirectionV1,
-        exchange_id: u64,
-        finalization_charge_ms: u64,
-    ) -> Result<crate::AuthenticatedBlobCustodySendContextV1, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || finalization_charge_ms == 0
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        Ok(
-            crate::AuthenticatedBlobCustodySendContextV1::from_authenticated_session(
-                self.session_id,
-                exchange_id,
-                direction,
-                finalization_charge_ms,
-            ),
-        )
-    }
-
     /// Returns the authenticated semantic-v9 Blob record context for the next
     /// outbound contextual record. The linear send authority is tied to that
     /// exact sequence and cannot be cloned.
@@ -5456,196 +5417,6 @@ impl ReferenceAuthenticatedSession {
         .map_err(|_| transfer_profile_negotiation_failed())?;
         let digest = transfer_profile_digest(initiator, responder, &negotiated);
         Ok(Some(AuthenticatedTransferProfiles { negotiated, digest }))
-    }
-
-    /// Protects a complete v8 Blob source-bearing frame in the authenticated
-    /// profile-4 context. Durable frames end in the canonical absent field;
-    /// finite frames end in the exact canonical claim supplied here.
-    pub fn seal_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        claim: Option<&BlobCustodyClaimV1>,
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        match claim {
-            None if plaintext.last() == Some(&0) => {}
-            Some(claim) => {
-                let encoded = claim.encode();
-                let tail_len = 1 + 2 + encoded.len();
-                let Some(tail) = plaintext.get(plaintext.len().saturating_sub(tail_len)..) else {
-                    return Err(blob_custody_contact_unavailable());
-                };
-                if claim.session_transcript() != self.session_id
-                    || claim.direction() != direction
-                    || tail[0] != 1
-                    || tail[1..3] != (encoded.len() as u16).to_be_bytes()
-                    || tail[3..] != encoded
-                {
-                    return Err(blob_custody_contact_unavailable());
-                }
-            }
-            None => return Err(blob_custody_contact_unavailable()),
-        }
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        self.seal_frame_with_context(plaintext, &context)
-    }
-
-    /// Opens one complete v8 Blob source-bearing frame under profile 4.
-    /// Finite frames return the one-use contact authority for their exact
-    /// embedded claim; durable frames return no custody authority.
-    pub fn open_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        frame: &[u8],
-    ) -> Result<crate::OpenedBlobSourceFrameV1, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionInitiator,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionResponder,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let record = decode_transport_frame(frame)?;
-        let record_sequence = record.sequence;
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        let aad = transport_frame_context_aad(&context)?;
-        let plaintext = self
-            .channel
-            .open_contextual(&self.provider, &record, &aad)
-            .map_err(handshake_error)?;
-        let tail_len = 1 + 2 + crate::BLOB_CUSTODY_CLAIM_V1_BYTES;
-        let tail = plaintext.get(plaintext.len().saturating_sub(tail_len)..);
-        if !tail.is_some_and(|tail| {
-            tail[0] == 1 && tail[1..3] == (crate::BLOB_CUSTODY_CLAIM_V1_BYTES as u16).to_be_bytes()
-        }) {
-            return if plaintext.last() == Some(&0) {
-                Ok((plaintext, None))
-            } else {
-                Err(blob_custody_contact_unavailable())
-            };
-        }
-        let tail = tail.expect("checked finite Blob source tail");
-        let claim = BlobCustodyClaimV1::decode(&tail[3..])
-            .map_err(|_| blob_custody_contact_unavailable())?;
-        if claim.session_transcript() != self.session_id || claim.direction() != direction {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let authority = AuthenticatedBlobCustodyContactV1::from_opened_record(
-            self.session_id,
-            profiles.digest,
-            direction,
-            record_sequence,
-            claim.digest(),
-        );
-        Ok((plaintext, Some((claim, authority))))
-    }
-
-    /// Protects one frame in the fixed semantic-v8 Blob lane/profile-4 domain.
-    ///
-    /// This allocates no finite Blob lifecycle behavior; it only ensures that a
-    /// later receiver capability can be tied to the authenticated profile/lane
-    /// record rather than caller-selected claim fields.
-    pub fn seal_blob_custody_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        claim: &BlobCustodyClaimV1,
-    ) -> Result<Vec<u8>, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-            || claim.session_transcript() != self.session_id
-            || claim.direction() != direction
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        self.seal_frame_with_context(&claim.encode(), &context)
-    }
-
-    /// Authenticates, replay-checks, and canonically decodes one fixed
-    /// semantic-v8 Blob/profile-4 claim record with its opaque contact authority.
-    ///
-    /// The returned capability is bound to this completed session transcript,
-    /// exact negotiated-profile digest, Blob profile/direction AAD, and accepted
-    /// record sequence and exact 208-byte claim digest. Raw application values
-    /// cannot construct it.
-    pub fn open_blob_custody_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        frame: &[u8],
-    ) -> Result<(BlobCustodyClaimV1, AuthenticatedBlobCustodyContactV1), EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionInitiator,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionResponder,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let record = decode_transport_frame(frame)?;
-        let record_sequence = record.sequence;
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        let aad = transport_frame_context_aad(&context)?;
-        let plaintext = self
-            .channel
-            .open_contextual(&self.provider, &record, &aad)
-            .map_err(handshake_error)?;
-        let claim = BlobCustodyClaimV1::decode(&plaintext)
-            .map_err(|_| blob_custody_contact_unavailable())?;
-        if claim.session_transcript() != self.session_id || claim.direction() != direction {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let authority = AuthenticatedBlobCustodyContactV1::from_opened_record(
-            self.session_id,
-            profiles.digest,
-            direction,
-            record_sequence,
-            claim.digest(),
-        );
-        Ok((claim, authority))
     }
 
     /// Encrypts and authenticates one fixed, transfer-bound semantic-v3 custody claim.

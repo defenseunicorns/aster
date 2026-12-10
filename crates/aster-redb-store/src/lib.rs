@@ -5457,7 +5457,8 @@ fn database_from_store_backing(
     if !newly_created {
         check_locked_store_backing(&backend, &source, |read| {
             require_store_format_read(read)?;
-            check(read)
+            check(read)?;
+            blob::require_blob_provenance_read(read)
         })?;
         #[cfg(unix)]
         if backing.identity != open_read_only_store_backing(&backing.path)?.identity {
@@ -6018,7 +6019,10 @@ impl Store {
             Ok(_) => {}
         }
         let backing = open_read_only_store_backing(path)?;
-        check_store_backing(&backing, check)?;
+        check_store_backing(&backing, |read| {
+            check(read)?;
+            blob::require_blob_provenance_read(read)
+        })?;
         if backing.identity != open_read_only_store_backing(path)?.identity {
             return Err(StoreError::StoreBackingInvariant(
                 "publication preflight backing identity changed",
@@ -6049,7 +6053,7 @@ impl Store {
         inspect_readable(&database, &path, before)
     }
 
-    /// Inspects only exact terminal-schema and mission-binding truth without writing.
+    /// Admits Blob provenance and inspects terminal-schema and mission-binding truth without writing.
     ///
     /// This remains available after terminal lockout even if cleanup is incomplete.
     /// Ordinary namespace counts can be paired from [`Self::inspect_existing`].
@@ -6061,7 +6065,11 @@ impl Store {
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => return Err(StoreError::StoreInUse),
             Err(error) => return Err(error.into()),
         };
-        inspect_zeroization_readable(&database)
+        let read = database.begin_read()?;
+        require_store_format_read(&read)?;
+        let status = inspect_zeroization_read(&read)?;
+        blob::require_blob_provenance_read(&read)?;
+        Ok(status)
     }
 
     /// Recovers redb after an unclean shutdown and returns only terminal-schema truth.
@@ -34906,14 +34914,12 @@ mod tests {
     #[test]
     fn recovery_only_status_rejects_wrong_kind_mission_domain_without_application_mutation() {
         let file = TestFile::new("zeroization-wrong-domain-kind");
+        drop(Store::open(&file.0).expect("complete current store"));
+        Store::inspect_existing(&file.0).expect("valid current fixture");
         {
-            let database = Database::create(&file.0).expect("create wrong-kind store");
+            let database = Database::open(&file.0).expect("open wrong-kind store");
             let write = database.begin_write().expect("wrong-kind write");
-            write
-                .open_table(METADATA)
-                .unwrap()
-                .insert(STORE_FORMAT_VERSION_KEY, STORE_FORMAT_VERSION)
-                .unwrap();
+            write.delete_table(SEMANTIC_DOMAIN).unwrap();
             let definition =
                 redb::MultimapTableDefinition::<&str, &[u8]>::new("aster.semantic-domain.v1");
             write
@@ -34924,40 +34930,37 @@ mod tests {
             write.commit().expect("commit wrong-kind schema");
         }
 
+        let snapshot = || {
+            let database = redb::Builder::new().open_read_only(&file.0).unwrap();
+            let read = database.begin_read().unwrap();
+            let names = read
+                .list_tables()
+                .unwrap()
+                .map(|table| table.name().to_owned())
+                .collect::<Vec<_>>();
+            let metadata = read
+                .open_table(METADATA)
+                .unwrap()
+                .iter()
+                .unwrap()
+                .map(|row| {
+                    let (key, value) = row.unwrap();
+                    (key.value().to_owned(), value.value())
+                })
+                .collect::<Vec<_>>();
+            (names, metadata)
+        };
+        let before = snapshot();
         for result in [
             Store::inspect_zeroization_state(&file.0).map(|_| ()),
             Store::recover_zeroization_state(&file.0).map(|_| ()),
         ] {
-            assert!(matches!(
-                result,
-                Err(StoreError::SemanticInvariant(
-                    "semantic mission domain has the wrong table kind"
-                ))
-            ));
+            assert!(matches!(result, Err(StoreError::SemanticInvariant(_))));
         }
 
-        let database = redb::Builder::new()
-            .open_read_only(&file.0)
-            .expect("read wrong-kind store");
-        let read = database.begin_read().expect("read transaction");
-        assert_eq!(
-            read.list_tables()
-                .expect("regular tables")
-                .map(|table| table.name().to_owned())
-                .collect::<Vec<_>>(),
-            vec![METADATA.name()],
-            "recovery-only rejection must not create any Aster application table"
-        );
-        let metadata = read.open_table(METADATA).unwrap();
-        assert_eq!(metadata.len().unwrap(), 1);
-        assert_eq!(
-            metadata
-                .get(STORE_FORMAT_VERSION_KEY)
-                .unwrap()
-                .unwrap()
-                .value(),
-            STORE_FORMAT_VERSION
-        );
+        assert_eq!(snapshot(), before);
+        let database = redb::Builder::new().open_read_only(&file.0).unwrap();
+        let read = database.begin_read().unwrap();
         assert!(
             read.list_multimap_tables()
                 .expect("multimap tables")

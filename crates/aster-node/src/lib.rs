@@ -344,7 +344,7 @@ pub fn fuzz_decode_mechanics_frame(input: &[u8]) -> bool {
     true
 }
 
-/// Exercises version-selected mechanics decoding, including semantic-v8 Blob fields.
+/// Exercises version-selected mechanics decoding and canonical round trips.
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_decode_mechanics_frame_for_semantic_version(

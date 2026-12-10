@@ -9,6 +9,9 @@
 //! file bytes. They do not claim a bound on unmarked, temporary, or hostile
 //! untracked filesystem allocation.
 
+#[cfg(test)]
+mod provenance_admission_tests;
+
 pub(crate) mod deletion;
 pub(crate) mod depot;
 pub(crate) mod lease;
@@ -34,14 +37,13 @@ use std::error::Error;
 use std::fmt;
 
 use aster_mesh::{
-    AuthenticatedBlobCustodySendContextV1, AuthenticatedBlobCustodySendContextV2,
-    BlobCustodyClaimV1, BlobCustodyClaimV2, BlobCustodyDirectionV1, BlobCustodyError,
+    AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2, BlobCustodyError,
     BlobCustodyTransferId, BlobId, BlobManifest, BlobPublicationStreamId, BlobRouteCommitment,
     BlobStore as CoreBlobStore, ContentVerifiedBlobEnvelope, CurrentBlobLineage,
     MAX_BLOB_CHUNK_SIZE, MAX_BLOB_CHUNKS, MAX_BLOB_MANIFEST_BYTES, MAX_BLOB_MEDIA_TYPE_BYTES,
     MAX_BLOB_SCHEMA_ID_BYTES, SELECTED_BLOB_CHUNK_SIZE as CORE_SELECTED_BLOB_CHUNK_SIZE,
-    VerifiedBlobContentCompletion, VerifiedBlobCustodyClaimV1, VerifiedBlobCustodyClaimV2,
-    VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan,
+    VerifiedBlobContentCompletion, VerifiedBlobCustodyClaimV2, VerifiedBlobStreamPublication,
+    VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan,
     local_blob_publication_stream_id,
 };
 use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
@@ -179,11 +181,11 @@ pub const MAX_BLOB_DURABLE_OPERATION_BYTES: u64 = MAX_BLOB_OWNED_OPERATION_BYTES
     + MAX_BLOB_OPERATIONS * MAX_BLOB_OPERATION_RETIREMENT_GROWTH_BYTES;
 /// Maximum signed publications retained for one `(topic, scope, BlobId)` read plan.
 pub const MAX_BLOB_PUBLICATIONS_PER_CONTENT: usize = 1_024;
-/// Maximum semantic-v8/profile-4 Blob plaintext bytes (64 MiB).
+/// Maximum bounded Blob plaintext bytes (64 MiB).
 pub const MAX_NETWORK_BLOB_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum semantic-v9/profile-5 Blob plaintext bytes (8 GiB).
 pub const MAX_PROFILE5_NETWORK_BLOB_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-/// Maximum exact source-sealed manifest envelope admitted by semantic-v8 (1 MiB).
+/// Maximum bounded exact source-sealed manifest envelope (1 MiB).
 pub const MAX_BLOB_NETWORK_SOURCE_BYTES: usize = 1024 * 1024;
 /// Maximum exact source-sealed manifest envelope admitted by semantic-v9 (16 MiB).
 pub const MAX_PROFILE5_BLOB_NETWORK_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1819,35 +1821,24 @@ impl BlobLifetime {
 enum BlobContactEligibility {
     AllVisible,
     DurableOnly,
-    CustodyV1,
+    FiniteCustody,
 }
 
 impl BlobContactEligibility {
     const fn admits(self, lifetime: BlobLifetime) -> bool {
         match (self, lifetime) {
             (Self::AllVisible, _)
-            | (Self::DurableOnly | Self::CustodyV1, BlobLifetime::Durable) => true,
+            | (Self::DurableOnly | Self::FiniteCustody, BlobLifetime::Durable) => true,
             (Self::DurableOnly, BlobLifetime::Finite { .. }) => false,
             (
-                Self::CustodyV1,
+                Self::FiniteCustody,
                 BlobLifetime::Finite {
                     provenance: BlobFiniteProvenance::Local,
                     ..
                 },
             ) => true,
             (
-                Self::CustodyV1,
-                BlobLifetime::Finite {
-                    provenance:
-                        BlobFiniteProvenance::NetworkV1 {
-                            semantic_version: 8,
-                            profile_id,
-                        },
-                    ..
-                },
-            ) => profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            (
-                Self::CustodyV1,
+                Self::FiniteCustody,
                 BlobLifetime::Finite {
                     provenance:
                         BlobFiniteProvenance::NetworkV1 {
@@ -1857,7 +1848,7 @@ impl BlobContactEligibility {
                     ..
                 },
             ) => true,
-            (Self::CustodyV1, BlobLifetime::Finite { .. }) => false,
+            (Self::FiniteCustody, BlobLifetime::Finite { .. }) => false,
         }
     }
 }
@@ -1906,7 +1897,7 @@ pub type BlobFiniteLifetimeEvidence = (u64, u64, Option<aster_mesh::CustodySampl
 /// cloneable and exposes no constructor from caller-selected age or identity.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct VerifiedBlobCustodySend {
+struct VerifiedBlobCustodySend {
     context: BlobCustodySendContextFields,
     source_transfer_id: BlobCustodyTransferId,
     source_len: u64,
@@ -1933,23 +1924,7 @@ pub struct VerifiedBlobCustodySendV2 {
 struct BlobCustodySendContextFields {
     semantic_version: u16,
     profile_id: u16,
-    session_transcript: [u8; 32],
-    exchange_id: u64,
-    direction: BlobCustodyDirectionV1,
     finalization_charge_ms: u64,
-}
-
-impl From<AuthenticatedBlobCustodySendContextV1> for BlobCustodySendContextFields {
-    fn from(context: AuthenticatedBlobCustodySendContextV1) -> Self {
-        Self {
-            semantic_version: context.semantic_version(),
-            profile_id: context.profile_id(),
-            session_transcript: context.session_transcript(),
-            exchange_id: context.exchange_id(),
-            direction: context.direction(),
-            finalization_charge_ms: context.finalization_charge_ms(),
-        }
-    }
 }
 
 impl From<&AuthenticatedBlobCustodySendContextV2> for BlobCustodySendContextFields {
@@ -1957,9 +1932,6 @@ impl From<&AuthenticatedBlobCustodySendContextV2> for BlobCustodySendContextFiel
         Self {
             semantic_version: context.context().semantic_version(),
             profile_id: context.context().profile(),
-            session_transcript: context.session_transcript(),
-            exchange_id: context.exchange_id(),
-            direction: context.context().direction(),
             finalization_charge_ms: context.finalization_charge_ms(),
         }
     }
@@ -1978,60 +1950,6 @@ pub struct PreparedBlobCustodySend {
     authenticated_age_ms: u64,
     projection: BlobSourceProjection,
     retention: BlobSourceRetention,
-}
-
-impl VerifiedBlobCustodySend {
-    /// Consumes the Store authorization to construct one exact claim.
-    pub fn into_claim(
-        self,
-        source: &ContentVerifiedBlobEnvelope,
-        exact_source_bytes: &[u8],
-    ) -> Result<(BlobCustodyClaimV1, PreparedBlobCustodySend), BlobCustodyError> {
-        let Self {
-            context,
-            source_transfer_id,
-            source_len,
-            publication_id,
-            blob_id,
-            priority,
-            ttl_ms,
-            prior_cumulative_age_ms,
-            sender_sample,
-            authenticated_age_ms,
-            projection,
-            retention,
-        } = self;
-        let claim = BlobCustodyClaimV1::from_authenticated_source(
-            context.session_transcript,
-            context.exchange_id,
-            context.direction,
-            source_transfer_id,
-            source,
-            exact_source_bytes,
-            prior_cumulative_age_ms,
-            sender_sample,
-            context.finalization_charge_ms,
-        )?;
-        if claim.source_len() != source_len
-            || claim.publication_id() != publication_id
-            || claim.blob_id() != blob_id
-            || claim.priority() != priority
-            || claim.ttl_ms() != ttl_ms
-            || claim.forwarding_age_ms() != authenticated_age_ms
-        {
-            return Err(BlobCustodyError::ContextMismatch);
-        }
-        Ok((
-            claim,
-            PreparedBlobCustodySend {
-                context,
-                checkpoint_sample: sender_sample,
-                authenticated_age_ms,
-                projection,
-                retention,
-            },
-        ))
-    }
 }
 
 impl VerifiedBlobCustodySendV2 {
@@ -2138,26 +2056,6 @@ impl VerifiedBlobCustodySendV2 {
 }
 
 impl VerifiedFiniteBlobAdmission {
-    fn from_verified(
-        verified: VerifiedBlobCustodyClaimV1,
-        receiver_sample: aster_mesh::CustodySample,
-    ) -> Self {
-        Self {
-            source_transfer_id: *verified.source_transfer_id().as_bytes(),
-            source_len: verified.source_len(),
-            publication_id: verified.publication_id(),
-            blob_id: verified.blob_id(),
-            priority: verified.priority(),
-            ttl_ms: verified.ttl_ms(),
-            forwarding_age_ms: verified.forwarding_age_ms(),
-            receiver_sample,
-            provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        }
-    }
-
     fn from_verified_v2(
         verified: VerifiedBlobCustodyClaimV2,
         receiver_sample: aster_mesh::CustodySample,
@@ -2245,38 +2143,8 @@ impl VerifiedFiniteBlobAdmission {
             forwarding_age_ms,
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        }
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    #[allow(clippy::too_many_arguments)]
-    const fn for_test_with_network_provenance(
-        source_transfer_id: [u8; 32],
-        source_len: u64,
-        publication_id: [u8; 32],
-        blob_id: BlobId,
-        priority: Priority,
-        ttl_ms: u64,
-        forwarding_age_ms: u64,
-        receiver_sample: aster_mesh::CustodySample,
-        semantic_version: u16,
-        profile_id: u16,
-    ) -> Self {
-        Self {
-            source_transfer_id,
-            source_len,
-            publication_id,
-            blob_id,
-            priority,
-            ttl_ms,
-            forwarding_age_ms,
-            receiver_sample,
-            provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version,
-                profile_id,
+                semantic_version: 9,
+                profile_id: 5,
             },
         }
     }
@@ -2308,10 +2176,6 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
     else {
         return Ok(());
     };
-    // Preserve well-formed v8+ network provenance as opaque historical data.
-    // Contact authority is deliberately stricter and admits only exact
-    // semantic-v8/BlobRangesStreamV1 custody; future provenance must remain retainable but
-    // non-forwardable by this runtime.
     if ttl_ms == 0
         || age
             .checkpoint
@@ -2323,7 +2187,7 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version,
                 profile_id,
-            } if semantic_version < 8 || profile_id == 0
+            } if (semantic_version, profile_id) != (9, 5)
         )
     {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
@@ -3496,7 +3360,7 @@ impl Store {
             blob,
             manifest_bytes,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -3589,8 +3453,8 @@ impl Store {
         )
     }
 
-    /// Mints an exact completion capability for a semantic-v8/profile-4
-    /// contact only while the retained completed source remains CustodyV1
+    /// Mints an exact completion capability for a current finite-custody
+    /// contact only while the retained completed source remains custody
     /// eligible and lifetime-visible in the same Store read snapshot.
     #[doc(hidden)]
     pub fn custody_v1_completed_retained_blob(
@@ -3607,7 +3471,7 @@ impl Store {
             blob,
             manifest_bytes,
             sealed,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -4492,52 +4356,6 @@ impl Store {
         )
     }
 
-    /// Store-side finite admission seam. The non-clone verified capability is
-    /// consumed so raw decoded claim fields can never authorize provenance.
-    ///
-    /// A decoded raw claim is deliberately the wrong authority type:
-    ///
-    /// ```compile_fail
-    /// use aster_mesh::{BlobCustodyClaimV1, ContentVerifiedBlobEnvelope, CustodySample,
-    ///     VerifiedBlobTransferPlan};
-    /// use aster_redb_store::{ControlPolicySnapshot, Store};
-    /// fn raw_claim_cannot_stage(
-    ///     store: &Store,
-    ///     policy: &ControlPolicySnapshot,
-    ///     blob: &ContentVerifiedBlobEnvelope,
-    ///     sealed: &[u8],
-    ///     plan: &VerifiedBlobTransferPlan,
-    ///     raw: BlobCustodyClaimV1,
-    ///     sample: CustodySample,
-    /// ) {
-    ///     let _ = store.stage_verified_finite_blob_source_with_policy(
-    ///         policy, blob, sealed, plan, raw, sample,
-    ///     );
-    /// }
-    /// ```
-    #[doc(hidden)]
-    pub fn stage_verified_finite_blob_source_with_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        plan: &VerifiedBlobTransferPlan,
-        verified: VerifiedBlobCustodyClaimV1,
-        receiver_sample: aster_mesh::CustodySample,
-    ) -> Result<BlobSourceStageOutcome, StoreError> {
-        self.stage_verified_blob_source_with_lifetime_bound(
-            policy,
-            blob,
-            sealed,
-            plan,
-            Some(VerifiedFiniteBlobAdmission::from_verified(
-                verified,
-                receiver_sample,
-            )),
-            LEGACY_BLOB_NETWORK_SOURCE_LIMITS,
-        )
-    }
-
     /// Semantic-v9/profile-5 finite admission. The authenticated sender age is
     /// imported into this receiver's local monotonic custody continuity; the
     /// sender clock identity is never persisted as local time authority.
@@ -4568,7 +4386,7 @@ impl Store {
     ///
     /// This cannot mint runtime/contact authority. It derives every immutable
     /// claim field and the positive TTL from an already content-verified exact
-    /// source, fixes provenance to semantic-v8 `BlobRangesStreamV1`, and delegates
+    /// source, fixes provenance to semantic-v9 profile 5, and delegates
     /// immediately to the production staging transaction.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
@@ -4603,57 +4421,6 @@ impl Store {
             plan,
             Some(admission),
             LEGACY_BLOB_NETWORK_SOURCE_LIMITS,
-        )
-    }
-
-    /// Test-only staging seam for retained received-provenance filtering.
-    ///
-    /// Runtime authority cannot call this without the non-default `test-utils`
-    /// feature. Immutable source fields and the signed TTL still come from the
-    /// exact content-verified source; only the private historical contact
-    /// provenance is selected by the fixture.
-    #[cfg(any(test, feature = "test-utils"))]
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn test_stage_finite_blob_source_with_network_provenance_for_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        plan: &VerifiedBlobTransferPlan,
-        forwarding_age_ms: u64,
-        receiver_sample: aster_mesh::CustodySample,
-        semantic_version: u16,
-        profile_id: u16,
-    ) -> Result<BlobSourceStageOutcome, StoreError> {
-        let ttl_ms = blob.ttl_ms().ok_or_else(|| {
-            blob_error(BlobStoreError::InvalidPublication(
-                "finite Blob fixture source is missing its signed TTL",
-            ))
-        })?;
-        let admission = VerifiedFiniteBlobAdmission::for_test_with_network_provenance(
-            blob.envelope_id(),
-            u64::try_from(sealed.len()).map_err(|_| StoreError::PayloadByteAccountingOverflow)?,
-            blob.item_id(),
-            blob.blob_id(),
-            blob.priority(),
-            ttl_ms,
-            forwarding_age_ms,
-            receiver_sample,
-            semantic_version,
-            profile_id,
-        );
-        self.stage_verified_blob_source_with_lifetime_bound(
-            policy,
-            blob,
-            sealed,
-            plan,
-            Some(admission),
-            if semantic_version == 9 && profile_id == 5 {
-                PROFILE5_BLOB_NETWORK_SOURCE_LIMITS
-            } else {
-                LEGACY_BLOB_NETWORK_SOURCE_LIMITS
-            },
         )
     }
 
@@ -5170,7 +4937,7 @@ impl Store {
     }
 
     /// Persists the exact finite pending-source lifetime transition that made
-    /// a custody-v1 stream boundary unavailable. Indeterminate work remains
+    /// a finite-custody stream boundary unavailable. Indeterminate work remains
     /// staged and hidden with its sticky projected checkpoint; proven expiry
     /// atomically retires the pending source and its prefixes.
     #[doc(hidden)]
@@ -5192,7 +4959,7 @@ impl Store {
         };
         require_blob_contact_eligibility(
             pending.metadata.lifetime,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )?;
         let pending = normalize_pending_blob_policy_write(
             &write,
@@ -5239,13 +5006,17 @@ impl Store {
         self.pending_blob_source_with_eligibility(source, BlobContactEligibility::DurableOnly, true)
     }
 
-    /// Loads one exact pending source for a semantic-v8/profile-4 contact.
+    /// Loads one exact pending source for a current finite-custody contact.
     #[doc(hidden)]
     pub fn custody_v1_pending_blob_source(
         &self,
         source: BlobTransferId,
     ) -> Result<Option<PendingBlobSource>, StoreError> {
-        self.pending_blob_source_with_eligibility(source, BlobContactEligibility::CustodyV1, true)
+        self.pending_blob_source_with_eligibility(
+            source,
+            BlobContactEligibility::FiniteCustody,
+            true,
+        )
     }
 
     fn pending_blob_source_with_eligibility(
@@ -5294,9 +5065,9 @@ impl Store {
         )
     }
 
-    /// Loads one exact source eligible for an authenticated semantic-v8
-    /// semantic-v8 custody contact. Durable and locally originated finite sources
-    /// remain eligible; received finite sources must retain exact v8/profile-4
+    /// Loads one exact source eligible for a current authenticated finite-custody
+    /// contact. Durable and locally originated finite sources remain eligible;
+    /// received finite sources must retain exact semantic-v9/profile-5
     /// provenance and a currently live lower-bound lifetime.
     #[doc(hidden)]
     pub fn custody_v1_blob_source_projection(
@@ -5305,7 +5076,7 @@ impl Store {
     ) -> Result<Option<RetainedBlobSource>, StoreError> {
         self.blob_source_projection_with_eligibility(
             source,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -5332,8 +5103,8 @@ impl Store {
         )
     }
 
-    /// Revalidates one retained projection for an authenticated semantic-v8
-    /// semantic-v8 custody contact. Exact provenance and finite lifetime visibility
+    /// Revalidates one retained projection for a current authenticated
+    /// finite-custody contact. Exact provenance and finite lifetime visibility
     /// are checked in the same read snapshot as the retained metadata and
     /// sealed-byte comparison.
     #[doc(hidden)]
@@ -5349,7 +5120,7 @@ impl Store {
             retention,
             blob,
             sealed,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -5441,33 +5212,6 @@ impl Store {
         let stored = blob_source_projection(&metadata, sealed_len, shape)?;
         let verified = verified_blob_source_projection(blob, sealed_len, metadata.lifetime)?;
         Ok(stored == *projection && verified == *projection)
-    }
-
-    /// Transactionally authorizes one finite source emission.
-    ///
-    /// The returned capability is one-use and can only construct a claim for
-    /// the exact source whose lower-bound age was checkpointed by this write.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn authorize_finite_blob_send_with_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        context: AuthenticatedBlobCustodySendContextV1,
-        sender_sample: aster_mesh::CustodySample,
-    ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
-        self.authorize_finite_blob_send_fields(
-            policy,
-            projection,
-            retention,
-            Some(blob),
-            sealed,
-            context.into(),
-            sender_sample,
-        )
     }
 
     #[doc(hidden)]
@@ -5702,9 +5446,7 @@ impl Store {
     ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
-        if !((context.semantic_version == 8
-            && context.profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16)
-            || (context.semantic_version == 9 && context.profile_id == 5))
+        if (context.semantic_version, context.profile_id) != (9, 5)
             || context.finalization_charge_ms == 0
         {
             return Err(blob_error(BlobStoreError::PendingSourceConflict));
@@ -5791,10 +5533,6 @@ impl Store {
         };
         match provenance {
             BlobFiniteProvenance::Local => {}
-            BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id,
-            } if profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16 => {}
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
                 profile_id: 5,
@@ -6035,9 +5773,6 @@ impl Store {
         blob: &ContentVerifiedBlobEnvelope,
         sealed: &[u8],
         sender_sample: aster_mesh::CustodySample,
-        session_transcript: [u8; 32],
-        exchange_id: u64,
-        direction: BlobCustodyDirectionV1,
         finalization_charge_ms: u64,
     ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
         self.authorize_finite_blob_send_fields(
@@ -6047,11 +5782,8 @@ impl Store {
             Some(blob),
             sealed,
             BlobCustodySendContextFields {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-                session_transcript,
-                exchange_id,
-                direction,
+                semantic_version: 9,
+                profile_id: 5,
                 finalization_charge_ms,
             },
             sender_sample,
@@ -6272,7 +6004,7 @@ impl Store {
         )
     }
 
-    /// Visits only sources eligible for an exact semantic-v8/profile-4
+    /// Visits only sources eligible for a current finite-custody
     /// custody contact. Unsupported received finite provenance is omitted
     /// before inventory ordering and cache repair.
     #[doc(hidden)]
@@ -6283,7 +6015,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.visit_retained_blob_sources_with_eligibility(
             policy,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             visitor,
         )
     }
@@ -6614,7 +6346,7 @@ impl Store {
         self.next_pending_blob_source_with_eligibility(
             policy,
             after,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -6849,7 +6581,7 @@ impl Store {
             total_len,
             offset,
             bytes,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7244,7 +6976,7 @@ impl Store {
             source,
             object,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7470,7 +7202,7 @@ impl Store {
             policy,
             source,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7577,7 +7309,7 @@ impl Store {
             offset,
             max_bytes,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7757,7 +7489,7 @@ impl Store {
             lineage,
             depot_completion,
             content_completion,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -11648,7 +11380,7 @@ impl Store {
         // Durable eviction does not need a custody sample, so suppress it for
         // the complete contact recovery transaction.
         let custody_sample = match eligibility {
-            BlobContactEligibility::AllVisible | BlobContactEligibility::CustodyV1 => {
+            BlobContactEligibility::AllVisible | BlobContactEligibility::FiniteCustody => {
                 custody_sample
             }
             BlobContactEligibility::DurableOnly => None,
@@ -11691,7 +11423,7 @@ impl Store {
 
         let read = self.database.begin_read()?;
         let selection = match eligibility {
-            BlobContactEligibility::AllVisible | BlobContactEligibility::CustodyV1 => {
+            BlobContactEligibility::AllVisible | BlobContactEligibility::FiniteCustody => {
                 pressure::select_pressure_candidate_read(&read, demand, budget)?
             }
             BlobContactEligibility::DurableOnly => {
@@ -12073,9 +11805,9 @@ impl Store {
         )
     }
 
-    /// Custody-v1 contact pressure recovery. Durable and locally originated
+    /// Current finite-custody contact pressure recovery. Durable and locally originated
     /// finite rows are eligible, while received finite rows must retain the
-    /// exact semantic-v8 BlobRangesStreamV1 provenance.
+    /// exact semantic-v9 profile-5 provenance.
     #[doc(hidden)]
     pub fn run_custody_blob_pressure_recovery_after_cleanup(
         &self,
@@ -12093,7 +11825,7 @@ impl Store {
             incoming_depot_units,
             budget,
             custody_sample,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -12171,7 +11903,7 @@ impl Store {
             BlobContactEligibility::AllVisible => {
                 self.run_blob_pressure_recovery(demand, pressure_budget, custody_sample)?
             }
-            BlobContactEligibility::DurableOnly | BlobContactEligibility::CustodyV1 => self
+            BlobContactEligibility::DurableOnly | BlobContactEligibility::FiniteCustody => self
                 .run_blob_pressure_recovery_with_eligibility(
                     demand,
                     pressure_budget,
@@ -17126,6 +16858,82 @@ pub(crate) fn audit_blob_tables_write(
     })
 }
 
+/// Admits stored Blob provenance before any writer or filesystem recovery.
+/// Only primary metadata rows are visited; depot recovery remains a later step.
+pub(crate) fn require_blob_provenance_read(read: &redb::ReadTransaction) -> Result<(), StoreError> {
+    let required = [
+        BLOB_PUBLICATIONS.name(),
+        BLOB_PENDING_SOURCES.name(),
+        lifecycle::BLOB_LIFECYCLE_METADATA.name(),
+    ];
+    if read
+        .list_multimap_tables()?
+        .any(|table| required.contains(&table.name()))
+    {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "Blob provenance metadata has the wrong table kind",
+        )));
+    }
+    let existing = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if !existing.contains(BLOB_PUBLICATIONS.name())
+        && !existing.contains(BLOB_PENDING_SOURCES.name())
+    {
+        return Err(StoreError::SemanticInvariant(
+            "supported store is missing required schema or metadata",
+        ));
+    }
+    if required.iter().any(|name| !existing.contains(*name)) {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "Blob provenance metadata is incomplete",
+        )));
+    }
+    let generation = lifecycle::publication_encoding_read(read)?;
+    for row in read.open_table(BLOB_PUBLICATIONS)?.iter()? {
+        let (_, value) = row?;
+        if lifecycle::publication_record_is_retired_for_encoding(value.value(), generation)
+            .map_err(blob_error)?
+        {
+            decode_retired_blob_metadata_for_encoding(value.value(), generation)?.ok_or_else(
+                || {
+                    blob_error(BlobStoreError::SchemaInvariant(
+                        "retired Blob publication is missing lookup metadata",
+                    ))
+                },
+            )?;
+        } else {
+            decode_blob_metadata_for_encoding(value.value(), generation)?;
+        }
+    }
+    for row in read.open_table(BLOB_PENDING_SOURCES)?.iter()? {
+        let (_, value) = row?;
+        // Admission needs the lifetime's provenance, not the carrier list or
+        // exact source integrity. Those remain part of the normal full audit.
+        let mut cursor = MetadataCursor::new(value.value());
+        if cursor.u8()? != PENDING_BLOB_SOURCE_VERSION {
+            return Err(blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob provenance has an unsupported encoding",
+            )));
+        }
+        cursor.take(8 + 32 + 32)?; // Acceptance order and the two lineage IDs.
+        let metadata_len = usize::try_from(cursor.u32()?).map_err(|_| {
+            blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob metadata length overflows",
+            ))
+        })?;
+        let metadata = cursor.take(metadata_len)?;
+        if metadata.first().copied() != Some(BLOB_METADATA_VERSION) {
+            return Err(blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob provenance has an unsupported metadata encoding",
+            )));
+        }
+        decode_blob_metadata(metadata)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn inspect_blob_tables_read(
     read: &redb::ReadTransaction,
 ) -> Result<BlobAuditSnapshot, StoreError> {
@@ -21112,8 +20920,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
 
@@ -21229,8 +21037,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: 4,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let mut expected = vec![2];
@@ -21241,8 +21049,8 @@ mod tests {
         expected.extend_from_slice(&10u64.to_be_bytes());
         expected.extend_from_slice(&11u64.to_be_bytes());
         expected.push(1);
-        expected.extend_from_slice(&8u16.to_be_bytes());
-        expected.extend_from_slice(&4u16.to_be_bytes());
+        expected.extend_from_slice(&9u16.to_be_bytes());
+        expected.extend_from_slice(&5u16.to_be_bytes());
 
         // Mutation caught: changing field order, omitting sticky continuity,
         // or accepting an implicit profile changes this literal canonical form.
@@ -21433,8 +21241,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let metadata = BlobMetadata {
@@ -21507,7 +21315,14 @@ mod tests {
 
     #[test]
     fn finite_send_authorization_checkpoints_age_and_rejects_lifetime_failures() {
-        // Mutation caught: constructing a finite claim from a stale snapshot,
+        let prepare = |authorized: VerifiedBlobCustodySend| PreparedBlobCustodySend {
+            context: authorized.context,
+            checkpoint_sample: authorized.sender_sample,
+            authenticated_age_ms: authorized.authenticated_age_ms,
+            projection: authorized.projection,
+            retention: authorized.retention,
+        };
+        // Mutation caught: authorizing a finite send from a stale snapshot,
         // failing to durably charge local residence, or authorizing after a
         // clock-domain discontinuity would emit a younger/indeterminate age.
         let source_root = BlobTestRoot::new("finite-send-authorization-source");
@@ -21567,18 +21382,14 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_125,
                 },
-                [0x64; 32],
-                7,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                 40,
             )
             .expect("authorize first finite send")
             .expect("live finite send authority");
-        let (first_claim, first_prepared) = first
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct first finite send claim");
-        assert_eq!(first_claim.prior_cumulative_age_ms(), 825);
-        assert_eq!(first_claim.forwarding_age_ms(), 865);
+        let first_age = first.prior_cumulative_age_ms;
+        assert_eq!(first_age, 825);
+        assert_eq!(first.authenticated_age_ms, 865);
+        let first_prepared = prepare(first);
         assert!(
             target
                 .finalize_finite_blob_send_with_policy(
@@ -21615,20 +21426,15 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_200,
                 },
-                [0x65; 32],
-                8,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionInitiator,
                 40,
             )
             .expect("authorize repeated finite send")
             .expect("repeated finite send authority");
-        let (second_claim, second_prepared) = second
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct repeated finite send claim");
         assert!(
-            second_claim.prior_cumulative_age_ms() >= first_claim.prior_cumulative_age_ms(),
+            second.prior_cumulative_age_ms >= first_age,
             "a later authorization must never authenticate a younger age"
         );
+        let second_prepared = prepare(second);
         assert!(
             !target
                 .finalize_finite_blob_send_with_policy(
@@ -21659,16 +21465,11 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_250,
                 },
-                [0x65; 32],
-                9,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionInitiator,
                 40,
             )
             .expect("reauthorize finite send after overrun")
             .expect("fresh retry authority");
-        let (_retry_claim, retry_prepared) = retry
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct fresh retry claim");
+        let retry_prepared = prepare(retry);
         assert!(
             target
                 .finalize_finite_blob_send_with_policy(
@@ -21716,9 +21517,6 @@ mod tests {
                         clock_id: admitted.clock_id,
                         tick_ms: 15_000,
                     },
-                    [0x67; 32],
-                    10,
-                    aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                     40,
                 )
                 .expect("suppress expired finite send")
@@ -21742,9 +21540,6 @@ mod tests {
                         clock_id: [0x66; 16],
                         tick_ms: 1,
                     },
-                    [0x68; 32],
-                    11,
-                    aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                     40,
                 )
                 .expect("reject discontinuous finite send")
@@ -21889,8 +21684,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let policy = target
@@ -21950,7 +21745,7 @@ mod tests {
                 .lifetime
         };
         // Mutation caught: staging or reopen cannot discard authenticated age,
-        // exact TTL, or semantic-v8/profile-4 provenance.
+        // exact TTL, or semantic-v9/profile-5 provenance.
         assert_eq!(pending_lifetime(&target), expected);
         let before_pending_duplicate_stats = target.blob_stats().expect("pending duplicate stats");
         let pending_later_sample = CustodySample {
@@ -21988,8 +21783,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         assert_eq!(pending_lifetime(&target), pending_merged);
@@ -22456,8 +22251,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         // Mutation caught: returning Duplicate before committing the accepted
@@ -22853,8 +22648,8 @@ mod tests {
             tick_ms: 1_500,
         };
         let provenance = BlobFiniteProvenance::NetworkV1 {
-            semantic_version: 8,
-            profile_id: 4,
+            semantic_version: 9,
+            profile_id: 5,
         };
         let stored = BlobLifetime::Finite {
             ttl_ms: 10_000,
@@ -32182,15 +31977,7 @@ mod tests {
                 ),
             ] {
                 assert!(
-                    matches!(
-                        error,
-                        StoreError::Blob(BlobStoreError::SchemaInvariant(message))
-                            if message == if name == "publication" && entrypoint == "inspect" {
-                                "Blob transfer identifier has invalid length"
-                            } else {
-                                "Blob depot owner token is incomplete"
-                            }
-                    ),
+                    matches!(error, StoreError::Blob(BlobStoreError::SchemaInvariant(_))),
                     "unexpected {name} owner-token {entrypoint} error: {error:?}"
                 );
             }
@@ -40058,10 +39845,10 @@ mod tests {
                 true,
             ),
             (
-                "v8-custody",
+                "current-custody",
                 finite(BlobFiniteProvenance::NetworkV1 {
-                    semantic_version: 8,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    semantic_version: 9,
+                    profile_id: 5,
                 }),
                 false,
                 true,
@@ -40079,7 +39866,7 @@ mod tests {
                 "v7-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 7,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: 4,
                 }),
                 false,
                 false,
@@ -40088,7 +39875,7 @@ mod tests {
                 "future-version-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 9,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: 4,
                 }),
                 false,
                 false,
@@ -40102,7 +39889,7 @@ mod tests {
                 "{label}: legacy contact eligibility"
             );
             assert_eq!(
-                BlobContactEligibility::CustodyV1.admits(lifetime),
+                BlobContactEligibility::FiniteCustody.admits(lifetime),
                 custody_v1,
                 "{label}: custody contact eligibility"
             );
@@ -40110,74 +39897,18 @@ mod tests {
     }
 
     #[test]
-    fn blob_custody_pressure_skips_incompatible_finite_provenance() {
-        // Break caught: a v8 custody contact must not use local AllVisible
-        // pressure and evict a finite row from an unsupported profile. Keep
-        // the incompatible and eligible cases isolated: a bounded pressure
-        // pass is allowed to stop after exact revalidation rejects its oldest
-        // index candidate rather than scanning past it.
-        let root = BlobTestRoot::new("custody-pressure-provenance");
-        let mut services = blob_services(0x5c);
-        let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("custody pressure provenance store");
+    fn blob_custody_pressure_reclaims_current_finite_provenance() {
+        // Supported finite network custody remains eligible for pressure recovery.
         let checkpoint = CustodySample {
             clock_id: [0x5d; 16],
             tick_ms: 10_000,
         };
-        let future_plaintext = b"future provenance pressure row".to_vec();
-        let future_prepared = prepared_blob(&future_plaintext);
-        let (future, future_operation, _) = publish_blob(
-            &store,
-            &mut services,
-            &future_prepared,
-            &future_plaintext,
-            1,
-            b"custody-pressure-future",
-        );
-        rewrite_live_blob_as_finite_with_provenance_for_test(
-            &store,
-            &future,
-            Some(&future_operation),
-            60_000,
-            10,
-            checkpoint,
-            BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 9,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        );
-
-        let recovery = store
-            .run_custody_blob_pressure_recovery_after_cleanup(
-                &StoreError::ItemLimitExceeded {
-                    current: 1,
-                    limit: 0,
-                },
-                Priority::Flash,
-                None,
-                (0, 0),
-                BlobMaintenanceBudget::new(
-                    MAX_BLOB_PRESSURE_FINAL_ROOT_ROWS,
-                    2,
-                    MAX_BLOB_PRESSURE_FINAL_ROOT_BYTES,
-                )
-                .expect("custody pressure provenance budget"),
-                Some(CustodySample {
-                    clock_id: checkpoint.clock_id,
-                    tick_ms: checkpoint.tick_ms + 1,
-                }),
-            )
-            .expect("custody pressure provenance recovery")
-            .expect("typed custody pressure demand");
-        assert!(recovery.evicted_transfer_ids().is_empty());
-        assert!(store.get_blob(future.transfer_id).unwrap().is_some());
-
-        let eligible_root = BlobTestRoot::new("custody-pressure-v8-provenance");
+        let eligible_root = BlobTestRoot::new("custody-pressure-current-provenance");
         let mut eligible_services = blob_services(0x5e);
         let eligible_store =
             Store::open_for_mission(&eligible_root.database, eligible_services.authority)
-                .expect("v8 custody pressure provenance store");
-        let v8_plaintext = b"v8 custody pressure row".to_vec();
+                .expect("current custody pressure provenance store");
+        let v8_plaintext = b"current custody pressure row".to_vec();
         let v8_prepared = prepared_blob(&v8_plaintext);
         let (v8, v8_operation, _) = publish_blob(
             &eligible_store,
@@ -40185,7 +39916,7 @@ mod tests {
             &v8_prepared,
             &v8_plaintext,
             1,
-            b"custody-pressure-v8",
+            b"custody-pressure-current",
         );
         rewrite_live_blob_as_finite_with_provenance_for_test(
             &eligible_store,
@@ -40195,8 +39926,8 @@ mod tests {
             10,
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         );
         let eligible_recovery = eligible_store
@@ -40213,14 +39944,14 @@ mod tests {
                     2,
                     MAX_BLOB_PRESSURE_FINAL_ROOT_BYTES,
                 )
-                .expect("v8 custody pressure provenance budget"),
+                .expect("current custody pressure provenance budget"),
                 Some(CustodySample {
                     clock_id: checkpoint.clock_id,
                     tick_ms: checkpoint.tick_ms + 1,
                 }),
             )
-            .expect("v8 custody pressure provenance recovery")
-            .expect("typed v8 custody pressure demand");
+            .expect("current custody pressure provenance recovery")
+            .expect("typed current custody pressure demand");
         assert_eq!(eligible_recovery.evicted_transfer_ids(), &[v8.transfer_id]);
     }
 

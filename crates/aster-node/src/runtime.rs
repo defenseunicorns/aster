@@ -448,15 +448,11 @@ const MUTABLE_FETCH_RESULT_EXCHANGE_BYTES: usize =
 const MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES: usize = MUTABLE_OBJECT_PLAINTEXT_MAX_BYTES
     + MUTABLE_APPLY_PLAINTEXT_BYTES
     + 2 * APPLICATION_PROTECTION_OVERHEAD_BYTES;
-const MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES: usize =
-    crate::frame::BLOB_CUSTODY_CLAIM_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES: usize =
-    crate::frame::BLOB_CUSTODY_DIGEST_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES: usize = MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
-    + MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES
-    + MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES;
-const MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES: usize =
-    MUTABLE_FETCH_RESULT_EXCHANGE_BYTES + 2 * MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES;
+// Keep the existing scheduling headroom numerically intact. These margins
+// are not encoded fields; reducing current-lane guarantees needs a separate
+// budget proof rather than following a wire-format deletion mechanically.
+const MUTABLE_BLOB_SOURCE_RESERVE_MARGIN_BYTES: usize = 211;
+const MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES: usize = 33;
 const MUTABLE_LANE_GUARANTEED_ITEMS: usize = 1;
 const MUTABLE_LANE_RECONCILIATION_EXCHANGES: usize = 2 * MUTABLE_RECONCILIATION_ROUNDS as usize + 2;
 const MUTABLE_LANE_FULL_GUARANTEE_BYTES: usize = MUTABLE_LANE_RECONCILIATION_EXCHANGES
@@ -483,8 +479,8 @@ const MUTABLE_V5_CONTACT_RESERVE_BYTES: usize = 2 * MUTABLE_INTEREST_EXCHANGE_MA
     + 3 * MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
     + BLOB_CARRIER_CONTACT_RESERVE_BYTES;
 const MUTABLE_V8_CONTACT_RESERVE_BYTES: usize = MUTABLE_V5_CONTACT_RESERVE_BYTES
-    + 2 * (MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES - MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES)
-    + (MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES - MUTABLE_FETCH_RESULT_EXCHANGE_BYTES);
+    + 2 * (MUTABLE_BLOB_SOURCE_RESERVE_MARGIN_BYTES + MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES)
+    + 2 * MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES;
 const MUTABLE_V5_CONTACT_RESERVE_EXCHANGES: usize =
     3 + 6 * MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES + 3 + BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
 const CONTACT_DEADLINE: Duration = Duration::from_secs(30);
@@ -12478,7 +12474,7 @@ fn accept_received_mutable(
     admission: MutablePeerAdmission<'_>,
     id: MutableTransferId,
     sealed: &[u8],
-) -> Result<(MutableApplyDisposition, Option<[u8; 32]>), NodeError> {
+) -> Result<MutableApplyDisposition, NodeError> {
     guard.check(store)?;
     if sealed.len() > MAX_OBJECT_BYTES {
         return Err(NodeError::Protocol(
@@ -12535,7 +12531,7 @@ fn accept_received_mutable(
                             *committed,
                         )?;
                     }
-                    mutable_apply_disposition(outcome).map(|disposition| (disposition, None))
+                    mutable_apply_disposition(outcome)
                 }
                 StateContentVerification::RouteOnly(_) => Err(NodeError::Protocol(
                     "State receive interest lacks a content grant".into(),
@@ -12591,7 +12587,7 @@ fn accept_received_mutable(
                             *committed,
                         )?;
                     }
-                    mutable_apply_disposition(outcome).map(|disposition| (disposition, None))
+                    mutable_apply_disposition(outcome)
                 }
                 RecordContentVerification::RouteOnly(_) => Err(NodeError::Protocol(
                     "Record receive interest lacks a content grant".into(),
@@ -12612,21 +12608,8 @@ fn accept_received_mutable_for_contact(
     admission: MutablePeerAdmission<'_>,
     id: MutableTransferId,
     bytes: &[u8],
-) -> Result<(MutableApplyDisposition, Option<[u8; 32]>), NodeError> {
+) -> Result<MutableApplyDisposition, NodeError> {
     accept_received_mutable(store, guard, verifier, admission, id, bytes)
-}
-
-fn require_blob_custody_digest(
-    verified_digest: Option<[u8; 32]>,
-    received_digest: Option<[u8; 32]>,
-) -> Result<(), NodeError> {
-    if verified_digest == received_digest {
-        Ok(())
-    } else {
-        Err(NodeError::Protocol(
-            "Blob custody settlement digest differs from verified source context".into(),
-        ))
-    }
 }
 
 fn format_transfer_id(id: EventTransferId) -> String {
@@ -22079,7 +22062,9 @@ const fn mutable_lane_fetch_result_exchanges(direction: EventDirection) -> usize
 
 const fn mutable_transfer_exchange_max_bytes(semantic_version: u16, class: MutableClass) -> usize {
     if semantic_version >= SEMANTIC_PROTOCOL_V8 && matches!(class, MutableClass::Blob) {
-        MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES
+        MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
+            + MUTABLE_BLOB_SOURCE_RESERVE_MARGIN_BYTES
+            + MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES
     } else {
         MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
     }
@@ -22087,7 +22072,7 @@ const fn mutable_transfer_exchange_max_bytes(semantic_version: u16, class: Mutab
 
 const fn mutable_fetch_result_exchange_bytes(semantic_version: u16, class: MutableClass) -> usize {
     if semantic_version >= SEMANTIC_PROTOCOL_V8 && matches!(class, MutableClass::Blob) {
-        MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES
+        MUTABLE_FETCH_RESULT_EXCHANGE_BYTES + 2 * MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES
     } else {
         MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
     }
@@ -22486,28 +22471,22 @@ fn acknowledge_mutable_fetch_result(
     class: MutableClass,
     direction: EventDirection,
     pending_id: MutableTransferId,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(Frame, MutableApplyDisposition), NodeError> {
     match frame {
         Frame::MutableFetchResult {
             direction: request_direction,
             id,
             disposition,
-            custody_digest,
         } if direction == EventDirection::ToSessionInitiator
             && request_direction == direction
             && id.class() == class
             && id == pending_id =>
         {
-            if class == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok((
                 Frame::MutableFetchResultAck {
                     direction,
                     id,
                     disposition,
-                    custody_digest,
                 },
                 disposition,
             ))
@@ -22526,18 +22505,13 @@ fn require_mutable_apply_result(
     class: MutableClass,
     direction: EventDirection,
     pending_id: MutableTransferId,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<MutableApplyDisposition, NodeError> {
     match frame {
         Frame::MutableApplyResult {
             direction: response_direction,
             id,
             disposition,
-            custody_digest,
         } if response_direction == direction && id.class() == class && id == pending_id => {
-            if class == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok(disposition)
         }
         Frame::MutableApplyResult { .. } => Err(NodeError::Protocol(
@@ -22554,22 +22528,17 @@ fn require_mutable_fetch_result_ack(
     direction: EventDirection,
     id: MutableTransferId,
     disposition: MutableApplyDisposition,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(), NodeError> {
     match frame {
         Frame::MutableFetchResultAck {
             direction: response_direction,
             id: response_id,
             disposition: response_disposition,
-            custody_digest,
         } if direction == EventDirection::ToSessionInitiator
             && response_direction == direction
             && response_id == id
             && response_disposition == disposition =>
         {
-            if id.class() == MutableClass::Blob {
-                require_blob_custody_digest(verified_digest, custody_digest)?;
-            }
             Ok(())
         }
         Frame::MutableFetchResultAck { .. } => Err(NodeError::Protocol(
@@ -22590,9 +22559,8 @@ fn settle_mutable_apply_result(
     expected: &mut Option<[u8; 32]>,
     id: MutableTransferId,
     frame: Frame,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<MutableApplyDisposition, NodeError> {
-    let disposition = require_mutable_apply_result(frame, class, direction, id, verified_digest)?;
+    let disposition = require_mutable_apply_result(frame, class, direction, id)?;
     settle_mutable_transfer_cursor(store, peer, class, direction, expected, id)?;
     Ok(disposition)
 }
@@ -22607,30 +22575,25 @@ fn settle_mutable_fetch_result_ack(
     id: MutableTransferId,
     disposition: MutableApplyDisposition,
     frame: Frame,
-    verified_digest: Option<[u8; 32]>,
 ) -> Result<(), NodeError> {
-    require_mutable_fetch_result_ack(frame, direction, id, disposition, verified_digest)?;
+    require_mutable_fetch_result_ack(frame, direction, id, disposition)?;
     settle_mutable_transfer_cursor(store, peer, class, direction, expected, id)
 }
 
 #[derive(Debug, Default)]
 struct MutableFetchSettlement {
-    pending: Option<(MutableTransferId, Option<[u8; 32]>)>,
+    pending: Option<MutableTransferId>,
     deferred_capacity: usize,
 }
 
 impl MutableFetchSettlement {
-    fn begin(
-        &mut self,
-        id: MutableTransferId,
-        verified_digest: Option<[u8; 32]>,
-    ) -> Result<(), NodeError> {
+    fn begin(&mut self, id: MutableTransferId) -> Result<(), NodeError> {
         if self.pending.is_some() {
             return Err(NodeError::Protocol(
                 "a second mutable fetch preceded settlement of the pending fetch".into(),
             ));
         }
-        self.pending = Some((id, verified_digest));
+        self.pending = Some(id);
         Ok(())
     }
 
@@ -22641,11 +22604,11 @@ impl MutableFetchSettlement {
         direction: EventDirection,
         receipt: &mut PeerReceipt,
     ) -> Result<Frame, NodeError> {
-        let (pending_id, verified_digest) = self.pending.ok_or_else(|| {
+        let pending_id = self.pending.ok_or_else(|| {
             NodeError::Protocol("mutable fetch result lacks a pending fetch".into())
         })?;
         let (acknowledgement, disposition) =
-            acknowledge_mutable_fetch_result(frame, class, direction, pending_id, verified_digest)?;
+            acknowledge_mutable_fetch_result(frame, class, direction, pending_id)?;
         let next_deferred_capacity = match disposition {
             MutableApplyDisposition::DeferredCapacity => {
                 self.deferred_capacity.checked_add(1).ok_or_else(|| {
@@ -23071,10 +23034,10 @@ fn mutable_transfer_capacity(
         receipt,
         MUTABLE_OBJECT_PLAINTEXT_MAX_BYTES
             + usize::from(semantic_version >= SEMANTIC_PROTOCOL_V8 && class == MutableClass::Blob)
-                * MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES,
+                * MUTABLE_BLOB_SOURCE_RESERVE_MARGIN_BYTES,
         MUTABLE_APPLY_PLAINTEXT_BYTES
             + usize::from(semantic_version >= SEMANTIC_PROTOCOL_V8 && class == MutableClass::Blob)
-                * MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES,
+                * MUTABLE_BLOB_SETTLEMENT_RESERVE_MARGIN_BYTES,
         reserve_exchanges,
         reserve_bytes,
     )? {
@@ -23417,23 +23380,17 @@ async fn sync_mutable_transfer_lane(
                     &commitments,
                     receiver_interest,
                 )?;
-                let (response, verified_digest) = {
-                    (
-                        request_mission_frame(
-                            connection,
-                            mission,
-                            Frame::MutableOffer {
-                                direction,
-                                id,
-                                bytes: loaded.bytes,
-                                claim: None,
-                            },
-                            receipt,
-                        )
-                        .await?,
-                        None,
-                    )
-                };
+                let response = request_mission_frame(
+                    connection,
+                    mission,
+                    Frame::MutableOffer {
+                        direction,
+                        id,
+                        bytes: loaded.bytes,
+                    },
+                    receipt,
+                )
+                .await?;
                 let disposition = settle_mutable_apply_result(
                     store,
                     peer,
@@ -23442,7 +23399,6 @@ async fn sync_mutable_transfer_lane(
                     &mut cursor,
                     id,
                     response,
-                    verified_digest,
                 )?;
                 receipt.offered += 1;
                 match disposition {
@@ -23484,7 +23440,6 @@ async fn sync_mutable_transfer_lane(
                     direction: response_direction,
                     id: received,
                     bytes,
-                    claim,
                 } = response
                 else {
                     return Err(NodeError::Protocol("mutable fetch response differs".into()));
@@ -23498,13 +23453,8 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                if claim.is_some() {
-                    return Err(NodeError::Protocol(
-                        "Blob custody is unsupported on the mutable lane".into(),
-                    ));
-                }
 
-                let (disposition, verified_digest) = accept_received_mutable_for_contact(
+                let disposition = accept_received_mutable_for_contact(
                     store,
                     guard,
                     verifier,
@@ -23520,7 +23470,6 @@ async fn sync_mutable_transfer_lane(
                     direction,
                     id: received,
                     disposition,
-                    custody_digest: verified_digest,
                 };
 
                 let acknowledgement =
@@ -23534,7 +23483,6 @@ async fn sync_mutable_transfer_lane(
                     received,
                     disposition,
                     acknowledgement,
-                    verified_digest,
                 )?;
                 match disposition {
                     MutableApplyDisposition::Inserted => receipt.inserted += 1,
@@ -26629,7 +26577,6 @@ async fn serve_mutable_transfer_lane(
                     direction: request_direction,
                     id,
                     bytes,
-                    claim,
                 } if direction == EventDirection::ToSessionResponder
                     && request_direction == direction
                     && id.class() == class =>
@@ -26642,13 +26589,8 @@ async fn serve_mutable_transfer_lane(
                         ));
                     }
                     check_account(receipt, request_wire_len, 4_096)?;
-                    if claim.is_some() {
-                        return Err(NodeError::Protocol(
-                            "Blob custody is unsupported on the mutable lane".into(),
-                        ));
-                    }
 
-                    let (disposition, verified_digest) = accept_received_mutable_for_contact(
+                    let disposition = accept_received_mutable_for_contact(
                         store,
                         guard,
                         verifier,
@@ -26679,7 +26621,6 @@ async fn serve_mutable_transfer_lane(
                         direction,
                         id,
                         disposition,
-                        custody_digest: verified_digest,
                     };
 
                     Ok((response, false))
@@ -26703,16 +26644,14 @@ async fn serve_mutable_transfer_lane(
                         &commitments,
                         receiver_interest,
                     )?;
-                    let claim = None;
 
                     receipt.offered += 1;
-                    fetch_settlement.begin(id, None)?;
+                    fetch_settlement.begin(id)?;
                     Ok((
                         Frame::MutableObject {
                             direction,
                             id,
                             bytes: loaded.bytes,
-                            claim,
                         },
                         false,
                     ))
@@ -31416,12 +31355,6 @@ mod tests {
         assert_eq!(BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES, 6);
         assert_eq!(MUTABLE_V5_CONTACT_RESERVE_BYTES, 32_406_730);
         assert_eq!(MUTABLE_V5_CONTACT_RESERVE_EXCHANGES, 804);
-        // Mutation caught: omitting any one of the two 211-byte v8 Blob
-        // source fields or the three 33-byte settlement digest fields.
-        assert_eq!(MUTABLE_V8_BLOB_SOURCE_FIELD_MAX_BYTES, 211);
-        assert_eq!(MUTABLE_V8_BLOB_DIGEST_FIELD_MAX_BYTES, 33);
-        assert_eq!(MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES, 1_049_007);
-        assert_eq!(MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES, 250);
         assert_eq!(MUTABLE_V8_CONTACT_RESERVE_BYTES, 32_407_284);
         for semantic_version in [5, 6] {
             assert_eq!(
@@ -31770,8 +31703,8 @@ mod tests {
         let direction = EventDirection::ToSessionInitiator;
         let mut receipt = PeerReceipt::default();
         let mut settlement = MutableFetchSettlement::default();
-        settlement.begin(id, None).expect("first pending fetch");
-        assert!(settlement.begin(other_id, None).is_err());
+        settlement.begin(id).expect("first pending fetch");
+        assert!(settlement.begin(other_id).is_err());
 
         for wrong in [
             Frame::MutableFinish {
@@ -31783,19 +31716,16 @@ mod tests {
                 direction: EventDirection::ToSessionResponder,
                 id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
             Frame::MutableFetchResult {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
             Frame::MutableFetchResult {
                 direction,
                 id: cross_class,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             },
         ] {
             assert!(
@@ -31812,7 +31742,6 @@ mod tests {
                     direction,
                     id,
                     disposition: MutableApplyDisposition::Duplicate,
-                    custody_digest: None,
                 },
                 MutableClass::State,
                 direction,
@@ -31827,7 +31756,6 @@ mod tests {
                 direction,
                 id,
                 disposition: MutableApplyDisposition::Duplicate,
-                custody_digest: None,
             }
         );
         assert!(
@@ -31837,7 +31765,6 @@ mod tests {
                         direction,
                         id,
                         disposition: MutableApplyDisposition::Duplicate,
-                        custody_digest: None,
                     },
                     MutableClass::State,
                     direction,
@@ -31846,14 +31773,13 @@ mod tests {
                 .is_err()
         );
 
-        settlement.begin(other_id, None).expect("next fetch");
+        settlement.begin(other_id).expect("next fetch");
         let deferred_ack = settlement
             .acknowledge(
                 Frame::MutableFetchResult {
                     direction,
                     id: other_id,
                     disposition: MutableApplyDisposition::DeferredCapacity,
-                    custody_digest: None,
                 },
                 MutableClass::State,
                 direction,
@@ -31867,7 +31793,6 @@ mod tests {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             }
         );
         require_mutable_fetch_result_ack(
@@ -31875,12 +31800,10 @@ mod tests {
                 direction,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             direction,
             other_id,
             MutableApplyDisposition::DeferredCapacity,
-            None,
         )
         .expect("exact acknowledgement");
         assert!(
@@ -31889,12 +31812,10 @@ mod tests {
                     direction,
                     id: other_id,
                     disposition: MutableApplyDisposition::DeferredCapacity,
-                    custody_digest: None,
                 },
                 direction,
                 other_id,
                 MutableApplyDisposition::Duplicate,
-                None,
             )
             .is_err()
         );
@@ -31903,13 +31824,11 @@ mod tests {
                 direction: EventDirection::ToSessionResponder,
                 id: other_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFetchResultAck {
                 direction,
                 id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFinished {
                 class: MutableClass::State,
@@ -31923,7 +31842,6 @@ mod tests {
                     direction,
                     other_id,
                     MutableApplyDisposition::DeferredCapacity,
-                    None,
                 )
                 .is_err()
             );
@@ -32036,9 +31954,8 @@ mod tests {
     }
 
     #[test]
-    fn v8_blob_overhead_preserves_finish_defer_and_every_other_guaranteed_lane() {
-        // Mutation caught: budgeting v8 as v7 lets a maximum finite Blob
-        // exchange consume bytes reserved for settlement, finish, or a later lane.
+    fn current_mutable_budget_preserves_finish_defer_and_other_guaranteed_lanes() {
+        // A mutable transfer must leave settlement, finish and later-lane headroom.
         let exact = PeerReceipt {
             handshake_frames: MAX_CONTACT_FRAMES
                 - MUTABLE_V5_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES,
@@ -32046,8 +31963,8 @@ mod tests {
             ..PeerReceipt::default()
         };
         assert!(
-            mutable_class_can_start(&exact, SEMANTIC_PROTOCOL_V8, MutableClass::State)
-                .expect("exact v8 reserve")
+            mutable_class_can_start(&exact, SEMANTIC_PROTOCOL_V9, MutableClass::State)
+                .expect("exact current reserve")
         );
 
         let byte_short = PeerReceipt {
@@ -32055,33 +31972,33 @@ mod tests {
             ..exact
         };
         assert!(
-            !mutable_class_can_start(&byte_short, SEMANTIC_PROTOCOL_V8, MutableClass::State)
-                .expect("short v8 reserve")
+            !mutable_class_can_start(&byte_short, SEMANTIC_PROTOCOL_V9, MutableClass::State)
+                .expect("short current reserve")
         );
 
         assert_eq!(
-            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::Blob),
-            MUTABLE_V8_BLOB_TRANSFER_EXCHANGE_MAX_BYTES
+            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V9, MutableClass::Blob),
+            MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES + 244
         );
         assert_eq!(
-            mutable_fetch_result_exchange_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::Blob),
-            MUTABLE_V8_BLOB_FETCH_RESULT_EXCHANGE_BYTES
+            mutable_fetch_result_exchange_bytes(SEMANTIC_PROTOCOL_V9, MutableClass::Blob),
+            MUTABLE_FETCH_RESULT_EXCHANGE_BYTES + 66
         );
         assert_eq!(
             mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V7, MutableClass::Blob),
             MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
         );
         assert_eq!(
-            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V8, MutableClass::State),
+            mutable_transfer_exchange_max_bytes(SEMANTIC_PROTOCOL_V9, MutableClass::State),
             MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
         );
     }
 
     #[test]
-    fn blob_wrong_settlement_matrix_preserves_all_cursor_coordinates_and_logical_state() {
+    fn mutable_wrong_settlement_matrix_preserves_all_cursor_coordinates_and_logical_state() {
         // Mutation caught: accepting any result/ack tuple other than the exact
-        // direction, transfer, disposition, and verified claim digest could
-        // move a Blob scheduler cursor past an unsettled source.
+        // direction, transfer and disposition could move a mutable scheduler
+        // cursor past an unsettled source.
         let services = control_test_services([0x73; 32]);
         let authority = services.member.mission_authority_id();
         let left_root = root("blob-wrong-settlement-left");
@@ -32094,89 +32011,22 @@ mod tests {
             .expect("right settlement store");
         let left_peer = services.other.identity();
         let right_peer = services.member.identity();
-        let id = MutableTransferId::Blob(BlobTransferId::new([0x74; 32]));
-        let other_id = MutableTransferId::Blob(BlobTransferId::new([0x75; 32]));
-        let exact = [0x76; 32];
-        let stale = [0x77; 32];
-        let cross_exchange = [0x78; 32];
-        let cross_direction = [0x79; 32];
-        let cross_transfer = [0x7a; 32];
+        let id = MutableTransferId::State(StateTransferId::new([0x74; 32]));
+        let other_id = MutableTransferId::State(StateTransferId::new([0x75; 32]));
         let direction = EventDirection::ToSessionResponder;
         let disposition = MutableApplyDisposition::Inserted;
         let left_digest = left.test_blob_logical_digest();
         let right_digest = right.test_blob_logical_digest();
         let mut offer_expected = None;
 
-        for (label, frame, expected_digest) in [
-            (
-                "finite-missing",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: None,
-                },
-                Some(exact),
-            ),
-            (
-                "wrong",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some([0x7b; 32]),
-                },
-                Some(exact),
-            ),
-            (
-                "stale-prior-contact",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(stale),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-exchange",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_exchange),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-direction-digest",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_direction),
-                },
-                Some(exact),
-            ),
-            (
-                "cross-transfer-digest",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(cross_transfer),
-                },
-                Some(exact),
-            ),
+        for (label, frame) in [
             (
                 "cross-direction-field",
                 Frame::MutableApplyResult {
                     direction: EventDirection::ToSessionInitiator,
                     id,
                     disposition,
-                    custody_digest: Some(exact),
                 },
-                Some(exact),
             ),
             (
                 "cross-transfer-field",
@@ -32184,31 +32034,18 @@ mod tests {
                     direction,
                     id: other_id,
                     disposition,
-                    custody_digest: Some(exact),
                 },
-                Some(exact),
-            ),
-            (
-                "durable-extra",
-                Frame::MutableApplyResult {
-                    direction,
-                    id,
-                    disposition,
-                    custody_digest: Some(exact),
-                },
-                None,
             ),
         ] {
             assert!(
                 settle_mutable_apply_result(
                     &left,
                     left_peer,
-                    MutableClass::Blob,
+                    MutableClass::State,
                     direction,
                     &mut offer_expected,
                     id,
-                    frame,
-                    expected_digest
+                    frame
                 )
                 .is_err(),
                 "offer/apply accepted {label} settlement"
@@ -32217,56 +32054,11 @@ mod tests {
 
         let fetch_direction = EventDirection::ToSessionInitiator;
         let mut fetch_expected = None;
-        for (label, digest) in [
-            ("finite-missing", None),
-            ("wrong", Some([0x7b; 32])),
-            ("stale-prior-contact", Some(stale)),
-            ("cross-exchange", Some(cross_exchange)),
-            ("cross-direction", Some(cross_direction)),
-            ("cross-transfer", Some(cross_transfer)),
-        ] {
-            assert!(
-                acknowledge_mutable_fetch_result(
-                    Frame::MutableFetchResult {
-                        direction: fetch_direction,
-                        id,
-                        disposition,
-                        custody_digest: digest,
-                    },
-                    MutableClass::Blob,
-                    fetch_direction,
-                    id,
-                    Some(exact),
-                )
-                .is_err(),
-                "fetch result accepted {label} digest"
-            );
-            assert!(
-                settle_mutable_fetch_result_ack(
-                    &right,
-                    right_peer,
-                    MutableClass::Blob,
-                    fetch_direction,
-                    &mut fetch_expected,
-                    id,
-                    disposition,
-                    Frame::MutableFetchResultAck {
-                        direction: fetch_direction,
-                        id,
-                        disposition,
-                        custody_digest: digest,
-                    },
-                    Some(exact),
-                )
-                .is_err(),
-                "fetch acknowledgement accepted {label} digest"
-            );
-        }
         assert!(
             settle_mutable_fetch_result_ack(
                 &right,
                 right_peer,
-                MutableClass::Blob,
+                MutableClass::State,
                 fetch_direction,
                 &mut fetch_expected,
                 id,
@@ -32275,9 +32067,7 @@ mod tests {
                     direction: fetch_direction,
                     id,
                     disposition: MutableApplyDisposition::Duplicate,
-                    custody_digest: Some(exact),
                 },
-                Some(exact),
             )
             .is_err(),
             "fetch acknowledgement accepted a wrong disposition"
@@ -32293,7 +32083,7 @@ mod tests {
             ] {
                 assert_eq!(
                     store
-                        .mutable_transfer_cursor(peer, MutableTransferCursorClass::Blob, mode)
+                        .mutable_transfer_cursor(peer, MutableTransferCursorClass::State, mode)
                         .expect("unchanged settlement cursor"),
                     None,
                 );
@@ -32935,8 +32725,7 @@ mod tests {
                         MutableTransferId::State(historical_state),
                         &historical_state_source.sealed,
                     )
-                    .expect("accept post-startup historical State")
-                    .0,
+                    .expect("accept post-startup historical State"),
                     MutableApplyDisposition::Inserted
                 );
 
@@ -32955,8 +32744,7 @@ mod tests {
                         MutableTransferId::State(historical_state),
                         &historical_state_source.sealed,
                     )
-                    .expect("accept duplicate historical State")
-                    .0,
+                    .expect("accept duplicate historical State"),
                     MutableApplyDisposition::Duplicate
                 );
 
@@ -32973,8 +32761,7 @@ mod tests {
                         MutableTransferId::Record(historical_record),
                         &historical_record_source.sealed,
                     )
-                    .expect("accept post-startup historical Record")
-                    .0,
+                    .expect("accept post-startup historical Record"),
                     MutableApplyDisposition::Inserted
                 );
             })
@@ -34566,38 +34353,23 @@ mod tests {
         )
         .await
         .expect("client handshake");
-        let mut receipt = authenticated_receipt(
+        let receipt = authenticated_receipt(
             &SelectedContact::from_iroh(connection.clone()),
             &mission,
             handshake,
         )
         .expect("client receipt");
         assert_eq!(receipt.protected_frames, 0);
-        // Event pages remain supported; only Blob lacks the current stream profile.
-        let legacy = TransferProfileOfferV1::decode(&[
+        // Use literal peer bytes: the local offer builder correctly refuses this
+        // unsupported Blob profile before it could reach the authenticated peer.
+        let mut legacy = b"ASM\x01\xd1".to_vec();
+        legacy.extend_from_slice(&[
             1, 5, 0, 5, 1, 0, 1, 0, 4, 1, 0, 1, 0, 3, 1, 0, 1, 0, 2, 1, 0, 1, 0, 1, 1, 0, 2,
-        ])
-        .unwrap();
-        if let Ok(response) = request_mission_frame(
-            &connection,
-            &mut mission,
-            Frame::TransferProfileOffer(legacy.clone()),
-            &mut receipt,
-        )
-        .await
-        {
-            let Frame::TransferProfileOffer(peer) = response else {
-                panic!("profile exchange returned another grammar");
-            };
-            assert!(
-                negotiate_transfer_profiles_for_semantic_version(
-                    SEMANTIC_PROTOCOL_V9,
-                    &legacy,
-                    &peer,
-                )
-                .is_err()
-            );
-        }
+        ]);
+        let protected = mission
+            .seal_application_frame(&legacy)
+            .expect("protect peer offer");
+        assert!(connection.request(&protected).await.is_err());
         server_task.await.unwrap();
         assert_eq!(
             receipt.offered + receipt.fetched + receipt.blob_ranges_fetched,

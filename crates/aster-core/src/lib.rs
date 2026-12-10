@@ -66,11 +66,7 @@ pub use blob::{
     ReferenceBlobService, SELECTED_BLOB_CHUNK_SIZE, VerifiedBlobContentCompletion,
     VerifiedBlobTransferObject, VerifiedBlobTransferPlan, prepare_blob,
 };
-pub use blob_custody::{
-    AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,
-    BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError,
-    BlobCustodyTransferId, OpenedBlobSourceFrameV1, VerifiedBlobCustodyClaimV1,
-};
+pub use blob_custody::{BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId};
 pub use blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
     AuthenticatedBlobCustodySendContextV2, BLOB_CUSTODY_CLAIM_V2_BYTES, BlobCustodyClaimV2,
