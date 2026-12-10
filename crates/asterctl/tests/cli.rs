@@ -143,7 +143,8 @@ fn blob_status_missing_snapshot_succeeds_over_public_rpc() {
         Duration::ZERO,
     );
     let output = cli(&[
-        "blob-status",
+        "blob",
+        "status",
         "--token",
         TOKEN,
         "--port",
@@ -389,21 +390,22 @@ fn timeout_before_command_sets_the_rpc_deadline_without_changing_output() {
 #[test]
 fn non_loopback_is_rejected_before_loading_credentials_or_payload() {
     for command in [
-        "status",
-        "publish",
-        "blob-publish",
-        "blob-read",
-        "blob-status",
-        "query",
-        "subscribe",
+        vec!["status"],
+        vec!["publish"],
+        vec!["blob", "publish"],
+        vec!["blob", "read"],
+        vec!["blob", "status"],
+        vec!["query"],
+        vec!["subscribe"],
     ] {
-        let output = cli(&[
-            command,
+        let mut args = command;
+        args.extend([
             "--host",
             "192.0.2.1",
             "--token-file",
             "/nonexistent/asterctl-review-token",
         ]);
+        let output = cli(&args);
         assert_eq!(output.status.code(), Some(2));
         assert!(
             String::from_utf8(output.stderr)
