@@ -2214,14 +2214,12 @@ mod tests {
     }
 
     #[test]
-    fn blob_custody_capability_binds_every_authenticated_source_and_contact_field() {
-        // Mutations caught: omitting the exact opened-claim digest from the
-        // contact authority, or omitting any exchange, source, source-header,
-        // sample, hop, age, session, or direction comparison at verification.
+    fn blob_custody_claim_preserves_authenticated_source_fields() {
+        // Retained claim encoding binds the authenticated source and age fields.
+        // Contact authority construction belonged to the retired network profile.
         use crate::CustodySample;
         use crate::blob_custody::{
-            AuthenticatedBlobCustodyContactV1, BlobCustodyClaimV1, BlobCustodyDirectionV1,
-            BlobCustodyError, BlobCustodyTransferId,
+            BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId,
         };
 
         let Services {
@@ -2263,93 +2261,30 @@ mod tests {
         )
         .expect("build authenticated finite claim");
         let decoded = BlobCustodyClaimV1::decode(&claim.encode()).expect("decode raw frame claim");
-        let contact = || {
-            AuthenticatedBlobCustodyContactV1::from_opened_record(
+        assert_eq!(decoded, claim);
+        assert_eq!(decoded.digest(), claim.digest());
+        assert_eq!(decoded.session_transcript(), [0x61; 32]);
+        assert_eq!(decoded.exchange_id(), 41);
+        assert_eq!(
+            decoded.direction(),
+            BlobCustodyDirectionV1::ToSessionResponder
+        );
+        assert_eq!(decoded.source_transfer_id(), transfer_id);
+        assert_eq!(decoded.source_len(), sealed.bytes.len() as u64);
+        assert_eq!(decoded.publication_id(), blob.item_id());
+        assert_eq!(decoded.blob_id(), blob.blob_id());
+        assert_eq!(decoded.priority(), Priority::Priority);
+        assert_eq!(decoded.ttl_ms(), 9_000);
+        assert_eq!(decoded.prior_cumulative_age_ms(), 700);
+        assert_eq!(decoded.sender_sample(), sample);
+        assert_eq!(decoded.hop_delta_ms(), 25);
+        assert_eq!(decoded.forwarding_age_ms(), 725);
+
+        assert_eq!(
+            BlobCustodyClaimV1::from_authenticated_source(
                 [0x61; 32],
-                [0x62; 32],
+                41,
                 BlobCustodyDirectionV1::ToSessionResponder,
-                9,
-                claim.digest(),
-            )
-        };
-        let authenticated_contact = contact();
-        let contact_identity = authenticated_contact.contact_identity();
-        let verified = decoded
-            .verify_authenticated_source(
-                authenticated_contact,
-                41,
-                transfer_id,
-                &blob,
-                &sealed.bytes,
-                700,
-                sample,
-                25,
-            )
-            .expect("verify exact authenticated context");
-        assert_eq!(verified.digest(), claim.digest());
-        assert_eq!(verified.source_transfer_id(), transfer_id);
-        assert_eq!(verified.publication_id(), blob.item_id());
-        assert_eq!(verified.blob_id(), blob.blob_id());
-        assert_eq!(verified.priority(), Priority::Priority);
-        assert_eq!(verified.ttl_ms(), 9_000);
-        assert_eq!(verified.forwarding_age_ms(), 725);
-        assert_eq!(verified.contact_identity(), contact_identity);
-
-        let other_contact = AuthenticatedBlobCustodyContactV1::from_opened_record(
-            [0x63; 32],
-            [0x62; 32],
-            BlobCustodyDirectionV1::ToSessionResponder,
-            9,
-            claim.digest(),
-        );
-        assert_eq!(
-            decoded.verify_authenticated_source(
-                other_contact,
-                41,
-                transfer_id,
-                &blob,
-                &sealed.bytes,
-                700,
-                sample,
-                25,
-            ),
-            Err(BlobCustodyError::ContextMismatch),
-            "a capability from another authenticated session must not authorize the claim"
-        );
-
-        for (exchange_id, prior_age, changed_sample, hop_delta) in [
-            (42, 700, sample, 25),
-            (41, 701, sample, 25),
-            (
-                41,
-                700,
-                CustodySample {
-                    clock_id: [0x72; 16],
-                    tick_ms: 1_500,
-                },
-                25,
-            ),
-            (41, 700, sample, 26),
-        ] {
-            assert_eq!(
-                decoded.verify_authenticated_source(
-                    contact(),
-                    exchange_id,
-                    transfer_id,
-                    &blob,
-                    &sealed.bytes,
-                    prior_age,
-                    changed_sample,
-                    hop_delta,
-                ),
-                Err(BlobCustodyError::ContextMismatch),
-                "one exact opened claim must not authorize different caller context"
-            );
-        }
-        assert_eq!(
-            decoded.verify_authenticated_source(
-                contact(),
-                41,
                 BlobCustodyTransferId::from_exact_hash([0x99; 32]),
                 &blob,
                 &sealed.bytes,
@@ -2357,8 +2292,7 @@ mod tests {
                 sample,
                 25,
             ),
-            Err(BlobCustodyError::ContextMismatch),
-            "one exact opened claim must not authorize another source"
+            Err(BlobCustodyError::ContextMismatch)
         );
 
         for offset in [
@@ -2372,18 +2306,10 @@ mod tests {
             }
             let substituted = BlobCustodyClaimV1::decode(&substituted)
                 .expect("substitution remains structurally canonical");
-            assert_eq!(
-                substituted.verify_authenticated_source(
-                    contact(),
-                    41,
-                    transfer_id,
-                    &blob,
-                    &sealed.bytes,
-                    700,
-                    sample,
-                    25,
-                ),
-                Err(BlobCustodyError::ContextMismatch),
+            assert_ne!(substituted, decoded, "bound-field byte offset {offset}");
+            assert_ne!(
+                substituted.digest(),
+                claim.digest(),
                 "bound-field byte offset {offset}"
             );
         }

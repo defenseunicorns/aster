@@ -1,0 +1,244 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERCTL-BLOB 1 "" "Aster" "User Commands"
+.SH NAME
+asterctl-blob \- publish, read, and inspect Aster Blobs
+.SH SYNOPSIS
+.SY "asterctl blob"
+.RI [ GLOBAL-OPTIONS ]
+.I COMMAND
+.RI [ COMMAND-OPTIONS ]
+.YS
+.SH DESCRIPTION
+.B asterctl blob
+publishes files, reads Blobs, and reports local publication state through a
+running Aster agent. Local publication does not wait for a peer.
+.SH COMMANDS
+.PP
+.\" <!-- ASTER-BLOB-CAPABILITY:BEGIN -->
+.\" ```json
+.\" {
+.\"   "schema": 1,
+.\"   "surface": "blob_publish_man",
+.\"   "local_publish_waits_for_peer": false,
+.\"   "capacity_authority": "configured_blob_depot_limits"
+.\" }
+.\" ```
+.\" <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
+.\" Publication commits to the local canonical Blob authority without waiting for a peer, and all Blob states share configured depot limits.
+.\" <!-- ASTER-BLOB-CAPABILITY:END -->
+.B publish \-\-file PATH \-\-topic TOPIC \-\-scope SCOPE \-\-operation\-key KEY|auto [OPTIONS]
+.RS 4
+Publish a nonempty regular file. The path stays local. The client streams
+metadata and file chunks of at most 512 KiB without loading the whole file
+into memory. The agent can reject files above its configured size limit.
+.PP
+Keep the file contents and length unchanged until the command exits.
+A detected size change leaves the publication outcome unknown.
+A same-length change can mix bytes from different versions of the file.
+.PP
+.B Options
+.TP 4
+.BI \-\-file " PATH"
+Required source file.
+.TP 4
+.BI \-\-topic " TOPIC"
+Required topic of 1\(en128 ASCII letters, digits, periods, underscores, or hyphens.
+.TP 4
+.BI \-\-scope " SCOPE"
+Required propagation and authorization scope.
+.TP 4
+.BI \-\-operation\-key " KEY|auto"
+Required UTF-8 key of 1\(en256 bytes, or auto to generate a new key.
+For a retry, use the same key, file bytes, and publication options.
+.TP 4
+.BI \-\-priority " PRIORITY"
+One of routine, priority, immediate, or flash. Default: routine.
+.TP 4
+.BI \-\-media\-type " TYPE"
+Optional UTF-8 media type of 1\(en255 bytes.
+.TP 4
+.BI \-\-schema\-id " BASE64"
+Optional Base64 schema ID, at most 1024 decoded bytes.
+.TP 4
+.BI \-\-ttl\-ms " MILLISECONDS"
+Optional positive unsigned 64-bit lifetime. Default: no expiry.
+.TP 4
+.BI \-\-progress " MODE"
+One of auto, always, or never. Default: auto, which shows progress on stderr
+only on a terminal. Use always for newline-separated records, or never to hide progress.
+.PP
+.B Output
+.PP
+Prints Blob and publication IDs, publisher, publisher counter, priority, and length.
+Also reports optional media type and schema ID, acceptance marker, inserted state,
+and original TTL. JSON also includes operation_key.
+No Blob bytes go to stdout.
+.PP
+Text shows TTL as
+.B TTL: durable
+or
+.BR "TTL: MILLISECONDS ms" .
+JSON uses a decimal string in ttlMs for a finite lifetime and omits ttlMs
+for a Blob with no expiry.
+.PP
+Progress distinguishes bytes sent, accepted, and saved by the agent.
+Periodic updates occur at most four times per second.
+Checkpoints and the final state appear regardless of that limit.
+If the response or TTL is invalid, the outcome is unknown.
+The error reports the last byte counters and instructions to retry with the same key.
+.PP
+.B Exit status
+.PP
+0 on success, including an identical retry. 1 on failure or an unknown outcome.
+2 for invalid or missing arguments.
+.RE
+.PP
+.\" <!-- ASTER-BLOB-CAPABILITY:BEGIN -->
+.\" ```json
+.\" {
+.\"   "schema": 1,
+.\"   "surface": "blob_read_man",
+.\"   "cli_download_resume": "post_merge",
+.\"   "node_to_node_receiver_checkpoint_resume": "implemented"
+.\" }
+.\" ```
+.\" <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
+.\" Interrupted CLI downloads restart at byte zero; node-to-node profile-5 receiver-checkpoint resume is implemented independently.
+.\" <!-- ASTER-BLOB-CAPABILITY:END -->
+.B read \-\-id ID \-\-topic TOPIC \-\-scope SCOPE \-\-output PATH [OPTIONS]
+.RS 4
+Read an authenticated Blob to a new local file.
+The client checks offsets, page sizes, metadata, TTL, completion, and total length.
+Interrupted downloads restart at byte zero.
+Node-to-node transfers resume from receiver checkpoints independently of this command.
+.PP
+This command requires Linux. The destination directory must belong to the
+current user and must not allow writes by the group or other users.
+The client writes to a hidden sibling file with mode 0600.
+After it verifies and synchronizes the complete file, it renames the file
+without replacing an existing destination, then synchronizes the directory.
+.PP
+The command fails before it contacts the agent on other platforms or
+filesystems without the required staging, rename, and synchronization support.
+A failure can leave a hidden file for cleanup.
+If directory synchronization fails after the rename, the output exists.
+Verify that file before a retry.
+.PP
+.B Options
+.TP 4
+.BI \-\-id " ID"
+Required Blob ID as Base64-encoded 32 bytes.
+.TP 4
+.BI \-\-topic " TOPIC"
+Required Blob topic.
+.TP 4
+.BI \-\-scope " SCOPE"
+Required Blob scope.
+.TP 4
+.BI \-\-output " PATH"
+Required destination path. It must not exist.
+.TP 4
+.BI \-\-progress " MODE"
+One of auto, always, or never. Default: auto, which shows progress on stderr
+only on a terminal. Use always for newline-separated records, or never to hide progress.
+.PP
+.B Output
+.PP
+Writes Blob bytes only to the output file.
+After verification, stdout reports Blob ID, publisher, publisher counter,
+topic, scope, priority, length, optional media type and schema ID,
+acceptance marker, and original TTL.
+TTL text and JSON follow the publish format.
+.PP
+Progress reports authenticated bytes written to the hidden file, at most
+four times per second. Before the rename, a failure leaves the destination
+absent and reports discarded bytes. Cleanup can leave the hidden file.
+.PP
+.B Exit status
+.PP
+0 after a complete verified write. 1 on a read or file error.
+2 for invalid or missing arguments.
+.RE
+.PP
+.\" <!-- ASTER-BLOB-CAPABILITY:BEGIN -->
+.\" ```json
+.\" {
+.\"   "schema": 1,
+.\"   "surface": "blob_status_man",
+.\"   "blob_status_scope": "receiver_local_durable_state",
+.\"   "blob_status_reports_remote_delivery_peer_or_convergence": false
+.\" }
+.\" ```
+.\" <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
+.\" blob status reports receiver-local durable state, not remote delivery, peer status, or convergence.
+.\" <!-- ASTER-BLOB-CAPABILITY:END -->
+.B status \-\-publication-id ID \-\-topic TOPIC \-\-scope SCOPE [OPTIONS]
+.RS 4
+Report the publication state saved by the local node.
+This does not report remote delivery, peer status, or convergence.
+.PP
+Without \-\-wait, the command makes one request and succeeds for any valid
+state, including missing. With \-\-wait, it polls until available,
+expired-or-retired, or the client deadline. It keeps one request in progress.
+Waiting does not start peer contact or control publication and storage.
+.PP
+.B Options
+.TP 4
+.BI \-\-publication-id " ID"
+Required publication ID from blob publish, as Base64-encoded 32 bytes.
+This differs from the final Blob ID.
+.TP 4
+.BI \-\-topic " TOPIC"
+Required Blob topic.
+.TP 4
+.BI \-\-scope " SCOPE"
+Required Blob scope.
+.TP 4
+.B \-\-wait
+Poll until available or expired-or-retired, or until the global timeout expires.
+.TP 4
+.BI \-\-poll-ms " N"
+Polling interval from 100 to 60000 milliseconds. Default: 1000.
+Requires \-\-wait.
+.PP
+.B States
+.TP 4
+.B missing
+The publication is absent or the caller lacks permission to inspect it.
+.TP 4
+.B awaiting-data
+The node accepted the publication and awaits its first saved data unit.
+.TP 4
+.B receiving
+The node is saving plaintext and authenticated transfer data.
+.TP 4
+.B ready-to-finalize
+The node saved all publication units but has not completed finalization.
+.TP 4
+.B available
+Finalization is complete. The result includes the Blob ID.
+.TP 4
+.B expired-or-retired
+The publication expired or was retired and cannot continue.
+.PP
+.B Output
+.PP
+Text and JSON distinguish plaintext bytes from authenticated transfer bytes.
+The counters describe data saved on this node, not a remote node.
+If waiting reaches expired-or-retired or the deadline, the command fails
+and prints the final complete snapshot.
+.PP
+.B Exit status
+.PP
+0 for a valid snapshot, or when waiting reaches available.
+1 for an RPC or validation error, an elapsed deadline, or waiting that reaches
+expired-or-retired. 2 for invalid or missing arguments.
+.RE
+.SH OPTIONS
+See
+.BR asterctl (1)
+for global options, authentication, and timeout defaults.
+.SH SEE ALSO
+.BR asterctl (1)

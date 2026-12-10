@@ -69,7 +69,7 @@ pub use blob::{
 pub use blob_custody::{
     AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,
     BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError,
-    BlobCustodyTransferId, OpenedBlobSourceFrameV1, VerifiedBlobCustodyClaimV1,
+    BlobCustodyTransferId, VerifiedBlobCustodyClaimV1,
 };
 pub use blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,

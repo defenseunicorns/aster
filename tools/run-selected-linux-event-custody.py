@@ -63,8 +63,6 @@ ADMITTED_PATHS = tuple(
             "crates/aster-iroh/src/lib.rs",
             "crates/aster-node/Cargo.toml",
             "crates/aster-node/src/publication_journal.rs",
-            "tools/historical/check-selected-live-event-receipt.py",
-            "tools/historical/check-selected-linux-event-custody-receipt.py",
 
             "crates/aster-node/src/application.rs",
             "crates/aster-node/src/frame.rs",
