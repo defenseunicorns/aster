@@ -6,6 +6,7 @@ mod format;
 mod generation;
 #[cfg(target_os = "linux")]
 mod mountinfo;
+mod policy;
 mod secret_file;
 
 pub use format::{
@@ -17,11 +18,14 @@ pub use format::{
 pub use generation::{
     GenerationCreateError, GenerationCreateReason, GenerationCreateReceipt, create_generation,
 };
+pub use policy::validate_policy_for_activation;
 
 /// Fixed Compose mount for the client bearer token.
 pub const CLIENT_TOKEN_PATH: &str = "/run/secrets/aster-client-token";
 /// Fixed Compose mount for the mission activation.
 pub const MISSION_ACTIVATION_PATH: &str = "/run/secrets/aster-mission-activation";
+/// Fixed Compose mount for the allowed credential generation.
+pub const CREDENTIAL_POLICY_PATH: &str = "/run/secrets/aster-credential-policy";
 /// Fixed Compose mount for the provisioning envelope.
 pub const PROVISIONING_BUNDLE_PATH: &str = "/run/secrets/aster-provisioning-bundle";
 
