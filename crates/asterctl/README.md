@@ -13,7 +13,7 @@
 }
 ```
 <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob-status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
+Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
 Clean Room — Privileged
@@ -26,7 +26,7 @@ agents require a local authenticated tunnel endpoint; `--host` cannot send
 bearer tokens or Event payloads directly over a remote plaintext connection.
 
 Currently it provides `status`, `publish`, `query`, `subscribe`,
-`subscriptions`, `unsubscribe`, `blob-publish`, `blob-status`, and `blob-read`.
+`subscriptions`, `unsubscribe`, `blob publish`, `blob status`, and `blob read`.
 
 See man page for usage details
 
@@ -35,7 +35,7 @@ See man page for usage details
 ```sh
 cargo build --locked -p asterctl
 ./target/debug/asterctl --help
-man -l crates/asterctl/asterctl.1
+man -l crates/asterctl/man/asterctl.1
 ```
 
 ## Verification
@@ -118,21 +118,21 @@ status, and download behavior. Node-to-node profile-5 transfer resumes from a
 receiver checkpoint independently of the CLI output path.
 
 ```sh
-asterctl --token-file ./client.token --json blob-publish \
+asterctl --token-file ./client.token --json blob publish \
     --file ./map.bin --topic imagery.maps --scope mission/team/alpha \
     --operation-key map-001 --media-type application/octet-stream \
     --progress auto
 
-asterctl --token-file ./client.token blob-status \
+asterctl --token-file ./client.token blob status \
     --publication-id "$PUBLICATION_ID" \
     --topic imagery.maps --scope mission/team/alpha --wait
 
-asterctl --token-file ./client.token blob-read \
+asterctl --token-file ./client.token blob read \
     --id "$BLOB_ID" --topic imagery.maps --scope mission/team/alpha \
     --output ./downloaded-map.bin
 ```
 
-`blob-publish` requires a nonempty regular source file. The path remains local;
+`blob publish` requires a nonempty regular source file. The path remains local;
 its contents stream to the local agent. The client sends metadata first, then
 streams canonical chunks of at most 512 KiB without buffering the whole Blob
 or treating the current backend size policy as a public maximum. The current agent may
@@ -149,7 +149,7 @@ publish the authenticated semantic-v9/profile-5 empty Blob by opening a stream
 with `total_len == 0`, writing no DATA, and finishing it; reading offset zero
 then returns the sole empty, complete terminal page.
 
-`blob-read` requires an exact Blob ID, topic, scope, and destination. On Linux,
+`blob read` requires an exact Blob ID, topic, scope, and destination. On Linux,
 it requires a destination directory owned by the current user and not writable
 by group or other users. It writes to a randomly named mode-0600 sibling,
 synchronizes the complete verified stream, then atomically renames that exact
@@ -176,8 +176,8 @@ at byte zero; local-upload and peer-transfer resumes remain receiver-checkpointe
 
 Both text formats use exactly `TTL: durable` or `TTL: MILLISECONDS ms`. Finite
 JSON includes `"ttlMs": "MILLISECONDS"`; durable JSON omits `ttlMs`.
-`blob-publish --json` also includes `publicationId` and `operation_key`. Use
-that publication identity with `blob-status` on the node whose durable state
+`blob publish --json` also includes `publicationId` and `operation_key`. Use
+that publication identity with `blob status` on the node whose durable state
 is being inspected; `--wait` is an observation operation. A retry after an earlier
 commit returns `inserted: false`; a retry after a request that did not commit
 may return `inserted: true`. A retained publication that has expired or been
@@ -192,9 +192,7 @@ Check it on both publisher and receiver before a large transfer, but allow
 filesystem, database, journal, and operational reserve beyond the logical byte
 count.
 
-See [asterctl-blob-publish(1)](asterctl-blob-publish.1),
-[asterctl-blob-status(1)](asterctl-blob-status.1), and
-[asterctl-blob-read(1)](asterctl-blob-read.1).
+See [asterctl-blob(1)](man/asterctl-blob.1).
 
 ## Publish
 
@@ -283,7 +281,7 @@ only when deliberately discarding that pending operation. Transport errors do
 not trigger abandonment. TTL cleanup may retire Event content while its
 committed receipt remains recoverable until acknowledgement.
 
-See `asterctl publish --help` or [asterctl-publish(1)](asterctl-publish.1) for
+See `asterctl publish --help` or [asterctl-publish(1)](man/asterctl-publish.1) for
 publication options. Subscription creation retains its existing operation-key
 model until the separate client-ownership increment.
 
@@ -309,7 +307,7 @@ An omitted logical key applies no filter; `--logical-key ''` selects an empty ke
 The client reads incrementally, keeping a bounded RPC response in memory.
 If a response exceeds the agent's budget, it reduces the internal scan size
 and retries the same read. Other RPC errors stop the command.
-See [asterctl-query(1)](asterctl-query.1) for the command reference.
+See [asterctl-query(1)](man/asterctl-query.1) for the command reference.
 
 ## Subscribe
 
@@ -348,7 +346,7 @@ that key and the same parameters, the command exits with code `0` and prints
 its ID to stdout. Reusing the key with different parameters fails.
 JSON reports `inserted: false` for an identical existing subscription. This
 changes the previous CLI behavior, which returned code `1` for that retry.
-See [asterctl-subscribe(1)](asterctl-subscribe.1).
+See [asterctl-subscribe(1)](man/asterctl-subscribe.1).
 
 ## Subscriptions
 
@@ -365,7 +363,7 @@ are labeled Base64.
 JSON is an array with `subscriptionId`, `topic`, `scope`,
 `includeDescendantScopes`, and `operationKey`. IDs and operation keys use
 Base64; `scope` has no `/*` suffix. An empty list produces no text, or `[]`
-in JSON. See [asterctl-subscriptions(1)](asterctl-subscriptions.1).
+in JSON. See [asterctl-subscriptions(1)](man/asterctl-subscriptions.1).
 
 ## Unsubscribe
 
@@ -383,11 +381,11 @@ Prints `Subscription removed` or `Subscription already absent`; both succeed.
 With `--json`, prints `alreadyAbsent`: `false` when removed, `true` when already
 absent.
 
-See [asterctl-unsubscribe(1)](asterctl-unsubscribe.1).
+See [asterctl-unsubscribe(1)](man/asterctl-unsubscribe.1).
 
 ## Operation keys and manual recovery
 
-`blob-publish` and `subscribe` require `--operation-key KEY|auto`.
+`blob publish` and `subscribe` require `--operation-key KEY|auto`.
 `--operation-key auto` and `--operation-key=auto` are equivalent. An omitted
 key is an argument error (exit code `2`), detected before sending an RPC:
 

@@ -35,7 +35,7 @@ The current public Blob capability boundary is machine checked:
 }
 ```
 <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-Local Blob publication commits without waiting for a peer. Rust, the agent, and asterctl implement bounded Blob publication and authenticated reads. blob-status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
+Local Blob publication commits without waiting for a peer. Rust, the agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
 ## See it work

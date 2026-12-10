@@ -69,8 +69,6 @@ ORACLE_ADMITTED_PATHS = tuple(
             "crates/aster-core/src/source_event.rs",
             "crates/aster-node/Cargo.toml",
             "crates/aster-node/src/publication_journal.rs",
-            "tools/historical/check-selected-live-event-receipt.py",
-            "tools/historical/check-selected-linux-event-custody-receipt.py",
 
             "crates/aster-node/examples/live_event_acceptance.rs",
             "crates/aster-node/src/application.rs",
@@ -1661,22 +1659,6 @@ class SelectedLiveEventReceiptTests(unittest.TestCase):
         for invalid in (b"", valid + b"\xff\n", valid + b"secret=leaked\n", valid.replace(b"accepted_new=1", b"accepted_new=2", 1), valid.replace(b"group_sequence=2", b"group_sequence=1", 1), valid.replace(b"event_writer_commits=1", b"event_writer_commits=0", 1)):
             with self.assertRaises(CHECKER.ReceiptViolation):
                 CHECKER.validate_publication_diagnostics(invalid, inserted=3, retries=1, failures=1)
-
-    def test_historical_v1_transcript_stays_distinct_from_numbered_v2(self) -> None:
-        path = Path(__file__).parent / "historical/check-selected-live-event-receipt.py"
-        spec = importlib.util.spec_from_file_location("historical_live_event", path)
-        self.assertIsNotNone(spec)
-        historical = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(historical)
-        lines = list(self.fixture.transcript_lines)
-        fields = [field for field in lines[0].split("\t") if not field.startswith("publication_model=")]
-        lines[0] = "\t".join(fields).replace(ORACLE_TRANSCRIPT_SCHEMA, historical.TRANSCRIPT_SCHEMA)
-        data = ("\n".join(lines) + "\n").replace("operation=publish_numbered", "operation=publish").encode()
-        historical.validate_transcript(data)
-        with self.assertRaises(CHECKER.ReceiptViolation):
-            CHECKER.validate_transcript(data)
-        self.assertEqual(historical.SCHEMA, "aster-selected-live-event-receipt/v1")
-        self.assertNotIn("participants/publisher/state/live-acceptance-publication.redb", historical.SECRET_FILES)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()

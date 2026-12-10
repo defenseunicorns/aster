@@ -10,7 +10,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob-publish
+pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob publish
                 --file PATH --topic TOPIC --scope SCOPE
                 --operation-key KEY|auto [BLOB-OPTIONS]
 
@@ -114,13 +114,13 @@ impl Publication {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.file.is_none() {
-            return Err("--file is required; see blob-publish --help");
+            return Err("--file is required; see blob publish --help");
         }
         if self.topic.is_empty() {
-            return Err("--topic is required; see blob-publish --help");
+            return Err("--topic is required; see blob publish --help");
         }
         if self.scope.is_empty() {
-            return Err("--scope is required; see blob-publish --help");
+            return Err("--scope is required; see blob publish --help");
         }
         if self.operation_key.is_none() {
             return Err(operation_key::REQUIRED);
