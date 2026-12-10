@@ -99,7 +99,7 @@ pub(super) fn spawn_native_profile5_checkpoint(
         // the physical writer owned until that commit has published its bytes.
         let _ownership = sink;
         #[cfg(test)]
-        super::blob_ranges_stream_test::checkpoint_boundary(&store);
+        super::blob_receive_policy_test_hooks::checkpoint_boundary(&store);
         store
             .checkpoint_blob_upload(&policy, &reservation, *expected, durable)
             .map(Box::new)
@@ -1414,8 +1414,8 @@ async fn send_native_profile5_pack(
         return Err("first native Profile-5 control frame was not ACCEPT".into());
     };
     #[cfg(test)]
-    if let Some(fault) = super::blob_ranges_stream_test::get(&store)
-        && fault.boundary == super::blob_ranges_stream_test::Boundary::NativeReceivePolicy
+    if let Some(fault) = super::blob_receive_policy_test_hooks::get(&store)
+        && fault.boundary == super::blob_receive_policy_test_hooks::Boundary::NativeReceivePolicy
         && fault.sender_store == Arc::as_ptr(&store) as usize
     {
         fault.sender_paused.notify_one();
@@ -2524,8 +2524,8 @@ async fn receive_native_profile5_pack(
     let (mut codec, mut state, checkpoints) = receive_result;
     let (pipeline, writer, projected) = *pipeline_result;
     #[cfg(test)]
-    if let Some(fault) = super::blob_ranges_stream_test::get(&store)
-        && fault.boundary == super::blob_ranges_stream_test::Boundary::NativeReceiveTerminal
+    if let Some(fault) = super::blob_receive_policy_test_hooks::get(&store)
+        && fault.boundary == super::blob_receive_policy_test_hooks::Boundary::NativeReceiveTerminal
         && fault.sender_store != Arc::as_ptr(&store) as usize
     {
         fault.receiver_paused.notify_one();

@@ -83,7 +83,7 @@ use crate::{
 pub const MAX_SELECTED_LIVE_BLOB_BYTES: u64 = MAX_NETWORK_BLOB_BYTES;
 
 /// Maximum plaintext accepted by the independently segmented streaming
-/// protocol. The legacy live-file/profile-4 path retains its 64 MiB ceiling.
+/// protocol. Legacy local-file publication retains its 64 MiB ceiling.
 pub const MAX_SELECTED_BLOB_STREAM_BYTES: u64 = MAX_BLOB_CHUNKS * SELECTED_BLOB_CHUNK_SIZE as u64;
 
 /// Historical Profile-4 64-KiB chunks represented by the live compatibility limit.

@@ -5,13 +5,16 @@ use aster_mesh::MAX_SELECTED_BRIDGE_WRAPPER_BYTES;
 use aster_redb_store::{BlobTransferId, ControlTransferId, EventTransferId};
 use libfuzzer_sys::fuzz_target;
 
-const TAGS: [u8; 78] = [
+const VALID_TAGS: [u8; 72] = [
     0x09, 0x0a, 0x0b, 0x0c, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x21, 0x22,
     0x23, 0x24, 0x25, 0x26, 0x31, 0x32, 0x33, 0x34, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
     0x49, 0x51, 0x52, 0x53, 0x54, 0x61, 0x62, 0x69, 0x6a, 0x6b, 0x6c, 0x71, 0x72, 0x73, 0x74, 0x75,
-    0x76, 0x77, 0x78, 0x79, 0x7a, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x91, 0x92, 0xa1, 0xa2, 0xa5,
-    0xa6, 0xb1, 0xb2, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5,
+    0x76, 0x77, 0x78, 0x79, 0x7a, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x91, 0x92, 0xc1, 0xc2, 0xc3,
+    0xc4, 0xc5, 0xc6, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5,
 ];
+
+// Keep the retired wire layouts below for rejection coverage only.
+const RETIRED_BLOB_TAGS: [u8; 6] = [0xa1, 0xa2, 0xa5, 0xa6, 0xb1, 0xb2];
 
 fn structured_transfer_id(payload: &[u8]) -> EventTransferId {
     let mut bytes = [0u8; 32];
@@ -44,9 +47,9 @@ fn append_blob_tuple(candidate: &mut Vec<u8>, payload: &[u8], requested_len: u32
     candidate.extend_from_slice(&requested_len.to_be_bytes());
 }
 
-fn structured_candidate(input: &[u8]) -> Vec<u8> {
+fn structured_candidate(input: &[u8], tags: &[u8]) -> Vec<u8> {
     let (selector, payload) = input.split_first().unwrap_or((&0, &[]));
-    let tag = TAGS[usize::from(*selector) % TAGS.len()];
+    let tag = tags[usize::from(*selector) % tags.len()];
     if let Some(candidate) = aster_node::fuzz_structured_v7_mechanics_frame(tag, *selector, payload)
     {
         return candidate;
@@ -264,18 +267,16 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
     candidate
 }
 
-fn structured_v8_candidate(input: &[u8]) -> Vec<u8> {
+fn assert_retired_v8_custody_rejected(input: &[u8]) {
     const CLAIM: &str = "41535452424c30380001000800041111111111111111111111111111111111111111111111111111111111111111000000000000000001222222222222222222222222222222222222222222222222222222222222222200000000000000013333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000000100000000000000005555555555555555555555555555555500000000000000000000000000000000";
-    let selector = input.first().copied().unwrap_or(0);
-    let mut candidate = structured_candidate(input);
-    let Some((&tag, body)) = candidate.get(4).zip(candidate.get(5..)) else {
-        return candidate;
-    };
-    let is_blob = body.first() == Some(&3);
-    if is_blob && matches!(tag, 0x82 | 0x83) {
-        if selector & 1 == 0 {
+    let mut frame = structured_candidate(input, &[0x82, 0x83, 0x84, 0x85, 0x86]);
+    frame[5] = 3; // Blob mutable class, independent of the tag selector.
+    assert!(aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&frame, 8));
+    for present in [false, true] {
+        let mut candidate = frame.clone();
+        if !present {
             candidate.push(0);
-        } else {
+        } else if matches!(frame[4], 0x82 | 0x83) {
             candidate.extend_from_slice(&[1, 0, 208]);
             for offset in (0..CLAIM.len()).step_by(2) {
                 candidate.push(
@@ -283,17 +284,13 @@ fn structured_v8_candidate(input: &[u8]) -> Vec<u8> {
                         .expect("fixed Blob claim seed is hexadecimal"),
                 );
             }
-        }
-    } else if is_blob && matches!(tag, 0x84 | 0x85 | 0x86) {
-        if selector & 1 == 0 {
-            candidate.push(0);
         } else {
             candidate.push(1);
             let digest = payload_digest(input.get(1..).unwrap_or_default());
             candidate.extend_from_slice(&digest);
         }
+        assert!(!aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&candidate, 8));
     }
-    candidate
 }
 
 fn payload_digest(payload: &[u8]) -> [u8; 32] {
@@ -313,10 +310,20 @@ fuzz_target!(|input: &[u8]| {
         aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&decoded_input, 8);
     let _accepted_turn =
         aster_iroh::fuzz_decode_uni_turn(input, MAX_FUZZ_FRAME_BYTES, MAX_FUZZ_TURN_BYTES);
-    let frame = structured_candidate(input);
+    let frame = structured_candidate(input, &VALID_TAGS);
     assert!(aster_node::fuzz_decode_mechanics_frame(&frame));
-    let frame_v8 = structured_v8_candidate(input);
-    assert!(aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&frame_v8, 8));
+    // Current v8 mechanics use the same encoding, without Blob custody suffixes.
+    assert!(aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&frame, 8));
+    let retired = structured_candidate(input, &RETIRED_BLOB_TAGS);
+    for semantic_version in [7, 8, 9] {
+        assert!(
+            !aster_node::fuzz_decode_mechanics_frame_for_semantic_version(
+                &retired,
+                semantic_version,
+            )
+        );
+    }
+    assert_retired_v8_custody_rejected(input);
     let mut turn = b"ASTU\x01".to_vec();
     turn.extend_from_slice(
         &u32::try_from(frame.len())

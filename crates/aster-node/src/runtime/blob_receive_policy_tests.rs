@@ -249,10 +249,9 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     }
     let source_cache = test_event_route_cache(&source, &services.member);
     let receiver_cache = test_event_route_cache(&receiver, &services.other);
-    let fault = blob_ranges_stream_test::install_boundary(
+    let fault = blob_receive_policy_test_hooks::install_boundary(
         &source,
         &receiver,
-        false,
         if terminal {
             StreamBoundary::NativeReceiveTerminal
         } else {
@@ -364,8 +363,8 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
             "cancellation must not settle the send cursor"
         );
     }
-    blob_ranges_stream_test::remove(&source);
-    blob_ranges_stream_test::remove(&receiver);
+    blob_receive_policy_test_hooks::remove(&source);
+    blob_receive_policy_test_hooks::remove(&receiver);
     receiver_cache
         .blob_receive_policy
         .replace(receiver.clone(), interests)
