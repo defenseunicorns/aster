@@ -57,7 +57,6 @@ run = [
   "python3 tools/aster_path_delivery.py docker/path-lab/scenarios/event-delivery-netem.json",
   "python3 tools/test-selected-n32-receipt.py",
   "python3 tools/test-selected-live-mutable-receipt.py",
-  "python3 tools/test-selected-live-blob-receipt.py",
   "python3 tools/test-selected-live-event-receipt.py",
   "python3 tools/test-selected-live-state-subscription-receipt.py",
   "python3 tools/test-selected-live-record-subscription-receipt.py",
