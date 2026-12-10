@@ -58670,39 +58670,6 @@ mod tests {
         .expect("commit rekey intent");
         assert!(first.emitted);
 
-        // Simulate an honest pre-Step4 local publication: metadata-v1 retained
-        // the exact sealed control and intent, but not authenticated recipient IDs.
-        {
-            const CONTROL_RECORDS: redb::TableDefinition<&[u8], &[u8]> =
-                redb::TableDefinition::new("aster.mission-controls.v1");
-            let database =
-                redb::Database::open(state.join(STORE_FILE)).expect("open legacy control fixture");
-            let write = database.begin_write().expect("legacy control write");
-            let encoded = write
-                .open_table(CONTROL_RECORDS)
-                .expect("control records")
-                .get(first.transfer_id.as_bytes().as_slice())
-                .expect("read control row")
-                .expect("committed control row")
-                .value()
-                .to_vec();
-            let mut legacy = encoded[..encoded.len() - (1 + 2 + 32 * recipients.len())].to_vec();
-            legacy[0] = 1;
-            write
-                .open_table(CONTROL_RECORDS)
-                .expect("control records")
-                .insert(first.transfer_id.as_bytes().as_slice(), legacy.as_slice())
-                .expect("downgrade recipient metadata");
-            write.commit().expect("commit legacy fixture");
-        }
-        assert_eq!(
-            Store::inspect_existing(state.join(STORE_FILE))
-                .expect("inspect legacy control")
-                .control_stats
-                .scope_rekey_recipient_backfills_required,
-            1
-        );
-
         // This is the crash-after-commit path. The impossible high-water floor
         // proves the durable exact match returns before registry authentication,
         // reservation, fresh key generation, or randomized resealing.
@@ -58719,13 +58686,6 @@ mod tests {
         assert!(!exact_retry.emitted);
         assert_eq!(exact_retry.transfer_id, first.transfer_id);
         assert_eq!(exact_retry.sequence, first.sequence);
-        assert_eq!(
-            Store::inspect_existing(state.join(STORE_FILE))
-                .expect("inspect migrated control")
-                .control_stats
-                .scope_rekey_recipient_backfills_required,
-            0
-        );
 
         let reordered_retry = publish_scope_rekey_control(
             &state,

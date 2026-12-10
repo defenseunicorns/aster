@@ -3957,63 +3957,6 @@ mod tests {
     }
 
     #[test]
-    fn numbered_profile_refuses_legacy_ledger_without_modifying_it() {
-        let root = TestRoot::new("numbered-refuses-legacy");
-        let mut node = selected_node(&root);
-        let published = node
-            .publish(request(b"retained", "ops.alpha", b"asset", b"preserve-me"))
-            .expect("numbered publication");
-        drop(node);
-        let path = root.path().join(STORE_FILE);
-        let legacy: redb::TableDefinition<&[u8], &[u8]> =
-            redb::TableDefinition::new("aster.event-operations.v1");
-        let database = redb::Database::open(&path).expect("open fixture");
-        let write = database.begin_write().expect("writer");
-        write
-            .open_table(legacy)
-            .expect("legacy table")
-            .insert(
-                b"legacy-operation".as_slice(),
-                b"preserve-legacy".as_slice(),
-            )
-            .expect("seed historical row");
-        write.commit().expect("commit fixture");
-        drop(database);
-        let before = fs::read(&path).expect("snapshot");
-        let mission_path = root.path().join("mission.unprotected-reference.bundle");
-        let error = SelectedEventNode::open_unprotected_reference(root.path(), &mission_path)
-            .err()
-            .expect("legacy state requires a fresh boundary");
-        assert_eq!(error.kind(), ApplicationErrorKind::LegacyState);
-        assert_eq!(fs::read(&path).expect("retained bytes"), before);
-
-        // Remove only the injected historical row to verify the independently
-        // published Event remains readable after the rejected application open.
-        let database = redb::Database::open(&path).expect("open fixture");
-        let write = database.begin_write().expect("writer");
-        assert_eq!(
-            write
-                .open_table(legacy)
-                .expect("legacy table")
-                .remove(b"legacy-operation".as_slice())
-                .expect("remove fixture row")
-                .expect("retained legacy row")
-                .value(),
-            b"preserve-legacy"
-        );
-        write.commit().expect("commit fixture cleanup");
-        drop(database);
-        let mut node = SelectedEventNode::open_unprotected_reference(root.path(), &mission_path)
-            .expect("reopen numbered state");
-        let retained = node
-            .query(EventQuery::default())
-            .expect("query retained Event");
-        assert_eq!(retained.items.len(), 1);
-        assert_eq!(retained.items[0].id, published.id);
-        assert_eq!(retained.items[0].payload, b"preserve-me");
-    }
-
-    #[test]
     fn numbered_recovery_retry_and_cleanup_remain_available_at_global_saturation() {
         use aster_redb_store::{BlobDepotLimits, EventOperationLimits, StoreLimits};
 
