@@ -16,8 +16,8 @@ constrained, and disconnected operation.
 > Aster is an evaluation-stage reference implementation, not a
 > production-authorized system. Event, State, Record, and Blob have live Rust
 > APIs; Event and Blob also have a local agent API. Review the
-> [current implementation boundary](#current-implementation-boundary),
-> [security gates](docs/security.md), and [conformance status](docs/validation/conformance.md) before
+> [current implementation boundary](#current-implementation-boundary)
+> and [security gates](docs/security.md) before
 > planning a deployment.
 
 The current public Blob capability boundary is machine checked:
@@ -209,32 +209,7 @@ local implementation detail: it adds no wire-visible batch size or receipt.
 ## Product readiness
 
 Implemented APIs do not establish deployment readiness. Review the
-[security boundaries](docs/security.md) and
-[conformance status](docs/validation/conformance.md) alongside the
-platform-specific validation records below.
-
-For the Linux Event MVP, the [direct CI-package
-device record](docs/validation/evidence/2026-09-15-cm4-ci-package-mvp-validation.md)
-records passing direct Event/API and restart behavior in Rust and generated Go,
-both instrumented ReceiveOnly identity orderings, clean 1,024-operation
-capacity and offline audits, packaged-provider backup/recovery, and strict idle
-resource checks on the selected CI package. The directly exercisable bounded
-MVP functionality passes on both frozen devices. Protected mission
-rotation/revoke/rekey/destruction still requires externally issued authorized
-replacement material. The internal validation scope deferred soak, true-partition,
-signing/reproduction, independent-review, and production-authorization work.
-This remains engineering evidence, not complete v0.1 release qualification or
-production authorization.
-
-The [latest-main package and finite-TTL device
-record](docs/validation/evidence/2026-09-17-latest-main-package-ttl-device-validation.md)
-adds direct two-node regression evidence for the manually dispatched ARM64
-package and the merged TTL expiry, restart, permanent retry-fence, and logical
-content-capacity-reuse behavior. The exact package was installed on a third
-test CM4, but that unconfigured device has install-integrity evidence only and
-does not expand the frozen two-node qualification boundary. That retained TTL
-receipt covers the earlier Event lifecycle work; it is not finite-Blob device,
-interoperability, or performance evidence.
+[security boundaries](docs/security.md).
 
 ## When Aster fits
 
@@ -261,7 +236,7 @@ conventional database or broker will usually be simpler.
 | Understand trust and component boundaries | [Selected architecture](docs/architecture.md) |
 | Connect nodes or evaluate carriers | [Carriers and contacts](docs/transports.md) |
 | Implement compatible protocol bytes | [Protocol](docs/protocol.md) and [security objects](docs/envelope.md) |
-| Assess progress or readiness | [Implementation boundary](#current-implementation-boundary), [conformance](docs/validation/conformance.md), and [security](docs/security.md) |
+| Assess progress or readiness | [Implementation boundary](#current-implementation-boundary) and [security](docs/security.md) |
 | Deploy the Compose container profile | [Compose operator procedure](docs/release/docker-compose.md) and [schema v2](docs/reference/aster-agent-config-v2.md) |
 | Install and operate a packaged node | [Human operator guide](docs/operator-guide.md) |
 | Browse current product documentation | [Documentation map](docs/README.md) |
@@ -285,9 +260,6 @@ conventional database or broker will usually be simpler.
 mise install
 mise run check
 ```
-
-See [CI and local validation](docs/validation/ci.md) for narrower checks and the
-precise claim attached to each gate.
 
 ## License
 

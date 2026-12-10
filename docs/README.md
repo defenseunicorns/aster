@@ -33,7 +33,6 @@ part of the normal reading path.
 | Application APIs | [Application recipes](application-recipes.md), [ConnectRPC agent](quickstart/connect-agent.md), [selected Rust APIs](quickstart/README.md), agent configuration [schema v1](reference/aster-agent-config-v1.md) and [Compose schema v2](reference/aster-agent-config-v2.md), and [C ABI contract](../bindings/c/README.md) |
 | Implementation | [Architecture](architecture.md), [Security](security.md), [Carriers and contacts](transports.md), and component README files under `crates/` |
 | MVP operation | [Human operator guide](operator-guide.md), [evaluation runbook](mvp/linux-event-mvp-runbook.md), [systemd credential-provider operations](mvp/raspberry-pi-provider-v2-operations.md), and [Compose container delivery](release/docker-compose.md) |
-| Validation | [Validation and readiness map](validation/README.md) for capability planning, requirements trace, conformance, the Linux Event MVP profile, and retained evidence; [Blob streaming engineering runbook](validation/blob-streaming-engineering-runbook.md) for large-object development validation |
 | Customer feedback | [Customer feedback index](customer-feedback/README.md) for advisory input and separate product recommendation reviews; feedback is not requirements or evidence |
 | Dependency licenses | [Third-party notices](../THIRD_PARTY_NOTICES.md) contains package notices and license texts; [deny.toml](../deny.toml) defines automated checks and exceptions |
 | Container delivery | [Compose operator procedure](release/docker-compose.md), [schema v2](reference/aster-agent-config-v2.md), and [provider boundaries](../crates/aster-compose-credentials/README.md) |
@@ -44,10 +43,6 @@ part of the normal reading path.
   interoperable behavior.
 - The [classical Iroh profile](classical-iroh-security-profile.md) defines the
   additive evaluation-only profile `0x0002` boundary.
-- The [capability roadmap](validation/capability-roadmap.md)
-  is the planning and PR-review view.
-- The Linux Event MVP profile and register define a bounded, non-production
-  evaluation. They do not authorize a release.
 - Code and tests are authoritative for implemented behavior when a guide
   becomes stale; fix the guide rather than relying on historical design notes.
 

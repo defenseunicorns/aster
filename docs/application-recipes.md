@@ -116,9 +116,7 @@ opens a bounded profile-5 transfer when an eligible destination becomes
 available, and interruption resumes from lifecycle-owned provisional source
 state plus the native pack checkpoint journal. Atomic promotion precedes
 RESULT; RESULT_ACK or EOF settles only the attempt and owns no durable resume
-state. See the
-[Blob streaming engineering runbook](validation/blob-streaming-engineering-runbook.md)
-for large-object commands, network-path checks, and performance diagnostics.
+state.
 
 ## Resolve Record conflicts
 

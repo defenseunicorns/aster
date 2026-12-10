@@ -269,11 +269,19 @@ The agent also provides capacity observation. Blob subscription, poll,
 acknowledgement, network-wide visibility, and FFI lifetime controls remain
 outside that surface. The Rust subscription API below remains separate.
 
-For 800-MiB through 1-GiB engineering runs, including upload and synchronization
-lifecycle, exact WLAN binding, checkpoint/credit semantics,
-pipeline receipt fields, capacity checks, raw baselines, and the ARM64 native
-ASTRBS02/profile-5 transport example, use the
-[Blob streaming engineering runbook](../validation/blob-streaming-engineering-runbook.md).
+Profile-5 `CONTACT` counters `blob_stream_sent_bytes` and
+`blob_stream_received_bytes` count transferred pack bytes.
+`blob_stream_resumed_bytes` accumulates skipped durable prefixes across exchanges;
+a zero-byte retry can therefore add the whole object's wire length.
+These counters alone do not establish receiver publication.
+`blob_stream_pipeline` reports `workers`, `peak_items`, `peak_bytes`, and
+`peak_reorder`, followed by `admission`, `map`, `reorder`, and `sink` stages encoded as
+`name:items:bytes:queue_wait_ns:service_ns:output_blocked_ns`.
+Stage timings overlap; their sum is not elapsed time.
+In `blob_benchmark`, `publish_to_visible_ns` measures first receiver readability;
+`publish_to_settled_ns` includes terminal contact accounting.
+`total_ns` also includes shutdown, restart, and full download verification,
+so it is not operational transfer latency alone.
 
 ## Subscribe to immutable publication metadata
 

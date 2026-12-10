@@ -1,7 +1,6 @@
 # Aster quickstarts
 
-Choose one runnable experience or one application API. Detailed acceptance
-evidence belongs under [`docs/validation`](../validation/); these guides focus
+Choose one runnable experience or one application API. These guides focus
 on using the current product surface.
 
 ## Choose a runnable experience

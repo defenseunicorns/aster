@@ -3,18 +3,12 @@
 > ****
 
 This is the shortest operator path through the currently implemented portions
-of the Linux Event evaluation profile. It is for engineering evaluation; open
-qualification gates still prevent a profile or release claim.
+of the Linux Event service. It is for engineering evaluation.
 
 For a task-oriented packaged installation, authentication, `asterctl`, Event,
 and Blob walkthrough written for operators rather than developers, start with
 the [human operator guide](../operator-guide.md). This runbook remains the
 evidence-bounded Linux Event evaluation procedure.
-
-The 2026-09-15 through 2026-09-16 two-node activity is recorded in the
-[direct CI-package record](../validation/evidence/2026-09-15-cm4-ci-package-mvp-validation.md).
-Use that record for the exact pass, failure, and unavailable-check boundary;
-do not infer additional device results from this runbook.
 
 ## Know the boundary
 
@@ -136,9 +130,6 @@ journals. Let the supported store open and SDK recovery validate retained
 state before publishing again. Unsupported historical Event ledgers fail open
 without mutation, migration or reset. Do not delete state to bypass a refusal.
 
-The frozen [v0.1 evaluation profile](../validation/linux-event-mvp-evaluation-profile-v0.1.md)
-retains its original operation-ledger capacity and qualification requirements;
-those results do not qualify numbered publication or the v9 network.
 
 ## Reload the application bearer token
 
@@ -165,36 +156,9 @@ for its engineering lifecycle boundary. These command shapes are not yet a
 qualified customer package procedure. The final package must define stopping
 and termination confirmation, protected input descriptors, reference handoff,
 output custody, backup acceptance, readiness checks, and recovery/escalation.
-Decision 0043 accepts E01's team-internal approval for this bounded MVP
-increment; no additional approval is required. E09 packaged lifecycle
-qualification remains open. Every semantic operation uses a fresh retained
+Every semantic operation uses a fresh retained
 operation ID; an uncertain result is retried with the identical ID and
 identical input.
-
-## Validate a completed candidate bundle
-
-After the owners assemble a canonical candidate body, receipt index, detached
-role approvals, and one release decision, validate only those local immutable
-bytes:
-
-```sh
-python3 tools/check-linux-event-mvp-qualification.py \
-  --bundle-root /controlled/candidate-bundle \
-  --artifact-root /controlled/candidate-artifacts \
-  --body candidate-body.json \
-  --index receipt-index.json \
-  --approval approvals/profile-product.json \
-  --approval approvals/security.json \
-  --decision release-decision.json
-```
-
-Supply every detached candidate approval with another `--approval`. Omit
-`--artifact-root` only when the receipt index has no artifact-root entry. The
-validator reads no devices or credentials, makes no network calls, and emits
-one sanitized canonical JSON report. Exit 0 means the supplied bundle is
-structurally conformant only; it is not a qualification or signature-
-verification result. Exit 2 means nonconformant, exit 3 means required local
-bytes are unavailable, and exit 70 means the validator itself failed.
 
 ## Stop and escalate
 
@@ -210,7 +174,4 @@ occurs:
 - a capacity stop that cannot be relieved without changing the profile.
 
 For API details, error handling, and shutdown semantics, use the
-[Event agent quickstart](../quickstart/connect-agent.md). For the exact evaluation boundary
-and acceptance gates, use the
-[Linux Event MVP profile](../validation/linux-event-mvp-evaluation-profile-v0.1.md)
-and its [candidate annex](../validation/linux-event-mvp-evaluation-profile-v0.1-annex-template.md).
+[Event agent quickstart](../quickstart/connect-agent.md).

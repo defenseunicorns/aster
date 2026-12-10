@@ -3,7 +3,6 @@
 - Version: 0.1.0
 - Status: reference design; production security and integration gates unsatisfied
 - Profile policy: [Security applicability amendment](#security-applicability-amendment)
-  and its [requirements disposition](validation/security-profile-requirements-disposition.md)
 
 This document primarily describes suite/profile `0x0001` and the stock selected
 runtime. The additive, evaluation-only profile `0x0002` boundary is documented
@@ -333,9 +332,7 @@ those controls.
 ## Mandatory controls
 
 The suite-specific controls below remain mandatory for current complete suite
-`0x0001`. The profile-invariant controls and applicability of future profiles
-are recorded separately in the
-[security-profile requirements disposition](validation/security-profile-requirements-disposition.md).
+`0x0001`.
 
 - Canonical ordered semantic-version and complete-suite offers, with selection
   bound into the transcript, KDF, key confirmations, and hybrid authentication;
@@ -836,9 +833,6 @@ Packet-capture canary checks can show that selected protected fields were not
 found in captured Aster carrier bytes. They cannot establish resistance to
 correlation through carrier identifiers and do not hide timing, direction,
 size, RF energy, or protocol presence.
-
-See [conformance status](validation/conformance.md) for protocol validation
-coverage and its independent-interoperability limits.
 
 Report vulnerabilities through the private process in `.github/SECURITY.md`.
 Do not include mission data or credentials in a public issue.
