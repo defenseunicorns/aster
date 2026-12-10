@@ -66,11 +66,7 @@ pub use blob::{
     ReferenceBlobService, SELECTED_BLOB_CHUNK_SIZE, VerifiedBlobContentCompletion,
     VerifiedBlobTransferObject, VerifiedBlobTransferPlan, prepare_blob,
 };
-pub use blob_custody::{
-    AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,
-    BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError,
-    BlobCustodyTransferId, OpenedBlobSourceFrameV1, VerifiedBlobCustodyClaimV1,
-};
+pub use blob_custody::{BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId};
 pub use blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
     AuthenticatedBlobCustodySendContextV2, BLOB_CUSTODY_CLAIM_V2_BYTES, BlobCustodyClaimV2,
@@ -184,10 +180,7 @@ mod version_surface_tests {
     #[test]
     fn public_versions_match_the_authenticated_session_defaults() {
         assert_eq!(PROTOCOL_VERSION, REPLICATION_WIRE_VERSION);
-        assert_eq!(
-            crypto::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS,
-            &[9, 8, 7, 6, 5, 4, 3, 2, 1]
-        );
+        assert_eq!(crypto::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS, &[9]);
         assert_eq!(DEFAULT_SEMANTIC_VERSION, 9);
         assert_eq!(HIGHEST_SUPPORTED_SEMANTIC_VERSION, DEFAULT_SEMANTIC_VERSION);
         assert_eq!(batch::DATA_CLASS_EVENT, DataClass::Event as u8);

@@ -19,6 +19,10 @@ use crate::{
     event_operation::{ACTIVE_OPERATION_BY_EVENT_V1, EVENT_OPERATION_LEDGER_V3},
 };
 
+#[cfg(test)]
+#[path = "numbered_accounting_tests.rs"]
+mod accounting_tests;
+
 const APPLICATION_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.application-publication-checkpoints.v1");
 
@@ -197,7 +201,6 @@ pub enum NumberedEventOperationError {
     GlobalByteLimitExceeded,
     RecoverySnapshotTooLarge,
     LegacyStoreRequiresFreshState,
-    LegacyOperationDisabled,
     ClientNotFound,
     ClientRetired,
     SubscriptionOwnerMismatch,
@@ -229,10 +232,7 @@ impl fmt::Display for NumberedEventOperationError {
                 "publication recovery snapshot exceeds its response bound"
             }
             Self::LegacyStoreRequiresFreshState => {
-                "legacy Event operation state requires a fresh numbered-publication store"
-            }
-            Self::LegacyOperationDisabled => {
-                "legacy Event operation publication is disabled for this store"
+                "retired opaque or Event publication state requires a fresh store"
             }
             Self::SubscriptionOwnerMismatch => "Event subscription belongs to another client",
             Self::ClientRetired => "Event client identity is permanently retired",
@@ -1029,24 +1029,6 @@ pub(crate) fn validate_numbered_cleanup_cursor(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-utils"))]
-pub(crate) fn legacy_operation_allowed_write(
-    write: &redb::WriteTransaction,
-) -> Result<(), StoreError> {
-    match write
-        .open_table(METADATA)?
-        .get(MODE)?
-        .map(|value| value.value())
-    {
-        None => Ok(()),
-        Some(1) => Err(NumberedEventOperationError::LegacyOperationDisabled.into()),
-        Some(_) => Err(NumberedEventOperationError::Invariant(
-            "numbered Event operation mode is unknown",
-        )
-        .into()),
-    }
-}
-
 pub(crate) fn audit_numbered_tables_write(
     write: &redb::WriteTransaction,
 ) -> Result<NumberedEventOperationStats, StoreError> {
@@ -1092,19 +1074,17 @@ pub(crate) fn audit_numbered_tables_write(
         )
         .into());
     }
+    if present == 0 {
+        crate::require_new_store_write(write)?;
+    }
     let clients = write.open_table(CLIENTS)?;
     let results = write.open_table(RESULTS)?;
     let reverse = write.open_table(RESULT_BY_EVENT)?;
     let numbered_rows = clients.len()? != 0 || results.len()? != 0 || reverse.len()? != 0;
-    let legacy_rows = write.open_table(EVENT_OPERATION_LEDGER_V3)?.len()? != 0
-        || write.open_table(ACTIVE_OPERATION_BY_EVENT_V1)?.len()? != 0;
     let mode = write
         .open_table(METADATA)?
         .get(MODE)?
         .map(|value| value.value());
-    if legacy_rows && (numbered_rows || mode == Some(1)) {
-        return Err(NumberedEventOperationError::LegacyStoreRequiresFreshState.into());
-    }
     match mode {
         None if numbered_rows => {
             return Err(NumberedEventOperationError::Invariant(
@@ -1220,7 +1200,7 @@ pub(crate) fn audit_numbered_tables_write(
     );
     drop(metadata);
     match stored {
-        (None, None, None, None) => write_stats(write, stats)?,
+        (None, None, None, None) if present == 0 => write_stats(write, stats)?,
         (Some(clients), Some(results), Some(reverse), Some(bytes)) => {
             let persisted = NumberedEventOperationStats {
                 clients,
@@ -1302,18 +1282,11 @@ pub(crate) fn audit_numbered_tables_read(
         )
         .into());
     }
-    let legacy_rows = (regular.contains(EVENT_OPERATION_LEDGER_V3.name())
-        && read.open_table(EVENT_OPERATION_LEDGER_V3)?.len()? != 0)
-        || (regular.contains(ACTIVE_OPERATION_BY_EVENT_V1.name())
-            && read.open_table(ACTIVE_OPERATION_BY_EVENT_V1)?.len()? != 0);
     let mode = read
         .open_table(METADATA)?
         .get(MODE)?
         .map(|value| value.value());
     if present == 0 {
-        if legacy_rows && mode == Some(1) {
-            return Err(NumberedEventOperationError::LegacyStoreRequiresFreshState.into());
-        }
         if let Some(value) = mode
             && value != 1
         {
@@ -1357,9 +1330,6 @@ pub(crate) fn audit_numbered_tables_read(
     let results = read.open_table(RESULTS)?;
     let reverse = read.open_table(RESULT_BY_EVENT)?;
     let numbered_rows = clients.len()? != 0 || results.len()? != 0 || reverse.len()? != 0;
-    if legacy_rows && (numbered_rows || mode == Some(1)) {
-        return Err(NumberedEventOperationError::LegacyStoreRequiresFreshState.into());
-    }
     match mode {
         None if numbered_rows => {
             return Err(NumberedEventOperationError::Invariant(
@@ -1474,7 +1444,6 @@ pub(crate) fn audit_numbered_tables_read(
         metadata.get(LOGICAL_BYTES)?.map(|value| value.value()),
     );
     match stored {
-        (None, None, None, None) => {}
         (Some(clients), Some(results), Some(reverse), Some(bytes)) => {
             let persisted = NumberedEventOperationStats {
                 clients,
@@ -1779,6 +1748,18 @@ pub(crate) fn client_snapshot_revision_for_test(
 ) -> Result<u64, StoreError> {
     let write = store.database.begin_write()?;
     Ok(load_client_write(&write, client)?.snapshot_revision)
+}
+
+#[cfg(test)]
+pub(crate) fn result_for_test(
+    store: &crate::Store,
+    client: &EventClientId,
+    sequence: EventOperationSequence,
+) -> Result<Option<NumberedEventResult>, StoreError> {
+    let write = store.database.begin_write()?;
+    load_result_write(&write, client, sequence)?
+        .map(|result| canonical_numbered_result_write(&write, result).map(|(result, _)| result))
+        .transpose()
 }
 
 fn load_result_write(
@@ -3106,32 +3087,6 @@ mod tests {
         );
     }
 
-    fn fixture_legacy_row(write: &redb::WriteTransaction) {
-        use crate::event_operation::{
-            EVENT_OPERATION_LEDGER_V3, EventOperationLedgerRecord, EventOperationStats,
-            encode_event_operation_ledger_record, write_event_operation_stats,
-        };
-        let encoded = encode_event_operation_ledger_record(EventOperationLedgerRecord::Retired {
-            intent_digest: [0x75; 32],
-            reason: CustodyRetirementReason::Expired,
-        });
-        write
-            .open_table(EVENT_OPERATION_LEDGER_V3)
-            .expect("legacy ledger")
-            .insert([0x76; 32].as_slice(), encoded.as_slice())
-            .expect("legacy row");
-        write_event_operation_stats(
-            &mut write.open_table(METADATA).expect("metadata"),
-            EventOperationStats {
-                records_total: 1,
-                records_retired: 1,
-                logical_bytes: 67,
-                ..EventOperationStats::default()
-            },
-        )
-        .expect("legacy accounting");
-    }
-
     fn assert_invariant(error: &StoreError, message: &'static str) {
         assert_eq!(
             numbered_error(error),
@@ -3262,7 +3217,7 @@ mod tests {
     }
 
     #[test]
-    fn reopen_and_legacy_write_reject_unknown_mode() {
+    fn reopen_rejects_unknown_mode() {
         let file = CorruptionFile::new("unknown-mode");
         let store = file.open();
         let write = store.database.begin_write().expect("write");
@@ -3271,23 +3226,21 @@ mod tests {
             .expect("metadata")
             .insert(MODE, 2)
             .expect("unknown mode");
-        assert_invariant(
-            &legacy_operation_allowed_write(&write).expect_err("legacy write must reject"),
-            "numbered Event operation mode is unknown",
-        );
         write.commit().expect("commit");
         drop(store);
         assert_reopen_and_inspect_invariant(&file, "numbered Event operation mode is unknown");
     }
 
     #[test]
-    fn reopen_rejects_mixed_ledgers_for_every_mode_marker() {
+    fn reopen_requires_current_mode_for_numbered_rows() {
         for marker in [None, Some(1), Some(2)] {
-            let file = CorruptionFile::new("mixed-ledgers");
+            let file = CorruptionFile::new("numbered-mode");
             let store = file.open();
             fixture_client(&store);
+            let expected_stats = store
+                .numbered_event_operation_stats()
+                .expect("numbered stats");
             let write = store.database.begin_write().expect("write");
-            fixture_legacy_row(&write);
             {
                 let mut metadata = write.open_table(METADATA).expect("metadata");
                 match marker {
@@ -3301,12 +3254,28 @@ mod tests {
             }
             write.commit().expect("commit");
             drop(store);
-            for error in [file.inspect_error(), file.reopen_error()] {
-                assert_eq!(
-                    numbered_error(&error),
-                    Some(&NumberedEventOperationError::LegacyStoreRequiresFreshState),
-                    "marker {marker:?}"
-                );
+            match marker {
+                Some(1) => {
+                    Store::inspect_existing(&file.0).expect("inspect current numbered mode");
+                    let reopened = file.open();
+                    assert_eq!(
+                        reopened
+                            .numbered_event_operation_stats()
+                            .expect("reopened numbered stats"),
+                        expected_stats
+                    );
+                }
+                None | Some(2) => {
+                    let expected = if marker.is_none() {
+                        "numbered Event rows lack numbered mode"
+                    } else {
+                        "numbered Event operation mode is unknown"
+                    };
+                    for error in [file.inspect_error(), file.reopen_error()] {
+                        assert_invariant(&error, expected);
+                    }
+                }
+                Some(_) => unreachable!("fixture covers only absent, current and unknown mode"),
             }
         }
     }

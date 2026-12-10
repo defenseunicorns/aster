@@ -1,6 +1,5 @@
 use aster_mesh::{
-    BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, MAX_CUSTODY_WRAPPER_BYTES,
-    MAX_SELECTED_BRIDGE_WRAPPER_BYTES, Priority, Scope, Topic,
+    MAX_CUSTODY_WRAPPER_BYTES, MAX_SELECTED_BRIDGE_WRAPPER_BYTES, Priority, Scope, Topic,
 };
 use aster_negentropy::{MAX_CARDINALITY_LIMIT, MAX_FRAME_SIZE_LIMIT};
 use aster_redb_store::{
@@ -76,12 +75,6 @@ const MUTABLE_FETCH_RESULT: u8 = 0x85;
 const MUTABLE_FETCH_RESULT_ACK: u8 = 0x86;
 const MUTABLE_FINISH: u8 = 0x91;
 const MUTABLE_FINISHED: u8 = 0x92;
-const BLOB_RANGE_FETCH: u8 = 0xa1;
-const BLOB_RANGE: u8 = 0xa2;
-const BLOB_RANGE_RESULT: u8 = 0xa5;
-const BLOB_RANGE_RESULT_ACK: u8 = 0xa6;
-const BLOB_CARRIER_FINISH: u8 = 0xb1;
-const BLOB_CARRIER_FINISHED: u8 = 0xb2;
 const BRIDGE_HELLO: u8 = 0xc1;
 const BRIDGE_HELLO_ACK: u8 = 0xc2;
 const BRIDGE_ROUTE_OFFER: u8 = 0xc3;
@@ -96,10 +89,7 @@ const CHANGE_TURN_FINISHED_V1: u8 = 0xd5;
 const BLOB_STREAM_PLAN_V1: u8 = 0xe1;
 const BLOB_STREAM_PLAN_ACK_V1: u8 = 0xe2;
 pub(crate) const MAX_OBJECT_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_BLOB_RANGE_BYTES: usize = 16 * 1024;
 pub(crate) const BLOB_CONTENT_PROOF_BYTES: usize = 32;
-pub(crate) const BLOB_CUSTODY_CLAIM_FIELD_MAX_BYTES: usize = 1 + 2 + BLOB_CUSTODY_CLAIM_V1_BYTES;
-pub(crate) const BLOB_CUSTODY_DIGEST_FIELD_MAX_BYTES: usize = 1 + 32;
 pub(crate) const MAX_EVENT_INTEREST_SELECTORS: usize = 256;
 const MAX_EVENT_NAME_BYTES: usize = 128;
 pub(crate) const MAX_EVENT_INTEREST_BYTES: usize =
@@ -334,100 +324,6 @@ impl MutableTransferId {
             Self::State(id) => id.as_bytes(),
             Self::Record(id) => id.as_bytes(),
             Self::Blob(id) => id.as_bytes(),
-        }
-    }
-}
-
-/// Exact typed identity of one canonical encrypted Blob chunk carrier.
-///
-/// The fixed representation is the protocol `ObjectId` wire form
-/// `BlobChunk(2):u8 || digest:32`. No other object kind is accepted here.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) struct BlobObjectId([u8; 33]);
-
-impl BlobObjectId {
-    const BLOB_CHUNK_KIND: u8 = 2;
-
-    pub(crate) fn new(digest: [u8; 32]) -> Self {
-        let mut bytes = [0u8; 33];
-        bytes[0] = Self::BLOB_CHUNK_KIND;
-        bytes[1..].copy_from_slice(&digest);
-        Self(bytes)
-    }
-
-    pub(crate) const fn as_bytes(&self) -> &[u8; 33] {
-        &self.0
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, NodeError> {
-        if bytes.len() != 33 || bytes[0] != Self::BLOB_CHUNK_KIND {
-            return Err(NodeError::Protocol(
-                "Blob carrier object identifier differs".into(),
-            ));
-        }
-        let mut object = [0u8; 33];
-        object.copy_from_slice(bytes);
-        Ok(Self(object))
-    }
-}
-
-/// Sender outcome for one exact Blob carrier range request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BlobRangeDisposition {
-    Data,
-    Unavailable,
-}
-
-impl BlobRangeDisposition {
-    const fn encode(self) -> u8 {
-        match self {
-            Self::Data => 1,
-            Self::Unavailable => 2,
-        }
-    }
-
-    fn decode(value: u8) -> Result<Self, NodeError> {
-        match value {
-            1 => Ok(Self::Data),
-            2 => Ok(Self::Unavailable),
-            _ => Err(NodeError::Protocol(
-                "Blob range disposition is unknown".into(),
-            )),
-        }
-    }
-}
-
-/// Receiver outcome for one exact Blob carrier range response.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BlobRangeApplyDisposition {
-    Partial,
-    Complete,
-    Duplicate,
-    DeferredCapacity,
-    Unavailable,
-}
-
-impl BlobRangeApplyDisposition {
-    const fn encode(self) -> u8 {
-        match self {
-            Self::Partial => 1,
-            Self::Complete => 2,
-            Self::Duplicate => 3,
-            Self::DeferredCapacity => 4,
-            Self::Unavailable => 5,
-        }
-    }
-
-    fn decode(value: u8) -> Result<Self, NodeError> {
-        match value {
-            1 => Ok(Self::Partial),
-            2 => Ok(Self::Complete),
-            3 => Ok(Self::Duplicate),
-            4 => Ok(Self::DeferredCapacity),
-            5 => Ok(Self::Unavailable),
-            _ => Err(NodeError::Protocol(
-                "Blob range apply disposition is unknown".into(),
-            )),
         }
     }
 }
@@ -786,31 +682,26 @@ pub(crate) enum Frame {
         direction: EventDirection,
         id: MutableTransferId,
         bytes: Vec<u8>,
-        claim: Option<BlobCustodyClaimV1>,
     },
     MutableOffer {
         direction: EventDirection,
         id: MutableTransferId,
         bytes: Vec<u8>,
-        claim: Option<BlobCustodyClaimV1>,
     },
     MutableApplyResult {
         direction: EventDirection,
         id: MutableTransferId,
         disposition: MutableApplyDisposition,
-        custody_digest: Option<[u8; 32]>,
     },
     MutableFetchResult {
         direction: EventDirection,
         id: MutableTransferId,
         disposition: MutableApplyDisposition,
-        custody_digest: Option<[u8; 32]>,
     },
     MutableFetchResultAck {
         direction: EventDirection,
         id: MutableTransferId,
         disposition: MutableApplyDisposition,
-        custody_digest: Option<[u8; 32]>,
     },
     MutableFinish {
         class: MutableClass,
@@ -819,51 +710,6 @@ pub(crate) enum Frame {
     },
     MutableFinished {
         class: MutableClass,
-        direction: EventDirection,
-        remaining: u64,
-    },
-    BlobRangeFetch {
-        direction: EventDirection,
-        source_id: BlobTransferId,
-        object_id: BlobObjectId,
-        total_len: u64,
-        offset: u64,
-        requested_len: u32,
-        content_proof: [u8; BLOB_CONTENT_PROOF_BYTES],
-    },
-    BlobRange {
-        direction: EventDirection,
-        source_id: BlobTransferId,
-        object_id: BlobObjectId,
-        total_len: u64,
-        offset: u64,
-        requested_len: u32,
-        disposition: BlobRangeDisposition,
-        bytes: Vec<u8>,
-    },
-    BlobRangeResult {
-        direction: EventDirection,
-        source_id: BlobTransferId,
-        object_id: BlobObjectId,
-        total_len: u64,
-        offset: u64,
-        accepted_len: u32,
-        disposition: BlobRangeApplyDisposition,
-    },
-    BlobRangeResultAck {
-        direction: EventDirection,
-        source_id: BlobTransferId,
-        object_id: BlobObjectId,
-        total_len: u64,
-        offset: u64,
-        accepted_len: u32,
-        disposition: BlobRangeApplyDisposition,
-    },
-    BlobCarrierFinish {
-        direction: EventDirection,
-        remaining: u64,
-    },
-    BlobCarrierFinished {
         direction: EventDirection,
         remaining: u64,
     },
@@ -914,6 +760,9 @@ pub(crate) enum Frame {
     Stream(StreamFrame),
 }
 
+#[cfg(test)]
+mod retirement_tests;
+
 impl Frame {
     pub(crate) const fn serves_application_or_control_object(&self) -> bool {
         matches!(
@@ -925,19 +774,11 @@ impl Frame {
                 | Self::ControlOffer { .. }
                 | Self::MutableObject { .. }
                 | Self::MutableOffer { .. }
-                | Self::BlobRange { .. }
                 | Self::BridgeRouteOffer { .. }
         )
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>, NodeError> {
-        self.encode_with_v8_blob_fields(false)
-    }
-
-    fn encode_with_v8_blob_fields(
-        &self,
-        include_v8_blob_fields: bool,
-    ) -> Result<Vec<u8>, NodeError> {
         let mut output = Vec::new();
         output.extend_from_slice(MAGIC);
         match self {
@@ -1295,71 +1136,51 @@ impl Frame {
                 direction,
                 id,
                 bytes,
-                claim,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_OBJECT);
                 encode_mutable_id(&mut output, *direction, *id);
                 encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "mutable object")?;
-                encode_blob_claim_field(&mut output, *id, claim.as_ref(), include_v8_blob_fields)?;
             }
             Self::MutableOffer {
                 direction,
                 id,
                 bytes,
-                claim,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_OFFER);
                 encode_mutable_id(&mut output, *direction, *id);
                 encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "mutable offer")?;
-                encode_blob_claim_field(&mut output, *id, claim.as_ref(), include_v8_blob_fields)?;
             }
             Self::MutableApplyResult {
                 direction,
                 id,
                 disposition,
-                custody_digest,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_APPLY_RESULT);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
-                encode_blob_digest_field(
-                    &mut output,
-                    *id,
-                    custody_digest.as_ref(),
-                    include_v8_blob_fields,
-                )?;
             }
             Self::MutableFetchResult {
                 direction,
                 id,
                 disposition,
-                custody_digest,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_FETCH_RESULT);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
-                encode_blob_digest_field(
-                    &mut output,
-                    *id,
-                    custody_digest.as_ref(),
-                    include_v8_blob_fields,
-                )?;
             }
             Self::MutableFetchResultAck {
                 direction,
                 id,
                 disposition,
-                custody_digest,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_FETCH_RESULT_ACK);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
-                encode_blob_digest_field(
-                    &mut output,
-                    *id,
-                    custody_digest.as_ref(),
-                    include_v8_blob_fields,
-                )?;
             }
             Self::MutableFinish {
                 class,
@@ -1379,110 +1200,6 @@ impl Frame {
                 encode_mutable_lane(&mut output, *class, *direction);
                 encode_mutable_remaining(&mut output, *remaining)?;
             }
-            Self::BlobRangeFetch {
-                direction,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                requested_len,
-                content_proof,
-            } => {
-                output.push(BLOB_RANGE_FETCH);
-                encode_blob_range_tuple(
-                    &mut output,
-                    *direction,
-                    *source_id,
-                    *object_id,
-                    *total_len,
-                    *offset,
-                    *requested_len,
-                )?;
-                output.extend_from_slice(content_proof);
-            }
-            Self::BlobRange {
-                direction,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                requested_len,
-                disposition,
-                bytes,
-            } => {
-                output.push(BLOB_RANGE);
-                encode_blob_range_tuple(
-                    &mut output,
-                    *direction,
-                    *source_id,
-                    *object_id,
-                    *total_len,
-                    *offset,
-                    *requested_len,
-                )?;
-                output.push(disposition.encode());
-                encode_blob_range_payload(&mut output, *disposition, *requested_len, bytes)?;
-            }
-            Self::BlobRangeResult {
-                direction,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                accepted_len,
-                disposition,
-            } => {
-                output.push(BLOB_RANGE_RESULT);
-                encode_blob_range_result(
-                    &mut output,
-                    *direction,
-                    *source_id,
-                    *object_id,
-                    *total_len,
-                    *offset,
-                    *accepted_len,
-                    *disposition,
-                )?;
-            }
-            Self::BlobRangeResultAck {
-                direction,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                accepted_len,
-                disposition,
-            } => {
-                output.push(BLOB_RANGE_RESULT_ACK);
-                encode_blob_range_result(
-                    &mut output,
-                    *direction,
-                    *source_id,
-                    *object_id,
-                    *total_len,
-                    *offset,
-                    *accepted_len,
-                    *disposition,
-                )?;
-            }
-            Self::BlobCarrierFinish {
-                direction,
-                remaining,
-            } => encode_blob_carrier_finish(
-                &mut output,
-                BLOB_CARRIER_FINISH,
-                *direction,
-                *remaining,
-            )?,
-            Self::BlobCarrierFinished {
-                direction,
-                remaining,
-            } => encode_blob_carrier_finish(
-                &mut output,
-                BLOB_CARRIER_FINISHED,
-                *direction,
-                *remaining,
-            )?,
             Self::BridgeHello { enabled } => {
                 output.push(BRIDGE_HELLO);
                 output.push(u8::from(*enabled));
@@ -1587,11 +1304,7 @@ impl Frame {
                 "Blob stream plan requires semantic v9".into(),
             ));
         }
-        if semantic_version >= crate::event_pages::SEMANTIC_PROTOCOL_V8 {
-            self.encode_with_v8_blob_fields(true)
-        } else {
-            self.encode()
-        }
+        self.encode()
     }
 
     #[allow(dead_code)] // Activated by the profile-5 runtime driver.
@@ -1643,82 +1356,7 @@ impl Frame {
                 "semantic session rejected a v9-only mechanics frame".into(),
             ));
         }
-        if semantic_version >= crate::event_pages::SEMANTIC_PROTOCOL_V8 {
-            Self::decode_v8_blob_fields(input)
-        } else {
-            Self::decode(input)
-        }
-    }
-
-    fn decode_v8_blob_fields(input: &[u8]) -> Result<Self, NodeError> {
-        if input.len() < 5 || &input[..4] != MAGIC {
-            return Err(NodeError::Protocol(
-                "invalid mechanics frame version".into(),
-            ));
-        }
-        let tag = input[4];
-        let body = &input[5..];
-        match tag {
-            MUTABLE_OBJECT | MUTABLE_OFFER => {
-                let (direction, id, body) = decode_mutable_id(body)?;
-                if id.class() != MutableClass::Blob {
-                    return Self::decode(input);
-                }
-                let (bytes, trailing) =
-                    decode_leading_bytes(body, MAX_OBJECT_BYTES, "mutable object")?;
-                let claim = decode_blob_claim_field(trailing)?;
-                if tag == MUTABLE_OBJECT {
-                    Ok(Self::MutableObject {
-                        direction,
-                        id,
-                        bytes: bytes.to_vec(),
-                        claim,
-                    })
-                } else {
-                    Ok(Self::MutableOffer {
-                        direction,
-                        id,
-                        bytes: bytes.to_vec(),
-                        claim,
-                    })
-                }
-            }
-            MUTABLE_APPLY_RESULT | MUTABLE_FETCH_RESULT | MUTABLE_FETCH_RESULT_ACK => {
-                let (direction, id, body) = decode_mutable_id(body)?;
-                if id.class() != MutableClass::Blob {
-                    return Self::decode(input);
-                }
-                let Some((&disposition, trailing)) = body.split_first() else {
-                    return Err(NodeError::Protocol(
-                        "mutable Blob result disposition is missing".into(),
-                    ));
-                };
-                let disposition = MutableApplyDisposition::decode(disposition)?;
-                let custody_digest = decode_blob_digest_field(trailing)?;
-                match tag {
-                    MUTABLE_APPLY_RESULT => Ok(Self::MutableApplyResult {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    }),
-                    MUTABLE_FETCH_RESULT => Ok(Self::MutableFetchResult {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    }),
-                    MUTABLE_FETCH_RESULT_ACK => Ok(Self::MutableFetchResultAck {
-                        direction,
-                        id,
-                        disposition,
-                        custody_digest,
-                    }),
-                    _ => unreachable!("matched one of three result tags"),
-                }
-            }
-            _ => Self::decode(input),
-        }
+        Self::decode(input)
     }
 
     const fn is_v7_only(&self) -> bool {
@@ -2098,25 +1736,25 @@ impl Frame {
             }
             MUTABLE_OBJECT | MUTABLE_OFFER => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 let bytes = decode_bytes(body, MAX_OBJECT_BYTES, "mutable object")?.to_vec();
                 if tag == MUTABLE_OBJECT {
                     Ok(Self::MutableObject {
                         direction,
                         id,
                         bytes,
-                        claim: None,
                     })
                 } else {
                     Ok(Self::MutableOffer {
                         direction,
                         id,
                         bytes,
-                        claim: None,
                     })
                 }
             }
             MUTABLE_APPLY_RESULT => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 if body.len() != 1 {
                     return Err(NodeError::Protocol(
                         "mutable apply result frame differs".into(),
@@ -2126,11 +1764,11 @@ impl Frame {
                     direction,
                     id,
                     disposition: MutableApplyDisposition::decode(body[0])?,
-                    custody_digest: None,
                 })
             }
             MUTABLE_FETCH_RESULT | MUTABLE_FETCH_RESULT_ACK => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 if body.len() != 1 {
                     return Err(NodeError::Protocol(
                         "mutable fetch result frame differs".into(),
@@ -2142,14 +1780,12 @@ impl Frame {
                         direction,
                         id,
                         disposition,
-                        custody_digest: None,
                     })
                 } else {
                     Ok(Self::MutableFetchResultAck {
                         direction,
                         id,
                         disposition,
-                        custody_digest: None,
                     })
                 }
             }
@@ -2165,88 +1801,6 @@ impl Frame {
                 } else {
                     Ok(Self::MutableFinished {
                         class,
-                        direction,
-                        remaining,
-                    })
-                }
-            }
-            BLOB_RANGE_FETCH => {
-                let (direction, source_id, object_id, total_len, offset, requested_len, body) =
-                    decode_blob_range_tuple(body)?;
-                if body.len() != BLOB_CONTENT_PROOF_BYTES {
-                    return Err(NodeError::Protocol(
-                        "Blob range fetch content proof length differs".into(),
-                    ));
-                }
-                let content_proof = body.try_into().map_err(|_| {
-                    NodeError::Protocol("Blob range fetch content proof length differs".into())
-                })?;
-                Ok(Self::BlobRangeFetch {
-                    direction,
-                    source_id,
-                    object_id,
-                    total_len,
-                    offset,
-                    requested_len,
-                    content_proof,
-                })
-            }
-            BLOB_RANGE => {
-                let (direction, source_id, object_id, total_len, offset, requested_len, body) =
-                    decode_blob_range_tuple(body)?;
-                let Some((&encoded_disposition, body)) = body.split_first() else {
-                    return Err(NodeError::Protocol(
-                        "Blob range disposition is missing".into(),
-                    ));
-                };
-                let disposition = BlobRangeDisposition::decode(encoded_disposition)?;
-                let bytes = decode_bytes(body, MAX_BLOB_RANGE_BYTES, "Blob range")?.to_vec();
-                validate_blob_range_payload(disposition, requested_len, &bytes)?;
-                Ok(Self::BlobRange {
-                    direction,
-                    source_id,
-                    object_id,
-                    total_len,
-                    offset,
-                    requested_len,
-                    disposition,
-                    bytes,
-                })
-            }
-            BLOB_RANGE_RESULT | BLOB_RANGE_RESULT_ACK => {
-                let (direction, source_id, object_id, total_len, offset, accepted_len, disposition) =
-                    decode_blob_range_result(body)?;
-                if tag == BLOB_RANGE_RESULT {
-                    Ok(Self::BlobRangeResult {
-                        direction,
-                        source_id,
-                        object_id,
-                        total_len,
-                        offset,
-                        accepted_len,
-                        disposition,
-                    })
-                } else {
-                    Ok(Self::BlobRangeResultAck {
-                        direction,
-                        source_id,
-                        object_id,
-                        total_len,
-                        offset,
-                        accepted_len,
-                        disposition,
-                    })
-                }
-            }
-            BLOB_CARRIER_FINISH | BLOB_CARRIER_FINISHED => {
-                let (direction, remaining) = decode_blob_carrier_finish(body)?;
-                if tag == BLOB_CARRIER_FINISH {
-                    Ok(Self::BlobCarrierFinish {
-                        direction,
-                        remaining,
-                    })
-                } else {
-                    Ok(Self::BlobCarrierFinished {
                         direction,
                         remaining,
                     })
@@ -2578,293 +2132,6 @@ fn decode_bridge_remaining(body: &[u8]) -> Result<u64, NodeError> {
     Ok(remaining)
 }
 
-fn encode_blob_range_tuple(
-    output: &mut Vec<u8>,
-    direction: EventDirection,
-    source_id: BlobTransferId,
-    object_id: BlobObjectId,
-    total_len: u64,
-    offset: u64,
-    requested_len: u32,
-) -> Result<(), NodeError> {
-    validate_blob_range_bounds(total_len, offset, requested_len)?;
-    output.push(direction.encode());
-    output.extend_from_slice(source_id.as_bytes());
-    output.extend_from_slice(object_id.as_bytes());
-    output.extend_from_slice(&total_len.to_be_bytes());
-    output.extend_from_slice(&offset.to_be_bytes());
-    output.extend_from_slice(&requested_len.to_be_bytes());
-    Ok(())
-}
-
-type DecodedBlobRangeTuple<'a> = (
-    EventDirection,
-    BlobTransferId,
-    BlobObjectId,
-    u64,
-    u64,
-    u32,
-    &'a [u8],
-);
-
-fn decode_blob_range_tuple(input: &[u8]) -> Result<DecodedBlobRangeTuple<'_>, NodeError> {
-    let (direction, mut body) = decode_direction(input)?;
-    let source = take_exact(&mut body, 32, "Blob source transfer identifier")?;
-    let object = take_exact(&mut body, 33, "Blob carrier object identifier")?;
-    let total = take_exact(&mut body, 8, "Blob carrier total length")?;
-    let offset = take_exact(&mut body, 8, "Blob range offset")?;
-    let requested = take_exact(&mut body, 4, "Blob requested range length")?;
-    let source_id = BlobTransferId::new(source.try_into().map_err(|_| {
-        NodeError::Protocol("Blob source transfer identifier length differs".into())
-    })?);
-    let object_id = BlobObjectId::decode(object)?;
-    let total_len = u64::from_be_bytes(
-        total
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob carrier total length differs".into()))?,
-    );
-    let offset = u64::from_be_bytes(
-        offset
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob range offset differs".into()))?,
-    );
-    let requested_len = u32::from_be_bytes(
-        requested
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob requested range length differs".into()))?,
-    );
-    validate_blob_range_bounds(total_len, offset, requested_len)?;
-    Ok((
-        direction,
-        source_id,
-        object_id,
-        total_len,
-        offset,
-        requested_len,
-        body,
-    ))
-}
-
-fn validate_blob_range_bounds(
-    total_len: u64,
-    offset: u64,
-    requested_len: u32,
-) -> Result<(), NodeError> {
-    if total_len == 0 {
-        return Err(NodeError::Protocol(
-            "Blob carrier total length is zero".into(),
-        ));
-    }
-    if requested_len == 0 || requested_len as usize > MAX_BLOB_RANGE_BYTES {
-        return Err(NodeError::Protocol(format!(
-            "Blob requested range length must be 1..={MAX_BLOB_RANGE_BYTES} bytes"
-        )));
-    }
-    if offset >= total_len
-        || offset
-            .checked_add(u64::from(requested_len))
-            .is_none_or(|end| end > total_len)
-    {
-        return Err(NodeError::Protocol(
-            "Blob requested range exceeds the carrier length".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn encode_blob_range_payload(
-    output: &mut Vec<u8>,
-    disposition: BlobRangeDisposition,
-    requested_len: u32,
-    bytes: &[u8],
-) -> Result<(), NodeError> {
-    validate_blob_range_payload(disposition, requested_len, bytes)?;
-    encode_bytes(output, bytes, MAX_BLOB_RANGE_BYTES, "Blob range")
-}
-
-fn validate_blob_range_payload(
-    disposition: BlobRangeDisposition,
-    requested_len: u32,
-    bytes: &[u8],
-) -> Result<(), NodeError> {
-    match disposition {
-        BlobRangeDisposition::Data
-            if bytes.len()
-                == usize::try_from(requested_len).expect("u32 range length fits usize") =>
-        {
-            Ok(())
-        }
-        BlobRangeDisposition::Unavailable if bytes.is_empty() => Ok(()),
-        BlobRangeDisposition::Data => Err(NodeError::Protocol(
-            "Blob Data range length differs from the exact request".into(),
-        )),
-        BlobRangeDisposition::Unavailable => Err(NodeError::Protocol(
-            "unavailable Blob range must have an empty payload".into(),
-        )),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn encode_blob_range_result(
-    output: &mut Vec<u8>,
-    direction: EventDirection,
-    source_id: BlobTransferId,
-    object_id: BlobObjectId,
-    total_len: u64,
-    offset: u64,
-    accepted_len: u32,
-    disposition: BlobRangeApplyDisposition,
-) -> Result<(), NodeError> {
-    validate_blob_range_result(total_len, offset, accepted_len, disposition)?;
-    output.push(direction.encode());
-    output.extend_from_slice(source_id.as_bytes());
-    output.extend_from_slice(object_id.as_bytes());
-    output.extend_from_slice(&total_len.to_be_bytes());
-    output.extend_from_slice(&offset.to_be_bytes());
-    output.extend_from_slice(&accepted_len.to_be_bytes());
-    output.push(disposition.encode());
-    Ok(())
-}
-
-type DecodedBlobRangeResult = (
-    EventDirection,
-    BlobTransferId,
-    BlobObjectId,
-    u64,
-    u64,
-    u32,
-    BlobRangeApplyDisposition,
-);
-
-fn decode_blob_range_result(input: &[u8]) -> Result<DecodedBlobRangeResult, NodeError> {
-    if input.len() != 87 {
-        return Err(NodeError::Protocol(
-            "Blob range result length differs".into(),
-        ));
-    }
-    let (direction, mut body) = decode_direction(input)?;
-    let source = take_exact(&mut body, 32, "Blob source transfer identifier")?;
-    let object = take_exact(&mut body, 33, "Blob carrier object identifier")?;
-    let total = take_exact(&mut body, 8, "Blob carrier total length")?;
-    let offset = take_exact(&mut body, 8, "Blob range offset")?;
-    let accepted = take_exact(&mut body, 4, "Blob accepted range length")?;
-    let disposition = BlobRangeApplyDisposition::decode(body[0])?;
-    let source_id = BlobTransferId::new(source.try_into().map_err(|_| {
-        NodeError::Protocol("Blob source transfer identifier length differs".into())
-    })?);
-    let object_id = BlobObjectId::decode(object)?;
-    let total_len = u64::from_be_bytes(
-        total
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob carrier total length differs".into()))?,
-    );
-    let offset = u64::from_be_bytes(
-        offset
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob range offset differs".into()))?,
-    );
-    let accepted_len = u32::from_be_bytes(
-        accepted
-            .try_into()
-            .map_err(|_| NodeError::Protocol("Blob accepted range length differs".into()))?,
-    );
-    validate_blob_range_result(total_len, offset, accepted_len, disposition)?;
-    Ok((
-        direction,
-        source_id,
-        object_id,
-        total_len,
-        offset,
-        accepted_len,
-        disposition,
-    ))
-}
-
-fn validate_blob_range_result(
-    total_len: u64,
-    offset: u64,
-    accepted_len: u32,
-    disposition: BlobRangeApplyDisposition,
-) -> Result<(), NodeError> {
-    if total_len == 0 || offset >= total_len {
-        return Err(NodeError::Protocol(
-            "Blob range result bounds differ".into(),
-        ));
-    }
-    match disposition {
-        BlobRangeApplyDisposition::Partial | BlobRangeApplyDisposition::Complete
-            if accepted_len == 0 || accepted_len as usize > MAX_BLOB_RANGE_BYTES =>
-        {
-            return Err(NodeError::Protocol(format!(
-                "accepted Blob range length must be 1..={MAX_BLOB_RANGE_BYTES} bytes"
-            )));
-        }
-        BlobRangeApplyDisposition::Duplicate
-        | BlobRangeApplyDisposition::DeferredCapacity
-        | BlobRangeApplyDisposition::Unavailable
-            if accepted_len != 0 =>
-        {
-            return Err(NodeError::Protocol(
-                "non-writing Blob range result must accept zero bytes".into(),
-            ));
-        }
-        _ => {}
-    }
-    let end = offset
-        .checked_add(u64::from(accepted_len))
-        .ok_or_else(|| NodeError::Protocol("Blob accepted range end overflows".into()))?;
-    if end > total_len {
-        return Err(NodeError::Protocol(
-            "accepted Blob range exceeds the carrier length".into(),
-        ));
-    }
-    match disposition {
-        BlobRangeApplyDisposition::Partial if end >= total_len => Err(NodeError::Protocol(
-            "partial Blob range result reaches the carrier end".into(),
-        )),
-        BlobRangeApplyDisposition::Complete if end != total_len => Err(NodeError::Protocol(
-            "complete Blob range result does not reach the carrier end".into(),
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn encode_blob_carrier_finish(
-    output: &mut Vec<u8>,
-    tag: u8,
-    direction: EventDirection,
-    remaining: u64,
-) -> Result<(), NodeError> {
-    if remaining > MAX_CARDINALITY_LIMIT as u64 {
-        return Err(NodeError::Protocol(
-            "Blob carrier remaining count exceeds the selected cardinality bound".into(),
-        ));
-    }
-    output.push(tag);
-    output.push(direction.encode());
-    output.extend_from_slice(&remaining.to_be_bytes());
-    Ok(())
-}
-
-fn decode_blob_carrier_finish(body: &[u8]) -> Result<(EventDirection, u64), NodeError> {
-    let (direction, body) = decode_direction(body)?;
-    if body.len() != 8 {
-        return Err(NodeError::Protocol(
-            "Blob carrier remaining count length differs".into(),
-        ));
-    }
-    let remaining =
-        u64::from_be_bytes(body.try_into().map_err(|_| {
-            NodeError::Protocol("Blob carrier remaining count length differs".into())
-        })?);
-    if remaining > MAX_CARDINALITY_LIMIT as u64 {
-        return Err(NodeError::Protocol(
-            "Blob carrier remaining count exceeds the selected cardinality bound".into(),
-        ));
-    }
-    Ok((direction, remaining))
-}
-
 fn encode_v3_finish(
     output: &mut Vec<u8>,
     tag: u8,
@@ -3171,6 +2438,15 @@ fn take_exact<'a>(input: &mut &'a [u8], length: usize, label: &str) -> Result<&'
     Ok(head)
 }
 
+fn require_mutable_source_class(id: MutableTransferId) -> Result<(), NodeError> {
+    if id.class() == MutableClass::Blob {
+        return Err(NodeError::Protocol(
+            "Blob requires the native stream lane".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn encode_mutable_lane(output: &mut Vec<u8>, class: MutableClass, direction: EventDirection) {
     output.push(class.encode());
     output.push(direction.encode());
@@ -3272,116 +2548,6 @@ fn encode_bytes(
     Ok(())
 }
 
-fn encode_blob_claim_field(
-    output: &mut Vec<u8>,
-    id: MutableTransferId,
-    claim: Option<&BlobCustodyClaimV1>,
-    include_v8_blob_fields: bool,
-) -> Result<(), NodeError> {
-    if id.class() != MutableClass::Blob {
-        if claim.is_some() {
-            return Err(NodeError::Protocol(
-                "Blob custody claim crossed mutable classes".into(),
-            ));
-        }
-        return Ok(());
-    }
-    if !include_v8_blob_fields {
-        if claim.is_some() {
-            return Err(NodeError::Protocol(
-                "Blob custody claim requires semantic v8".into(),
-            ));
-        }
-        return Ok(());
-    }
-    match claim {
-        None => output.push(0),
-        Some(claim) => {
-            output.push(1);
-            output.extend_from_slice(
-                &u16::try_from(BLOB_CUSTODY_CLAIM_V1_BYTES)
-                    .expect("fixed Blob custody claim length fits u16")
-                    .to_be_bytes(),
-            );
-            output.extend_from_slice(&claim.encode());
-        }
-    }
-    Ok(())
-}
-
-fn decode_blob_claim_field(input: &[u8]) -> Result<Option<BlobCustodyClaimV1>, NodeError> {
-    match input {
-        [0] => Ok(None),
-        [1, length @ ..] if length.len() >= 2 => {
-            let encoded_len = u16::from_be_bytes([length[0], length[1]]) as usize;
-            let encoded = &length[2..];
-            if encoded_len != BLOB_CUSTODY_CLAIM_V1_BYTES || encoded.len() != encoded_len {
-                return Err(NodeError::Protocol(
-                    "v8 Blob custody claim length differs".into(),
-                ));
-            }
-            BlobCustodyClaimV1::decode(encoded)
-                .map(Some)
-                .map_err(|_| NodeError::Protocol("v8 Blob custody claim is invalid".into()))
-        }
-        [] => Err(NodeError::Protocol(
-            "v8 Blob custody claim presence is missing".into(),
-        )),
-        _ => Err(NodeError::Protocol(
-            "v8 Blob custody claim field differs".into(),
-        )),
-    }
-}
-
-fn encode_blob_digest_field(
-    output: &mut Vec<u8>,
-    id: MutableTransferId,
-    digest: Option<&[u8; 32]>,
-    include_v8_blob_fields: bool,
-) -> Result<(), NodeError> {
-    if id.class() != MutableClass::Blob {
-        if digest.is_some() {
-            return Err(NodeError::Protocol(
-                "Blob custody digest crossed mutable classes".into(),
-            ));
-        }
-        return Ok(());
-    }
-    if !include_v8_blob_fields {
-        if digest.is_some() {
-            return Err(NodeError::Protocol(
-                "Blob custody digest requires semantic v8".into(),
-            ));
-        }
-        return Ok(());
-    }
-    match digest {
-        None => output.push(0),
-        Some(digest) => {
-            output.push(1);
-            output.extend_from_slice(digest);
-        }
-    }
-    Ok(())
-}
-
-fn decode_blob_digest_field(input: &[u8]) -> Result<Option<[u8; 32]>, NodeError> {
-    match input {
-        [0] => Ok(None),
-        [1, digest @ ..] if digest.len() == 32 => {
-            Ok(Some(digest.try_into().map_err(|_| {
-                NodeError::Protocol("v8 Blob custody digest length differs".into())
-            })?))
-        }
-        [] => Err(NodeError::Protocol(
-            "v8 Blob custody digest presence is missing".into(),
-        )),
-        _ => Err(NodeError::Protocol(
-            "v8 Blob custody digest field differs".into(),
-        )),
-    }
-}
-
 fn decode_bytes<'a>(input: &'a [u8], maximum: usize, label: &str) -> Result<&'a [u8], NodeError> {
     if input.len() < 4 {
         return Err(NodeError::Protocol(
@@ -3465,7 +2631,6 @@ mod tests {
         let record_id = MutableTransferId::Record(RecordTransferId::new([0x77; 32]));
         let blob_source = BlobTransferId::new([0x88; 32]);
         let blob_id = MutableTransferId::Blob(blob_source);
-        let blob_object = BlobObjectId::new([0x99; 32]);
         let blob_interest = BlobInterest::new(vec![BlobInterestSelector::new(
             Topic::new("blob").expect("Blob topic"),
             Scope::new("mission/blob").expect("Blob scope"),
@@ -3667,31 +2832,26 @@ mod tests {
                 direction: to_initiator,
                 id: state_id,
                 bytes: b"state".to_vec(),
-                claim: None,
             },
             Frame::MutableOffer {
                 direction: to_responder,
                 id: record_id,
                 bytes: b"record".to_vec(),
-                claim: None,
             },
             Frame::MutableApplyResult {
                 direction: to_responder,
                 id: record_id,
                 disposition: MutableApplyDisposition::Inserted,
-                custody_digest: None,
             },
             Frame::MutableFetchResult {
                 direction: to_initiator,
                 id: state_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFetchResultAck {
                 direction: to_initiator,
                 id: state_id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             },
             Frame::MutableFinish {
                 class: MutableClass::Record,
@@ -3706,61 +2866,6 @@ mod tests {
             Frame::MutableFetch {
                 direction: to_initiator,
                 id: blob_id,
-            },
-            Frame::BlobRangeFetch {
-                direction: to_initiator,
-                source_id: blob_source,
-                object_id: blob_object,
-                total_len: 8,
-                offset: 0,
-                requested_len: 4,
-                content_proof: [0xaa; BLOB_CONTENT_PROOF_BYTES],
-            },
-            Frame::BlobRange {
-                direction: to_initiator,
-                source_id: blob_source,
-                object_id: blob_object,
-                total_len: 8,
-                offset: 0,
-                requested_len: 4,
-                disposition: BlobRangeDisposition::Data,
-                bytes: vec![1, 2, 3, 4],
-            },
-            Frame::BlobRange {
-                direction: to_initiator,
-                source_id: blob_source,
-                object_id: blob_object,
-                total_len: 8,
-                offset: 4,
-                requested_len: 4,
-                disposition: BlobRangeDisposition::Unavailable,
-                bytes: Vec::new(),
-            },
-            Frame::BlobRangeResult {
-                direction: to_initiator,
-                source_id: blob_source,
-                object_id: blob_object,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 4,
-                disposition: BlobRangeApplyDisposition::Partial,
-            },
-            Frame::BlobRangeResultAck {
-                direction: to_initiator,
-                source_id: blob_source,
-                object_id: blob_object,
-                total_len: 8,
-                offset: 4,
-                accepted_len: 4,
-                disposition: BlobRangeApplyDisposition::Complete,
-            },
-            Frame::BlobCarrierFinish {
-                direction: to_initiator,
-                remaining: 1,
-            },
-            Frame::BlobCarrierFinished {
-                direction: to_initiator,
-                remaining: 0,
             },
             Frame::BridgeHello { enabled: true },
             Frame::BridgeHelloAck { enabled: false },
@@ -3831,7 +2936,6 @@ mod tests {
                 direction: EventDirection::ToSessionResponder,
                 id,
                 disposition,
-                custody_digest: None,
             };
             let encoded = frame.encode().expect("encode mutable apply result");
             assert_eq!(encoded.last().copied(), Some(encoded_outcome));
@@ -3842,7 +2946,6 @@ mod tests {
             direction: EventDirection::ToSessionResponder,
             id,
             disposition: MutableApplyDisposition::Inserted,
-            custody_digest: None,
         }
         .encode()
         .expect("encode mutable apply result");
@@ -3862,13 +2965,11 @@ mod tests {
                 direction: EventDirection::ToSessionInitiator,
                 id,
                 disposition,
-                custody_digest: None,
             };
             let ack = Frame::MutableFetchResultAck {
                 direction: EventDirection::ToSessionInitiator,
                 id,
                 disposition,
-                custody_digest: None,
             };
             let encoded_result = result.encode().expect("encode mutable fetch result");
             let encoded_ack = ack.encode().expect("encode mutable fetch result ack");
@@ -3891,7 +2992,6 @@ mod tests {
             direction: EventDirection::ToSessionInitiator,
             id,
             disposition: MutableApplyDisposition::DeferredCapacity,
-            custody_digest: None,
         };
         let encoded = result.encode().expect("encode exact fetch-result tuple");
 
@@ -3903,7 +3003,6 @@ mod tests {
                 direction: EventDirection::ToSessionInitiator,
                 id,
                 disposition: MutableApplyDisposition::DeferredCapacity,
-                custody_digest: None,
             }
         );
 
@@ -3950,7 +3049,7 @@ mod tests {
     }
 
     #[test]
-    fn blob_source_class_and_chunk_object_id_are_exactly_typed() {
+    fn blob_source_class_and_inventory_are_exactly_typed() {
         let source = BlobTransferId::new([0x5b; 32]);
         let frame = Frame::MutableFetch {
             direction: EventDirection::ToSessionInitiator,
@@ -3990,28 +3089,6 @@ mod tests {
                 source_frame
             );
         }
-
-        let object = BlobObjectId::new([0x6c; 32]);
-        assert_eq!(object.as_bytes()[0], 2);
-        assert_eq!(&object.as_bytes()[1..], &[0x6c; 32]);
-
-        let mut wrong_kind = Frame::BlobRangeFetch {
-            direction: EventDirection::ToSessionInitiator,
-            source_id: source,
-            object_id: object,
-            total_len: 1,
-            offset: 0,
-            requested_len: 1,
-            content_proof: [0x6d; BLOB_CONTENT_PROOF_BYTES],
-        }
-        .encode()
-        .expect("encode Blob fetch");
-        assert_eq!(wrong_kind.len(), 123);
-        assert_eq!(&wrong_kind[91..], &[0x6d; BLOB_CONTENT_PROOF_BYTES]);
-        wrong_kind[38] = 1;
-        assert!(Frame::decode(&wrong_kind).is_err());
-        wrong_kind[38] = 0xff;
-        assert!(Frame::decode(&wrong_kind).is_err());
 
         assert!(
             Frame::MutableInterest {
@@ -4084,245 +3161,6 @@ mod tests {
                 .expect("encode Blob interest proof");
         truncated_proof.pop();
         assert!(Frame::decode(&truncated_proof).is_err());
-    }
-
-    #[test]
-    fn blob_range_fetch_and_data_enforce_exact_bounded_ranges() {
-        let source_id = BlobTransferId::new([0x71; 32]);
-        let object_id = BlobObjectId::new([0x72; 32]);
-        let maximum = Frame::BlobRange {
-            direction: EventDirection::ToSessionInitiator,
-            source_id,
-            object_id,
-            total_len: MAX_BLOB_RANGE_BYTES as u64,
-            offset: 0,
-            requested_len: MAX_BLOB_RANGE_BYTES as u32,
-            disposition: BlobRangeDisposition::Data,
-            bytes: vec![0x73; MAX_BLOB_RANGE_BYTES],
-        };
-        let encoded = maximum.encode().expect("encode maximum Blob range");
-        assert_eq!(
-            Frame::decode(&encoded).expect("decode maximum Blob range"),
-            maximum
-        );
-
-        for invalid in [
-            Frame::BlobRangeFetch {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 0,
-                offset: 0,
-                requested_len: 1,
-                content_proof: [0x74; BLOB_CONTENT_PROOF_BYTES],
-            },
-            Frame::BlobRangeFetch {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 1,
-                offset: 0,
-                requested_len: 0,
-                content_proof: [0x74; BLOB_CONTENT_PROOF_BYTES],
-            },
-            Frame::BlobRangeFetch {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: MAX_BLOB_RANGE_BYTES as u64 + 1,
-                offset: 0,
-                requested_len: MAX_BLOB_RANGE_BYTES as u32 + 1,
-                content_proof: [0x74; BLOB_CONTENT_PROOF_BYTES],
-            },
-            Frame::BlobRangeFetch {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 4,
-                requested_len: 5,
-                content_proof: [0x74; BLOB_CONTENT_PROOF_BYTES],
-            },
-        ] {
-            assert!(invalid.encode().is_err());
-        }
-
-        assert!(
-            Frame::BlobRange {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 4,
-                offset: 0,
-                requested_len: 4,
-                disposition: BlobRangeDisposition::Data,
-                bytes: vec![0; 3],
-            }
-            .encode()
-            .is_err()
-        );
-        assert!(
-            Frame::BlobRange {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 4,
-                offset: 0,
-                requested_len: 4,
-                disposition: BlobRangeDisposition::Unavailable,
-                bytes: vec![0],
-            }
-            .encode()
-            .is_err()
-        );
-
-        let mut noncanonical = Frame::BlobRange {
-            direction: EventDirection::ToSessionInitiator,
-            source_id,
-            object_id,
-            total_len: 4,
-            offset: 0,
-            requested_len: 4,
-            disposition: BlobRangeDisposition::Data,
-            bytes: vec![0; 4],
-        }
-        .encode()
-        .expect("encode exact Blob range");
-        noncanonical[92..96].copy_from_slice(&3u32.to_be_bytes());
-        noncanonical.pop();
-        assert!(Frame::decode(&noncanonical).is_err());
-
-        let mut unknown = encoded;
-        unknown[91] = 0xff;
-        assert!(Frame::decode(&unknown).is_err());
-    }
-
-    #[test]
-    fn blob_range_result_and_ack_bind_exact_canonical_outcome() {
-        let source_id = BlobTransferId::new([0x81; 32]);
-        let object_id = BlobObjectId::new([0x82; 32]);
-        let cases = [
-            (BlobRangeApplyDisposition::Partial, 8, 0, 4),
-            (BlobRangeApplyDisposition::Complete, 8, 4, 4),
-            (BlobRangeApplyDisposition::Duplicate, 8, 0, 0),
-            (BlobRangeApplyDisposition::DeferredCapacity, 8, 0, 0),
-            (BlobRangeApplyDisposition::Unavailable, 8, 0, 0),
-        ];
-        for (disposition, total_len, offset, accepted_len) in cases {
-            let result = Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                accepted_len,
-                disposition,
-            };
-            let ack = Frame::BlobRangeResultAck {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len,
-                offset,
-                accepted_len,
-                disposition,
-            };
-            let encoded_result = result.encode().expect("encode Blob range result");
-            let encoded_ack = ack.encode().expect("encode Blob range result ack");
-            assert_eq!(encoded_result.len(), 92);
-            assert_eq!(encoded_ack.len(), 92);
-            assert_eq!(&encoded_result[5..], &encoded_ack[5..]);
-            assert_eq!(
-                Frame::decode(&encoded_result).expect("decode result"),
-                result
-            );
-            assert_eq!(Frame::decode(&encoded_ack).expect("decode ack"), ack);
-        }
-
-        for invalid in [
-            Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 0,
-                disposition: BlobRangeApplyDisposition::Partial,
-            },
-            Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 1,
-                disposition: BlobRangeApplyDisposition::Duplicate,
-            },
-            Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 1,
-                disposition: BlobRangeApplyDisposition::Unavailable,
-            },
-            Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 8,
-                disposition: BlobRangeApplyDisposition::Partial,
-            },
-            Frame::BlobRangeResult {
-                direction: EventDirection::ToSessionInitiator,
-                source_id,
-                object_id,
-                total_len: 8,
-                offset: 0,
-                accepted_len: 4,
-                disposition: BlobRangeApplyDisposition::Complete,
-            },
-        ] {
-            assert!(invalid.encode().is_err());
-        }
-
-        let mut unknown = Frame::BlobRangeResult {
-            direction: EventDirection::ToSessionInitiator,
-            source_id,
-            object_id,
-            total_len: 8,
-            offset: 4,
-            accepted_len: 4,
-            disposition: BlobRangeApplyDisposition::Complete,
-        }
-        .encode()
-        .expect("encode Blob result");
-        *unknown.last_mut().expect("disposition") = 0xff;
-        assert!(Frame::decode(&unknown).is_err());
-    }
-
-    #[test]
-    fn blob_carrier_finish_remaining_is_bounded_and_exact() {
-        let frame = Frame::BlobCarrierFinish {
-            direction: EventDirection::ToSessionInitiator,
-            remaining: MAX_CARDINALITY_LIMIT as u64,
-        };
-        let encoded = frame.encode().expect("encode Blob carrier finish");
-        assert_eq!(
-            Frame::decode(&encoded).expect("decode Blob carrier finish"),
-            frame
-        );
-        assert!(
-            Frame::BlobCarrierFinished {
-                direction: EventDirection::ToSessionInitiator,
-                remaining: MAX_CARDINALITY_LIMIT as u64 + 1,
-            }
-            .encode()
-            .is_err()
-        );
     }
 
     #[test]
@@ -4851,7 +3689,7 @@ mod tests {
         let digest = [2; 32];
         let schedule = schedule_digest(&scheduled);
         let frames = [
-            Frame::TransferProfileOffer(TransferProfileOfferV1::current()),
+            Frame::TransferProfileOffer(TransferProfileOfferV1::stream_v9()),
             Frame::EventTurnPlan(EventTurnPlanV1::Empty {
                 direction,
                 transfer_profile_digest: digest,
@@ -4903,216 +3741,6 @@ mod tests {
                 assert!(Frame::decode_for_semantic_version(&encoded, legacy_version).is_err());
             }
         }
-    }
-
-    fn literal_hex(encoded: &str) -> Vec<u8> {
-        assert_eq!(encoded.len() % 2, 0, "literal hexadecimal width");
-        (0..encoded.len())
-            .step_by(2)
-            .map(|offset| {
-                u8::from_str_radix(&encoded[offset..offset + 2], 16)
-                    .expect("literal hexadecimal byte")
-            })
-            .collect()
-    }
-
-    fn literal_blob_custody_claim() -> aster_mesh::BlobCustodyClaimV1 {
-        aster_mesh::BlobCustodyClaimV1::decode(&literal_hex("41535452424c30380001000800041111111111111111111111111111111111111111111111111111111111111111000000000000000001222222222222222222222222222222222222222222222222222222222222222200000000000000013333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000000100000000000000005555555555555555555555555555555500000000000000000000000000000000"))
-            .expect("literal canonical Blob custody claim")
-    }
-
-    #[test]
-    fn v8_blob_source_claim_field_is_exact_and_v1_through_v7_stay_unchanged() {
-        // Mutation caught: changing a legacy Blob/State/Record byte, omitting
-        // v8 presence/length framing, accepting duplicates, or crossing classes.
-        let id = MutableTransferId::Blob(BlobTransferId::new([0xaa; 32]));
-        let legacy = literal_hex(
-            "41534d01830302aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000178",
-        );
-        let durable = Frame::MutableOffer {
-            direction: EventDirection::ToSessionResponder,
-            id,
-            bytes: b"x".to_vec(),
-            claim: None,
-        };
-        for semantic_version in 1..=7 {
-            assert_eq!(
-                durable
-                    .encode_for_semantic_version(semantic_version)
-                    .expect("legacy durable Blob offer"),
-                legacy
-            );
-            assert_eq!(
-                Frame::decode_for_semantic_version(&legacy, semantic_version)
-                    .expect("legacy durable Blob offer decode"),
-                durable
-            );
-        }
-        let mut durable_v8 = legacy.clone();
-        durable_v8.push(0);
-        assert_eq!(
-            durable.encode_for_semantic_version(8).expect("v8 durable"),
-            durable_v8
-        );
-        assert_eq!(
-            Frame::decode_for_semantic_version(&durable_v8, 8).expect("decode v8 durable"),
-            durable
-        );
-        assert!(Frame::decode_for_semantic_version(&legacy, 8).is_err());
-
-        let claim = literal_blob_custody_claim();
-        let finite = Frame::MutableOffer {
-            direction: EventDirection::ToSessionResponder,
-            id,
-            bytes: b"x".to_vec(),
-            claim: Some(claim),
-        };
-        let mut finite_v8 = legacy.clone();
-        finite_v8.extend_from_slice(&[1, 0, 208]);
-        finite_v8.extend_from_slice(&claim.encode());
-        assert_eq!(
-            finite.encode_for_semantic_version(8).expect("v8 finite"),
-            finite_v8
-        );
-        assert_eq!(
-            Frame::decode_for_semantic_version(&finite_v8, 8).expect("decode v8 finite"),
-            finite
-        );
-        assert!(finite.encode_for_semantic_version(7).is_err());
-
-        let mut invalid_discriminator = legacy.clone();
-        invalid_discriminator.push(2);
-        assert!(Frame::decode_for_semantic_version(&invalid_discriminator, 8).is_err());
-        let mut wrong_length = finite_v8.clone();
-        let length_offset = legacy.len() + 1;
-        wrong_length[length_offset..length_offset + 2].copy_from_slice(&207u16.to_be_bytes());
-        assert!(Frame::decode_for_semantic_version(&wrong_length, 8).is_err());
-        let mut truncated = finite_v8.clone();
-        truncated.pop();
-        assert!(Frame::decode_for_semantic_version(&truncated, 8).is_err());
-        let mut duplicated = finite_v8.clone();
-        duplicated.extend_from_slice(&[1, 0, 208]);
-        duplicated.extend_from_slice(&claim.encode());
-        assert!(Frame::decode_for_semantic_version(&duplicated, 8).is_err());
-        let mut surplus = durable_v8.clone();
-        surplus.push(0);
-        assert!(Frame::decode_for_semantic_version(&surplus, 8).is_err());
-
-        for (class, id) in [
-            (
-                MutableClass::State,
-                MutableTransferId::State(StateTransferId::new([0x41; 32])),
-            ),
-            (
-                MutableClass::Record,
-                MutableTransferId::Record(RecordTransferId::new([0x42; 32])),
-            ),
-        ] {
-            assert_eq!(id.class(), class);
-            let frame = Frame::MutableObject {
-                direction: EventDirection::ToSessionInitiator,
-                id,
-                bytes: b"s".to_vec(),
-                claim: None,
-            };
-            assert_eq!(
-                frame.encode_for_semantic_version(8).expect("v8 non-Blob"),
-                frame.encode().expect("legacy non-Blob")
-            );
-        }
-    }
-
-    #[test]
-    fn v8_blob_settlement_digest_field_is_exact_and_class_scoped() {
-        // Mutation caught: omitting a digest presence byte, accepting an
-        // unknown/trailing field, or changing legacy/non-Blob result bytes.
-        let id = MutableTransferId::Blob(BlobTransferId::new([0xab; 32]));
-        let digest = [0xcd; 32];
-        type SettlementMaker = fn(MutableTransferId, Option<[u8; 32]>) -> Frame;
-        let makers: [SettlementMaker; 3] = [
-            |id, custody_digest| Frame::MutableApplyResult {
-                direction: EventDirection::ToSessionInitiator,
-                id,
-                disposition: MutableApplyDisposition::Inserted,
-                custody_digest,
-            },
-            |id, custody_digest| Frame::MutableFetchResult {
-                direction: EventDirection::ToSessionInitiator,
-                id,
-                disposition: MutableApplyDisposition::Inserted,
-                custody_digest,
-            },
-            |id, custody_digest| Frame::MutableFetchResultAck {
-                direction: EventDirection::ToSessionInitiator,
-                id,
-                disposition: MutableApplyDisposition::Inserted,
-                custody_digest,
-            },
-        ];
-        for make in makers {
-            let durable = make(id, None);
-            let legacy = durable.encode().expect("legacy settlement");
-            for semantic_version in 1..=7 {
-                assert_eq!(
-                    durable
-                        .encode_for_semantic_version(semantic_version)
-                        .expect("legacy durable settlement"),
-                    legacy
-                );
-            }
-            let mut durable_v8 = legacy.clone();
-            durable_v8.push(0);
-            assert_eq!(
-                durable
-                    .encode_for_semantic_version(8)
-                    .expect("v8 durable result"),
-                durable_v8
-            );
-            assert_eq!(
-                Frame::decode_for_semantic_version(&durable_v8, 8)
-                    .expect("decode v8 durable result"),
-                durable
-            );
-
-            let finite = make(id, Some(digest));
-            let mut finite_v8 = legacy.clone();
-            finite_v8.push(1);
-            finite_v8.extend_from_slice(&digest);
-            assert_eq!(
-                finite
-                    .encode_for_semantic_version(8)
-                    .expect("v8 finite result"),
-                finite_v8
-            );
-            assert_eq!(
-                Frame::decode_for_semantic_version(&finite_v8, 8).expect("decode v8 finite result"),
-                finite
-            );
-            assert!(finite.encode_for_semantic_version(7).is_err());
-
-            let mut invalid_discriminator = legacy.clone();
-            invalid_discriminator.push(2);
-            assert!(Frame::decode_for_semantic_version(&invalid_discriminator, 8).is_err());
-            let mut truncated = finite_v8.clone();
-            truncated.pop();
-            assert!(Frame::decode_for_semantic_version(&truncated, 8).is_err());
-            let mut surplus = durable_v8.clone();
-            surplus.push(0);
-            assert!(Frame::decode_for_semantic_version(&surplus, 8).is_err());
-        }
-
-        let state = Frame::MutableApplyResult {
-            direction: EventDirection::ToSessionResponder,
-            id: MutableTransferId::State(StateTransferId::new([0x51; 32])),
-            disposition: MutableApplyDisposition::Duplicate,
-            custody_digest: None,
-        };
-        assert_eq!(
-            state
-                .encode_for_semantic_version(8)
-                .expect("v8 State result"),
-            state.encode().expect("legacy State result")
-        );
     }
 
     #[test]

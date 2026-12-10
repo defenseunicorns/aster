@@ -63,15 +63,6 @@ pub(crate) use aster_mesh::{
 pub(crate) type EventPagesError = aster_mesh::TransferProfileError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum LegacyDifference {
-    Exact {
-        difference_count: u32,
-        set_commitment: [u8; 32],
-    },
-    Blind,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum EventTurnPlanV1 {
     PageActive {
         direction: EventDirection,
@@ -86,11 +77,6 @@ pub(crate) enum EventTurnPlanV1 {
         transfer_profile_digest: [u8; 32],
         scheduled_count: u32,
         unscheduled_count: u32,
-    },
-    LegacyActive {
-        direction: EventDirection,
-        transfer_profile_digest: [u8; 32],
-        difference: LegacyDifference,
     },
     Empty {
         direction: EventDirection,
@@ -123,25 +109,6 @@ impl EventTurnPlanV1 {
                 output.extend_from_slice(set_commitment);
                 output.extend_from_slice(&scheduled_count.to_be_bytes());
                 output.extend_from_slice(&unscheduled_count.to_be_bytes());
-            }
-            Self::LegacyActive {
-                direction,
-                transfer_profile_digest,
-                difference,
-            } => {
-                output.push(2);
-                encode_plan_prefix(&mut output, *direction, transfer_profile_digest);
-                match difference {
-                    LegacyDifference::Exact {
-                        difference_count,
-                        set_commitment,
-                    } => {
-                        output.push(1);
-                        output.extend_from_slice(&difference_count.to_be_bytes());
-                        output.extend_from_slice(set_commitment);
-                    }
-                    LegacyDifference::Blind => output.push(2),
-                }
             }
             Self::PageBlindActive {
                 direction,
@@ -202,21 +169,6 @@ impl EventTurnPlanV1 {
                     set_commitment,
                     scheduled_count,
                     unscheduled_count,
-                }
-            }
-            2 => {
-                let difference = match cursor.u8()? {
-                    1 => LegacyDifference::Exact {
-                        difference_count: cursor.u32()?,
-                        set_commitment: cursor.array_32()?,
-                    },
-                    2 => LegacyDifference::Blind,
-                    _ => return Err(EventPagesError::invalid("invalid legacy difference mode")),
-                };
-                Self::LegacyActive {
-                    direction,
-                    transfer_profile_digest,
-                    difference,
                 }
             }
             3 => {
@@ -710,19 +662,8 @@ pub(crate) fn build_local_event_send_plan_with_limits(
     let selected_profile = negotiated
         .profile(LaneId::Event)
         .ok_or_else(|| EventPagesError::invalid("Event lane has no negotiated profile"))?;
-    if matches!(difference, LocalEventSendDifference::Blind)
-        && selected_profile != TransferProfileId::EventPagesV1
-    {
-        return Ok(BuiltLocalEventSendPlan {
-            plan: EventTurnPlanV1::LegacyActive {
-                direction,
-                transfer_profile_digest,
-                difference: LegacyDifference::Blind,
-            },
-            scheduled: Vec::new(),
-            scheduled_metadata: Vec::new(),
-            last_attempted_by_priority: [None; 4],
-        });
+    if selected_profile != TransferProfileId::EventPagesV1 {
+        return Err(EventPagesError::invalid("Event lane requires EventPagesV1"));
     }
     let LocalEventSendDifference::Exact(difference) = difference else {
         let valid_metadata = authenticated_metadata.iter().all(|metadata| {
@@ -780,24 +721,6 @@ pub(crate) fn build_local_event_send_plan_with_limits(
                 transfer_profile_digest,
                 selected_profile,
                 set_commitment,
-            },
-            scheduled: Vec::new(),
-            scheduled_metadata: Vec::new(),
-            last_attempted_by_priority: [None; 4],
-        });
-    }
-
-    if selected_profile != TransferProfileId::EventPagesV1 {
-        return Ok(BuiltLocalEventSendPlan {
-            plan: EventTurnPlanV1::LegacyActive {
-                direction,
-                transfer_profile_digest,
-                difference: LegacyDifference::Exact {
-                    difference_count: u32::try_from(difference.len()).map_err(|_| {
-                        EventPagesError::invalid("Event difference count overflows")
-                    })?,
-                    set_commitment,
-                },
             },
             scheduled: Vec::new(),
             scheduled_metadata: Vec::new(),
@@ -960,11 +883,6 @@ pub(crate) fn validate_remote_event_send_plan(
             transfer_profile_digest,
             ..
         }
-        | EventTurnPlanV1::LegacyActive {
-            direction,
-            transfer_profile_digest,
-            ..
-        }
         | EventTurnPlanV1::Empty {
             direction,
             transfer_profile_digest,
@@ -997,14 +915,7 @@ pub(crate) fn validate_remote_event_send_plan(
         .ok_or_else(|| EventPagesError::invalid("Event lane has no negotiated profile"))?;
     let LocalEventSendDifference::Exact(missing) = missing else {
         return match (selected_profile, plan) {
-            (TransferProfileId::EventPagesV1, EventTurnPlanV1::PageBlindActive { .. })
-            | (
-                TransferProfileId::LegacyV6,
-                EventTurnPlanV1::LegacyActive {
-                    difference: LegacyDifference::Blind,
-                    ..
-                },
-            ) => Ok(()),
+            (TransferProfileId::EventPagesV1, EventTurnPlanV1::PageBlindActive { .. }) => Ok(()),
             _ => Err(EventPagesError::invalid(
                 "blind Event direction differs from its negotiated profile",
             )),
@@ -1026,19 +937,6 @@ pub(crate) fn validate_remote_event_send_plan(
             && *difference_count == count
             && *set_commitment == commitment
             && scheduled_count.checked_add(*unscheduled_count) == Some(count) =>
-        {
-            Ok(())
-        }
-        EventTurnPlanV1::LegacyActive {
-            difference:
-                LegacyDifference::Exact {
-                    difference_count,
-                    set_commitment,
-                },
-            ..
-        } if selected_profile == TransferProfileId::LegacyV6
-            && *difference_count == count
-            && *set_commitment == commitment =>
         {
             Ok(())
         }
@@ -1509,88 +1407,56 @@ impl<'a> Cursor<'a> {
 }
 
 #[cfg(test)]
+mod current_contract;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn blob_stream_profile_is_version_neutral_and_fails_closed() {
-        let v7 = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V7)
-            .expect("v7 transfer-profile offer");
-        let v8 =
-            TransferProfileOfferV1::for_semantic_version(8).expect("v8 transfer-profile offer");
-
-        assert_eq!(v7, TransferProfileOfferV1::current());
-        assert_eq!(v8, v7);
-        assert_eq!(
-            v7.encode().expect("v7 canonical offer"),
-            vec![
-                1, 5, // codec version and lane count
-                0, 5, 1, 0, 1, // EventBridge: LegacyV6
-                0, 4, 1, 0, 4, // Blob: BlobRangesStreamV1
-                0, 3, 1, 0, 1, // Record: LegacyV6
-                0, 2, 1, 0, 1, // State: LegacyV6
-                0, 1, 2, 0, 2, 0, 1, // Event: EventPagesV1, LegacyV6
-            ],
-            "semantic-v7/v8 stream offer encoding is an immutable compatibility vector"
-        );
-        for semantic_version in [SEMANTIC_PROTOCOL_V7, 8] {
-            assert_eq!(
-                negotiate_transfer_profiles_for_semantic_version(semantic_version, &v7, &v8)
-                    .expect("version-scoped stream negotiation")
-                    .profile(LaneId::Blob),
-                Some(TransferProfileId::BlobRangesStreamV1)
-            );
-        }
-
+    fn blob_profiles_reject_wrong_lane_and_duplicates() {
         let stream_on_event = TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
+            (LaneId::Blob, vec![TransferProfileId::BlobStreamV1]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (
                 LaneId::Event,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
                     TransferProfileId::EventPagesV1,
-                    TransferProfileId::LegacyV6,
                 ],
             ),
         ]);
         assert!(stream_on_event.encode().is_err());
-
-        let legacy = TransferProfileOfferV1::legacy_only();
-        assert!(negotiate_transfer_profiles(&v8, &legacy).is_err());
 
         let duplicate_stream = TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
             (
                 LaneId::Blob,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
+                    TransferProfileId::BlobStreamV1,
                 ],
             ),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Event, vec![TransferProfileId::LegacyV6]),
+            (LaneId::Event, vec![TransferProfileId::EventPagesV1]),
         ]);
         assert!(duplicate_stream.encode().is_err());
     }
 
     #[test]
-    fn canonical_offer_and_intersection_cover_every_lane_without_disabling_legacy() {
-        let offer = TransferProfileOfferV1::current();
+    fn canonical_offer_and_intersection_cover_every_current_lane() {
+        let offer = TransferProfileOfferV1::stream_v9();
         assert_eq!(
             offer.known_lanes(),
             vec![
                 (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-                (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
+                (LaneId::Blob, vec![TransferProfileId::BlobStreamV1]),
                 (LaneId::Record, vec![TransferProfileId::LegacyV6]),
                 (LaneId::State, vec![TransferProfileId::LegacyV6]),
-                (
-                    LaneId::Event,
-                    vec![TransferProfileId::EventPagesV1, TransferProfileId::LegacyV6]
-                ),
+                (LaneId::Event, vec![TransferProfileId::EventPagesV1]),
             ]
         );
         let encoded = offer.encode().expect("canonical offer");
@@ -1604,7 +1470,7 @@ mod tests {
             negotiated.profile(LaneId::State),
             Some(TransferProfileId::LegacyV6)
         );
-        assert!(negotiated.contains(LaneId::Event, TransferProfileId::LegacyV6));
+        assert!(!negotiated.contains(LaneId::Event, TransferProfileId::LegacyV6));
         assert_eq!(
             transfer_profile_digest(&offer, &offer, &negotiated),
             transfer_profile_digest(&offer, &offer, &negotiated)
@@ -1617,23 +1483,23 @@ mod tests {
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
             (LaneId::Blob, vec![TransferProfileId::LegacyV6]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
-            (LaneId::State, vec![TransferProfileId::LegacyV6]),
+            (LaneId::State, vec![]),
             (LaneId::Event, vec![TransferProfileId::EventPagesV1]),
         ]);
         assert!(missing_legacy.encode().is_err());
 
-        let mut with_unknown = TransferProfileOfferV1::current().encode().unwrap();
-        let event_profile_count_offset = with_unknown.len() - 5;
-        with_unknown[event_profile_count_offset] = 3;
+        let mut with_unknown = TransferProfileOfferV1::stream_v9().encode().unwrap();
+        let event_profile_count_offset = with_unknown.len() - 3;
+        with_unknown[event_profile_count_offset] = 2;
         with_unknown.splice(
             event_profile_count_offset + 1..event_profile_count_offset + 1,
             7u16.to_be_bytes(),
         );
         let decoded = TransferProfileOfferV1::decode(&with_unknown).unwrap();
         assert_eq!(decoded.encode().unwrap(), with_unknown);
-        assert_ne!(decoded, TransferProfileOfferV1::current());
+        assert_ne!(decoded, TransferProfileOfferV1::stream_v9());
         let negotiated =
-            negotiate_transfer_profiles(&decoded, &TransferProfileOfferV1::current()).unwrap();
+            negotiate_transfer_profiles(&decoded, &TransferProfileOfferV1::stream_v9()).unwrap();
         assert_eq!(
             negotiated.profile(LaneId::Event),
             Some(TransferProfileId::EventPagesV1)
@@ -1647,7 +1513,7 @@ mod tests {
 
     #[test]
     fn unknown_noncritical_lanes_are_transcript_bound_but_not_selected() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let mut with_unknown = current.encode().unwrap();
         with_unknown[1] += 1;
         with_unknown.splice(2..2, [0, 7, 1, 0, 7]);
@@ -1671,7 +1537,7 @@ mod tests {
 
     #[test]
     fn codecs_reject_truncation_and_trailing_bytes() {
-        let offer = TransferProfileOfferV1::current().encode().unwrap();
+        let offer = TransferProfileOfferV1::stream_v9().encode().unwrap();
         assert!(TransferProfileOfferV1::decode(&offer[..offer.len() - 1]).is_err());
         let mut trailing = offer;
         trailing.push(0);
@@ -1707,10 +1573,11 @@ mod tests {
         };
         assert!(invalid.encode().is_err());
 
-        let blind = EventTurnPlanV1::LegacyActive {
+        let blind = EventTurnPlanV1::PageBlindActive {
             direction: EventDirection::ToSessionInitiator,
             transfer_profile_digest: [5; 32],
-            difference: LegacyDifference::Blind,
+            scheduled_count: 1,
+            unscheduled_count: 0,
         };
         assert_eq!(
             EventTurnPlanV1::decode(&blind.encode().unwrap()).unwrap(),
@@ -1929,66 +1796,27 @@ mod tests {
     }
 
     #[test]
-    fn blob_stream_only_offer_matches_versioned_vector() {
-        let encoded = TransferProfileOfferV1::current().encode().unwrap();
-        assert_eq!(
-            format!(
-                "# aster-blob-ranges-stream-vectors/v1\tsemantic=7,8\toracle=python-stdlib\nACCEPT\toffer-blob-stream-only-v1\t{}\n",
-                vector_hex(&encoded)
-            ),
-            include_str!("../../../conformance/vectors/blob-ranges-stream-v1.tsv")
-        );
-        for semantic_version in [SEMANTIC_PROTOCOL_V7, SEMANTIC_PROTOCOL_V8] {
-            assert_eq!(
-                TransferProfileOfferV1::decode(&encoded).unwrap(),
-                TransferProfileOfferV1::for_semantic_version(semantic_version)
-                    .expect("versioned Blob stream offer")
-            );
-        }
-    }
-
-    #[test]
-    fn blob_ranges_stream_rejects_unsupported_peer_without_fallback() {
-        let current = TransferProfileOfferV1::current();
-        let legacy = legacy_only_offer();
+    fn blob_stream_rejects_peer_without_common_profile() {
+        let current = TransferProfileOfferV1::stream_v9();
+        let mut peer_lanes = current.known_lanes();
+        peer_lanes
+            .iter_mut()
+            .find(|(lane, _)| *lane == LaneId::Blob)
+            .unwrap()
+            .1 = vec![TransferProfileId::LegacyV6];
+        let peer = TransferProfileOfferV1::from_lanes(peer_lanes);
+        assert!(peer.encode().is_err());
         let selected = negotiate_transfer_profiles(&current, &current).unwrap();
-        assert_eq!(selected.profile(LaneId::Blob).unwrap() as u16, 4);
+        assert_eq!(selected.profile(LaneId::Blob).unwrap() as u16, 5);
         assert_eq!(TransferProfileId::decode(3), None);
         let mut reserved = current.encode().unwrap();
         reserved[9] = 2;
         reserved[10..12].copy_from_slice(&3u16.to_be_bytes());
         reserved.splice(12..12, 1u16.to_be_bytes());
-        let reserved = TransferProfileOfferV1::decode(&reserved).unwrap();
-        assert!(negotiate_transfer_profiles(&current, &reserved).is_err());
-        assert!(negotiate_transfer_profiles(&reserved, &current).is_err());
-        for (left, right) in [(&current, &legacy), (&legacy, &current)] {
-            let error = negotiate_transfer_profiles(left, right).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("no common transfer profile for lane 4")
-            );
+        assert!(TransferProfileOfferV1::decode(&reserved).is_err());
+        for (left, right) in [(&current, &peer), (&peer, &current)] {
+            assert!(negotiate_transfer_profiles(left, right).is_err());
         }
-    }
-
-    fn legacy_only_offer() -> TransferProfileOfferV1 {
-        TransferProfileOfferV1::from_lanes(vec![
-            (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Record, vec![TransferProfileId::LegacyV6]),
-            (LaneId::State, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Event, vec![TransferProfileId::LegacyV6]),
-        ])
-    }
-
-    fn legacy_event_offer() -> TransferProfileOfferV1 {
-        TransferProfileOfferV1::from_lanes(vec![
-            (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
-            (LaneId::Record, vec![TransferProfileId::LegacyV6]),
-            (LaneId::State, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Event, vec![TransferProfileId::LegacyV6]),
-        ])
     }
 
     fn vector_hex(bytes: &[u8]) -> String {
@@ -2002,33 +1830,18 @@ mod tests {
     }
 
     fn canonical_event_page_vectors() -> Vec<(&'static str, Vec<u8>)> {
-        // Historical vectors bind the original explicit offers, not new defaults.
-        let current = TransferProfileOfferV1::from_lanes(vec![
-            (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Record, vec![TransferProfileId::LegacyV6]),
-            (LaneId::State, vec![TransferProfileId::LegacyV6]),
-            (
-                LaneId::Event,
-                vec![TransferProfileId::EventPagesV1, TransferProfileId::LegacyV6],
-            ),
-        ]);
-        let legacy = legacy_only_offer();
-        let current_profiles = negotiate_transfer_profiles(&current, &current).unwrap();
-        let fallback_profiles = negotiate_transfer_profiles(&current, &legacy).unwrap();
-        let current_digest = transfer_profile_digest(&current, &current, &current_profiles);
-        let fallback_digest = transfer_profile_digest(&current, &legacy, &fallback_profiles);
+        // Surviving page codecs treat this historical transcript digest as opaque.
+        // Do not reconstruct retired offers to reproduce their page vectors.
+        let current_digest = [
+            0xe3, 0xbc, 0x95, 0x58, 0x78, 0x39, 0x1c, 0x35, 0x40, 0xa8, 0x7c, 0x7a, 0x0c, 0xd0,
+            0x22, 0xe3, 0xea, 0x75, 0x6a, 0x06, 0x2b, 0x00, 0xe2, 0x78, 0xfc, 0xd5, 0x47, 0x8e,
+            0xc5, 0xcc, 0x1c, 0x64,
+        ];
         let scheduled = vec![id(0x11), id(0x22)];
         let set_commitment = event_difference_set_commitment(&scheduled).unwrap();
         let schedule_digest = schedule_digest(&scheduled);
 
         vec![
-            ("offer-current", current.encode().unwrap()),
-            ("offer-legacy", legacy.encode().unwrap()),
-            ("intersection-current", current_profiles.encode()),
-            ("profile-digest-current", current_digest.to_vec()),
-            ("intersection-fallback", fallback_profiles.encode()),
-            ("profile-digest-fallback", fallback_digest.to_vec()),
             (
                 "plan-page-active",
                 EventTurnPlanV1::PageActive {
@@ -2043,35 +1856,12 @@ mod tests {
                 .unwrap(),
             ),
             (
-                "plan-legacy-exact",
-                EventTurnPlanV1::LegacyActive {
-                    direction: EventDirection::ToSessionResponder,
-                    transfer_profile_digest: current_digest,
-                    difference: LegacyDifference::Exact {
-                        difference_count: 2,
-                        set_commitment,
-                    },
-                }
-                .encode()
-                .unwrap(),
-            ),
-            (
                 "plan-page-blind",
                 EventTurnPlanV1::PageBlindActive {
                     direction: EventDirection::ToSessionInitiator,
                     transfer_profile_digest: current_digest,
                     scheduled_count: 2,
                     unscheduled_count: 3,
-                }
-                .encode()
-                .unwrap(),
-            ),
-            (
-                "plan-legacy-blind",
-                EventTurnPlanV1::LegacyActive {
-                    direction: EventDirection::ToSessionInitiator,
-                    transfer_profile_digest: current_digest,
-                    difference: LegacyDifference::Blind,
                 }
                 .encode()
                 .unwrap(),
@@ -2092,19 +1882,6 @@ mod tests {
                 EventTurnPlanV1::Suppressed {
                     direction: EventDirection::ToSessionInitiator,
                     transfer_profile_digest: current_digest,
-                }
-                .encode()
-                .unwrap(),
-            ),
-            (
-                "fallback-plan-legacy-exact",
-                EventTurnPlanV1::LegacyActive {
-                    direction: EventDirection::ToSessionResponder,
-                    transfer_profile_digest: fallback_digest,
-                    difference: LegacyDifference::Exact {
-                        difference_count: 2,
-                        set_commitment,
-                    },
                 }
                 .encode()
                 .unwrap(),
@@ -2208,10 +1985,6 @@ mod tests {
                 .clone()
         };
 
-        let mut offer_truncated = named("offer-current");
-        offer_truncated.pop();
-        let mut offer_critical_profile = named("offer-current");
-        offer_critical_profile[25..27].copy_from_slice(&0x8002u16.to_be_bytes());
         let mut plan_inconsistent_counts = named("plan-page-active");
         let plan_len = plan_inconsistent_counts.len();
         plan_inconsistent_counts[plan_len - 4..].copy_from_slice(&1u32.to_be_bytes());
@@ -2223,8 +1996,6 @@ mod tests {
         *terminal_nonzero_remaining.last_mut().unwrap() = 1;
 
         vec![
-            ("offer-truncated", offer_truncated),
-            ("offer-critical-profile", offer_critical_profile),
             ("plan-inconsistent-counts", plan_inconsistent_counts),
             ("header-bad-schedule-digest", header_bad_schedule_digest),
             ("page-zero-entries", page_zero_entries),
@@ -2232,32 +2003,33 @@ mod tests {
         ]
     }
 
-    fn event_page_vector_document() -> String {
-        let mut document =
-            String::from("# aster-event-pages-vectors/v1\tsemantic=7\toracle=self\n");
-        for (name, bytes) in canonical_event_page_vectors() {
-            document.push_str(&format!("ACCEPT\t{name}\t{}\n", vector_hex(&bytes)));
-        }
-        for (name, bytes) in malformed_event_page_vectors() {
-            document.push_str(&format!("REJECT\t{name}\t{}\n", vector_hex(&bytes)));
-        }
-        document
-    }
-
     #[test]
     fn checked_in_event_page_vectors_match_current_encoder() {
-        assert_eq!(
-            event_page_vector_document(),
-            include_str!("../../../conformance/vectors/event-pages-v7.tsv")
-        );
+        let historical = include_str!("../../../conformance/vectors/event-pages-v7.tsv");
+        for (disposition, vectors) in [
+            ("ACCEPT", canonical_event_page_vectors()),
+            ("REJECT", malformed_event_page_vectors()),
+        ] {
+            for (name, bytes) in vectors {
+                let expected = historical
+                    .lines()
+                    .find(|line| {
+                        let mut fields = line.split_ascii_whitespace();
+                        fields.next() == Some(disposition) && fields.next() == Some(name)
+                    })
+                    .expect("surviving codec vector must remain in the historical corpus");
+                assert_eq!(
+                    format!("{disposition}\t{name}\t{}", vector_hex(&bytes)),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
     fn malformed_event_page_vectors_are_rejected_by_their_reference_codec() {
         for (name, bytes) in malformed_event_page_vectors() {
-            let rejected = if name.starts_with("offer-") {
-                TransferProfileOfferV1::decode(&bytes).is_err()
-            } else if name.starts_with("plan-") {
+            let rejected = if name.starts_with("plan-") {
                 EventTurnPlanV1::decode(&bytes).is_err()
             } else if name.starts_with("header-") {
                 ChangeTurnHeaderV1::decode(&bytes).is_err()
@@ -2289,7 +2061,7 @@ mod tests {
 
     #[test]
     fn local_event_plan_classifies_durable_tombstone_finite_ttl_and_empty() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
         let difference = vec![id(1), id(2), id(3)];
@@ -2366,7 +2138,7 @@ mod tests {
 
     #[test]
     fn local_event_plan_suppresses_outbound_and_pages_blind_inbound() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
 
@@ -2409,62 +2181,11 @@ mod tests {
                 unscheduled_count: 0,
             }
         );
-
-        let legacy = legacy_event_offer();
-        let fallback_profiles = negotiate_transfer_profiles(&current, &legacy).unwrap();
-        let fallback_digest = transfer_profile_digest(&current, &legacy, &fallback_profiles);
-        let fallback = build_local_event_send_plan(
-            EventDirection::ToSessionInitiator,
-            fallback_digest,
-            &fallback_profiles,
-            LocalEventSendDifference::Blind,
-            &[],
-            false,
-            1,
-            [None; 4],
-        )
-        .unwrap();
-        assert_eq!(
-            fallback.plan,
-            EventTurnPlanV1::LegacyActive {
-                direction: EventDirection::ToSessionInitiator,
-                transfer_profile_digest: fallback_digest,
-                difference: LegacyDifference::Blind,
-            }
-        );
-    }
-
-    #[test]
-    fn asymmetric_page_support_falls_back_to_complete_legacy_direction() {
-        let current = TransferProfileOfferV1::current();
-        let legacy = legacy_event_offer();
-        let profiles = negotiate_transfer_profiles(&current, &legacy).unwrap();
-        let digest = transfer_profile_digest(&current, &legacy, &profiles);
-        let difference = vec![id(1), id(2)];
-        let built = build_local_event_send_plan(
-            EventDirection::ToSessionResponder,
-            digest,
-            &profiles,
-            LocalEventSendDifference::Exact(&difference),
-            &[metadata(id(1), None, false), metadata(id(2), None, false)],
-            false,
-            difference.len(),
-            [None; 4],
-        )
-        .unwrap();
-        assert!(matches!(
-            built.plan,
-            EventTurnPlanV1::LegacyActive {
-                difference: LegacyDifference::Exact { .. },
-                ..
-            }
-        ));
-        assert!(built.scheduled.is_empty());
     }
 
     #[test]
     fn event_pages_v1_schedules_available_metadata_without_legacy_substitution() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
         let difference = vec![id(1), id(2), id(3), id(4)];
@@ -2504,7 +2225,7 @@ mod tests {
 
     #[test]
     fn local_event_plan_prioritizes_tiers_and_rotates_only_within_equal_priority() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
         let difference = vec![id(1), id(2), id(3), id(4), id(5)];
@@ -2557,7 +2278,7 @@ mod tests {
 
     #[test]
     fn equal_priority_schedule_uses_acceptance_fifo_and_resumes_after_removed_cursor() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
         let difference = vec![id(1), id(2), id(3)];
@@ -2733,7 +2454,7 @@ mod tests {
 
     #[test]
     fn remote_plan_validation_uses_only_authenticated_missing_ids_and_context() {
-        let current = TransferProfileOfferV1::current();
+        let current = TransferProfileOfferV1::stream_v9();
         let profiles = negotiate_transfer_profiles(&current, &current).unwrap();
         let digest = transfer_profile_digest(&current, &current, &profiles);
         let missing = vec![id(1), id(2), id(3)];
@@ -2814,47 +2535,5 @@ mod tests {
             )
             .is_err()
         );
-
-        let exact_legacy = EventTurnPlanV1::LegacyActive {
-            direction: EventDirection::ToSessionResponder,
-            transfer_profile_digest: digest,
-            difference: LegacyDifference::Exact {
-                difference_count: u32::try_from(missing.len()).unwrap(),
-                set_commitment: event_difference_set_commitment(&missing).unwrap(),
-            },
-        };
-        assert!(
-            validate_remote_event_send_plan(
-                &exact_legacy,
-                EventDirection::ToSessionResponder,
-                digest,
-                &profiles,
-                LocalEventSendDifference::Exact(&missing),
-                false,
-            )
-            .is_err(),
-            "EventPagesV1 must not accept an exact LegacyActive substitution"
-        );
-
-        let legacy = legacy_event_offer();
-        let legacy_profiles = negotiate_transfer_profiles(&current, &legacy).unwrap();
-        let legacy_digest = transfer_profile_digest(&current, &legacy, &legacy_profiles);
-        let legacy_plan = EventTurnPlanV1::LegacyActive {
-            direction: EventDirection::ToSessionResponder,
-            transfer_profile_digest: legacy_digest,
-            difference: LegacyDifference::Exact {
-                difference_count: u32::try_from(missing.len()).unwrap(),
-                set_commitment: event_difference_set_commitment(&missing).unwrap(),
-            },
-        };
-        validate_remote_event_send_plan(
-            &legacy_plan,
-            EventDirection::ToSessionResponder,
-            legacy_digest,
-            &legacy_profiles,
-            LocalEventSendDifference::Exact(&missing),
-            false,
-        )
-        .expect("LegacyV6 must retain exact legacy scheduling");
     }
 }

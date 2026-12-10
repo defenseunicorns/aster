@@ -9,7 +9,7 @@ the complete protocol and semantic reference implementation.
 | Event | Direct Iroh or one operator-pinned controlled Iroh relay | Live Rust handle, stopped Rust handle, and local ConnectRPC agent |
 | State | Class-specific direct-Iroh reconciliation | Cloneable live Rust handle and exclusive stopped Rust facade |
 | Record | Class-specific direct-Iroh reconciliation | Cloneable live Rust handle and exclusive stopped Rust facade |
-| Blob | Semantic-v7/v8 profile-4 direct range stream; v7 durable-only, v8 authenticated finite custody | Cloneable live Rust handle, exclusive stopped Rust handle, and encrypted local depot |
+| Blob | Semantic-v9/profile-5 native-pack streaming with durable checkpoints and authenticated finite custody | Cloneable live Rust handle, exclusive stopped Rust handle, and encrypted local depot |
 
 Read the diagrams from broadest to narrowest: application surfaces, runtime
 ownership, then the publication and contact flows for each mechanism.
@@ -37,7 +37,7 @@ flowchart LR
     Record --> Exclusive
     Blob --> Depot["Encrypted local depot"]
     Actor --> Depot
-    Actor --> Network["Event · State · Record · v7/v8 Blob reconciliation"]
+    Actor --> Network["Event · State · Record · Blob reconciliation"]
 ```
 
 The running actor and stopped handles never own the store at the same time.
@@ -46,9 +46,8 @@ the running actor, or use their stopped facades after the actor exits. Objects
 published through either mode reconcile under the same authority. Blob
 applications likewise publish through the live handle or stopped facade; the
 live handle returns only bounded pages, while the stopped facade supports
-caller-owned streaming. Semantic v7/v8 profile 4 separately transfers Blob
-sources and bounded carrier prefixes directly between content-capable peers;
-v7 is durable-only and v8 additionally admits authenticated finite custody.
+caller-owned streaming. Semantic v9/profile 5 transfers native Blob packs
+between content-capable peers with durable checkpoints and finite custody.
 
 ### Runtime trust path
 
@@ -139,10 +138,10 @@ its local outcome before returning a bridge result. See the
 [Event bridge transfer contract](protocol.md#93-selected-semantic-v6-event-bridge-transfer)
 for bounded offers, receiver checks, and payload delivery.
 
-For a semantic-v7 contact, the first protected exchange negotiates a transfer
-profile independently for Event, State, Record, Blob, and EventBridge. Every
-non-Blob lane offers `LegacyV6`; Event may additionally select
-`EventPagesV1`. Blob requires `BlobRangesStreamV1`, with no legacy fallback. Exact Event differences and bounded blind traffic into a
+For a semantic-v9 contact, the first protected exchange negotiates a transfer
+profile independently for Event, State, Record, Blob, and EventBridge. State,
+Record, and EventBridge use `LegacyV6`. Event requires `EventPagesV1` and Blob
+requires `BlobStreamV1`, with no legacy fallback. Exact Event differences and bounded blind traffic into a
 ReceiveOnly peer can then move in one ordered bounded unidirectional turn.
 Finite entries carry session-authenticated cumulative age, while durable and
 tombstone entries carry no age wrapper. The receiver commits each complete page
@@ -165,7 +164,7 @@ deadlines, and every age/checkpoint/index change commits atomically. This avoids
 both wall-clock reconstruction and an unbounded restart scan. Reaching TTL on
 the conservative lower bound feeds the existing marked-then-retired Event
 lifecycle, including lease drain. Wire claims and durable item encoding do not
-change. On Linux, semantic-v8 Blob uses the same conservative lower-bound
+change. On Linux, semantic-v9 Blob uses the same conservative lower-bound
 lifetime model; Blob route-only custody remains later work.
 
 Each mission-authenticated contact runs class-separated State and Record
@@ -297,11 +296,12 @@ Event, State, and Record. A running node exposes a cloneable
 `SelectedBlobHandle`; the exclusive `SelectedBlobNode` remains available for
 stopped-state streaming after the actor exits. Live publication accepts an
 owned, already-open regular file positioned at byte zero, rejects empty input,
-and is capped at 64 MiB/1,024 canonical 64-KiB chunks. A live read returns one
-freshly authenticated, zeroize-on-drop plaintext page of `1..=64 KiB`; the
-stopped facade retains its synchronous caller-owned streaming interface. The
-runtime separately uses semantic-v7/v8 profile-4 Blob source and range-stream
-frames; v5/v6 carrier attempts fail before IO. `BlobId` commits the exact
+and is capped at 64 MiB through the profile-5 native 1-MiB segment pipeline.
+A live read returns one freshly authenticated, zeroize-on-drop plaintext page
+of at most 512 KiB; an empty Blob has an empty terminal page. The stopped
+facade retains its synchronous caller-owned streaming interface through 8 GiB.
+The runtime uses semantic-v9/profile-5 native-pack streaming; older hybrid
+peers fail negotiation. `BlobId` commits the exact
 plaintext bytes, canonical chunk profile,
 and media/schema identity metadata. It is not a metadata-independent whole-byte
 content identifier.
@@ -401,25 +401,16 @@ a publication reference while installing replay/publication/causal authority and
 removing pending rows; abort atomically removes only the pending source and its
 reference. The lineage fence and depot import remain after abort.
 
-Opening a predecessor store reconstructs and audits the complete lifecycle
-image, checks all configured lifecycle capacities and the paired physical depot,
-and then commits wrappers, fences, references, counters, and maintenance cursors
-together.
-Any audit or injected failure leaves the predecessor untouched. Read-only
-inspection reconstructs predecessor state only in memory. Once current, every
-open strictly checks exact bidirectional correspondence among base rows,
-lifecycle rows, typed references, permanent fences, accounting, and cursor
-shape; it does not repair a partial or contradictory current schema.
+An incompatible predecessor store fails open without mutation or migration.
+Current-store opens validate lifecycle rows, typed references, permanent fences,
+accounting, and cursor shape; they do not repair contradictory state.
 
-Under semantic v7/v8 profile 4, a content-capable receiver reconciles exact Blob
-source IDs before requesting only missing, peer-neutral 16-KiB carrier prefixes.
-V7 selects durable work only; v8 also selects finite work with exact
-authenticated custody provenance. Every
-source and range send requires the authenticated peer's current exact content
-proof plus route and nonrevocation authority. Pending bytes remain outside
-ordinary publication until the exact depot, full-content, and current-lineage
-proofs agree atomically. This path implements bounded direct transfer, not
-route-only Blob relay or custody.
+Under semantic v9/profile 5, content-capable peers transfer native `ASTRBS02`
+records. Current route/content authorization, revocation, and lineage checks
+gate transfer and promotion. Provisional source state and the native pack
+checkpoint journal authorize resume. The receiver verifies the complete content
+and atomically promotes it before RESULT. This path does not provide route-only
+Blob relay or custody.
 
 `BlobDepotLimits` reserve canonical ciphertext-file bytes for every durable
 expected chunk record and bound durable per-chunk metadata rows and
@@ -464,7 +455,7 @@ exact work as one bounded atomic unit; policy or continuity failures otherwise
 withhold or reject it. Permanent fences remain, and retained retirement records
 expire after 45 days of accumulated conservative lower-bound age. Finite Blob
 TTL and bounded strictly-lower-priority pressure recovery are selected under
-semantic-v8 custody on Linux. The selected Linux local-agent and `asterctl`
+semantic-v9 custody on Linux. The selected Linux local-agent and `asterctl`
 path exposes bounded Blob publish/read operations with durable or finite TTL.
 Route-only custody, public GC controls, Blob subscription/status RPCs and CLI
 commands, and FFI lifecycle controls remain unimplemented.

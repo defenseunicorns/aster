@@ -2,15 +2,15 @@
 
 use aster_fuzz::corpus_input;
 use aster_mesh::MAX_SELECTED_BRIDGE_WRAPPER_BYTES;
-use aster_redb_store::{BlobTransferId, ControlTransferId, EventTransferId};
+use aster_redb_store::{ControlTransferId, EventTransferId};
 use libfuzzer_sys::fuzz_target;
 
-const TAGS: [u8; 78] = [
+const TAGS: &[u8] = &[
     0x09, 0x0a, 0x0b, 0x0c, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x21, 0x22,
     0x23, 0x24, 0x25, 0x26, 0x31, 0x32, 0x33, 0x34, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
     0x49, 0x51, 0x52, 0x53, 0x54, 0x61, 0x62, 0x69, 0x6a, 0x6b, 0x6c, 0x71, 0x72, 0x73, 0x74, 0x75,
-    0x76, 0x77, 0x78, 0x79, 0x7a, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x91, 0x92, 0xa1, 0xa2, 0xa5,
-    0xa6, 0xb1, 0xb2, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5,
+    0x76, 0x77, 0x78, 0x79, 0x7a, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x91, 0x92, 0xc1, 0xc2, 0xc3,
+    0xc4, 0xc5, 0xc6, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5,
 ];
 
 fn structured_transfer_id(payload: &[u8]) -> EventTransferId {
@@ -27,23 +27,6 @@ fn structured_control_id(payload: &[u8]) -> ControlTransferId {
     ControlTransferId::new(bytes)
 }
 
-fn structured_blob_id(payload: &[u8]) -> BlobTransferId {
-    let mut bytes = [0u8; 32];
-    let copied = payload.len().min(bytes.len());
-    bytes[..copied].copy_from_slice(&payload[..copied]);
-    BlobTransferId::new(bytes)
-}
-
-fn append_blob_tuple(candidate: &mut Vec<u8>, payload: &[u8], requested_len: u32) {
-    candidate.push(1);
-    candidate.extend_from_slice(structured_blob_id(payload).as_bytes());
-    candidate.push(2);
-    candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
-    candidate.extend_from_slice(&u64::from(requested_len).to_be_bytes());
-    candidate.extend_from_slice(&0u64.to_be_bytes());
-    candidate.extend_from_slice(&requested_len.to_be_bytes());
-}
-
 fn structured_candidate(input: &[u8]) -> Vec<u8> {
     let (selector, payload) = input.split_first().unwrap_or((&0, &[]));
     let tag = TAGS[usize::from(*selector) % TAGS.len()];
@@ -53,6 +36,8 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
     }
     let event_direction = 1 + (selector & 1);
     let mutable_class = 1 + ((selector >> 1) % 3);
+    // Blob inventory identities remain current; mutable sources are State/Record only.
+    let mutable_source_class = 1 + (payload.first().copied().unwrap_or(0) & 1);
     let mut candidate = b"ASM\x01".to_vec();
     candidate.push(tag);
     match tag {
@@ -177,7 +162,7 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
             candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
         }
         0x82 | 0x83 => {
-            candidate.push(mutable_class);
+            candidate.push(mutable_source_class);
             candidate.push(event_direction);
             candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
             let object = payload.get(32..).unwrap_or_default();
@@ -189,7 +174,7 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
             candidate.extend_from_slice(object);
         }
         0x84 | 0x85 | 0x86 => {
-            candidate.push(mutable_class);
+            candidate.push(mutable_source_class);
             candidate.push(event_direction);
             candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
             candidate.push(selector % 3);
@@ -197,39 +182,6 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
         0x91 | 0x92 => {
             candidate.push(mutable_class);
             candidate.push(event_direction);
-            candidate.extend_from_slice(&u64::from(*selector).to_be_bytes());
-        }
-        0xa1 => {
-            append_blob_tuple(&mut candidate, payload, 1);
-            candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
-        }
-        0xa2 => {
-            let range = if payload.is_empty() {
-                &[0u8][..]
-            } else {
-                &payload[..payload.len().min(16 * 1024)]
-            };
-            let requested_len = u32::try_from(range.len()).expect("bounded Blob range length");
-            append_blob_tuple(&mut candidate, payload, requested_len);
-            candidate.push(1);
-            candidate.extend_from_slice(&requested_len.to_be_bytes());
-            candidate.extend_from_slice(range);
-        }
-        0xa5 | 0xa6 => {
-            let disposition = 1 + (selector % 5);
-            let accepted_len = u32::from(disposition <= 2);
-            let total_len: u64 = if disposition == 1 { 2 } else { 1 };
-            candidate.push(1);
-            candidate.extend_from_slice(structured_blob_id(payload).as_bytes());
-            candidate.push(2);
-            candidate.extend_from_slice(structured_transfer_id(payload).as_bytes());
-            candidate.extend_from_slice(&total_len.to_be_bytes());
-            candidate.extend_from_slice(&0u64.to_be_bytes());
-            candidate.extend_from_slice(&accepted_len.to_be_bytes());
-            candidate.push(disposition);
-        }
-        0xb1 | 0xb2 => {
-            candidate.push(1);
             candidate.extend_from_slice(&u64::from(*selector).to_be_bytes());
         }
         0xc1 | 0xc2 => candidate.push(selector & 1),
@@ -264,59 +216,19 @@ fn structured_candidate(input: &[u8]) -> Vec<u8> {
     candidate
 }
 
-fn structured_v8_candidate(input: &[u8]) -> Vec<u8> {
-    const CLAIM: &str = "41535452424c30380001000800041111111111111111111111111111111111111111111111111111111111111111000000000000000001222222222222222222222222222222222222222222222222222222222222222200000000000000013333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000000100000000000000005555555555555555555555555555555500000000000000000000000000000000";
-    let selector = input.first().copied().unwrap_or(0);
-    let mut candidate = structured_candidate(input);
-    let Some((&tag, body)) = candidate.get(4).zip(candidate.get(5..)) else {
-        return candidate;
-    };
-    let is_blob = body.first() == Some(&3);
-    if is_blob && matches!(tag, 0x82 | 0x83) {
-        if selector & 1 == 0 {
-            candidate.push(0);
-        } else {
-            candidate.extend_from_slice(&[1, 0, 208]);
-            for offset in (0..CLAIM.len()).step_by(2) {
-                candidate.push(
-                    u8::from_str_radix(&CLAIM[offset..offset + 2], 16)
-                        .expect("fixed Blob claim seed is hexadecimal"),
-                );
-            }
-        }
-    } else if is_blob && matches!(tag, 0x84 | 0x85 | 0x86) {
-        if selector & 1 == 0 {
-            candidate.push(0);
-        } else {
-            candidate.push(1);
-            let digest = payload_digest(input.get(1..).unwrap_or_default());
-            candidate.extend_from_slice(&digest);
-        }
-    }
-    candidate
-}
-
-fn payload_digest(payload: &[u8]) -> [u8; 32] {
-    let mut digest = [0u8; 32];
-    let copied = payload.len().min(digest.len());
-    digest[..copied].copy_from_slice(&payload[..copied]);
-    digest
-}
-
 fuzz_target!(|input: &[u8]| {
     const MAX_FUZZ_FRAME_BYTES: usize = 2 * 1024 * 1024;
     const MAX_FUZZ_TURN_BYTES: usize = 64 * 1024 * 1024;
 
     let decoded_input = corpus_input(input);
     let _accepted = aster_node::fuzz_decode_mechanics_frame(&decoded_input);
-    let _accepted_v8 =
-        aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&decoded_input, 8);
+    let _accepted_v9 =
+        aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&decoded_input, 9);
     let _accepted_turn =
         aster_iroh::fuzz_decode_uni_turn(input, MAX_FUZZ_FRAME_BYTES, MAX_FUZZ_TURN_BYTES);
     let frame = structured_candidate(input);
     assert!(aster_node::fuzz_decode_mechanics_frame(&frame));
-    let frame_v8 = structured_v8_candidate(input);
-    assert!(aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&frame_v8, 8));
+    assert!(aster_node::fuzz_decode_mechanics_frame_for_semantic_version(&frame, 9));
     let mut turn = b"ASTU\x01".to_vec();
     turn.extend_from_slice(
         &u32::try_from(frame.len())

@@ -8,14 +8,7 @@ use sha2::{Digest, Sha256};
 
 const OFFER_CODEC_VERSION: u8 = 1;
 const CRITICAL_ID_MASK: u16 = 0x8000;
-const SEMANTIC_PROTOCOL_V7: u16 = 7;
-const SEMANTIC_PROTOCOL_V8: u16 = 8;
 const SEMANTIC_PROTOCOL_V9: u16 = 9;
-/// Historical semantic-v7/v8 profile-4 publication ceiling. This remains
-/// version-scoped even though v9/profile-5 can carry the full canonical Blob
-/// ceiling.
-pub const PROFILE4_MAX_CANONICAL_BLOB_BYTES: u64 = 64 * 1024 * 1024;
-pub const PROFILE4_MAX_CANONICAL_BLOB_CHUNKS: u64 = 1_024;
 pub const PROFILE5_MAX_CANONICAL_BLOB_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Fixed application transfer lanes covered by profile negotiation.
@@ -56,8 +49,6 @@ impl TransferLaneId {
 pub enum TransferProfileId {
     LegacyV6 = 1,
     EventPagesV1 = 2,
-    // 3 remains reserved for the approved BlobCustodyV1 design.
-    BlobRangesStreamV1 = 4,
     BlobStreamV1 = 5,
 }
 
@@ -67,7 +58,6 @@ impl TransferProfileId {
         match value {
             1 => Some(Self::LegacyV6),
             2 => Some(Self::EventPagesV1),
-            4 => Some(Self::BlobRangesStreamV1),
             5 => Some(Self::BlobStreamV1),
             _ => None,
         }
@@ -77,9 +67,6 @@ impl TransferProfileId {
 /// Selects the Blob profile which can represent one exact canonical
 /// publication for an already-authenticated semantic version.
 ///
-/// This is sender inventory eligibility, not wire-format migration: a Blob
-/// above the historical profile-4 bound is withheld from v7/v8 peers while
-/// remaining eligible for v9/profile-5.
 #[doc(hidden)]
 pub fn blob_profile_for_canonical_shape(
     semantic_version: u16,
@@ -88,7 +75,6 @@ pub fn blob_profile_for_canonical_shape(
     chunk_count: u64,
 ) -> Option<TransferProfileId> {
     let selected_unit_bytes = match semantic_version {
-        SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8 => crate::MAX_BLOB_CHUNK_SIZE,
         SEMANTIC_PROTOCOL_V9 => crate::BLOB_STREAM_SEGMENT_BYTES as u32,
         _ => return None,
     };
@@ -99,13 +85,6 @@ pub fn blob_profile_for_canonical_shape(
         return None;
     }
     match semantic_version {
-        SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8
-            if total_len > 0
-                && total_len <= PROFILE4_MAX_CANONICAL_BLOB_BYTES
-                && chunk_count <= PROFILE4_MAX_CANONICAL_BLOB_CHUNKS =>
-        {
-            Some(TransferProfileId::BlobRangesStreamV1)
-        }
         SEMANTIC_PROTOCOL_V9 if total_len <= PROFILE5_MAX_CANONICAL_BLOB_BYTES => {
             Some(TransferProfileId::BlobStreamV1)
         }
@@ -137,45 +116,16 @@ pub struct TransferProfileOfferV1 {
     lanes: Vec<(u16, Vec<u16>)>,
 }
 
+#[cfg(test)]
+mod retirement_tests;
+
 impl TransferProfileOfferV1 {
     pub fn for_semantic_version(semantic_version: u16) -> Result<Self, TransferProfileError> {
         match semantic_version {
-            SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8 => Ok(Self::current()),
             SEMANTIC_PROTOCOL_V9 => Ok(Self::stream_v9()),
             _ => Err(TransferProfileError::invalid(
-                "transfer-profile exchange requires semantic v7 or v8",
+                "transfer-profile exchange requires semantic v9",
             )),
-        }
-    }
-
-    /// Semantic-v7/v8 offer; Blob uses the receipt-free range stream.
-    pub fn current() -> Self {
-        Self {
-            lanes: vec![
-                (
-                    TransferLaneId::EventBridge as u16,
-                    vec![TransferProfileId::LegacyV6 as u16],
-                ),
-                (
-                    TransferLaneId::Blob as u16,
-                    vec![TransferProfileId::BlobRangesStreamV1 as u16],
-                ),
-                (
-                    TransferLaneId::Record as u16,
-                    vec![TransferProfileId::LegacyV6 as u16],
-                ),
-                (
-                    TransferLaneId::State as u16,
-                    vec![TransferProfileId::LegacyV6 as u16],
-                ),
-                (
-                    TransferLaneId::Event as u16,
-                    vec![
-                        TransferProfileId::EventPagesV1 as u16,
-                        TransferProfileId::LegacyV6 as u16,
-                    ],
-                ),
-            ],
         }
     }
 
@@ -201,22 +151,9 @@ impl TransferProfileOfferV1 {
                 ),
                 (
                     TransferLaneId::Event as u16,
-                    vec![
-                        TransferProfileId::EventPagesV1 as u16,
-                        TransferProfileId::LegacyV6 as u16,
-                    ],
+                    vec![TransferProfileId::EventPagesV1 as u16],
                 ),
             ],
-        }
-    }
-
-    /// Offer retaining only the mandatory LegacyV6 profile on every lane.
-    pub fn legacy_only() -> Self {
-        Self {
-            lanes: TransferLaneId::DESCENDING
-                .into_iter()
-                .map(|lane| (lane as u16, vec![TransferProfileId::LegacyV6 as u16]))
-                .collect(),
         }
     }
 
@@ -295,13 +232,21 @@ impl TransferProfileOfferV1 {
                 continue;
             };
             known_lanes.insert(lane);
-            if !profiles.contains(&(TransferProfileId::LegacyV6 as u16))
-                && !(lane == TransferLaneId::Blob
-                    && (profiles.contains(&(TransferProfileId::BlobRangesStreamV1 as u16))
-                        || profiles.contains(&(TransferProfileId::BlobStreamV1 as u16))))
-            {
+            let has_required_profile = match lane {
+                TransferLaneId::Event => {
+                    profiles.contains(&(TransferProfileId::EventPagesV1 as u16))
+                        && !profiles.contains(&(TransferProfileId::LegacyV6 as u16))
+                }
+                TransferLaneId::Blob => {
+                    profiles.contains(&(TransferProfileId::BlobStreamV1 as u16))
+                }
+                TransferLaneId::State | TransferLaneId::Record | TransferLaneId::EventBridge => {
+                    profiles.contains(&(TransferProfileId::LegacyV6 as u16))
+                }
+            };
+            if !has_required_profile {
                 return Err(TransferProfileError::invalid(
-                    "every fixed lane must offer LegacyV6",
+                    "fixed lane lacks its required transfer profile",
                 ));
             }
             if lane != TransferLaneId::Event
@@ -309,13 +254,6 @@ impl TransferProfileOfferV1 {
             {
                 return Err(TransferProfileError::invalid(
                     "EventPagesV1 is valid only for the Event lane",
-                ));
-            }
-            if lane != TransferLaneId::Blob
-                && profiles.contains(&(TransferProfileId::BlobRangesStreamV1 as u16))
-            {
-                return Err(TransferProfileError::invalid(
-                    "BlobRangesStreamV1 is valid only for the Blob lane",
                 ));
             }
             if lane != TransferLaneId::Blob
@@ -447,12 +385,9 @@ pub fn negotiate_transfer_profiles_for_semantic_version(
     initiator: &TransferProfileOfferV1,
     responder: &TransferProfileOfferV1,
 ) -> Result<NegotiatedTransferProfiles, TransferProfileError> {
-    if !matches!(
-        semantic_version,
-        SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8 | SEMANTIC_PROTOCOL_V9
-    ) {
+    if semantic_version != SEMANTIC_PROTOCOL_V9 {
         return Err(TransferProfileError::invalid(
-            "transfer-profile exchange requires semantic v7 or v8",
+            "transfer-profile exchange requires semantic v9",
         ));
     }
     negotiate_transfer_profiles(initiator, responder)
@@ -545,6 +480,9 @@ impl<'a> OfferReader<'a> {
 }
 
 #[cfg(test)]
+mod current_contract;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -564,14 +502,10 @@ mod tests {
     }
 
     #[test]
-    fn profile4_and_native_profile5_shapes_are_version_scoped() {
+    fn native_profile5_requires_segment_shape() {
         let total_len = 64 * 1024 * 1024;
         let profile4_chunks = total_len / (64 * 1024);
         let profile5_segments = total_len / crate::BLOB_STREAM_SEGMENT_BYTES as u64;
-        assert_eq!(
-            blob_profile_for_canonical_shape(8, total_len, 64 * 1024, profile4_chunks),
-            Some(TransferProfileId::BlobRangesStreamV1)
-        );
         assert_eq!(
             blob_profile_for_canonical_shape(
                 9,
@@ -645,12 +579,7 @@ mod tests {
             Some(TransferProfileId::BlobStreamV1)
         );
         assert_eq!(
-            blob_profile_for_canonical_shape(
-                SEMANTIC_PROTOCOL_V8,
-                0,
-                crate::BLOB_STREAM_SEGMENT_BYTES as u32,
-                0,
-            ),
+            blob_profile_for_canonical_shape(8, 0, crate::BLOB_STREAM_SEGMENT_BYTES as u32, 0,),
             None
         );
         assert_eq!(
@@ -674,57 +603,18 @@ mod tests {
             .expect("Blob lane")
             .1;
         assert_eq!(blob, vec![TransferProfileId::BlobStreamV1]);
+        let event = offer
+            .known_lanes()
+            .into_iter()
+            .find(|(lane, _)| *lane == TransferLaneId::Event)
+            .expect("Event lane")
+            .1;
+        assert_eq!(event, vec![TransferProfileId::EventPagesV1]);
         let selected = negotiate_transfer_profiles_for_semantic_version(9, &offer, &offer)
             .expect("v9 selection");
         assert_eq!(
             selected.profile(TransferLaneId::Blob),
             Some(TransferProfileId::BlobStreamV1)
-        );
-        assert!(!selected.contains(TransferLaneId::Blob, TransferProfileId::BlobRangesStreamV1));
-    }
-
-    #[test]
-    fn semantic_blob_profile_four_is_resolved_by_authenticated_version() {
-        let v7 = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V7)
-            .expect("semantic-v7 offer");
-        let v8 = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V8)
-            .expect("semantic-v8 offer");
-
-        for (semantic_version, offer) in [(SEMANTIC_PROTOCOL_V7, v7), (SEMANTIC_PROTOCOL_V8, v8)] {
-            assert_eq!(
-                offer
-                    .known_lanes()
-                    .into_iter()
-                    .find(|(lane, _)| *lane == TransferLaneId::Blob),
-                Some((
-                    TransferLaneId::Blob,
-                    vec![TransferProfileId::BlobRangesStreamV1],
-                )),
-                "semantic v{semantic_version} must select the same stream mechanics"
-            );
-            assert_eq!(
-                negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer,)
-                    .expect("matching stream profiles")
-                    .profile(TransferLaneId::Blob),
-                Some(TransferProfileId::BlobRangesStreamV1),
-            );
-        }
-    }
-
-    #[test]
-    fn semantic_v7_does_not_fall_back_to_removed_blob_carrier() {
-        let current = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V7)
-            .expect("semantic-v7 offer");
-        let historical = TransferProfileOfferV1::legacy_only();
-
-        assert!(
-            negotiate_transfer_profiles_for_semantic_version(
-                SEMANTIC_PROTOCOL_V7,
-                &current,
-                &historical,
-            )
-            .is_err(),
-            "profile negotiation must fail before Blob carrier I/O"
         );
     }
 }

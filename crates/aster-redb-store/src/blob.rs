@@ -9,6 +9,9 @@
 //! file bytes. They do not claim a bound on unmarked, temporary, or hostile
 //! untracked filesystem allocation.
 
+#[cfg(test)]
+mod provenance_admission_tests;
+
 pub(crate) mod deletion;
 pub(crate) mod depot;
 pub(crate) mod lease;
@@ -34,14 +37,13 @@ use std::error::Error;
 use std::fmt;
 
 use aster_mesh::{
-    AuthenticatedBlobCustodySendContextV1, AuthenticatedBlobCustodySendContextV2,
-    BlobCustodyClaimV1, BlobCustodyClaimV2, BlobCustodyDirectionV1, BlobCustodyError,
+    AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2, BlobCustodyError,
     BlobCustodyTransferId, BlobId, BlobManifest, BlobPublicationStreamId, BlobRouteCommitment,
     BlobStore as CoreBlobStore, ContentVerifiedBlobEnvelope, CurrentBlobLineage,
     MAX_BLOB_CHUNK_SIZE, MAX_BLOB_CHUNKS, MAX_BLOB_MANIFEST_BYTES, MAX_BLOB_MEDIA_TYPE_BYTES,
     MAX_BLOB_SCHEMA_ID_BYTES, SELECTED_BLOB_CHUNK_SIZE as CORE_SELECTED_BLOB_CHUNK_SIZE,
-    VerifiedBlobContentCompletion, VerifiedBlobCustodyClaimV1, VerifiedBlobCustodyClaimV2,
-    VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan,
+    VerifiedBlobContentCompletion, VerifiedBlobCustodyClaimV2, VerifiedBlobStreamPublication,
+    VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan,
     local_blob_publication_stream_id,
 };
 use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
@@ -91,17 +93,22 @@ pub(crate) const BLOB_NETWORK_METADATA: TableDefinition<&str, u64> =
 // both ordinary semantic quotas and the network byte/row staging partition.
 pub(crate) const BLOB_CARRIER_FETCH_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-carrier-fetch-cursors.v1");
-const OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME: &str = "aster.blob-profile5-receipts.v1";
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-reservations.v2");
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_OPERATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-operations.v2");
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-publications.v2");
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_CONFLICTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-conflicts.v2");
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_VARIANTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-variants.v2");
+#[cfg(test)]
 pub(crate) const BLOB_STREAM_RETIREMENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-retirements.v2");
 
@@ -174,11 +181,11 @@ pub const MAX_BLOB_DURABLE_OPERATION_BYTES: u64 = MAX_BLOB_OWNED_OPERATION_BYTES
     + MAX_BLOB_OPERATIONS * MAX_BLOB_OPERATION_RETIREMENT_GROWTH_BYTES;
 /// Maximum signed publications retained for one `(topic, scope, BlobId)` read plan.
 pub const MAX_BLOB_PUBLICATIONS_PER_CONTENT: usize = 1_024;
-/// Maximum semantic-v8/profile-4 Blob plaintext bytes (64 MiB).
+/// Maximum bounded Blob plaintext bytes (64 MiB).
 pub const MAX_NETWORK_BLOB_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum semantic-v9/profile-5 Blob plaintext bytes (8 GiB).
 pub const MAX_PROFILE5_NETWORK_BLOB_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-/// Maximum exact source-sealed manifest envelope admitted by semantic-v8 (1 MiB).
+/// Maximum bounded exact source-sealed manifest envelope (1 MiB).
 pub const MAX_BLOB_NETWORK_SOURCE_BYTES: usize = 1024 * 1024;
 /// Maximum exact source-sealed manifest envelope admitted by semantic-v9 (16 MiB).
 pub const MAX_PROFILE5_BLOB_NETWORK_SOURCE_BYTES: usize = 16 * 1024 * 1024;
@@ -1814,35 +1821,24 @@ impl BlobLifetime {
 enum BlobContactEligibility {
     AllVisible,
     DurableOnly,
-    CustodyV1,
+    FiniteCustody,
 }
 
 impl BlobContactEligibility {
     const fn admits(self, lifetime: BlobLifetime) -> bool {
         match (self, lifetime) {
             (Self::AllVisible, _)
-            | (Self::DurableOnly | Self::CustodyV1, BlobLifetime::Durable) => true,
+            | (Self::DurableOnly | Self::FiniteCustody, BlobLifetime::Durable) => true,
             (Self::DurableOnly, BlobLifetime::Finite { .. }) => false,
             (
-                Self::CustodyV1,
+                Self::FiniteCustody,
                 BlobLifetime::Finite {
                     provenance: BlobFiniteProvenance::Local,
                     ..
                 },
             ) => true,
             (
-                Self::CustodyV1,
-                BlobLifetime::Finite {
-                    provenance:
-                        BlobFiniteProvenance::NetworkV1 {
-                            semantic_version: 8,
-                            profile_id,
-                        },
-                    ..
-                },
-            ) => profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            (
-                Self::CustodyV1,
+                Self::FiniteCustody,
                 BlobLifetime::Finite {
                     provenance:
                         BlobFiniteProvenance::NetworkV1 {
@@ -1852,7 +1848,7 @@ impl BlobContactEligibility {
                     ..
                 },
             ) => true,
-            (Self::CustodyV1, BlobLifetime::Finite { .. }) => false,
+            (Self::FiniteCustody, BlobLifetime::Finite { .. }) => false,
         }
     }
 }
@@ -1901,7 +1897,7 @@ pub type BlobFiniteLifetimeEvidence = (u64, u64, Option<aster_mesh::CustodySampl
 /// cloneable and exposes no constructor from caller-selected age or identity.
 #[doc(hidden)]
 #[derive(Debug)]
-pub struct VerifiedBlobCustodySend {
+struct VerifiedBlobCustodySend {
     context: BlobCustodySendContextFields,
     source_transfer_id: BlobCustodyTransferId,
     source_len: u64,
@@ -1928,23 +1924,7 @@ pub struct VerifiedBlobCustodySendV2 {
 struct BlobCustodySendContextFields {
     semantic_version: u16,
     profile_id: u16,
-    session_transcript: [u8; 32],
-    exchange_id: u64,
-    direction: BlobCustodyDirectionV1,
     finalization_charge_ms: u64,
-}
-
-impl From<AuthenticatedBlobCustodySendContextV1> for BlobCustodySendContextFields {
-    fn from(context: AuthenticatedBlobCustodySendContextV1) -> Self {
-        Self {
-            semantic_version: context.semantic_version(),
-            profile_id: context.profile_id(),
-            session_transcript: context.session_transcript(),
-            exchange_id: context.exchange_id(),
-            direction: context.direction(),
-            finalization_charge_ms: context.finalization_charge_ms(),
-        }
-    }
 }
 
 impl From<&AuthenticatedBlobCustodySendContextV2> for BlobCustodySendContextFields {
@@ -1952,9 +1932,6 @@ impl From<&AuthenticatedBlobCustodySendContextV2> for BlobCustodySendContextFiel
         Self {
             semantic_version: context.context().semantic_version(),
             profile_id: context.context().profile(),
-            session_transcript: context.session_transcript(),
-            exchange_id: context.exchange_id(),
-            direction: context.context().direction(),
             finalization_charge_ms: context.finalization_charge_ms(),
         }
     }
@@ -1973,60 +1950,6 @@ pub struct PreparedBlobCustodySend {
     authenticated_age_ms: u64,
     projection: BlobSourceProjection,
     retention: BlobSourceRetention,
-}
-
-impl VerifiedBlobCustodySend {
-    /// Consumes the Store authorization to construct one exact claim.
-    pub fn into_claim(
-        self,
-        source: &ContentVerifiedBlobEnvelope,
-        exact_source_bytes: &[u8],
-    ) -> Result<(BlobCustodyClaimV1, PreparedBlobCustodySend), BlobCustodyError> {
-        let Self {
-            context,
-            source_transfer_id,
-            source_len,
-            publication_id,
-            blob_id,
-            priority,
-            ttl_ms,
-            prior_cumulative_age_ms,
-            sender_sample,
-            authenticated_age_ms,
-            projection,
-            retention,
-        } = self;
-        let claim = BlobCustodyClaimV1::from_authenticated_source(
-            context.session_transcript,
-            context.exchange_id,
-            context.direction,
-            source_transfer_id,
-            source,
-            exact_source_bytes,
-            prior_cumulative_age_ms,
-            sender_sample,
-            context.finalization_charge_ms,
-        )?;
-        if claim.source_len() != source_len
-            || claim.publication_id() != publication_id
-            || claim.blob_id() != blob_id
-            || claim.priority() != priority
-            || claim.ttl_ms() != ttl_ms
-            || claim.forwarding_age_ms() != authenticated_age_ms
-        {
-            return Err(BlobCustodyError::ContextMismatch);
-        }
-        Ok((
-            claim,
-            PreparedBlobCustodySend {
-                context,
-                checkpoint_sample: sender_sample,
-                authenticated_age_ms,
-                projection,
-                retention,
-            },
-        ))
-    }
 }
 
 impl VerifiedBlobCustodySendV2 {
@@ -2133,26 +2056,6 @@ impl VerifiedBlobCustodySendV2 {
 }
 
 impl VerifiedFiniteBlobAdmission {
-    fn from_verified(
-        verified: VerifiedBlobCustodyClaimV1,
-        receiver_sample: aster_mesh::CustodySample,
-    ) -> Self {
-        Self {
-            source_transfer_id: *verified.source_transfer_id().as_bytes(),
-            source_len: verified.source_len(),
-            publication_id: verified.publication_id(),
-            blob_id: verified.blob_id(),
-            priority: verified.priority(),
-            ttl_ms: verified.ttl_ms(),
-            forwarding_age_ms: verified.forwarding_age_ms(),
-            receiver_sample,
-            provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        }
-    }
-
     fn from_verified_v2(
         verified: VerifiedBlobCustodyClaimV2,
         receiver_sample: aster_mesh::CustodySample,
@@ -2240,38 +2143,8 @@ impl VerifiedFiniteBlobAdmission {
             forwarding_age_ms,
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        }
-    }
-
-    #[cfg(any(test, feature = "test-utils"))]
-    #[allow(clippy::too_many_arguments)]
-    const fn for_test_with_network_provenance(
-        source_transfer_id: [u8; 32],
-        source_len: u64,
-        publication_id: [u8; 32],
-        blob_id: BlobId,
-        priority: Priority,
-        ttl_ms: u64,
-        forwarding_age_ms: u64,
-        receiver_sample: aster_mesh::CustodySample,
-        semantic_version: u16,
-        profile_id: u16,
-    ) -> Self {
-        Self {
-            source_transfer_id,
-            source_len,
-            publication_id,
-            blob_id,
-            priority,
-            ttl_ms,
-            forwarding_age_ms,
-            receiver_sample,
-            provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version,
-                profile_id,
+                semantic_version: 9,
+                profile_id: 5,
             },
         }
     }
@@ -2303,10 +2176,6 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
     else {
         return Ok(());
     };
-    // Preserve well-formed v8+ network provenance as opaque historical data.
-    // Contact authority is deliberately stricter and admits only exact
-    // semantic-v8/BlobRangesStreamV1 custody; future provenance must remain retainable but
-    // non-forwardable by this runtime.
     if ttl_ms == 0
         || age
             .checkpoint
@@ -2318,7 +2187,7 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version,
                 profile_id,
-            } if semantic_version < 8 || profile_id == 0
+            } if (semantic_version, profile_id) != (9, 5)
         )
     {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
@@ -3491,7 +3360,7 @@ impl Store {
             blob,
             manifest_bytes,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -3584,8 +3453,8 @@ impl Store {
         )
     }
 
-    /// Mints an exact completion capability for a semantic-v8/profile-4
-    /// contact only while the retained completed source remains CustodyV1
+    /// Mints an exact completion capability for a current finite-custody
+    /// contact only while the retained completed source remains custody
     /// eligible and lifetime-visible in the same Store read snapshot.
     #[doc(hidden)]
     pub fn custody_v1_completed_retained_blob(
@@ -3602,7 +3471,7 @@ impl Store {
             blob,
             manifest_bytes,
             sealed,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -4487,52 +4356,6 @@ impl Store {
         )
     }
 
-    /// Store-side finite admission seam. The non-clone verified capability is
-    /// consumed so raw decoded claim fields can never authorize provenance.
-    ///
-    /// A decoded raw claim is deliberately the wrong authority type:
-    ///
-    /// ```compile_fail
-    /// use aster_mesh::{BlobCustodyClaimV1, ContentVerifiedBlobEnvelope, CustodySample,
-    ///     VerifiedBlobTransferPlan};
-    /// use aster_redb_store::{ControlPolicySnapshot, Store};
-    /// fn raw_claim_cannot_stage(
-    ///     store: &Store,
-    ///     policy: &ControlPolicySnapshot,
-    ///     blob: &ContentVerifiedBlobEnvelope,
-    ///     sealed: &[u8],
-    ///     plan: &VerifiedBlobTransferPlan,
-    ///     raw: BlobCustodyClaimV1,
-    ///     sample: CustodySample,
-    /// ) {
-    ///     let _ = store.stage_verified_finite_blob_source_with_policy(
-    ///         policy, blob, sealed, plan, raw, sample,
-    ///     );
-    /// }
-    /// ```
-    #[doc(hidden)]
-    pub fn stage_verified_finite_blob_source_with_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        plan: &VerifiedBlobTransferPlan,
-        verified: VerifiedBlobCustodyClaimV1,
-        receiver_sample: aster_mesh::CustodySample,
-    ) -> Result<BlobSourceStageOutcome, StoreError> {
-        self.stage_verified_blob_source_with_lifetime_bound(
-            policy,
-            blob,
-            sealed,
-            plan,
-            Some(VerifiedFiniteBlobAdmission::from_verified(
-                verified,
-                receiver_sample,
-            )),
-            LEGACY_BLOB_NETWORK_SOURCE_LIMITS,
-        )
-    }
-
     /// Semantic-v9/profile-5 finite admission. The authenticated sender age is
     /// imported into this receiver's local monotonic custody continuity; the
     /// sender clock identity is never persisted as local time authority.
@@ -4563,7 +4386,7 @@ impl Store {
     ///
     /// This cannot mint runtime/contact authority. It derives every immutable
     /// claim field and the positive TTL from an already content-verified exact
-    /// source, fixes provenance to semantic-v8 `BlobRangesStreamV1`, and delegates
+    /// source, fixes provenance to semantic-v9 profile 5, and delegates
     /// immediately to the production staging transaction.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
@@ -4598,57 +4421,6 @@ impl Store {
             plan,
             Some(admission),
             LEGACY_BLOB_NETWORK_SOURCE_LIMITS,
-        )
-    }
-
-    /// Test-only staging seam for retained received-provenance filtering.
-    ///
-    /// Runtime authority cannot call this without the non-default `test-utils`
-    /// feature. Immutable source fields and the signed TTL still come from the
-    /// exact content-verified source; only the private historical contact
-    /// provenance is selected by the fixture.
-    #[cfg(any(test, feature = "test-utils"))]
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn test_stage_finite_blob_source_with_network_provenance_for_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        plan: &VerifiedBlobTransferPlan,
-        forwarding_age_ms: u64,
-        receiver_sample: aster_mesh::CustodySample,
-        semantic_version: u16,
-        profile_id: u16,
-    ) -> Result<BlobSourceStageOutcome, StoreError> {
-        let ttl_ms = blob.ttl_ms().ok_or_else(|| {
-            blob_error(BlobStoreError::InvalidPublication(
-                "finite Blob fixture source is missing its signed TTL",
-            ))
-        })?;
-        let admission = VerifiedFiniteBlobAdmission::for_test_with_network_provenance(
-            blob.envelope_id(),
-            u64::try_from(sealed.len()).map_err(|_| StoreError::PayloadByteAccountingOverflow)?,
-            blob.item_id(),
-            blob.blob_id(),
-            blob.priority(),
-            ttl_ms,
-            forwarding_age_ms,
-            receiver_sample,
-            semantic_version,
-            profile_id,
-        );
-        self.stage_verified_blob_source_with_lifetime_bound(
-            policy,
-            blob,
-            sealed,
-            plan,
-            Some(admission),
-            if semantic_version == 9 && profile_id == 5 {
-                PROFILE5_BLOB_NETWORK_SOURCE_LIMITS
-            } else {
-                LEGACY_BLOB_NETWORK_SOURCE_LIMITS
-            },
         )
     }
 
@@ -5165,7 +4937,7 @@ impl Store {
     }
 
     /// Persists the exact finite pending-source lifetime transition that made
-    /// a custody-v1 stream boundary unavailable. Indeterminate work remains
+    /// a finite-custody stream boundary unavailable. Indeterminate work remains
     /// staged and hidden with its sticky projected checkpoint; proven expiry
     /// atomically retires the pending source and its prefixes.
     #[doc(hidden)]
@@ -5187,7 +4959,7 @@ impl Store {
         };
         require_blob_contact_eligibility(
             pending.metadata.lifetime,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )?;
         let pending = normalize_pending_blob_policy_write(
             &write,
@@ -5234,13 +5006,17 @@ impl Store {
         self.pending_blob_source_with_eligibility(source, BlobContactEligibility::DurableOnly, true)
     }
 
-    /// Loads one exact pending source for a semantic-v8/profile-4 contact.
+    /// Loads one exact pending source for a current finite-custody contact.
     #[doc(hidden)]
     pub fn custody_v1_pending_blob_source(
         &self,
         source: BlobTransferId,
     ) -> Result<Option<PendingBlobSource>, StoreError> {
-        self.pending_blob_source_with_eligibility(source, BlobContactEligibility::CustodyV1, true)
+        self.pending_blob_source_with_eligibility(
+            source,
+            BlobContactEligibility::FiniteCustody,
+            true,
+        )
     }
 
     fn pending_blob_source_with_eligibility(
@@ -5289,9 +5065,9 @@ impl Store {
         )
     }
 
-    /// Loads one exact source eligible for an authenticated semantic-v8
-    /// semantic-v8 custody contact. Durable and locally originated finite sources
-    /// remain eligible; received finite sources must retain exact v8/profile-4
+    /// Loads one exact source eligible for a current authenticated finite-custody
+    /// contact. Durable and locally originated finite sources remain eligible;
+    /// received finite sources must retain exact semantic-v9/profile-5
     /// provenance and a currently live lower-bound lifetime.
     #[doc(hidden)]
     pub fn custody_v1_blob_source_projection(
@@ -5300,7 +5076,7 @@ impl Store {
     ) -> Result<Option<RetainedBlobSource>, StoreError> {
         self.blob_source_projection_with_eligibility(
             source,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -5327,8 +5103,8 @@ impl Store {
         )
     }
 
-    /// Revalidates one retained projection for an authenticated semantic-v8
-    /// semantic-v8 custody contact. Exact provenance and finite lifetime visibility
+    /// Revalidates one retained projection for a current authenticated
+    /// finite-custody contact. Exact provenance and finite lifetime visibility
     /// are checked in the same read snapshot as the retained metadata and
     /// sealed-byte comparison.
     #[doc(hidden)]
@@ -5344,7 +5120,7 @@ impl Store {
             retention,
             blob,
             sealed,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             true,
         )
     }
@@ -5436,33 +5212,6 @@ impl Store {
         let stored = blob_source_projection(&metadata, sealed_len, shape)?;
         let verified = verified_blob_source_projection(blob, sealed_len, metadata.lifetime)?;
         Ok(stored == *projection && verified == *projection)
-    }
-
-    /// Transactionally authorizes one finite source emission.
-    ///
-    /// The returned capability is one-use and can only construct a claim for
-    /// the exact source whose lower-bound age was checkpointed by this write.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn authorize_finite_blob_send_with_policy(
-        &self,
-        policy: &ControlPolicySnapshot,
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        blob: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        context: AuthenticatedBlobCustodySendContextV1,
-        sender_sample: aster_mesh::CustodySample,
-    ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
-        self.authorize_finite_blob_send_fields(
-            policy,
-            projection,
-            retention,
-            Some(blob),
-            sealed,
-            context.into(),
-            sender_sample,
-        )
     }
 
     #[doc(hidden)]
@@ -5697,9 +5446,7 @@ impl Store {
     ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
-        if !((context.semantic_version == 8
-            && context.profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16)
-            || (context.semantic_version == 9 && context.profile_id == 5))
+        if (context.semantic_version, context.profile_id) != (9, 5)
             || context.finalization_charge_ms == 0
         {
             return Err(blob_error(BlobStoreError::PendingSourceConflict));
@@ -5786,10 +5533,6 @@ impl Store {
         };
         match provenance {
             BlobFiniteProvenance::Local => {}
-            BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id,
-            } if profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16 => {}
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
                 profile_id: 5,
@@ -6030,9 +5773,6 @@ impl Store {
         blob: &ContentVerifiedBlobEnvelope,
         sealed: &[u8],
         sender_sample: aster_mesh::CustodySample,
-        session_transcript: [u8; 32],
-        exchange_id: u64,
-        direction: BlobCustodyDirectionV1,
         finalization_charge_ms: u64,
     ) -> Result<Option<VerifiedBlobCustodySend>, StoreError> {
         self.authorize_finite_blob_send_fields(
@@ -6042,11 +5782,8 @@ impl Store {
             Some(blob),
             sealed,
             BlobCustodySendContextFields {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-                session_transcript,
-                exchange_id,
-                direction,
+                semantic_version: 9,
+                profile_id: 5,
                 finalization_charge_ms,
             },
             sender_sample,
@@ -6267,7 +6004,7 @@ impl Store {
         )
     }
 
-    /// Visits only sources eligible for an exact semantic-v8/profile-4
+    /// Visits only sources eligible for a current finite-custody
     /// custody contact. Unsupported received finite provenance is omitted
     /// before inventory ordering and cache repair.
     #[doc(hidden)]
@@ -6278,7 +6015,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.visit_retained_blob_sources_with_eligibility(
             policy,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
             visitor,
         )
     }
@@ -6609,7 +6346,7 @@ impl Store {
         self.next_pending_blob_source_with_eligibility(
             policy,
             after,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -6844,7 +6581,7 @@ impl Store {
             total_len,
             offset,
             bytes,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7239,7 +6976,7 @@ impl Store {
             source,
             object,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7465,7 +7202,7 @@ impl Store {
             policy,
             source,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7572,7 +7309,7 @@ impl Store {
             offset,
             max_bytes,
             plan,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -7752,7 +7489,7 @@ impl Store {
             lineage,
             depot_completion,
             content_completion,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -11643,7 +11380,7 @@ impl Store {
         // Durable eviction does not need a custody sample, so suppress it for
         // the complete contact recovery transaction.
         let custody_sample = match eligibility {
-            BlobContactEligibility::AllVisible | BlobContactEligibility::CustodyV1 => {
+            BlobContactEligibility::AllVisible | BlobContactEligibility::FiniteCustody => {
                 custody_sample
             }
             BlobContactEligibility::DurableOnly => None,
@@ -11686,7 +11423,7 @@ impl Store {
 
         let read = self.database.begin_read()?;
         let selection = match eligibility {
-            BlobContactEligibility::AllVisible | BlobContactEligibility::CustodyV1 => {
+            BlobContactEligibility::AllVisible | BlobContactEligibility::FiniteCustody => {
                 pressure::select_pressure_candidate_read(&read, demand, budget)?
             }
             BlobContactEligibility::DurableOnly => {
@@ -12068,9 +11805,9 @@ impl Store {
         )
     }
 
-    /// Custody-v1 contact pressure recovery. Durable and locally originated
+    /// Current finite-custody contact pressure recovery. Durable and locally originated
     /// finite rows are eligible, while received finite rows must retain the
-    /// exact semantic-v8 BlobRangesStreamV1 provenance.
+    /// exact semantic-v9 profile-5 provenance.
     #[doc(hidden)]
     pub fn run_custody_blob_pressure_recovery_after_cleanup(
         &self,
@@ -12088,7 +11825,7 @@ impl Store {
             incoming_depot_units,
             budget,
             custody_sample,
-            BlobContactEligibility::CustodyV1,
+            BlobContactEligibility::FiniteCustody,
         )
     }
 
@@ -12166,7 +11903,7 @@ impl Store {
             BlobContactEligibility::AllVisible => {
                 self.run_blob_pressure_recovery(demand, pressure_budget, custody_sample)?
             }
-            BlobContactEligibility::DurableOnly | BlobContactEligibility::CustodyV1 => self
+            BlobContactEligibility::DurableOnly | BlobContactEligibility::FiniteCustody => self
                 .run_blob_pressure_recovery_with_eligibility(
                     demand,
                     pressure_budget,
@@ -15170,25 +14907,7 @@ fn require_blob_apply_capacity_read(
             )
             .ok_or(StoreError::PayloadByteAccountingOverflow)?,
     };
-    let tombstone_payload = custody::selected_tombstone_payload_usage_read(read)?;
-    let tombstone = CustodyUsage {
-        items: tombstone_payload
-            .items
-            .checked_add(
-                aggregate
-                    .get(EVENT_TOMBSTONE_OPERATION_COUNT)?
-                    .map_or(0, |value| value.value()),
-            )
-            .ok_or(StoreError::ItemCountAccountingOverflow)?,
-        bytes: tombstone_payload
-            .bytes
-            .checked_add(
-                aggregate
-                    .get(EVENT_TOMBSTONE_OPERATION_TOTAL_BYTES)?
-                    .map_or(0, |value| value.value()),
-            )
-            .ok_or(StoreError::PayloadByteAccountingOverflow)?,
-    };
+    let tombstone = custody::selected_tombstone_payload_usage_read(read)?;
     let ordinary = CustodyUsage {
         items: total
             .items
@@ -16413,19 +16132,9 @@ pub(crate) fn blob_schema_present_write(
     write: &redb::WriteTransaction,
 ) -> Result<bool, StoreError> {
     let tables = blob_table_names();
-    let stream_tables = stream_blob_table_names();
-    let multimap_tables = write
+    if write
         .list_multimap_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<BTreeSet<_>>();
-    if multimap_tables.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME) {
-        return Err(blob_error(
-            BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema,
-        ));
-    }
-    if multimap_tables
-        .iter()
-        .any(|table| tables.contains(&table.as_str()) || stream_tables.contains(&table.as_str()))
+        .any(|table| tables.contains(&table.name()))
     {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
             "mission-scoped Blob schema has the wrong table kind",
@@ -16435,149 +16144,24 @@ pub(crate) fn blob_schema_present_write(
         .list_tables()?
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
-    if existing.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME) {
-        return Err(blob_error(
-            BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema,
-        ));
+    let present = tables
+        .iter()
+        .filter(|name| existing.contains(**name))
+        .count();
+    if present == 0 {
+        crate::require_new_store_write(write)?;
+        return Ok(false);
     }
-    let legacy = legacy_blob_table_names();
-    let legacy_present = legacy
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
-    let network = network_blob_table_names();
-    let network_present = network
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
-    let network_current = network_present == network.len();
-    let stream_present = stream_tables
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
-    let upload_present = existing.contains(BLOB_UPLOADS.name());
-    let pack_present = existing.contains(pack_lifecycle::BLOB_PROFILE5_PACKS.name());
-    let extension_group_supported = matches!(
-        (network_present, upload_present, pack_present),
-        (0, false, false) | (4, false, false) | (4, true, true)
-    );
-    #[cfg(test)]
-    let schema_migration_required = stream_present != 0 || !upload_present;
+    if present != tables.len() {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "mission-scoped Blob schema group is incomplete",
+        )));
+    }
     let metadata = write.open_table(METADATA)?;
-    let global = blob_global_metadata_fields();
-    let global_present = global
-        .iter()
-        .map(|field| metadata.get(*field).map(|value| value.is_some()))
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(metadata);
-    if stream_present != 0 && stream_present != stream_tables.len() {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "mission-scoped Blob schema group is incomplete",
-        )));
-    }
-    let stream_complete_empty = if stream_present == stream_tables.len() {
-        let empty = write.open_table(BLOB_STREAM_RESERVATIONS)?.len()? == 0
-            && write.open_table(BLOB_STREAM_OPERATIONS)?.len()? == 0
-            && write.open_table(BLOB_STREAM_PUBLICATIONS)?.len()? == 0
-            && write.open_table(BLOB_STREAM_CONFLICTS)?.len()? == 0
-            && write.open_table(BLOB_STREAM_VARIANTS)?.len()? == 0
-            && write.open_table(BLOB_STREAM_RETIREMENTS)?.len()? == 0;
-        if !empty {
-            return Err(blob_error(
-                BlobStoreError::UnsupportedExperimentalBlobStreamSchema,
-            ));
+    for field in blob_global_metadata_fields() {
+        if metadata.get(field)?.is_none() {
+            return Err(StoreError::MissingAccountingMetadata { field });
         }
-        true
-    } else {
-        false
-    };
-    if legacy_present == 0
-        && network_present == 0
-        && !upload_present
-        && !pack_present
-        && global_present.iter().all(|present| !present)
-        && stream_complete_empty
-    {
-        lifecycle::require_blob_lifecycle_absent_write(write)?;
-        deletion::require_blob_deletion_absent_write(write)?;
-        for table in [
-            BLOB_STREAM_RESERVATIONS,
-            BLOB_STREAM_OPERATIONS,
-            BLOB_STREAM_PUBLICATIONS,
-            BLOB_STREAM_CONFLICTS,
-            BLOB_STREAM_VARIANTS,
-            BLOB_STREAM_RETIREMENTS,
-        ] {
-            if !write.delete_table(table)? {
-                return Err(blob_error(BlobStoreError::SchemaInvariant(
-                    "experimental Blob stream schema changed during migration",
-                )));
-            }
-        }
-        #[cfg(test)]
-        if TEST_BLOB_SCHEMA_MIGRATION_FAULT.get() == 1 {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "injected Blob schema cleanup abort",
-            )));
-        }
-        return Ok(false);
-    }
-    if legacy_present == 0
-        && network_present == 0
-        && stream_present == 0
-        && !upload_present
-        && !pack_present
-        && global_present.iter().all(|present| !present)
-    {
-        lifecycle::require_blob_lifecycle_absent_write(write)?;
-        deletion::require_blob_deletion_absent_write(write)?;
-        return Ok(false);
-    }
-    if legacy_present != legacy.len()
-        || !(network_present == 0 || network_current)
-        || !extension_group_supported
-        || global_present.iter().any(|present| !present)
-    {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "mission-scoped Blob schema group is incomplete",
-        )));
-    }
-    if stream_complete_empty {
-        for table in [
-            BLOB_STREAM_RESERVATIONS,
-            BLOB_STREAM_OPERATIONS,
-            BLOB_STREAM_PUBLICATIONS,
-            BLOB_STREAM_CONFLICTS,
-            BLOB_STREAM_VARIANTS,
-            BLOB_STREAM_RETIREMENTS,
-        ] {
-            if !write.delete_table(table)? {
-                return Err(blob_error(BlobStoreError::SchemaInvariant(
-                    "experimental Blob stream schema changed during migration",
-                )));
-            }
-        }
-        #[cfg(test)]
-        if TEST_BLOB_SCHEMA_MIGRATION_FAULT.get() == 1 {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "injected Blob schema cleanup abort",
-            )));
-        }
-    }
-    if network_present == 0 {
-        initialize_blob_network_schema(write)?;
-    }
-    if !upload_present {
-        let _ = write.open_table(BLOB_UPLOADS)?;
-    }
-    if !pack_present {
-        let _ = write.open_table(pack_lifecycle::BLOB_PROFILE5_PACKS)?;
-    }
-    #[cfg(test)]
-    if schema_migration_required && TEST_BLOB_SCHEMA_MIGRATION_FAULT.get() == 2 {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "injected Blob schema extension abort",
-        )));
     }
     Ok(true)
 }
@@ -16601,26 +16185,17 @@ fn audit_or_initialize_blob_marker_high_water(
         }),
         Some(durable) => Ok(durable),
         None => {
-            metadata.insert(LAST_BLOB_ACCEPTANCE_MARKER, reconstructed_minimum)?;
-            Ok(reconstructed_minimum)
+            if metadata.get(crate::STORE_FORMAT_VERSION_KEY)?.is_some()
+                || reconstructed_minimum != 0
+            {
+                return Err(StoreError::MissingAccountingMetadata {
+                    field: LAST_BLOB_ACCEPTANCE_MARKER,
+                });
+            }
+            metadata.insert(LAST_BLOB_ACCEPTANCE_MARKER, 0)?;
+            Ok(0)
         }
     }
-}
-
-type BlobOperationRetirement = (
-    lifecycle::RetirementReason,
-    u64,
-    [u8; 32],
-    [u8; 32],
-    lifecycle::RetirementAge,
-);
-
-struct BlobOperationOwnershipMigration {
-    old_key: Vec<u8>,
-    new_key: Vec<u8>,
-    value: Vec<u8>,
-    active_transfer: Option<BlobTransferId>,
-    retired: Option<BlobOperationRetirement>,
 }
 
 fn blob_intent_digest_for_metadata(metadata: &BlobMetadata) -> Result<[u8; 32], StoreError> {
@@ -16633,98 +16208,6 @@ fn blob_intent_digest_for_metadata(metadata: &BlobMetadata) -> Result<[u8; 32], 
         metadata.header.ttl_ms,
     )
     .map(|intent| intent.digest())
-}
-
-fn predecessor_operation_publisher(
-    publications: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    publication_encoding: lifecycle::PublicationEncodingGeneration,
-    value: &[u8],
-) -> Result<(NodeId, Option<BlobTransferId>), StoreError> {
-    if let Some((reason, generation, _, intent_digest, _)) =
-        lifecycle::operation_retirement(value).map_err(blob_error)?
-    {
-        let matched = predecessor_retired_operation_publisher(
-            publications,
-            publication_encoding,
-            reason,
-            generation,
-            intent_digest,
-        )?;
-        return matched.map(|publisher| (publisher, None)).ok_or_else(|| {
-            blob_error(BlobStoreError::SchemaInvariant(
-                "retired Blob operation has no exact publication owner",
-            ))
-        });
-    }
-
-    let operation = decode_blob_operation_record(value)?;
-    let publication = publications
-        .get(operation.transfer_id.as_bytes().as_slice())?
-        .ok_or_else(|| {
-            blob_error(BlobStoreError::SchemaInvariant(
-                "Blob operation points to a missing publication",
-            ))
-        })?;
-    if lifecycle::publication_record_is_retired_for_encoding(
-        publication.value(),
-        publication_encoding,
-    )
-    .map_err(blob_error)?
-    {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "active Blob operation points to a retired publication",
-        )));
-    }
-    let metadata = decode_blob_metadata_for_encoding(publication.value(), publication_encoding)?;
-    if blob_intent_digest_for_metadata(&metadata)? != operation.intent_digest {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "Blob operation intent differs from its publication",
-        )));
-    }
-    Ok((
-        metadata.header.stamp.dot.publisher,
-        Some(operation.transfer_id),
-    ))
-}
-
-fn predecessor_retired_operation_publisher(
-    publications: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    publication_encoding: lifecycle::PublicationEncodingGeneration,
-    reason: lifecycle::RetirementReason,
-    generation: u64,
-    intent_digest: [u8; 32],
-) -> Result<Option<NodeId>, StoreError> {
-    let mut matched = None;
-    for row in publications.iter()? {
-        let (_, publication) = row?;
-        let Some((publication_reason, publication_generation, _)) =
-            lifecycle::publication_retirement(publication.value()).map_err(blob_error)?
-        else {
-            continue;
-        };
-        if publication_reason != reason || publication_generation != generation {
-            continue;
-        }
-        let (metadata, _) =
-            decode_retired_blob_metadata_for_encoding(publication.value(), publication_encoding)?
-                .ok_or_else(|| {
-                blob_error(BlobStoreError::SchemaInvariant(
-                    "retired Blob operation publication lacks exact lookup metadata",
-                ))
-            })?;
-        if blob_intent_digest_for_metadata(&metadata)? != intent_digest {
-            continue;
-        }
-        if matched
-            .replace(metadata.header.stamp.dot.publisher)
-            .is_some()
-        {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "retired Blob operation has ambiguous publication ownership",
-            )));
-        }
-    }
-    Ok(matched)
 }
 
 fn audit_retired_operation_owner(
@@ -16826,138 +16309,21 @@ fn retired_blob_operation_metadata(
     Ok(None)
 }
 
-fn migrate_blob_operation_ownership_write(
-    write: &redb::WriteTransaction,
-    publication_encoding: lifecycle::PublicationEncodingGeneration,
-) -> Result<(), StoreError> {
-    let schema = write
+fn audit_blob_operation_ownership_write(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    if write
         .open_table(METADATA)?
         .get(BLOB_OPERATION_KEY_SCHEMA_VERSION_FIELD)?
-        .map(|value| value.value());
-    match schema {
-        Some(BLOB_OPERATION_KEY_SCHEMA_VERSION) => {
-            for row in write.open_table(BLOB_OPERATIONS)?.iter()? {
-                let (key, _) = row?;
-                decode_blob_operation_owner_key(key.value())?;
-            }
-            return Ok(());
-        }
-        Some(_) => {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "Blob operation ownership schema version is unknown",
-            )));
-        }
-        None => {}
-    }
-
-    let publications = write.open_table(BLOB_PUBLICATIONS)?;
-    let operations = write.open_table(BLOB_OPERATIONS)?;
-    let old_keys = operations
-        .iter()?
-        .map(|row| row.map(|(key, _)| key.value().to_vec()))
-        .collect::<Result<BTreeSet<_>, redb::StorageError>>()?;
-    let mut new_keys = BTreeSet::new();
-    let mut migrations = Vec::new();
-    let mut operation_bytes = 0u64;
-    for row in operations.iter()? {
-        let (key, value) = row?;
-        let operation = BlobOperationKey::new(key.value().to_vec())?;
-        let (publisher, active_transfer) =
-            predecessor_operation_publisher(&publications, publication_encoding, value.value())?;
-        let owner = BlobOperationOwner::new(publisher, operation);
-        let new_key = blob_operation_owner_key(&owner)?;
-        if !new_keys.insert(new_key.clone())
-            || (old_keys.contains(&new_key) && new_key.as_slice() != key.value())
-        {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "Blob operation ownership migration is ambiguous",
-            )));
-        }
-        let retired = lifecycle::operation_retirement(value.value()).map_err(blob_error)?;
-        let predecessor_digest: [u8; 32] = Sha256::digest(key.value()).into();
-        if let Some((_, _, old_digest, _, _)) = retired
-            && old_digest != predecessor_digest
-        {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "retired Blob operation digest differs from its predecessor key",
-            )));
-        }
-        operation_bytes = operation_bytes
-            .checked_add(
-                u64::try_from(new_key.len() + value.value().len())
-                    .map_err(|_| StoreError::PayloadByteAccountingOverflow)?,
-            )
-            .ok_or(StoreError::PayloadByteAccountingOverflow)?;
-        migrations.push(BlobOperationOwnershipMigration {
-            old_key: key.value().to_vec(),
-            new_key,
-            value: value.value().to_vec(),
-            active_transfer,
-            retired,
-        });
-    }
-    drop(operations);
-    drop(publications);
-    if operation_bytes > MAX_BLOB_DURABLE_OPERATION_BYTES {
+        .map(|value| value.value())
+        != Some(BLOB_OPERATION_KEY_SCHEMA_VERSION)
+    {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "owner-qualified Blob operation usage exceeds its durable safety cap",
+            "Blob operation ownership schema version is missing or unsupported",
         )));
     }
-
-    let lifecycle_current = write
-        .list_tables()?
-        .any(|table| table.name() == lifecycle::BLOB_LIFECYCLE_METADATA.name())
-        && write
-            .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)?
-            .get("schema_version")?
-            .map(|value| value.value())
-            == Some(5);
-    for migration in &migrations {
-        if lifecycle_current {
-            if let Some(transfer) = migration.active_transfer {
-                lifecycle::remove_operation_owner(write, transfer, &migration.old_key)?;
-                lifecycle::insert_operation_owner(write, transfer, &migration.new_key)?;
-            } else if let Some((_, _, old_digest, _, age)) = migration.retired {
-                let deadline = age
-                    .project(age.checkpoint_sample())
-                    .map_err(blob_error)?
-                    .deadline;
-                lifecycle::replace_operation_retirement_authority(
-                    write,
-                    old_digest,
-                    &migration.old_key,
-                    Sha256::digest(&migration.new_key).into(),
-                    &migration.new_key,
-                    deadline,
-                )?;
-            }
-        }
-        write
-            .open_table(BLOB_OPERATIONS)?
-            .remove(migration.old_key.as_slice())?;
+    for row in write.open_table(BLOB_OPERATIONS)?.iter()? {
+        let (key, _) = row?;
+        decode_blob_operation_owner_key(key.value())?;
     }
-    for migration in migrations {
-        let value = if let Some((reason, generation, _, intent_digest, age)) = migration.retired {
-            lifecycle::retired_operation_record(
-                reason,
-                generation,
-                Sha256::digest(&migration.new_key).into(),
-                intent_digest,
-                age,
-            )
-        } else {
-            migration.value
-        };
-        write
-            .open_table(BLOB_OPERATIONS)?
-            .insert(migration.new_key.as_slice(), value.as_slice())?;
-    }
-    let mut metadata = write.open_table(METADATA)?;
-    metadata.insert(BLOB_OPERATION_TOTAL_BYTES, operation_bytes)?;
-    metadata.insert(
-        BLOB_OPERATION_KEY_SCHEMA_VERSION_FIELD,
-        BLOB_OPERATION_KEY_SCHEMA_VERSION,
-    )?;
     Ok(())
 }
 
@@ -16975,7 +16341,7 @@ pub(crate) fn audit_blob_tables_write(
         &mut shared.expected_publisher_high,
     )?;
     let publication_encoding = lifecycle::publication_encoding_migration_write(write)?;
-    migrate_blob_operation_ownership_write(write, publication_encoding)?;
+    audit_blob_operation_ownership_write(write)?;
     let deletion_owner_binding = depot::depot_owner_binding_if_present_write(write)?;
     let (deletion_schema_migrated, deletion_audit) =
         deletion::audit_or_migrate_blob_deletion_write(write, deletion_owner_binding)?;
@@ -17492,23 +16858,89 @@ pub(crate) fn audit_blob_tables_write(
     })
 }
 
+/// Admits stored Blob provenance before any writer or filesystem recovery.
+/// Only primary metadata rows are visited; depot recovery remains a later step.
+pub(crate) fn require_blob_provenance_read(read: &redb::ReadTransaction) -> Result<(), StoreError> {
+    let required = [
+        BLOB_PUBLICATIONS.name(),
+        BLOB_PENDING_SOURCES.name(),
+        lifecycle::BLOB_LIFECYCLE_METADATA.name(),
+    ];
+    if read
+        .list_multimap_tables()?
+        .any(|table| required.contains(&table.name()))
+    {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "Blob provenance metadata has the wrong table kind",
+        )));
+    }
+    let existing = read
+        .list_tables()?
+        .map(|table| table.name().to_owned())
+        .collect::<BTreeSet<_>>();
+    if !existing.contains(BLOB_PUBLICATIONS.name())
+        && !existing.contains(BLOB_PENDING_SOURCES.name())
+    {
+        return Err(StoreError::SemanticInvariant(
+            "supported store is missing required schema or metadata",
+        ));
+    }
+    if required.iter().any(|name| !existing.contains(*name)) {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "Blob provenance metadata is incomplete",
+        )));
+    }
+    let generation = lifecycle::publication_encoding_read(read)?;
+    for row in read.open_table(BLOB_PUBLICATIONS)?.iter()? {
+        let (_, value) = row?;
+        if lifecycle::publication_record_is_retired_for_encoding(value.value(), generation)
+            .map_err(blob_error)?
+        {
+            decode_retired_blob_metadata_for_encoding(value.value(), generation)?.ok_or_else(
+                || {
+                    blob_error(BlobStoreError::SchemaInvariant(
+                        "retired Blob publication is missing lookup metadata",
+                    ))
+                },
+            )?;
+        } else {
+            decode_blob_metadata_for_encoding(value.value(), generation)?;
+        }
+    }
+    for row in read.open_table(BLOB_PENDING_SOURCES)?.iter()? {
+        let (_, value) = row?;
+        // Admission needs the lifetime's provenance, not the carrier list or
+        // exact source integrity. Those remain part of the normal full audit.
+        let mut cursor = MetadataCursor::new(value.value());
+        if cursor.u8()? != PENDING_BLOB_SOURCE_VERSION {
+            return Err(blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob provenance has an unsupported encoding",
+            )));
+        }
+        cursor.take(8 + 32 + 32)?; // Acceptance order and the two lineage IDs.
+        let metadata_len = usize::try_from(cursor.u32()?).map_err(|_| {
+            blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob metadata length overflows",
+            ))
+        })?;
+        let metadata = cursor.take(metadata_len)?;
+        if metadata.first().copied() != Some(BLOB_METADATA_VERSION) {
+            return Err(blob_error(BlobStoreError::SchemaInvariant(
+                "pending Blob provenance has an unsupported metadata encoding",
+            )));
+        }
+        decode_blob_metadata(metadata)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn inspect_blob_tables_read(
     read: &redb::ReadTransaction,
 ) -> Result<BlobAuditSnapshot, StoreError> {
     let tables = blob_table_names();
-    let stream_tables = stream_blob_table_names();
-    let multimap_tables = read
+    if read
         .list_multimap_tables()?
-        .map(|table| table.name().to_owned())
-        .collect::<BTreeSet<_>>();
-    if multimap_tables.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME) {
-        return Err(blob_error(
-            BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema,
-        ));
-    }
-    if multimap_tables
-        .iter()
-        .any(|table| tables.contains(&table.as_str()) || stream_tables.contains(&table.as_str()))
+        .any(|table| tables.contains(&table.name()))
     {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
             "mission-scoped Blob schema has the wrong table kind",
@@ -17518,96 +16950,28 @@ pub(crate) fn inspect_blob_tables_read(
         .list_tables()?
         .map(|table| table.name().to_owned())
         .collect::<BTreeSet<_>>();
-    if existing.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME) {
-        return Err(blob_error(
-            BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema,
-        ));
+    if tables.iter().any(|name| !existing.contains(*name)) {
+        return Err(blob_error(BlobStoreError::SchemaInvariant(
+            "mission-scoped Blob schema group is incomplete",
+        )));
     }
-    let legacy = legacy_blob_table_names();
-    let legacy_present = legacy
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
-    let network = network_blob_table_names();
-    let network_present = network
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
-    let network_current = network_present == network.len();
-    let upload_present = existing.contains(BLOB_UPLOADS.name());
-    let pack_present = existing.contains(pack_lifecycle::BLOB_PROFILE5_PACKS.name());
-    let extension_group_supported = matches!(
-        (network_present, upload_present, pack_present),
-        (0, false, false) | (4, false, false) | (4, true, true)
-    );
-    let stream_present = stream_tables
-        .iter()
-        .filter(|table| existing.contains(**table))
-        .count();
     let metadata = read.open_table(METADATA)?;
-    let global = blob_global_metadata_fields();
-    let global_present = global
-        .iter()
-        .map(|field| metadata.get(*field).map(|value| value.is_some()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let operation_ownership_current = match metadata
+    for field in blob_global_metadata_fields() {
+        if metadata.get(field)?.is_none() {
+            return Err(StoreError::MissingAccountingMetadata { field });
+        }
+    }
+    if metadata
         .get(BLOB_OPERATION_KEY_SCHEMA_VERSION_FIELD)?
         .map(|value| value.value())
-    {
-        Some(BLOB_OPERATION_KEY_SCHEMA_VERSION) => true,
-        None => false,
-        Some(_) => {
-            return Err(blob_error(BlobStoreError::SchemaInvariant(
-                "Blob operation ownership schema version is unknown",
-            )));
-        }
-    };
-    if stream_present != 0 && stream_present != stream_tables.len() {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "mission-scoped Blob schema group is incomplete",
-        )));
-    }
-    let stream_complete_empty = if stream_present == stream_tables.len() {
-        let empty = read.open_table(BLOB_STREAM_RESERVATIONS)?.len()? == 0
-            && read.open_table(BLOB_STREAM_OPERATIONS)?.len()? == 0
-            && read.open_table(BLOB_STREAM_PUBLICATIONS)?.len()? == 0
-            && read.open_table(BLOB_STREAM_CONFLICTS)?.len()? == 0
-            && read.open_table(BLOB_STREAM_VARIANTS)?.len()? == 0
-            && read.open_table(BLOB_STREAM_RETIREMENTS)?.len()? == 0;
-        if !empty {
-            return Err(blob_error(
-                BlobStoreError::UnsupportedExperimentalBlobStreamSchema,
-            ));
-        }
-        true
-    } else {
-        false
-    };
-    if legacy_present == 0
-        && network_present == 0
-        && (stream_present == 0 || stream_complete_empty)
-        && !upload_present
-        && !pack_present
-        && global_present.iter().all(|present| !present)
-    {
-        lifecycle::require_blob_lifecycle_absent_read(read)?;
-        deletion::require_blob_deletion_absent_read(read)?;
-        return Ok(BlobAuditSnapshot::default());
-    }
-    if legacy_present != legacy.len()
-        || !(network_present == 0 || network_current)
-        || !extension_group_supported
-        || global_present.iter().any(|present| !present)
+        != Some(BLOB_OPERATION_KEY_SCHEMA_VERSION)
     {
         return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "mission-scoped Blob schema group is incomplete",
+            "Blob operation ownership schema version is missing or unsupported",
         )));
     }
-    if !upload_present {
-        return Err(blob_error(BlobStoreError::SchemaInvariant(
-            "Blob predecessor schema requires writable Profile-5 extension",
-        )));
-    }
+    let operation_ownership_current = true;
+    let network_current = true;
     drop(metadata);
     pack_lifecycle::audit_read(read)?;
     upload::audit_blob_uploads_read(read)?;
@@ -17795,17 +17159,7 @@ pub(crate) fn inspect_blob_tables_read(
     let mut active_equivalent_operation_bytes = 0u64;
     for row in operations.iter()? {
         let (key, value) = row?;
-        let owner = if operation_ownership_current {
-            decode_blob_operation_owner_key(key.value())?
-        } else {
-            let operation = BlobOperationKey::new(key.value().to_vec())?;
-            let (publisher, _) = predecessor_operation_publisher(
-                &publications,
-                publication_encoding,
-                value.value(),
-            )?;
-            BlobOperationOwner::new(publisher, operation)
-        };
+        let owner = decode_blob_operation_owner_key(key.value())?;
         let retired = lifecycle::operation_record_is_retired(value.value()).map_err(blob_error)?;
         if retired && operation_ownership_current {
             audit_retired_operation_owner(
@@ -18317,7 +17671,7 @@ fn initialize_blob_network_schema(write: &redb::WriteTransaction) -> Result<(), 
     Ok(())
 }
 
-fn legacy_blob_table_names() -> [&'static str; 9] {
+fn blob_table_names() -> [&'static str; 15] {
     [
         BLOB_PUBLICATIONS.name(),
         BLOB_BYTES.name(),
@@ -18328,46 +17682,10 @@ fn legacy_blob_table_names() -> [&'static str; 9] {
         BLOB_IMPORTS.name(),
         BLOB_CHUNKS.name(),
         BLOB_DEPOT_METADATA.name(),
-    ]
-}
-
-fn network_blob_table_names() -> [&'static str; 4] {
-    [
         BLOB_PENDING_SOURCES.name(),
         BLOB_CARRIER_PREFIXES.name(),
         BLOB_NETWORK_METADATA.name(),
         BLOB_CARRIER_FETCH_CURSORS.name(),
-    ]
-}
-
-fn stream_blob_table_names() -> [&'static str; 6] {
-    [
-        BLOB_STREAM_RESERVATIONS.name(),
-        BLOB_STREAM_OPERATIONS.name(),
-        BLOB_STREAM_PUBLICATIONS.name(),
-        BLOB_STREAM_CONFLICTS.name(),
-        BLOB_STREAM_VARIANTS.name(),
-        BLOB_STREAM_RETIREMENTS.name(),
-    ]
-}
-
-fn blob_table_names() -> [&'static str; 15] {
-    let legacy = legacy_blob_table_names();
-    let network = network_blob_table_names();
-    [
-        legacy[0],
-        legacy[1],
-        legacy[2],
-        legacy[3],
-        legacy[4],
-        legacy[5],
-        legacy[6],
-        legacy[7],
-        legacy[8],
-        network[0],
-        network[1],
-        network[2],
-        network[3],
         BLOB_UPLOADS.name(),
         pack_lifecycle::BLOB_PROFILE5_PACKS.name(),
     ]
@@ -20813,9 +20131,6 @@ mod tests {
 
     use super::*;
 
-    type StreamTableRows = Vec<(Vec<u8>, Vec<u8>)>;
-    type StreamOnlySnapshot = (BTreeSet<String>, Vec<StreamTableRows>);
-
     static NEXT_BLOB_ROOT: AtomicU64 = AtomicU64::new(1);
 
     struct BlobTestRoot {
@@ -21116,7 +20431,7 @@ mod tests {
     }
 
     #[test]
-    fn blob_operations_are_publisher_qualified_and_migrate_exactly() {
+    fn blob_operations_are_publisher_qualified_and_persist_exactly() {
         // Break caught: one publisher's opaque application operation bytes
         // must neither resolve nor conflict with another publisher's bytes.
         let root = BlobTestRoot::new("publisher-qualified-operations");
@@ -21202,106 +20517,6 @@ mod tests {
             "current owner-qualified operation rows must not be rewritten"
         );
 
-        let migration_root = BlobTestRoot::new("publisher-qualified-operation-migration");
-        let mut migration_services = blob_services(0xe3);
-        let migration_store =
-            Store::open_for_mission(&migration_root.database, migration_services.authority)
-                .expect("operation migration store");
-        let migration_plaintext = b"pre-owner operation remains exact".to_vec();
-        let migration_prepared = prepared_blob(&migration_plaintext);
-        let (migrated_blob, migration_operation, migration_intent) = publish_blob(
-            &migration_store,
-            &mut migration_services,
-            &migration_prepared,
-            &migration_plaintext,
-            1,
-            b"raw-predecessor-operation",
-        );
-        let migration_owner = BlobOperationOwner::new(
-            migration_services.publisher.identity(),
-            migration_operation.clone(),
-        );
-        let owned_key = blob_operation_owner_key(&migration_owner).expect("owned operation key");
-        drop(migration_store);
-
-        let database = Database::open(&migration_root.database).expect("migration database");
-        let write = database.begin_write().expect("migration predecessor write");
-        let value = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("migration operations")
-            .remove(owned_key.as_slice())
-            .expect("remove owned operation")
-            .expect("owned operation exists")
-            .value()
-            .to_vec();
-        write
-            .open_table(BLOB_OPERATIONS)
-            .expect("migration operations")
-            .insert(migration_operation.as_bytes(), value.as_slice())
-            .expect("insert raw predecessor operation");
-        lifecycle::remove_operation_owner(&write, migrated_blob.transfer_id, &owned_key)
-            .expect("remove owned inverse operation");
-        lifecycle::insert_operation_owner(
-            &write,
-            migrated_blob.transfer_id,
-            migration_operation.as_bytes(),
-        )
-        .expect("insert raw predecessor inverse operation");
-        let mut metadata = write.open_table(METADATA).expect("migration metadata");
-        let operation_bytes = metadata
-            .get(BLOB_OPERATION_TOTAL_BYTES)
-            .expect("read operation bytes")
-            .expect("operation bytes exist")
-            .value();
-        metadata
-            .insert(
-                BLOB_OPERATION_TOTAL_BYTES,
-                operation_bytes
-                    .checked_sub(BLOB_OPERATION_OWNER_KEY_PREFIX_BYTES as u64)
-                    .expect("owned-key overhead is accounted"),
-            )
-            .expect("downgrade operation byte accounting");
-        metadata
-            .remove(BLOB_OPERATION_KEY_SCHEMA_VERSION_FIELD)
-            .expect("remove ownership schema marker");
-        drop(metadata);
-        write.commit().expect("commit raw operation predecessor");
-        drop(database);
-
-        let raw_digest = blob_database_digest(&migration_root.database);
-        Store::inspect_existing(&migration_root.database)
-            .expect("read-only inspection accepts exact raw predecessor");
-        assert_eq!(blob_database_digest(&migration_root.database), raw_digest);
-        let migrated =
-            Store::open_for_mission(&migration_root.database, migration_services.authority)
-                .expect("atomically migrate raw operation ownership");
-        let migrated_policy = migrated
-            .control_policy_snapshot()
-            .expect("migrated operation policy");
-        assert_eq!(
-            migrated
-                .blob_for_owned_operation_with_policy(
-                    &migrated_policy,
-                    &migration_owner,
-                    &migration_intent,
-                )
-                .expect("migrated owned lookup")
-                .expect("migrated owned result")
-                .transfer_id,
-            migrated_blob.transfer_id
-        );
-        drop(migrated);
-        let migrated_digest = blob_database_digest(&migration_root.database);
-        assert_ne!(migrated_digest, raw_digest);
-        drop(
-            Store::open_for_mission(&migration_root.database, migration_services.authority)
-                .expect("idempotent owned-operation migration reopen"),
-        );
-        assert_eq!(
-            blob_database_digest(&migration_root.database),
-            migrated_digest
-        );
-
         let retired_root = BlobTestRoot::new("publisher-qualified-retired-operation");
         let mut retired_services = blob_services(0xe4);
         let retired = seed_retired_store_fixture(&retired_root, &mut retired_services);
@@ -21311,86 +20526,26 @@ mod tests {
             retired_owner.publisher,
             retired_services.publisher.identity()
         );
-        let retired_database = Database::open(&retired_root.database).expect("retired database");
-        let write = retired_database
-            .begin_write()
-            .expect("retired predecessor write");
-        let retired_value = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("retired operations")
-            .remove(retired.operation_storage_key.as_slice())
-            .expect("remove retired operation")
-            .expect("retired operation exists")
-            .value()
-            .to_vec();
-        let (reason, generation, _, intent_digest, age) =
-            lifecycle::operation_retirement(&retired_value)
-                .expect("decode retired operation")
-                .expect("operation is retired");
-        let raw_digest: [u8; 32] = Sha256::digest(retired_owner.operation.as_bytes()).into();
-        let raw_retired =
-            lifecycle::retired_operation_record(reason, generation, raw_digest, intent_digest, age);
-        write
-            .open_table(BLOB_OPERATIONS)
-            .expect("retired operations")
-            .insert(retired_owner.operation.as_bytes(), raw_retired.as_slice())
-            .expect("insert raw retired predecessor");
-        lifecycle::replace_operation_retirement_authority(
-            &write,
-            retired.operation_digest,
-            &retired.operation_storage_key,
-            raw_digest,
-            retired_owner.operation.as_bytes(),
-            Some(retired.operation_deadline),
-        )
-        .expect("downgrade retired operation authority");
-        let mut metadata = write.open_table(METADATA).expect("retired metadata");
-        let operation_bytes = metadata
-            .get(BLOB_OPERATION_TOTAL_BYTES)
-            .expect("retired operation bytes")
-            .expect("retired operation accounting exists")
-            .value();
-        metadata
-            .insert(
-                BLOB_OPERATION_TOTAL_BYTES,
-                operation_bytes
-                    .checked_sub(BLOB_OPERATION_OWNER_KEY_PREFIX_BYTES as u64)
-                    .expect("owned retired key overhead is accounted"),
-            )
-            .expect("downgrade retired operation accounting");
-        metadata
-            .remove(BLOB_OPERATION_KEY_SCHEMA_VERSION_FIELD)
-            .expect("remove retired ownership marker");
-        drop(metadata);
-        write.commit().expect("commit retired predecessor");
-        drop(retired_database);
-
-        let retired_predecessor_digest = blob_database_digest(&retired_root.database);
-        Store::inspect_existing(&retired_root.database)
-            .expect("inspect retired operation predecessor");
-        assert_eq!(
-            blob_database_digest(&retired_root.database),
-            retired_predecessor_digest
-        );
+        let retired_before = blob_database_digest(&retired_root.database);
+        Store::inspect_existing(&retired_root.database).expect("inspect current retired operation");
         drop(
             Store::open_for_mission(&retired_root.database, retired_services.authority)
-                .expect("migrate retired operation ownership"),
+                .expect("reopen current retired operation"),
         );
-        let migrated_retired_digest = blob_database_digest(&retired_root.database);
-        assert_ne!(migrated_retired_digest, retired_predecessor_digest);
+        assert_eq!(blob_database_digest(&retired_root.database), retired_before);
         let retired_database = Database::open(&retired_root.database).expect("retired database");
         let retired_read = retired_database.begin_read().expect("retired read");
         let retired_value = retired_read
             .open_table(BLOB_OPERATIONS)
             .expect("retired operations")
             .get(retired.operation_storage_key.as_slice())
-            .expect("migrated retired operation lookup")
-            .expect("migrated retired operation exists")
+            .expect("persisted retired operation lookup")
+            .expect("persisted retired operation exists")
             .value()
             .to_vec();
         assert!(
             lifecycle::operation_retirement(&retired_value)
-                .expect("decode migrated retired operation")
+                .expect("decode persisted retired operation")
                 .is_some()
         );
     }
@@ -21765,8 +20920,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
 
@@ -21882,8 +21037,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: 4,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let mut expected = vec![2];
@@ -21894,8 +21049,8 @@ mod tests {
         expected.extend_from_slice(&10u64.to_be_bytes());
         expected.extend_from_slice(&11u64.to_be_bytes());
         expected.push(1);
-        expected.extend_from_slice(&8u16.to_be_bytes());
-        expected.extend_from_slice(&4u16.to_be_bytes());
+        expected.extend_from_slice(&9u16.to_be_bytes());
+        expected.extend_from_slice(&5u16.to_be_bytes());
 
         // Mutation caught: changing field order, omitting sticky continuity,
         // or accepting an implicit profile changes this literal canonical form.
@@ -22086,8 +21241,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let metadata = BlobMetadata {
@@ -22160,7 +21315,14 @@ mod tests {
 
     #[test]
     fn finite_send_authorization_checkpoints_age_and_rejects_lifetime_failures() {
-        // Mutation caught: constructing a finite claim from a stale snapshot,
+        let prepare = |authorized: VerifiedBlobCustodySend| PreparedBlobCustodySend {
+            context: authorized.context,
+            checkpoint_sample: authorized.sender_sample,
+            authenticated_age_ms: authorized.authenticated_age_ms,
+            projection: authorized.projection,
+            retention: authorized.retention,
+        };
+        // Mutation caught: authorizing a finite send from a stale snapshot,
         // failing to durably charge local residence, or authorizing after a
         // clock-domain discontinuity would emit a younger/indeterminate age.
         let source_root = BlobTestRoot::new("finite-send-authorization-source");
@@ -22220,18 +21382,14 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_125,
                 },
-                [0x64; 32],
-                7,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                 40,
             )
             .expect("authorize first finite send")
             .expect("live finite send authority");
-        let (first_claim, first_prepared) = first
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct first finite send claim");
-        assert_eq!(first_claim.prior_cumulative_age_ms(), 825);
-        assert_eq!(first_claim.forwarding_age_ms(), 865);
+        let first_age = first.prior_cumulative_age_ms;
+        assert_eq!(first_age, 825);
+        assert_eq!(first.authenticated_age_ms, 865);
+        let first_prepared = prepare(first);
         assert!(
             target
                 .finalize_finite_blob_send_with_policy(
@@ -22268,20 +21426,15 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_200,
                 },
-                [0x65; 32],
-                8,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionInitiator,
                 40,
             )
             .expect("authorize repeated finite send")
             .expect("repeated finite send authority");
-        let (second_claim, second_prepared) = second
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct repeated finite send claim");
         assert!(
-            second_claim.prior_cumulative_age_ms() >= first_claim.prior_cumulative_age_ms(),
+            second.prior_cumulative_age_ms >= first_age,
             "a later authorization must never authenticate a younger age"
         );
+        let second_prepared = prepare(second);
         assert!(
             !target
                 .finalize_finite_blob_send_with_policy(
@@ -22312,16 +21465,11 @@ mod tests {
                     clock_id: admitted.clock_id,
                     tick_ms: 10_250,
                 },
-                [0x65; 32],
-                9,
-                aster_mesh::BlobCustodyDirectionV1::ToSessionInitiator,
                 40,
             )
             .expect("reauthorize finite send after overrun")
             .expect("fresh retry authority");
-        let (_retry_claim, retry_prepared) = retry
-            .into_claim(&proof.blob, &proof.sealed)
-            .expect("construct fresh retry claim");
+        let retry_prepared = prepare(retry);
         assert!(
             target
                 .finalize_finite_blob_send_with_policy(
@@ -22369,9 +21517,6 @@ mod tests {
                         clock_id: admitted.clock_id,
                         tick_ms: 15_000,
                     },
-                    [0x67; 32],
-                    10,
-                    aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                     40,
                 )
                 .expect("suppress expired finite send")
@@ -22395,9 +21540,6 @@ mod tests {
                         clock_id: [0x66; 16],
                         tick_ms: 1,
                     },
-                    [0x68; 32],
-                    11,
-                    aster_mesh::BlobCustodyDirectionV1::ToSessionResponder,
                     40,
                 )
                 .expect("reject discontinuous finite send")
@@ -22542,8 +21684,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         let policy = target
@@ -22603,7 +21745,7 @@ mod tests {
                 .lifetime
         };
         // Mutation caught: staging or reopen cannot discard authenticated age,
-        // exact TTL, or semantic-v8/profile-4 provenance.
+        // exact TTL, or semantic-v9/profile-5 provenance.
         assert_eq!(pending_lifetime(&target), expected);
         let before_pending_duplicate_stats = target.blob_stats().expect("pending duplicate stats");
         let pending_later_sample = CustodySample {
@@ -22641,8 +21783,8 @@ mod tests {
                 continuity_lost: false,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         assert_eq!(pending_lifetime(&target), pending_merged);
@@ -23109,8 +22251,8 @@ mod tests {
                 continuity_lost: true,
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         };
         // Mutation caught: returning Duplicate before committing the accepted
@@ -23506,8 +22648,8 @@ mod tests {
             tick_ms: 1_500,
         };
         let provenance = BlobFiniteProvenance::NetworkV1 {
-            semantic_version: 8,
-            profile_id: 4,
+            semantic_version: 9,
+            profile_id: 5,
         };
         let stored = BlobLifetime::Finite {
             ttl_ms: 10_000,
@@ -26606,13 +25748,6 @@ mod tests {
             .collect()
     }
 
-    fn with_blob_lifecycle_predecessor_setup<T>(setup: impl FnOnce() -> T) -> T {
-        lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_DISABLED.set(true);
-        let output = setup();
-        lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_DISABLED.set(false);
-        output
-    }
-
     fn downgrade_blob_metadata_to_v2_for_test(encoded: &[u8]) -> Vec<u8> {
         assert_eq!(encoded.first().copied(), Some(BLOB_METADATA_VERSION));
         let mut lifetime_offset = 1 + 5 * 32;
@@ -26676,518 +25811,6 @@ mod tests {
             .insert(transfer.as_bytes().as_slice(), encoded)
             .expect("rewrite pending tamper row");
         write.commit().expect("commit pending tamper row");
-    }
-
-    fn downgrade_blob_publication_for_test(encoded: &[u8], wrapper: u8) -> Vec<u8> {
-        let payload_offset = match encoded.get(1).copied() {
-            Some(lifecycle::PUBLICATION_STATE_LIVE_TAG) => 2,
-            Some(lifecycle::PUBLICATION_STATE_RETIRED_TAG) => {
-                match lifecycle::retired_publication_payload(encoded)
-                    .expect("retired publication payload")
-                {
-                    Some((_, payload)) => encoded.len() - payload.len(),
-                    None => {
-                        let mut compact = encoded.to_vec();
-                        compact[0] = wrapper;
-                        return compact;
-                    }
-                }
-            }
-            _ => panic!("current publication state"),
-        };
-        let payload = downgrade_blob_metadata_to_v2_for_test(&encoded[payload_offset..]);
-        let mut predecessor = encoded[..payload_offset].to_vec();
-        predecessor[0] = wrapper;
-        predecessor.extend_from_slice(&payload);
-        predecessor
-    }
-
-    fn downgrade_pending_sources_to_v2_for_test(write: &redb::WriteTransaction) {
-        let rows = write
-            .open_table(BLOB_PENDING_SOURCES)
-            .expect("current pending sources")
-            .iter()
-            .expect("current pending rows")
-            .map(|row| {
-                let (key, value) = row.expect("current pending row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut table = write
-            .open_table(BLOB_PENDING_SOURCES)
-            .expect("rewrite pending predecessors");
-        let mut removed_bytes = 0u64;
-        for (key, encoded) in rows {
-            assert_eq!(encoded.first().copied(), Some(PENDING_BLOB_SOURCE_VERSION));
-            let metadata_length_offset = 1 + 8 + 2 * 32;
-            let metadata_offset = metadata_length_offset + 4;
-            let metadata_len = usize::try_from(u32::from_be_bytes(
-                encoded[metadata_length_offset..metadata_offset]
-                    .try_into()
-                    .expect("pending metadata length"),
-            ))
-            .expect("pending metadata length fits usize");
-            let metadata = downgrade_blob_metadata_to_v2_for_test(
-                &encoded[metadata_offset..metadata_offset + metadata_len],
-            );
-            let mut predecessor = encoded[..metadata_length_offset].to_vec();
-            predecessor[0] = PENDING_BLOB_SOURCE_VERSION_V2;
-            predecessor.extend_from_slice(
-                &u32::try_from(metadata.len())
-                    .expect("predecessor metadata length")
-                    .to_be_bytes(),
-            );
-            predecessor.extend_from_slice(&metadata);
-            predecessor.extend_from_slice(&encoded[metadata_offset + metadata_len + 32..]);
-            removed_bytes = removed_bytes
-                .checked_add(
-                    u64::try_from(encoded.len() - predecessor.len())
-                        .expect("pending predecessor byte delta fits u64"),
-                )
-                .expect("pending predecessor byte delta does not overflow");
-            table
-                .insert(key.as_slice(), predecessor.as_slice())
-                .expect("write pending predecessor");
-        }
-        drop(table);
-        if removed_bytes != 0 {
-            let mut metadata = write
-                .open_table(BLOB_NETWORK_METADATA)
-                .expect("network metadata for pending predecessor");
-            let staging_bytes = metadata
-                .get(BLOB_NETWORK_STAGING_BYTES)
-                .expect("read predecessor staging bytes")
-                .expect("predecessor staging bytes exist")
-                .value();
-            metadata
-                .insert(
-                    BLOB_NETWORK_STAGING_BYTES,
-                    staging_bytes
-                        .checked_sub(removed_bytes)
-                        .expect("pending predecessor staging bytes cover downgrade"),
-                )
-                .expect("update predecessor staging bytes");
-        }
-    }
-
-    fn downgrade_pressure_pending_roots_to_v3_for_test(write: &redb::WriteTransaction) {
-        let rows = write
-            .open_table(pressure::BLOB_PRESSURE_PENDING_ROOTS)
-            .expect("current pressure pending roots")
-            .iter()
-            .expect("current pressure pending-root rows")
-            .map(|row| {
-                let (key, value) = row.expect("current pressure pending-root row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut table = write
-            .open_table(pressure::BLOB_PRESSURE_PENDING_ROOTS)
-            .expect("rewrite pressure-v3 pending roots");
-        for (key, encoded) in rows {
-            let root = pressure::decode_pending_root(&encoded)
-                .expect("decode current pressure pending root");
-            let predecessor = pressure::encode_pending_root_for_generation(
-                &root,
-                pressure::PressurePendingRootEncodingGeneration::PressureV3,
-            )
-            .expect("encode pressure-v3 pending root");
-            assert_eq!(encoded.len() - predecessor.len(), 32);
-            table
-                .insert(key.as_slice(), predecessor.as_slice())
-                .expect("write pressure-v3 pending root");
-        }
-    }
-
-    fn downgrade_blob_policy_to_v4_for_test(path: &Path) {
-        let database = Database::open(path).expect("raw Blob policy-v4 database");
-        let write = database.begin_write().expect("raw Blob policy-v4 write");
-        pressure::downgrade_pressure_v5_to_v4_for_test(&write)
-            .expect("downgrade pressure-v5 to v4");
-        lifecycle::downgrade_lifecycle_v5_to_v4_for_test(&write)
-            .expect("downgrade lifecycle-v5 to v4");
-        write.commit().expect("commit Blob policy-v4 predecessor");
-    }
-
-    fn strip_blob_lifecycle_schema_for_test(path: &Path) {
-        let database = Database::open(path).expect("raw lifecycle predecessor database");
-        let write = database
-            .begin_write()
-            .expect("raw lifecycle predecessor write");
-        if write
-            .list_tables()
-            .expect("predecessor pressure table names")
-            .any(|table| table.name() == pressure::BLOB_PRESSURE_REANCHOR_CURSORS.name())
-        {
-            lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_DISABLED.set(true);
-            let downgrade = pressure::downgrade_pressure_v5_to_v4_for_test(&write);
-            lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_DISABLED.set(false);
-            downgrade.expect("downgrade pressure before stripping lifecycle");
-        }
-        let existing = write
-            .list_tables()
-            .expect("predecessor table names")
-            .map(|table| table.name().to_owned())
-            .collect::<BTreeSet<_>>();
-        if existing.contains(lifecycle::BLOB_LIFECYCLE_METADATA.name()) {
-            write
-                .delete_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-                .expect("delete lifecycle metadata");
-        }
-        if existing.contains(lifecycle::BLOB_VARIANT_REFERENCES.name()) {
-            write
-                .delete_table(lifecycle::BLOB_VARIANT_REFERENCES)
-                .expect("delete lifecycle references");
-        }
-        if existing.contains(lifecycle::BLOB_LINEAGE_FENCES.name()) {
-            write
-                .delete_table(lifecycle::BLOB_LINEAGE_FENCES)
-                .expect("delete lifecycle lineage fences");
-        }
-        if existing.contains(lifecycle::BLOB_REPLAY_FENCES.name()) {
-            write
-                .delete_table(lifecycle::BLOB_REPLAY_FENCES)
-                .expect("delete lifecycle replay fences");
-        }
-        if existing.contains(lifecycle::BLOB_MAINTENANCE_CURSORS.name()) {
-            write
-                .delete_table(lifecycle::BLOB_MAINTENANCE_CURSORS)
-                .expect("delete lifecycle cursors");
-        }
-        if existing.contains(lifecycle::BLOB_TTL_DEADLINES.name()) {
-            write
-                .delete_table(lifecycle::BLOB_TTL_DEADLINES)
-                .expect("delete lifecycle TTL deadlines");
-        }
-        if existing.contains(lifecycle::BLOB_TTL_EXPIRY_CURSORS.name()) {
-            write
-                .delete_table(lifecycle::BLOB_TTL_EXPIRY_CURSORS)
-                .expect("delete lifecycle TTL cursors");
-        }
-        if existing.contains(lifecycle::BLOB_OPERATION_OWNERS.name()) {
-            write
-                .delete_table(lifecycle::BLOB_OPERATION_OWNERS)
-                .expect("delete lifecycle operation owners");
-        }
-        if existing.contains(lifecycle::BLOB_DELIVERY_OWNERS.name()) {
-            write
-                .delete_table(lifecycle::BLOB_DELIVERY_OWNERS)
-                .expect("delete lifecycle delivery owners");
-        }
-        if existing.contains(lifecycle::BLOB_RETENTION_DEADLINES.name()) {
-            write
-                .delete_table(lifecycle::BLOB_RETENTION_DEADLINES)
-                .expect("delete lifecycle retention deadlines");
-        }
-        if existing.contains(lifecycle::BLOB_RETIREMENT_RESOLVERS.name()) {
-            write
-                .delete_table(lifecycle::BLOB_RETIREMENT_RESOLVERS)
-                .expect("delete lifecycle retirement resolvers");
-        }
-
-        let publications = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("predecessor publications");
-        let publication_rows = publications
-            .iter()
-            .expect("predecessor publication rows")
-            .map(|row| {
-                let (key, value) = row.expect("predecessor publication row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        drop(publications);
-        let mut publications = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("rewrite predecessor publications");
-        for (key, value) in publication_rows {
-            if value.first().copied() == Some(BLOB_METADATA_VERSION) {
-                let predecessor = downgrade_blob_metadata_to_v2_for_test(&value);
-                publications
-                    .insert(key.as_slice(), predecessor.as_slice())
-                    .expect("downgrade raw predecessor publication");
-            } else if value.len() >= 3
-                && matches!(value[0], 3..=5)
-                && value[1] == 1
-                && matches!(value[2], 1..=3)
-            {
-                let predecessor = downgrade_blob_metadata_to_v2_for_test(&value[2..]);
-                publications
-                    .insert(key.as_slice(), predecessor.as_slice())
-                    .expect("unwrap predecessor publication");
-            }
-        }
-        drop(publications);
-
-        let operations = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("predecessor operations");
-        let operation_rows = operations
-            .iter()
-            .expect("predecessor operation rows")
-            .map(|row| {
-                let (key, value) = row.expect("predecessor operation row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        drop(operations);
-        let mut operations = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("rewrite predecessor operations");
-        for (key, value) in operation_rows {
-            if value.len() >= 3 && value[0] == 2 && value[1] == 1 && value[2] == 1 {
-                operations
-                    .insert(key.as_slice(), &value[2..])
-                    .expect("unwrap predecessor operation");
-            }
-        }
-        drop(operations);
-        downgrade_pending_sources_to_v2_for_test(&write);
-        downgrade_pressure_pending_roots_to_v3_for_test(&write);
-        write
-            .open_table(pressure::BLOB_PRESSURE_METADATA)
-            .expect("predecessor pressure metadata")
-            .insert(
-                pressure::PRESSURE_SCHEMA_VERSION_FIELD,
-                pressure::PREVIOUS_PRESSURE_SCHEMA_VERSION,
-            )
-            .expect("downgrade predecessor pressure schema");
-        write.commit().expect("commit lifecycle predecessor");
-    }
-
-    fn downgrade_blob_lifecycle_to_v3_for_test(path: &Path) {
-        downgrade_blob_policy_to_v4_for_test(path);
-        let database = Database::open(path).expect("raw lifecycle-v3 database");
-        let write = database.begin_write().expect("raw lifecycle-v3 write");
-        let rows = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("current publications")
-            .iter()
-            .expect("current publication rows")
-            .map(|row| {
-                let (key, value) = row.expect("current publication row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        {
-            let mut publications = write
-                .open_table(BLOB_PUBLICATIONS)
-                .expect("rewrite lifecycle-v3 publications");
-            for (key, value) in rows {
-                let predecessor = downgrade_blob_publication_for_test(
-                    &value,
-                    lifecycle::PREDECESSOR_PUBLICATION_RECORD_VERSION,
-                );
-                publications
-                    .insert(key.as_slice(), predecessor.as_slice())
-                    .expect("write lifecycle-v3 publication");
-            }
-        }
-        downgrade_pending_sources_to_v2_for_test(&write);
-        downgrade_pressure_pending_roots_to_v3_for_test(&write);
-        write
-            .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-            .expect("lifecycle-v3 metadata")
-            .insert("schema_version", 3)
-            .expect("lifecycle-v3 version");
-        write
-            .open_table(pressure::BLOB_PRESSURE_METADATA)
-            .expect("pressure-v3 metadata")
-            .insert(
-                pressure::PRESSURE_SCHEMA_VERSION_FIELD,
-                pressure::PREVIOUS_PRESSURE_SCHEMA_VERSION,
-            )
-            .expect("pressure-v3 version");
-        write.commit().expect("commit lifecycle-v3 predecessor");
-    }
-
-    fn downgrade_blob_lifecycle_to_v1_for_test(path: &Path) {
-        downgrade_blob_policy_to_v4_for_test(path);
-        let database = Database::open(path).expect("raw lifecycle-v1 database");
-        let write = database.begin_write().expect("raw lifecycle-v1 write");
-        write
-            .delete_table(lifecycle::BLOB_OPERATION_OWNERS)
-            .expect("delete operation-owner index");
-        write
-            .delete_table(lifecycle::BLOB_DELIVERY_OWNERS)
-            .expect("delete delivery-owner index");
-        write
-            .delete_table(lifecycle::BLOB_RETENTION_DEADLINES)
-            .expect("delete deadline index");
-        write
-            .delete_table(lifecycle::BLOB_RETIREMENT_RESOLVERS)
-            .expect("delete retirement-resolver index");
-        {
-            let mut metadata = write
-                .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-                .expect("lifecycle-v1 metadata");
-            metadata
-                .insert("schema_version", 1)
-                .expect("lifecycle-v1 version");
-            for field in [
-                "operation_owner_rows",
-                "delivery_owner_rows",
-                "deadline_rows",
-                "retirement_resolver_rows",
-                "retired_publication_rows",
-                "retired_operation_rows",
-                "next_retirement_generation",
-            ] {
-                metadata.remove(field).expect("remove lifecycle-v2 field");
-            }
-        }
-        let publications = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("lifecycle-v2 publications")
-            .iter()
-            .expect("publication rows")
-            .map(|row| {
-                let (key, value) = row.expect("publication row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut publication_table = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("rewrite lifecycle-v1 publications");
-        for (key, value) in publications {
-            let value = downgrade_blob_publication_for_test(
-                &value,
-                lifecycle::LIFECYCLE_V1_PUBLICATION_RECORD_VERSION,
-            );
-            publication_table
-                .insert(key.as_slice(), value.as_slice())
-                .expect("write lifecycle-v1 publication");
-        }
-        drop(publication_table);
-        let operations = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("lifecycle-v2 operations")
-            .iter()
-            .expect("operation rows")
-            .map(|row| {
-                let (key, value) = row.expect("operation row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        let mut operation_table = write
-            .open_table(BLOB_OPERATIONS)
-            .expect("rewrite lifecycle-v1 operations");
-        for (key, value) in &operations {
-            operation_table
-                .insert(key.as_slice(), &value[2..])
-                .expect("write lifecycle-v1 operation");
-        }
-        drop(operation_table);
-        downgrade_pending_sources_to_v2_for_test(&write);
-        downgrade_pressure_pending_roots_to_v3_for_test(&write);
-        let mut metadata = write.open_table(METADATA).expect("Blob metadata");
-        let operation_bytes = metadata
-            .get(BLOB_OPERATION_TOTAL_BYTES)
-            .expect("operation byte count")
-            .expect("operation byte metadata")
-            .value();
-        metadata
-            .insert(
-                BLOB_OPERATION_TOTAL_BYTES,
-                operation_bytes - 2 * u64::try_from(operations.len()).expect("operation count"),
-            )
-            .expect("lifecycle-v1 operation bytes");
-        drop(metadata);
-        write
-            .open_table(pressure::BLOB_PRESSURE_METADATA)
-            .expect("lifecycle-v1 pressure metadata")
-            .insert(
-                pressure::PRESSURE_SCHEMA_VERSION_FIELD,
-                pressure::PREVIOUS_PRESSURE_SCHEMA_VERSION,
-            )
-            .expect("lifecycle-v1 pressure schema");
-        write.commit().expect("commit lifecycle-v1 predecessor");
-    }
-
-    fn downgrade_blob_lifecycle_to_v2_for_test(path: &Path) {
-        downgrade_blob_policy_to_v4_for_test(path);
-        let database = Database::open(path).expect("raw lifecycle-v2 database");
-        let write = database.begin_write().expect("raw lifecycle-v2 write");
-        let deadline_rows = write
-            .open_table(lifecycle::BLOB_RETENTION_DEADLINES)
-            .expect("lifecycle-v3 deadlines")
-            .iter()
-            .expect("lifecycle-v3 deadline rows")
-            .map(|row| {
-                let (key, value) = row.expect("lifecycle-v3 deadline row");
-                let key: [u8; 57] = key.value().try_into().expect("lifecycle-v3 deadline key");
-                assert!(matches!(key[16], 1 | 2));
-                assert!(value.value().is_empty());
-                let mut predecessor = [0u8; 57];
-                predecessor[..16].copy_from_slice(&key[..16]);
-                predecessor[16..24].copy_from_slice(&key[17..25]);
-                predecessor[24] = key[16];
-                predecessor[25..].copy_from_slice(&key[25..]);
-                (key, predecessor)
-            })
-            .collect::<Vec<_>>();
-        {
-            let mut deadlines = write
-                .open_table(lifecycle::BLOB_RETENTION_DEADLINES)
-                .expect("rewrite lifecycle-v2 deadlines");
-            for (current, predecessor) in deadline_rows {
-                deadlines
-                    .remove(current.as_slice())
-                    .expect("remove lifecycle-v3 deadline");
-                deadlines
-                    .insert(predecessor.as_slice(), &[][..])
-                    .expect("insert lifecycle-v2 deadline");
-            }
-        }
-        let publications = write
-            .open_table(BLOB_PUBLICATIONS)
-            .expect("current publications")
-            .iter()
-            .expect("current publication rows")
-            .map(|row| {
-                let (key, value) = row.expect("current publication row");
-                (key.value().to_vec(), value.value().to_vec())
-            })
-            .collect::<Vec<_>>();
-        {
-            let mut table = write
-                .open_table(BLOB_PUBLICATIONS)
-                .expect("rewrite lifecycle-v2 publications");
-            for (key, value) in publications {
-                let predecessor = downgrade_blob_publication_for_test(
-                    &value,
-                    lifecycle::PREDECESSOR_PUBLICATION_RECORD_VERSION,
-                );
-                table
-                    .insert(key.as_slice(), predecessor.as_slice())
-                    .expect("write lifecycle-v2 publication");
-            }
-        }
-        downgrade_pending_sources_to_v2_for_test(&write);
-        downgrade_pressure_pending_roots_to_v3_for_test(&write);
-        write
-            .delete_table(lifecycle::BLOB_RETIREMENT_RESOLVERS)
-            .expect("delete lifecycle-v3 retirement resolvers");
-        {
-            let mut metadata = write
-                .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-                .expect("lifecycle-v2 metadata");
-            metadata
-                .insert("schema_version", 2)
-                .expect("lifecycle-v2 version");
-            metadata
-                .remove("retirement_resolver_rows")
-                .expect("remove lifecycle-v3 resolver counter");
-        }
-        write
-            .open_table(pressure::BLOB_PRESSURE_METADATA)
-            .expect("lifecycle-v2 pressure metadata")
-            .insert(
-                pressure::PRESSURE_SCHEMA_VERSION_FIELD,
-                pressure::PREVIOUS_PRESSURE_SCHEMA_VERSION,
-            )
-            .expect("lifecycle-v2 pressure schema");
-        write.commit().expect("commit lifecycle-v2 predecessor");
     }
 
     fn assert_blob_lifecycle_current_shape(
@@ -29280,10 +27903,9 @@ mod tests {
     }
 
     #[test]
-    fn blob_retention_schema_migrates_lifecycle_v1_without_read_only_mutation() {
-        // Break caught: the deployed live-only lifecycle group remains safely
-        // inspectable, then upgrades atomically on the first writable open.
-        let root = BlobTestRoot::new("retention-schema-lifecycle-v1");
+    fn blob_retention_current_reopen_preserves_reclaimed_lineage_and_owner_indexes() {
+        // Reclaimed lineage is permanent authority even without a live import.
+        let root = BlobTestRoot::new("retention-schema-current-lifecycle");
         let mut services = blob_services(0xc0);
         let store = Store::open_for_mission(&root.database, services.authority)
             .expect("current retention schema");
@@ -29295,13 +27917,11 @@ mod tests {
             &prepared,
             plaintext,
             1,
-            b"lifecycle-v1-operation",
+            b"current-lifecycle-operation",
         );
         drop(store);
         {
-            // A v1 database can legitimately retain a finalized orphan fence
-            // after physical reclamation. The v2 migration must carry that
-            // permanent authority and its exact accounting forward.
+            // Keep the exact accounting of a finalized orphan fence.
             let database = Database::open(&root.database).expect("raw current database");
             let write = database.begin_write().expect("orphan fence write");
             let encoded = {
@@ -29349,25 +27969,24 @@ mod tests {
             drop(metadata);
             write.commit().expect("commit reclaimed orphan fence");
         }
-        downgrade_blob_lifecycle_to_v1_for_test(&root.database);
         let before = blob_database_digest(&root.database);
-        let inspected =
-            Store::inspect_existing(&root.database).expect("read-only lifecycle-v1 inspection");
+        let inspected = Store::inspect_existing(&root.database)
+            .expect("read-only current-lifecycle inspection");
         assert_eq!(inspected.blob_stats.publications, 1);
         assert_eq!(inspected.blob_stats.lineage_fences, 2);
         assert_eq!(blob_database_digest(&root.database), before);
 
         drop(
             Store::open_for_mission(&root.database, services.authority)
-                .expect("writable lifecycle-v1 migration"),
+                .expect("writable current-lifecycle reopen"),
         );
         let database = redb::Builder::new()
             .open_read_only(&root.database)
-            .expect("read migrated lifecycle-v2");
+            .expect("read reopened current-lifecycle");
         assert_eq!(
             database
                 .begin_read()
-                .expect("lifecycle-v2 read")
+                .expect("current-lifecycle read")
                 .open_table(lifecycle::BLOB_OPERATION_OWNERS)
                 .expect("operation-owner index")
                 .len()
@@ -29377,7 +27996,7 @@ mod tests {
         assert_eq!(
             database
                 .begin_read()
-                .expect("lifecycle-v2 read")
+                .expect("current-lifecycle read")
                 .open_table(lifecycle::BLOB_LINEAGE_FENCES)
                 .expect("lineage fences")
                 .len()
@@ -29387,15 +28006,14 @@ mod tests {
     }
 
     #[test]
-    fn blob_retention_schema_migrates_live_predecessor_with_reverse_indexes() {
-        // Break caught: upgrading a live-only predecessor must atomically add
-        // both ownership inverses and the unified deadline authority.
-        let root = BlobTestRoot::new("retention-schema-live-predecessor");
+    fn blob_retention_current_reopen_preserves_reverse_indexes() {
+        // Current publication creates exact reverse indexes and no invented deadlines.
+        let root = BlobTestRoot::new("retention-schema-live-current");
         let mut services = blob_services(0xc1);
-        with_blob_lifecycle_predecessor_setup(|| {
+        {
             let store = Store::open_for_mission(&root.database, services.authority)
-                .expect("live predecessor store");
-            let plaintext = b"live predecessor retirement schema";
+                .expect("live current store");
+            let plaintext = b"live current retirement schema";
             let prepared = prepared_blob(plaintext);
             publish_blob(
                 &store,
@@ -29405,10 +28023,9 @@ mod tests {
                 1,
                 b"retention-schema-operation",
             );
-        });
-        strip_blob_lifecycle_schema_for_test(&root.database);
+        }
         Store::open_for_mission(&root.database, services.authority)
-            .expect("migrate retirement schema");
+            .expect("reopen retirement schema");
 
         let tables = blob_lifecycle_tables_present(&root.database);
         for expected in [
@@ -29420,7 +28037,7 @@ mod tests {
         }
         let database = redb::Builder::new()
             .open_read_only(&root.database)
-            .expect("read migrated retention schema");
+            .expect("read reopened retention schema");
         let read = database.begin_read().expect("retention schema read");
         assert_eq!(
             read.open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
@@ -29885,20 +28502,19 @@ mod tests {
         let mut services = blob_services(0xc2);
         let fixture = seed_retired_store_fixture(&root, &mut services);
 
-        downgrade_blob_lifecycle_to_v2_for_test(&root.database);
         let before_inspection = blob_database_digest(&root.database);
 
         let inspected = Store::inspect_existing(&root.database)
-            .expect("read-only inspection accepts canonical lifecycle-v2 retired rows");
+            .expect("read-only inspection accepts canonical current lifecycle retired rows");
         assert_eq!(
             blob_database_digest(&root.database),
             before_inspection,
-            "read-only lifecycle-v2 audit must not rewrite deadline keys"
+            "read-only current lifecycle audit must not rewrite deadline keys"
         );
         assert_eq!(inspected.blob_stats.publications, 0);
         assert_eq!(inspected.blob_stats.operations, 1);
         let reopened = Store::open_for_mission(&root.database, services.authority)
-            .expect("writable reopen migrates canonical lifecycle-v2 retired rows");
+            .expect("writable reopen preserves canonical current lifecycle retired rows");
         assert_eq!(
             reopened.blob_stats().expect("reopened stats").publications,
             0
@@ -29906,13 +28522,13 @@ mod tests {
         let read = reopened
             .database
             .begin_read()
-            .expect("migrated deadline read");
+            .expect("persisted deadline read");
         assert_eq!(
             lifecycle::nearest_retention_deadline_read(
                 &read,
                 fixture.publication_deadline.clock_id,
             )
-            .expect("migrated nearest deadline"),
+            .expect("persisted nearest deadline"),
             Some((
                 fixture.publication_deadline,
                 lifecycle::RetentionDeadlineOwner::Publication(fixture.transfer),
@@ -29937,8 +28553,24 @@ mod tests {
             .expect("retain contradictory deadline count");
         write.commit().expect("commit deadline contradiction");
         drop(database);
-        assert!(Store::inspect_existing(&root.database).is_err());
-        assert!(Store::open_for_mission(&root.database, services.authority).is_err());
+        let before_contradiction_audit = blob_database_digest(&root.database);
+        for error in [
+            Store::inspect_existing(&root.database).expect_err("missing retirement deadline"),
+            Store::open_for_mission(&root.database, services.authority)
+                .err()
+                .expect("do not rebuild missing retirement deadline"),
+        ] {
+            assert!(matches!(
+                error,
+                StoreError::Blob(BlobStoreError::SchemaInvariant(
+                    "Blob lifecycle authority relations are incomplete or mismatched"
+                ))
+            ));
+        }
+        assert_eq!(
+            blob_database_digest(&root.database),
+            before_contradiction_audit
+        );
     }
 
     #[test]
@@ -30316,43 +28948,6 @@ mod tests {
     }
 
     #[test]
-    fn blob_lifecycle_migration_empty_predecessor_is_atomic_and_idempotent() {
-        let root = BlobTestRoot::new("lifecycle-empty-predecessor");
-        let services = blob_services(0xd0);
-        with_blob_lifecycle_predecessor_setup(|| {
-            drop(
-                Store::open_for_mission(&root.database, services.authority)
-                    .expect("create empty lifecycle predecessor"),
-            );
-        });
-        strip_blob_lifecycle_schema_for_test(&root.database);
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
-
-        let predecessor_digest = blob_database_digest(&root.database);
-        assert_eq!(
-            Store::inspect_existing(&root.database)
-                .expect("inspect complete empty predecessor")
-                .blob_stats,
-            BlobStoreStats::default()
-        );
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
-        assert_eq!(blob_database_digest(&root.database), predecessor_digest);
-
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("migrate empty lifecycle predecessor"),
-        );
-        assert_blob_lifecycle_current_shape(&root.database, 0, 0, 0, 0, 0);
-        let migrated_digest = blob_lifecycle_digest(&root.database);
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("idempotent empty lifecycle reopen"),
-        );
-        assert_blob_lifecycle_current_shape(&root.database, 0, 0, 0, 0, 0);
-        assert_eq!(blob_lifecycle_digest(&root.database), migrated_digest);
-    }
-
-    #[test]
     fn blob_ordinary_open_activates_exact_v5_policy_pair_after_authority_is_complete() {
         // Mutations caught: activating only one half of the lifecycle/pressure
         // pair, or omitting one of the persisted v5 deadline/reanchor tables.
@@ -30432,14 +29027,14 @@ mod tests {
     }
 
     #[test]
-    fn finite_lifetime_schema_v3_to_v4_is_read_only_safe_atomic_and_idempotent() {
-        let root = BlobTestRoot::new("finite-lifetime-v3-migration");
+    fn blob_current_lifecycle_preserves_live_pending_retired_and_pressure_state() {
+        let root = BlobTestRoot::new("finite-lifetime-v3-reopen");
         let source_root = BlobTestRoot::new("finite-lifetime-v3-pending-source");
         let mut services = blob_services(0xe1);
         let retired = seed_retired_store_fixture(&root, &mut services);
         let store = Store::open_for_mission(&root.database, services.authority)
             .expect("current finite-lifetime schema");
-        let plaintext = b"finite lifetime migration fixture";
+        let plaintext = b"finite lifetime reopen fixture";
         let prepared = prepared_blob(plaintext);
         let (first, first_operation, first_intent) = publish_blob(
             &store,
@@ -30461,10 +29056,10 @@ mod tests {
         assert_eq!(first.variant_id, second.variant_id);
         drop(store);
         let source = Store::open_for_mission(&source_root.database, services.authority)
-            .expect("migration pending source store");
+            .expect("reopen pending source store");
         let target = Store::open_for_mission(&root.database, services.authority)
-            .expect("migration pending target store");
-        let staging_plaintext = b"finite migration exact unpublished staging".to_vec();
+            .expect("reopen pending target store");
+        let staging_plaintext = b"finite reopen exact unpublished staging".to_vec();
         let staging_prepared = prepared_blob(&staging_plaintext);
         finish_variant(
             &target,
@@ -30473,17 +29068,17 @@ mod tests {
             &staging_plaintext,
             1,
         )
-        .expect("stage migration unpublished variant");
-        let pending_plaintext = b"finite migration pending v2 authority".to_vec();
+        .expect("stage reopen unpublished variant");
+        let pending_plaintext = b"finite reopen pending v2 authority".to_vec();
         let pending_prepared = prepared_blob(&pending_plaintext);
         let pending_access =
             ProvisioningAccess::member(blob_scope(), vec![1, 2, 3], vec![blob_topic()])
-                .expect("migration pending access");
+                .expect("reopen pending access");
         let pending_publisher = services
             .provisioner
             .issue_node(3, &[pending_access])
             .and_then(ReferenceEnvelopeSealer::open)
-            .expect("migration pending publisher");
+            .expect("reopen pending publisher");
         let live_publisher = std::mem::replace(&mut services.publisher, pending_publisher);
         let pending = prepare_blob_proof(
             &source,
@@ -30496,9 +29091,9 @@ mod tests {
         let pending_plan = pending
             .blob
             .transfer_plan(&pending.manifest_bytes)
-            .expect("migration pending plan");
+            .expect("reopen pending plan");
         let pending_transfer = BlobTransferId::new(pending.blob.envelope_id());
-        let policy = target.control_policy_snapshot().expect("migration policy");
+        let policy = target.control_policy_snapshot().expect("reopen policy");
         target
             .stage_verified_blob_source_with_policy(
                 &policy,
@@ -30506,93 +29101,56 @@ mod tests {
                 &pending.sealed,
                 &pending_plan,
             )
-            .expect("stage migration pending source");
+            .expect("stage reopen pending source");
         drop(target);
         drop(source);
-        downgrade_blob_lifecycle_to_v3_for_test(&root.database);
+        let before_inspection = blob_database_digest(&root.database);
+        Store::inspect_existing(&root.database).expect("inspect current lifecycle matrix");
+        assert_eq!(blob_database_digest(&root.database), before_inspection);
 
-        let predecessor = blob_database_digest(&root.database);
-        // Mutation caught: read-only inspection must select the predecessor
-        // codecs explicitly and must not rewrite any predecessor byte.
-        Store::inspect_existing(&root.database).expect("read-only finite predecessor audit");
-        assert_eq!(blob_database_digest(&root.database), predecessor);
-
-        let predecessor_database = Database::open(&root.database).unwrap();
-        let predecessor_read = predecessor_database.begin_read().unwrap();
+        let reopened_store = Store::open_for_mission(&root.database, services.authority)
+            .expect("atomic writable finite-lifetime reopen");
+        let reopened_policy = reopened_store
+            .control_policy_snapshot()
+            .expect("reopened active-operation policy");
         assert_eq!(
-            predecessor_read
+            reopened_store
+                .blob_for_operation_with_policy(
+                    &reopened_policy,
+                    &BlobOperationRequest::new(&first_operation, &first_intent),
+                )
+                .expect("active operation remains active after reopen")
+                .expect("active operation target remains resolvable")
+                .transfer_id,
+            first.transfer_id
+        );
+        drop(reopened_store);
+        let reopened_database = Database::open(&root.database).unwrap();
+        let reopened_read = reopened_database.begin_read().unwrap();
+        assert_eq!(
+            reopened_read
                 .open_table(BLOB_PENDING_SOURCES)
                 .unwrap()
                 .get(pending_transfer.as_bytes().as_slice())
                 .unwrap()
                 .unwrap()
                 .value()[0],
-            PENDING_BLOB_SOURCE_VERSION_V2
+            PENDING_BLOB_SOURCE_VERSION
         );
-        assert!(
-            lifecycle::publication_record_is_retired_for_encoding(
-                predecessor_read
-                    .open_table(BLOB_PUBLICATIONS)
+        for field in ["retired_publication_rows", "retired_operation_rows"] {
+            assert_eq!(
+                reopened_read
+                    .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
                     .unwrap()
-                    .get(retired.transfer.as_bytes().as_slice())
-                    .unwrap()
-                    .unwrap()
-                    .value(),
-                lifecycle::PublicationEncodingGeneration::LifecycleV2OrV3,
-            )
-            .unwrap()
-        );
-        assert!(
-            lifecycle::operation_retirement(
-                predecessor_read
-                    .open_table(BLOB_OPERATIONS)
-                    .unwrap()
-                    .get(retired.operation_storage_key.as_slice())
+                    .get(field)
                     .unwrap()
                     .unwrap()
                     .value(),
-            )
-            .unwrap()
-            .is_some()
-        );
+                1
+            );
+        }
         assert_eq!(
-            predecessor_read
-                .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-                .unwrap()
-                .get("retired_publication_rows")
-                .unwrap()
-                .unwrap()
-                .value(),
-            1
-        );
-        let predecessor_pressure_root = predecessor_read
-            .open_table(pressure::BLOB_PRESSURE_PENDING_ROOTS)
-            .unwrap()
-            .get(pending_transfer.as_bytes().as_slice())
-            .unwrap()
-            .unwrap()
-            .value()
-            .to_vec();
-        assert!(
-            pressure::decode_pending_root_for_generation(
-                &predecessor_pressure_root,
-                pressure::PressurePendingRootEncodingGeneration::PressureV3,
-            )
-            .is_ok()
-        );
-        assert!(pressure::decode_pending_root(&predecessor_pressure_root).is_err());
-        assert_eq!(
-            predecessor_read
-                .open_table(lifecycle::BLOB_LIFECYCLE_METADATA)
-                .unwrap()
-                .get("retired_operation_rows")
-                .unwrap()
-                .unwrap()
-                .value(),
-            1
-        );
-        assert_eq!(
-            predecessor_read
+            reopened_read
                 .open_table(BLOB_NETWORK_METADATA)
                 .unwrap()
                 .get(BLOB_NETWORK_STAGING_ROWS)
@@ -30601,38 +29159,8 @@ mod tests {
                 .value(),
             1
         );
-        drop(predecessor_read);
-        drop(predecessor_database);
-
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(true);
-        assert!(Store::open_for_mission(&root.database, services.authority).is_err());
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(false);
-        // Mutation caught: failing after lifecycle apply but during the final
-        // pressure rebuild must roll the one top-level transaction back to a
-        // wholly predecessor lifecycle and pressure image.
-        assert_eq!(blob_database_digest(&root.database), predecessor);
-
-        let migrated_store = Store::open_for_mission(&root.database, services.authority)
-            .expect("atomic writable finite-lifetime migration");
-        let migrated_policy = migrated_store
-            .control_policy_snapshot()
-            .expect("migrated active-operation policy");
-        assert_eq!(
-            migrated_store
-                .blob_for_operation_with_policy(
-                    &migrated_policy,
-                    &BlobOperationRequest::new(&first_operation, &first_intent),
-                )
-                .expect("active operation remains active after migration")
-                .expect("active operation target remains resolvable")
-                .transfer_id,
-            first.transfer_id
-        );
-        drop(migrated_store);
-        let migrated_database = Database::open(&root.database).unwrap();
-        let migrated_read = migrated_database.begin_read().unwrap();
         let shared_summary = pressure::decode_variant_summary(
-            migrated_read
+            reopened_read
                 .open_table(pressure::BLOB_PRESSURE_VARIANT_SUMMARIES)
                 .unwrap()
                 .get(first.variant_id.as_bytes().as_slice())
@@ -30643,8 +29171,8 @@ mod tests {
         .unwrap();
         assert_eq!(shared_summary.publication_roots, 2);
         assert_eq!(shared_summary.pending_roots, 0);
-        let migrated_pending = decode_pending_blob_source(
-            migrated_read
+        let reopened_pending = decode_pending_blob_source(
+            reopened_read
                 .open_table(BLOB_PENDING_SOURCES)
                 .unwrap()
                 .get(pending_transfer.as_bytes().as_slice())
@@ -30653,8 +29181,8 @@ mod tests {
                 .value(),
         )
         .unwrap();
-        let migrated_pressure_root = pressure::decode_pending_root(
-            migrated_read
+        let reopened_pressure_root = pressure::decode_pending_root(
+            reopened_read
                 .open_table(pressure::BLOB_PRESSURE_PENDING_ROOTS)
                 .unwrap()
                 .get(pending_transfer.as_bytes().as_slice())
@@ -30664,10 +29192,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            migrated_pressure_root.authenticated_source_binding,
-            migrated_pending.authenticated_source_binding
+            reopened_pressure_root.authenticated_source_binding,
+            reopened_pending.authenticated_source_binding
         );
-        let retired_publication = migrated_read
+        let retired_publication = reopened_read
             .open_table(BLOB_PUBLICATIONS)
             .unwrap()
             .get(retired.transfer.as_bytes().as_slice())
@@ -30688,7 +29216,7 @@ mod tests {
                 .is_some(),
             "retained compact retirement keeps its exact resolver payload"
         );
-        let retired_operation = migrated_read
+        let retired_operation = reopened_read
             .open_table(BLOB_OPERATIONS)
             .unwrap()
             .get(retired.operation_storage_key.as_slice())
@@ -30703,13 +29231,13 @@ mod tests {
         assert_eq!(reason, retired.retirement_reason);
         assert_eq!(operation_digest, retired.operation_digest);
         assert_eq!(intent_digest, retired.intent_digest);
-        drop(migrated_read);
-        let resolver_audit = migrated_database.begin_write().unwrap();
+        drop(reopened_read);
+        let resolver_audit = reopened_database.begin_write().unwrap();
         lifecycle::require_publication_retirement_resolver_write(&resolver_audit, retired.transfer)
             .expect("retired publication remains resolvable");
         drop(resolver_audit);
-        drop(migrated_database);
-        let migrated = blob_database_digest(&root.database);
+        drop(reopened_database);
+        let reopened = blob_database_digest(&root.database);
         let current = Database::open(&root.database).expect("current pressure database");
         lifecycle::reset_lifecycle_schema_enumerations_for_test();
         let audit = current.begin_write().expect("current pressure audit write");
@@ -30724,17 +29252,17 @@ mod tests {
             Store::open_for_mission(&root.database, services.authority)
                 .expect("idempotent current reopen"),
         );
-        // Current reopen still performs the required strict cross-index startup
-        // audit, but it must not run a second migration reconstruction or
-        // rewrite the migrated rows into a different image.
-        assert_eq!(blob_database_digest(&root.database), migrated);
+        // Strict cross-index startup audit must not rewrite current rows.
+        assert_eq!(blob_database_digest(&root.database), reopened);
     }
 
     #[test]
-    fn blob_lifecycle_migration_reconstructs_shared_pending_staging_and_operations() {
-        let root = BlobTestRoot::new("lifecycle-populated-predecessor");
+    fn blob_lifecycle_current_reopens_shared_pending_staging_and_operations() {
+        let root = BlobTestRoot::new("lifecycle-populated-current");
         let source_root = BlobTestRoot::new("lifecycle-pending-source");
         let mut services = blob_services(0xd1);
+        let mut pending_services = blob_services_with_nodes(0xd1, 3, 4);
+        assert_eq!(services.authority, pending_services.authority);
         let shared_plaintext = b"two publications share one exact retained variant".to_vec();
         let shared = prepared_blob(&shared_plaintext);
         let pending_plaintext = b"one pending authenticated source remains a live root".to_vec();
@@ -30742,161 +29270,150 @@ mod tests {
         let staging_plaintext = b"one unpublished import staging row has no semantic root".to_vec();
         let staging_prepared = prepared_blob(&staging_plaintext);
 
-        let (first, first_operation, first_intent, second, pending_transfer) =
-            with_blob_lifecycle_predecessor_setup(|| {
-                let target = Store::open_for_mission(&root.database, services.authority)
-                    .expect("populated predecessor target");
-                let source = Store::open_for_mission(&source_root.database, services.authority)
-                    .expect("pending predecessor source");
-                let (first, first_operation, first_intent) = publish_blob(
-                    &target,
-                    &mut services,
-                    &shared,
-                    &shared_plaintext,
-                    1,
-                    b"lifecycle-first-operation",
-                );
-                let (second, _, _) = publish_blob(
-                    &target,
-                    &mut services,
-                    &shared,
-                    &shared_plaintext,
-                    1,
-                    b"lifecycle-second-operation",
-                );
-                assert_eq!(first.variant_id, second.variant_id);
+        let (first, first_operation, first_intent, second, pending_transfer) = {
+            let target = Store::open_for_mission(&root.database, services.authority)
+                .expect("populated current target");
+            let source = Store::open_for_mission(&source_root.database, services.authority)
+                .expect("pending current source");
+            let (first, first_operation, first_intent) = publish_blob(
+                &target,
+                &mut services,
+                &shared,
+                &shared_plaintext,
+                1,
+                b"lifecycle-first-operation",
+            );
+            let (second, _, _) = publish_blob(
+                &target,
+                &mut services,
+                &shared,
+                &shared_plaintext,
+                1,
+                b"lifecycle-second-operation",
+            );
+            assert_eq!(first.variant_id, second.variant_id);
 
-                finish_variant(
-                    &target,
-                    &services.publisher,
-                    &staging_prepared,
-                    &staging_plaintext,
-                    1,
-                )
-                .expect("finish unpublished lifecycle staging variant");
+            finish_variant(
+                &target,
+                &services.publisher,
+                &staging_prepared,
+                &staging_plaintext,
+                1,
+            )
+            .expect("finish unpublished lifecycle staging variant");
 
-                let pending = prepare_blob_proof(
-                    &source,
-                    &mut services,
-                    &pending_prepared,
-                    &pending_plaintext,
-                    1,
-                );
-                let pending_plan = pending
-                    .blob
-                    .transfer_plan(&pending.manifest_bytes)
-                    .expect("pending lifecycle plan");
-                let policy = target
-                    .control_policy_snapshot()
-                    .expect("pending lifecycle policy");
-                assert_eq!(
-                    target
-                        .stage_verified_blob_source_with_policy(
-                            &policy,
-                            &pending.blob,
-                            &pending.sealed,
-                            &pending_plan,
-                        )
-                        .expect("stage pending lifecycle source"),
-                    BlobSourceStageOutcome::Inserted
-                );
-                let pending_transfer = BlobTransferId::new(pending.blob.envelope_id());
-                drop(source);
-                drop(target);
-                (
-                    first,
-                    first_operation,
-                    first_intent,
-                    second,
-                    pending_transfer,
-                )
-            });
-        strip_blob_lifecycle_schema_for_test(&root.database);
-        let predecessor = Store::inspect_existing(&root.database)
-            .expect("strict inspection accepts complete populated predecessor")
+            let pending = prepare_blob_proof(
+                &source,
+                &mut pending_services,
+                &pending_prepared,
+                &pending_plaintext,
+                1,
+            );
+            let pending_plan = pending
+                .blob
+                .transfer_plan(&pending.manifest_bytes)
+                .expect("pending lifecycle plan");
+            let policy = target
+                .control_policy_snapshot()
+                .expect("pending lifecycle policy");
+            assert_eq!(
+                target
+                    .stage_verified_blob_source_with_policy(
+                        &policy,
+                        &pending.blob,
+                        &pending.sealed,
+                        &pending_plan,
+                    )
+                    .expect("stage pending lifecycle source"),
+                BlobSourceStageOutcome::Inserted
+            );
+            let pending_transfer = BlobTransferId::new(pending.blob.envelope_id());
+            drop(source);
+            drop(target);
+            (
+                first,
+                first_operation,
+                first_intent,
+                second,
+                pending_transfer,
+            )
+        };
+        let current = Store::inspect_existing(&root.database)
+            .expect("strict inspection accepts complete populated current")
             .blob_stats;
-        assert_eq!(predecessor.publications, 2);
-        assert_eq!(predecessor.operations, 2);
-        assert_eq!(predecessor.variants, 3);
-        assert_eq!(predecessor.pending_sources, 1);
-        assert_eq!(predecessor.lineage_fences, 3);
-        assert_eq!(predecessor.lineage_fence_bytes, 291);
-        assert_eq!(predecessor.replay_fences, 2);
-        assert_eq!(predecessor.replay_fence_bytes, 370);
-        assert_eq!(predecessor.publication_lifecycle_rows, 2);
-        assert_eq!(predecessor.variant_references, 3);
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
+        assert_eq!(current.publications, 2);
+        assert_eq!(current.operations, 2);
+        assert_eq!(current.variants, 3);
+        assert_eq!(current.pending_sources, 1);
+        assert_eq!(current.lineage_fences, 3);
+        assert_eq!(current.lineage_fence_bytes, 291);
+        assert_eq!(current.replay_fences, 2);
+        assert_eq!(current.replay_fence_bytes, 370);
+        assert_eq!(current.publication_lifecycle_rows, 2);
+        assert_eq!(current.variant_references, 3);
+        assert_blob_lifecycle_current_shape(&root.database, 3, 2, 3, 2, 2);
 
-        let migrated = Store::open_for_mission(&root.database, services.authority)
-            .expect("migrate populated lifecycle predecessor");
-        let mut expected_migrated = predecessor;
-        expected_migrated.operation_bytes += 2 * predecessor.operations;
-        // Current pending v3 restores the three-byte durable lifetime field
-        // plus the independent 32-byte authenticated-source binding removed
-        // by the exact predecessor fixture.
-        expected_migrated.network_staging_bytes += 35 * predecessor.pending_sources;
+        let reopened = Store::open_for_mission(&root.database, services.authority)
+            .expect("reopen populated lifecycle current");
+        assert_eq!(reopened.blob_stats().expect("reopened Blob stats"), current);
         assert_eq!(
-            migrated.blob_stats().expect("migrated Blob stats"),
-            expected_migrated
-        );
-        assert_eq!(
-            migrated
+            reopened
                 .get_blob(first.transfer_id)
-                .expect("first migrated publication")
+                .expect("first reopened publication")
                 .expect("first publication retained")
                 .sealed,
             first.sealed
         );
         assert_eq!(
-            migrated
+            reopened
                 .get_blob(second.transfer_id)
-                .expect("second migrated publication")
+                .expect("second reopened publication")
                 .expect("second publication retained")
                 .sealed,
             second.sealed
         );
         assert!(
-            migrated
+            reopened
                 .pending_blob_source(pending_transfer)
-                .expect("migrated pending source")
+                .expect("reopened pending source")
                 .is_some()
         );
-        let policy = migrated
+        let policy = reopened
             .control_policy_snapshot()
-            .expect("migrated operation policy");
+            .expect("reopened operation policy");
         assert_eq!(
-            migrated
+            reopened
                 .blob_for_operation_with_policy(
                     &policy,
                     &BlobOperationRequest::new(&first_operation, &first_intent),
                 )
-                .expect("migrated operation mapping")
+                .expect("reopened operation mapping")
                 .expect("operation target retained")
                 .transfer_id,
             first.transfer_id
         );
-        drop(migrated);
+        drop(reopened);
 
         assert_blob_lifecycle_current_shape(&root.database, 3, 2, 3, 2, 2);
-        let migrated_digest = blob_lifecycle_digest(&root.database);
+        let reopened_digest = blob_lifecycle_digest(&root.database);
         drop(
             Store::open_for_mission(&root.database, services.authority)
                 .expect("idempotent populated lifecycle reopen"),
         );
         assert_blob_lifecycle_current_shape(&root.database, 3, 2, 3, 2, 2);
-        assert_eq!(blob_lifecycle_digest(&root.database), migrated_digest);
+        assert_eq!(blob_lifecycle_digest(&root.database), reopened_digest);
     }
 
     #[test]
-    fn blob_lifecycle_migration_preflights_every_limit_without_mutation() {
+    fn blob_lifecycle_current_reopen_preflights_every_limit_without_mutation() {
         let root = BlobTestRoot::new("lifecycle-limit-rollback");
         let mut services = blob_services(0xd2);
-        with_blob_lifecycle_predecessor_setup(|| {
+        {
             let store = Store::open_for_mission(&root.database, services.authority)
-                .expect("limit predecessor store");
+                .expect("limit current store");
             for (index, plaintext) in [
-                b"first independent migration variant".as_slice(),
-                b"second independent migration variant".as_slice(),
+                b"first independent reopen variant".as_slice(),
+                b"second independent reopen variant".as_slice(),
             ]
             .into_iter()
             .enumerate()
@@ -30908,11 +29425,10 @@ mod tests {
                     &prepared,
                     plaintext,
                     1,
-                    format!("migration-limit-operation-{index}").as_bytes(),
+                    format!("reopen-limit-operation-{index}").as_bytes(),
                 );
             }
-        });
-        strip_blob_lifecycle_schema_for_test(&root.database);
+        }
         let before = blob_database_digest(&root.database);
         for (kind, limits) in [
             (
@@ -30944,7 +29460,7 @@ mod tests {
                 limits,
                 services.authority,
             ) {
-                Ok(_) => panic!("migration over a configured lifecycle cap must fail"),
+                Ok(_) => panic!("reopen over a configured lifecycle cap must fail"),
                 Err(error) => error,
             };
             match (kind, error) {
@@ -30994,10 +29510,10 @@ mod tests {
                 (_, error) => panic!("unexpected lifecycle limit error: {error}"),
             }
             assert_eq!(blob_database_digest(&root.database), before);
-            assert!(blob_lifecycle_tables_present(&root.database).is_empty());
+            assert_blob_lifecycle_current_shape(&root.database, 2, 2, 2, 2, 2);
             assert_eq!(
                 Store::inspect_existing(&root.database)
-                    .expect("failed capacity migration preserves predecessor")
+                    .expect("failed capacity reopen preserves current")
                     .blob_stats
                     .publications,
                 2
@@ -31006,18 +29522,17 @@ mod tests {
     }
 
     #[test]
-    fn blob_lifecycle_migration_rejects_missing_or_conflicting_lineage() {
+    fn blob_lifecycle_current_rejects_missing_or_conflicting_lineage() {
         let missing = BlobTestRoot::new("lifecycle-missing-lineage");
         let services = blob_services(0xd3);
         let plaintext = b"unpublished import must retain authenticated lineage".to_vec();
         let prepared = prepared_blob(&plaintext);
-        with_blob_lifecycle_predecessor_setup(|| {
+        {
             let store = Store::open_for_mission(&missing.database, services.authority)
-                .expect("missing-lineage predecessor");
+                .expect("missing-lineage current");
             finish_variant(&store, &services.publisher, &prepared, &plaintext, 1)
                 .expect("stage lineage-bound unpublished import");
-        });
-        strip_blob_lifecycle_schema_for_test(&missing.database);
+        }
         {
             let database = Database::open(&missing.database).expect("raw missing-lineage database");
             let write = database.begin_write().expect("missing-lineage write");
@@ -31043,20 +29558,23 @@ mod tests {
             write.commit().expect("commit missing import lineage");
         }
         let missing_before = blob_database_digest(&missing.database);
-        assert!(
-            Store::open_for_mission(&missing.database, services.authority).is_err(),
-            "migration must not invent missing physical lineage"
-        );
+        for error in [
+            Store::inspect_existing(&missing.database).expect_err("missing physical lineage"),
+            Store::open_for_mission(&missing.database, services.authority)
+                .err()
+                .expect("do not invent missing physical lineage"),
+        ] {
+            assert_blob_schema_invariant(&error);
+        }
         assert_eq!(blob_database_digest(&missing.database), missing_before);
-        assert!(blob_lifecycle_tables_present(&missing.database).is_empty());
 
         let conflict = BlobTestRoot::new("lifecycle-conflicting-lineage");
         let mut services = blob_services(0xd4);
         let plaintext = b"publication and import lineage must agree".to_vec();
         let prepared = prepared_blob(&plaintext);
-        let stored = with_blob_lifecycle_predecessor_setup(|| {
+        let stored = {
             let store = Store::open_for_mission(&conflict.database, services.authority)
-                .expect("conflicting-lineage predecessor");
+                .expect("conflicting-lineage current");
             publish_blob(
                 &store,
                 &mut services,
@@ -31066,8 +29584,7 @@ mod tests {
                 b"conflicting-lineage-operation",
             )
             .0
-        });
-        strip_blob_lifecycle_schema_for_test(&conflict.database);
+        };
         {
             let database = Database::open(&conflict.database).expect("raw conflicting database");
             let write = database.begin_write().expect("conflicting-lineage write");
@@ -31080,57 +29597,25 @@ mod tests {
             write.commit().expect("commit conflicting lineage");
         }
         let conflict_before = blob_database_digest(&conflict.database);
-        assert!(Store::open_for_mission(&conflict.database, services.authority).is_err());
+        for error in [
+            Store::inspect_existing(&conflict.database).expect_err("conflicting physical lineage"),
+            Store::open_for_mission(&conflict.database, services.authority)
+                .err()
+                .expect("do not repair conflicting physical lineage"),
+        ] {
+            assert_blob_schema_invariant(&error);
+        }
         assert_eq!(blob_database_digest(&conflict.database), conflict_before);
-        assert!(blob_lifecycle_tables_present(&conflict.database).is_empty());
     }
 
     #[test]
-    fn blob_lifecycle_migration_fault_rolls_back_tables_and_wrappers() {
-        let root = BlobTestRoot::new("lifecycle-injected-rollback");
-        let mut services = blob_services(0xd5);
-        with_blob_lifecycle_predecessor_setup(|| {
-            let store = Store::open_for_mission(&root.database, services.authority)
-                .expect("fault predecessor");
-            let plaintext = b"migration fault preserves complete predecessor".to_vec();
-            let prepared = prepared_blob(&plaintext);
-            publish_blob(
-                &store,
-                &mut services,
-                &prepared,
-                &plaintext,
-                1,
-                b"migration-fault-operation",
-            );
-        });
-        strip_blob_lifecycle_schema_for_test(&root.database);
-        let before = blob_database_digest(&root.database);
-        lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_FAULT.set(true);
-        let result = Store::open_for_mission(&root.database, services.authority);
-        lifecycle::TEST_BLOB_LIFECYCLE_MIGRATION_FAULT.set(false);
-        assert!(
-            result.is_err(),
-            "injected pre-commit migration fault must abort"
-        );
-        assert_eq!(blob_database_digest(&root.database), before);
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
-        assert_eq!(
-            Store::inspect_existing(&root.database)
-                .expect("fault rollback preserves inspectable predecessor")
-                .blob_stats
-                .publications,
-            1
-        );
-    }
-
-    #[test]
-    fn blob_lifecycle_migration_physical_audit_failure_preserves_exact_predecessor() {
+    fn blob_lifecycle_physical_audit_failure_preserves_current_metadata() {
         let root = BlobTestRoot::new("lifecycle-physical-audit-rollback");
         let mut services = blob_services(0xd9);
-        let stored = with_blob_lifecycle_predecessor_setup(|| {
+        let stored = {
             let store = Store::open_for_mission(&root.database, services.authority)
-                .expect("physical-audit predecessor");
-            let plaintext = b"missing physical evidence must roll back lifecycle migration";
+                .expect("physical-audit current");
+            let plaintext = b"missing physical evidence must roll back lifecycle reopen";
             let prepared = prepared_blob(plaintext);
             publish_blob(
                 &store,
@@ -31138,23 +29623,20 @@ mod tests {
                 &prepared,
                 plaintext,
                 1,
-                b"migration-physical-audit-operation",
+                b"reopen-physical-audit-operation",
             )
             .0
-        });
-        strip_blob_lifecycle_schema_for_test(&root.database);
+        };
         let chunk = root.chunk_path(stored.variant_id, 0);
-        std::fs::remove_file(&chunk).expect("remove marked migration chunk");
-        let predecessor = blob_database_digest(&root.database);
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
+        std::fs::remove_file(&chunk).expect("remove marked reopen chunk");
+        let current = blob_database_digest(&root.database);
 
         let error = match Store::open_for_mission(&root.database, services.authority) {
-            Ok(_) => panic!("physical audit must reject Blob-only lifecycle migration"),
+            Ok(_) => panic!("physical audit must reject Blob-only lifecycle reopen"),
             Err(error) => error,
         };
         assert_depot_integrity(&error);
-        assert_eq!(blob_database_digest(&root.database), predecessor);
-        assert!(blob_lifecycle_tables_present(&root.database).is_empty());
+        assert_eq!(blob_database_digest(&root.database), current);
         assert!(!chunk.exists(), "missing physical evidence remains missing");
     }
 
@@ -31240,13 +29722,13 @@ mod tests {
     }
 
     #[test]
-    fn blob_lifecycle_migration_malformed_or_mismatched_current_relations_fail_closed() {
+    fn blob_lifecycle_malformed_or_mismatched_current_relations_fail_closed() {
         for (label, corrupt_reference) in [("malformed", false), ("relation", true)] {
             let root = BlobTestRoot::new(&format!("lifecycle-current-{label}"));
             let mut services = blob_services(if corrupt_reference { 0xd8 } else { 0xd7 });
-            with_blob_lifecycle_predecessor_setup(|| {
+            {
                 let store = Store::open_for_mission(&root.database, services.authority)
-                    .expect("current-corruption predecessor");
+                    .expect("current-corruption fixture");
                 let plaintext = format!("current lifecycle {label} corruption").into_bytes();
                 let prepared = prepared_blob(&plaintext);
                 publish_blob(
@@ -31257,11 +29739,10 @@ mod tests {
                     1,
                     format!("current-{label}-operation").as_bytes(),
                 );
-            });
-            strip_blob_lifecycle_schema_for_test(&root.database);
+            }
             drop(
                 Store::open_for_mission(&root.database, services.authority)
-                    .expect("migrate current-corruption base"),
+                    .expect("reopen current-corruption base"),
             );
             {
                 let database = Database::open(&root.database).expect("raw current corruption db");
@@ -31303,14 +29784,21 @@ mod tests {
                 write.commit().expect("commit current corruption");
             }
             let before = blob_lifecycle_digest(&root.database);
-            assert!(Store::inspect_existing(&root.database).is_err());
-            assert!(Store::open_for_mission(&root.database, services.authority).is_err());
+            assert_blob_schema_invariant(
+                &Store::inspect_existing(&root.database)
+                    .expect_err("reject corrupt current lifecycle"),
+            );
+            assert_blob_schema_invariant(
+                &Store::open_for_mission(&root.database, services.authority)
+                    .err()
+                    .expect("reject corrupt current lifecycle on reopen"),
+            );
             assert_eq!(blob_lifecycle_digest(&root.database), before);
         }
     }
 
     #[test]
-    fn blob_schema_migrates_only_as_one_whole_absent_group() {
+    fn blob_schema_rejects_missing_base_partial_metadata_and_wrong_kind_without_repair() {
         let legacy = BlobTestRoot::new("whole-absent-schema");
         let services = blob_services(0x76);
         {
@@ -31441,24 +29929,33 @@ mod tests {
             }
             write.commit().expect("commit whole-absent schema");
         }
-        for error in [
-            Store::inspect_existing(&legacy.database)
-                .expect_err("orphan lifecycle authority is not an absent Blob schema"),
-            match Store::open_for_mission(&legacy.database, services.authority) {
-                Ok(_) => panic!("writable open must not repair orphan lifecycle authority"),
-                Err(error) => error,
-            },
-        ] {
+        let assert_missing_base = |path: &Path| {
+            let file_before = file_digest(path);
+            let error = Store::inspect_existing(path).expect_err("missing current Blob base");
             assert!(
                 matches!(
                     error,
                     StoreError::Blob(BlobStoreError::SchemaInvariant(
-                        "Blob lifecycle authority exists without its base schema"
+                        "mission-scoped Blob schema group is incomplete"
                     ))
                 ),
-                "unexpected orphan-schema error: {error:?}"
+                "unexpected missing-base inspection error: {error:?}"
             );
-        }
+            assert_eq!(file_digest(path), file_before);
+            let error = Store::open_for_mission(path, services.authority)
+                .err()
+                .expect("writable open must not recreate a missing current Blob base");
+            assert!(
+                matches!(
+                    error,
+                    StoreError::SemanticInvariant(
+                        "supported store is missing required schema or metadata"
+                    )
+                ),
+                "unexpected missing-base reopen error: {error:?}"
+            );
+        };
+        assert_missing_base(&legacy.database);
         {
             let database = Database::open(&legacy.database).expect("orphan lifecycle database");
             let write = database.begin_write().expect("orphan lifecycle cleanup");
@@ -31497,13 +29994,7 @@ mod tests {
                 .expect("delete orphan TTL expiry cursors");
             write.commit().expect("commit absent lifecycle schema");
         }
-        assert!(matches!(
-            Store::inspect_existing(&legacy.database)
-                .expect_err("orphan deletion authority is not an absent Blob schema"),
-            StoreError::Blob(BlobStoreError::SchemaInvariant(
-                "Blob deletion authority exists without its base schema"
-            ))
-        ));
+        assert_missing_base(&legacy.database);
         {
             let database = Database::open(&legacy.database).expect("orphan deletion database");
             let write = database.begin_write().expect("orphan deletion cleanup");
@@ -31521,19 +30012,29 @@ mod tests {
                 .expect("delete orphan deletion continuity");
             write.commit().expect("commit absent deletion schema");
         }
-        assert_eq!(
-            Store::inspect_existing(&legacy.database)
-                .expect("inspect whole-absent Blob group")
-                .blob_stats,
-            BlobStoreStats::default()
-        );
-        let migrated = Store::open_for_mission(&legacy.database, services.authority)
-            .expect("migrate whole-absent Blob group");
-        assert_eq!(
-            migrated.blob_stats().expect("migrated Blob stats"),
-            BlobStoreStats::default()
-        );
-        drop(migrated);
+        // This case previously initialized an absent group. Rejection now
+        // preserves its table set and metadata, not a byte-identical writable
+        // close (which the original test did not require).
+        let metadata_rows = || {
+            let database = redb::Builder::new()
+                .open_read_only(&legacy.database)
+                .expect("read absent-group metadata");
+            let read = database.begin_read().expect("absent-group read");
+            read.open_table(METADATA)
+                .expect("absent-group metadata")
+                .iter()
+                .expect("absent-group metadata rows")
+                .map(|row| {
+                    let (key, value) = row.expect("absent-group metadata row");
+                    (key.value().to_owned(), value.value())
+                })
+                .collect::<Vec<_>>()
+        };
+        let tables_before = blob_table_name_set(&legacy.database);
+        let metadata_before = metadata_rows();
+        assert_missing_base(&legacy.database);
+        assert_eq!(blob_table_name_set(&legacy.database), tables_before);
+        assert_eq!(metadata_rows(), metadata_before);
 
         let partial = BlobTestRoot::new("partial-schema");
         {
@@ -31552,12 +30053,15 @@ mod tests {
             Err(error) => error,
         };
         for error in [inspect_error, reopen_error] {
-            assert!(matches!(
-                error,
-                StoreError::Blob(BlobStoreError::SchemaInvariant(
-                    "mission-scoped Blob schema group is incomplete"
-                ))
-            ));
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "mission-scoped Blob schema group is incomplete"
+                    ))
+                ),
+                "unexpected partial Blob schema error: {error:?}"
+            );
         }
 
         let missing_counter = BlobTestRoot::new("missing-counter");
@@ -31574,18 +30078,22 @@ mod tests {
                 .expect("remove Blob counter");
             write.commit().expect("commit missing counter");
         }
-        assert!(matches!(
-            Store::inspect_existing(&missing_counter.database),
-            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                "mission-scoped Blob schema group is incomplete"
-            )))
-        ));
-        assert!(matches!(
-            Store::open_for_mission(&missing_counter.database, services.authority),
-            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                "mission-scoped Blob schema group is incomplete"
-            )))
-        ));
+        for error in [
+            Store::inspect_existing(&missing_counter.database).expect_err("missing Blob counter"),
+            Store::open_for_mission(&missing_counter.database, services.authority)
+                .err()
+                .expect("do not recreate missing Blob counter"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::MissingAccountingMetadata {
+                        field: BLOB_OPERATION_COUNT
+                    }
+                ),
+                "unexpected missing-counter error: {error:?}"
+            );
+        }
         let database = redb::Builder::new()
             .open_read_only(&missing_counter.database)
             .expect("read missing counter");
@@ -31620,18 +30128,22 @@ mod tests {
                 .expect("wrong-kind row");
             write.commit().expect("commit wrong-kind schema");
         }
-        assert!(matches!(
-            Store::inspect_existing(&wrong_kind.database),
-            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                "mission-scoped Blob schema has the wrong table kind"
-            )))
-        ));
-        assert!(matches!(
-            Store::open_for_mission(&wrong_kind.database, services.authority),
-            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
-                "mission-scoped Blob schema has the wrong table kind"
-            )))
-        ));
+        for error in [
+            Store::inspect_existing(&wrong_kind.database).expect_err("wrong Blob table kind"),
+            Store::open_for_mission(&wrong_kind.database, services.authority)
+                .err()
+                .expect("do not repair wrong Blob table kind"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "mission-scoped Blob schema has the wrong table kind"
+                    ))
+                ),
+                "unexpected wrong-kind Blob schema error: {error:?}"
+            );
+        }
     }
 
     fn blob_table_name_set(path: &Path) -> BTreeSet<String> {
@@ -31645,236 +30157,6 @@ mod tests {
             .expect("Blob schema table names")
             .map(|table| table.name().to_owned())
             .collect()
-    }
-
-    #[test]
-    fn legacy_profile5_receipt_schema_fails_closed_with_reset_guidance() {
-        for populated in [false, true] {
-            let root = BlobTestRoot::new(if populated {
-                "legacy-profile5-receipt-populated"
-            } else {
-                "legacy-profile5-receipt-empty"
-            });
-            let services = blob_services(0x70 + u8::from(populated));
-            drop(
-                Store::open_for_mission(&root.database, services.authority)
-                    .expect("current schema fixture"),
-            );
-            {
-                let database = Database::open(&root.database).expect("legacy receipt fixture");
-                let write = database.begin_write().expect("legacy receipt schema write");
-                let definition = redb::TableDefinition::<&[u8], &[u8]>::new(
-                    OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME,
-                );
-                let mut receipts = write.open_table(definition).expect("legacy receipt table");
-                if populated {
-                    receipts
-                        .insert([0x41; 64].as_slice(), [0x52; 209].as_slice())
-                        .expect("legacy receipt row");
-                }
-                drop(receipts);
-                write.commit().expect("commit legacy receipt schema");
-            }
-            let before = blob_database_digest(&root.database);
-            for error in [
-                Store::inspect_existing(&root.database)
-                    .expect_err("read-only open rejects legacy receipt schema"),
-                Store::open_for_mission(&root.database, services.authority)
-                    .err()
-                    .expect("writable open rejects legacy receipt schema"),
-            ] {
-                assert!(matches!(
-                    error,
-                    StoreError::Blob(BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema)
-                ));
-                let guidance = error.to_string();
-                assert!(guidance.contains("reset"));
-                assert!(guidance.contains("reimport"));
-            }
-            assert_eq!(blob_database_digest(&root.database), before);
-        }
-
-        let root = BlobTestRoot::new("legacy-profile5-receipt-wrong-kind");
-        let services = blob_services(0x72);
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("current schema fixture"),
-        );
-        {
-            let database = Database::open(&root.database).expect("legacy receipt fixture");
-            let write = database.begin_write().expect("legacy receipt schema write");
-            let definition = redb::MultimapTableDefinition::<&[u8], &[u8]>::new(
-                OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME,
-            );
-            write
-                .open_multimap_table(definition)
-                .expect("wrong-kind legacy receipt table")
-                .insert(b"receipt".as_slice(), b"row".as_slice())
-                .expect("wrong-kind legacy receipt row");
-            write.commit().expect("commit legacy receipt schema");
-        }
-        for error in [
-            Store::inspect_existing(&root.database)
-                .expect_err("read-only open rejects wrong-kind legacy receipt schema"),
-            Store::open_for_mission(&root.database, services.authority)
-                .err()
-                .expect("writable open rejects wrong-kind legacy receipt schema"),
-        ] {
-            assert!(matches!(
-                error,
-                StoreError::Blob(BlobStoreError::UnsupportedLegacyProfile5ReceiptSchema)
-            ));
-            let guidance = error.to_string();
-            assert!(guidance.contains("reset"));
-            assert!(guidance.contains("reimport"));
-        }
-    }
-
-    #[test]
-    fn pre_pr110_blob_database_requires_writable_extension_without_content_migration() {
-        let root = BlobTestRoot::new("pre-pr110-canonical");
-        let mut services = blob_services(0x71);
-        let plaintext = b"pre-PR110 canonical Blob content remains byte-identical".to_vec();
-        let prepared = prepared_blob(&plaintext);
-        let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("current Blob fixture");
-        let (stored, _, _) = publish_blob(
-            &store,
-            &mut services,
-            &prepared,
-            &plaintext,
-            1,
-            b"pre-pr110-canonical-operation",
-        );
-        drop(store);
-        {
-            let database = Database::open(&root.database).expect("raw predecessor database");
-            let write = database.begin_write().expect("predecessor schema write");
-            assert!(write.delete_table(BLOB_UPLOADS).unwrap());
-            assert!(
-                write
-                    .delete_table(pack_lifecycle::BLOB_PROFILE5_PACKS)
-                    .unwrap()
-            );
-            for table in [
-                BLOB_STREAM_RESERVATIONS,
-                BLOB_STREAM_OPERATIONS,
-                BLOB_STREAM_PUBLICATIONS,
-                BLOB_STREAM_CONFLICTS,
-                BLOB_STREAM_VARIANTS,
-                BLOB_STREAM_RETIREMENTS,
-            ] {
-                let _ = write.delete_table(table).unwrap();
-            }
-            write.commit().expect("commit pre-PR110 schema");
-        }
-        let canonical_before = blob_database_digest(&root.database);
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&root.database)
-                .expect_err("read-only predecessor requires writable extension"),
-        );
-        assert_eq!(blob_database_digest(&root.database), canonical_before);
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("writable predecessor migration"),
-        );
-        assert_eq!(blob_database_digest(&root.database), canonical_before);
-        let reopened = Store::open_for_mission(&root.database, services.authority)
-            .expect("reopen migrated predecessor");
-        assert_eq!(
-            reopened
-                .get_blob(stored.transfer_id)
-                .expect("read preserved Blob")
-                .expect("preserved Blob publication")
-                .sealed,
-            stored.sealed
-        );
-    }
-
-    #[test]
-    fn empty_experimental_stream_tables_are_removed_atomically() {
-        let root = BlobTestRoot::new("empty-experimental-stream-schema");
-        let services = blob_services(0x72);
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("experimental schema fixture"),
-        );
-        {
-            let database = Database::open(&root.database).expect("raw experimental database");
-            let write = database.begin_write().expect("experimental schema write");
-            let _ = write.open_table(BLOB_STREAM_RESERVATIONS).unwrap();
-            let _ = write.open_table(BLOB_STREAM_OPERATIONS).unwrap();
-            let _ = write.open_table(BLOB_STREAM_PUBLICATIONS).unwrap();
-            let _ = write.open_table(BLOB_STREAM_CONFLICTS).unwrap();
-            let _ = write.open_table(BLOB_STREAM_VARIANTS).unwrap();
-            let _ = write.open_table(BLOB_STREAM_RETIREMENTS).unwrap();
-            write.commit().expect("commit experimental schema");
-        }
-        let before = blob_table_name_set(&root.database);
-        assert!(
-            stream_blob_table_names()
-                .iter()
-                .all(|name| before.contains(*name))
-        );
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("remove empty experimental schema"),
-        );
-        let after = blob_table_name_set(&root.database);
-        assert!(
-            stream_blob_table_names()
-                .iter()
-                .all(|name| !after.contains(*name))
-        );
-        assert!(after.contains(BLOB_UPLOADS.name()));
-        assert!(!after.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME));
-    }
-
-    #[test]
-    fn nonempty_experimental_stream_publications_fail_closed() {
-        let tables = [
-            BLOB_STREAM_RESERVATIONS,
-            BLOB_STREAM_OPERATIONS,
-            BLOB_STREAM_PUBLICATIONS,
-            BLOB_STREAM_CONFLICTS,
-            BLOB_STREAM_VARIANTS,
-            BLOB_STREAM_RETIREMENTS,
-        ];
-        for (index, populated) in tables.into_iter().enumerate() {
-            let root = BlobTestRoot::new(&format!("nonempty-experimental-stream-{index}"));
-            let services = blob_services(0x73 + index as u8);
-            drop(
-                Store::open_for_mission(&root.database, services.authority)
-                    .expect("experimental schema fixture"),
-            );
-            {
-                let database = Database::open(&root.database).expect("raw experimental database");
-                let write = database.begin_write().expect("experimental row write");
-                for table in tables {
-                    let mut table = write.open_table(table).unwrap();
-                    if table.name() == populated.name() {
-                        table
-                            .insert([0x11; 32].as_slice(), [0x22; 1].as_slice())
-                            .expect("experimental authority row");
-                    }
-                }
-                write.commit().expect("commit experimental row");
-            }
-            let before = blob_table_name_set(&root.database);
-            for error in [
-                Store::inspect_existing(&root.database)
-                    .expect_err("read-only open rejects nonempty experimental authority"),
-                Store::open_for_mission(&root.database, services.authority)
-                    .err()
-                    .expect("writable open rejects nonempty experimental authority"),
-            ] {
-                assert!(matches!(
-                    error,
-                    StoreError::Blob(BlobStoreError::UnsupportedExperimentalBlobStreamSchema)
-                ));
-            }
-            assert_eq!(blob_table_name_set(&root.database), before);
-        }
     }
 
     #[test]
@@ -31899,252 +30181,6 @@ mod tests {
         let before = blob_table_name_set(&root.database);
         Store::inspect_existing(&root.database).expect("read-only audit accepts empty predecessor");
         assert_eq!(blob_table_name_set(&root.database), before);
-    }
-
-    fn stream_only_schema_fixture(path: &Path, count: usize, populated: bool) {
-        let database = Database::create(path).expect("create stream-only database");
-        let write = database.begin_write().expect("stream-only schema write");
-        let _ = write.open_table(METADATA).expect("metadata table");
-        for (index, definition) in [
-            BLOB_STREAM_RESERVATIONS,
-            BLOB_STREAM_OPERATIONS,
-            BLOB_STREAM_PUBLICATIONS,
-            BLOB_STREAM_CONFLICTS,
-            BLOB_STREAM_VARIANTS,
-            BLOB_STREAM_RETIREMENTS,
-        ]
-        .into_iter()
-        .take(count)
-        .enumerate()
-        {
-            let mut table = write.open_table(definition).expect("stream table");
-            if populated && index == 0 {
-                table
-                    .insert([0x31; 32].as_slice(), [0x41; 3].as_slice())
-                    .expect("experimental stream row");
-            }
-        }
-        write.commit().expect("commit stream-only schema");
-    }
-
-    fn stream_only_snapshot(path: &Path) -> StreamOnlySnapshot {
-        let database = redb::Builder::new()
-            .open_read_only(path)
-            .expect("open stream-only snapshot");
-        let read = database.begin_read().expect("read stream-only snapshot");
-        let names = read
-            .list_tables()
-            .expect("stream-only table names")
-            .map(|table| table.name().to_owned())
-            .collect();
-        let rows = [
-            BLOB_STREAM_RESERVATIONS,
-            BLOB_STREAM_OPERATIONS,
-            BLOB_STREAM_PUBLICATIONS,
-            BLOB_STREAM_CONFLICTS,
-            BLOB_STREAM_VARIANTS,
-            BLOB_STREAM_RETIREMENTS,
-        ]
-        .into_iter()
-        .filter_map(|definition| {
-            read.open_table(definition).ok().map(|table| {
-                table
-                    .iter()
-                    .expect("stream-only rows")
-                    .map(|row| {
-                        let (key, value) = row.expect("stream-only row");
-                        (key.value().to_vec(), value.value().to_vec())
-                    })
-                    .collect()
-            })
-        })
-        .collect();
-        (names, rows)
-    }
-
-    #[test]
-    fn stream_only_experimental_schema_is_classified_before_whole_absent() {
-        for (label, count, populated, unsupported) in [
-            ("partial", 1, false, false),
-            ("complete-nonempty", 6, true, true),
-        ] {
-            let root = BlobTestRoot::new(&format!("stream-only-{label}"));
-            stream_only_schema_fixture(&root.database, count, populated);
-            let before = stream_only_snapshot(&root.database);
-            {
-                let database = redb::Builder::new()
-                    .open_read_only(&root.database)
-                    .expect("read-only stream-only database");
-                let error = match inspect_blob_tables_read(&database.begin_read().unwrap()) {
-                    Ok(_) => panic!("read-only stream-only schema must fail closed"),
-                    Err(error) => error,
-                };
-                assert_eq!(
-                    matches!(
-                        error,
-                        StoreError::Blob(BlobStoreError::UnsupportedExperimentalBlobStreamSchema)
-                    ),
-                    unsupported
-                );
-            }
-            assert_eq!(stream_only_snapshot(&root.database), before);
-            {
-                let database = Database::open(&root.database).expect("writable stream-only db");
-                let write = database.begin_write().expect("stream-only audit write");
-                let error = blob_schema_present_write(&write)
-                    .expect_err("writable stream-only schema rejection");
-                assert_eq!(
-                    matches!(
-                        error,
-                        StoreError::Blob(BlobStoreError::UnsupportedExperimentalBlobStreamSchema)
-                    ),
-                    unsupported
-                );
-            }
-            assert_eq!(stream_only_snapshot(&root.database), before);
-        }
-
-        let root = BlobTestRoot::new("stream-only-complete-empty");
-        stream_only_schema_fixture(&root.database, 6, false);
-        let before = stream_only_snapshot(&root.database);
-        {
-            let database = redb::Builder::new()
-                .open_read_only(&root.database)
-                .expect("read-only complete-empty stream database");
-            assert_eq!(
-                inspect_blob_tables_read(&database.begin_read().unwrap())
-                    .expect("read-only complete-empty predecessor")
-                    .stats,
-                BlobStoreStats::default()
-            );
-        }
-        assert_eq!(stream_only_snapshot(&root.database), before);
-        {
-            let database = Database::open(&root.database).expect("faulted complete-empty db");
-            let write = database
-                .begin_write()
-                .expect("faulted complete-empty migration");
-            TEST_BLOB_SCHEMA_MIGRATION_FAULT.set(1);
-            assert_blob_schema_invariant(
-                &blob_schema_present_write(&write).expect_err("injected stream-only cleanup"),
-            );
-            TEST_BLOB_SCHEMA_MIGRATION_FAULT.set(0);
-        }
-        assert_eq!(stream_only_snapshot(&root.database), before);
-        {
-            let database = Database::open(&root.database).expect("writable complete-empty db");
-            let write = database.begin_write().expect("complete-empty migration");
-            assert!(!blob_schema_present_write(&write).expect("remove empty split group"));
-            write.commit().expect("commit split cleanup");
-        }
-        let after = blob_table_name_set(&root.database);
-        assert!(
-            stream_blob_table_names()
-                .iter()
-                .all(|name| !after.contains(*name))
-        );
-    }
-
-    #[test]
-    fn experimental_stream_schema_cleanup_faults_roll_back_exactly() {
-        for boundary in [1, 2] {
-            let root = BlobTestRoot::new(&format!("experimental-cleanup-fault-{boundary}"));
-            let services = blob_services(0x75 + boundary);
-            drop(
-                Store::open_for_mission(&root.database, services.authority)
-                    .expect("current schema fixture"),
-            );
-            {
-                let database = Database::open(&root.database).expect("raw migration database");
-                let write = database.begin_write().expect("predecessor write");
-                assert!(write.delete_table(BLOB_UPLOADS).unwrap());
-                assert!(
-                    write
-                        .delete_table(pack_lifecycle::BLOB_PROFILE5_PACKS)
-                        .unwrap()
-                );
-                let _ = write.open_table(BLOB_STREAM_RESERVATIONS).unwrap();
-                let _ = write.open_table(BLOB_STREAM_OPERATIONS).unwrap();
-                let _ = write.open_table(BLOB_STREAM_PUBLICATIONS).unwrap();
-                let _ = write.open_table(BLOB_STREAM_CONFLICTS).unwrap();
-                let _ = write.open_table(BLOB_STREAM_VARIANTS).unwrap();
-                let _ = write.open_table(BLOB_STREAM_RETIREMENTS).unwrap();
-                write.commit().expect("commit migration predecessor");
-            }
-            let before_tables = blob_table_name_set(&root.database);
-            let before_digest = blob_database_digest(&root.database);
-            TEST_BLOB_SCHEMA_MIGRATION_FAULT.set(boundary);
-            let error = Store::open_for_mission(&root.database, services.authority)
-                .err()
-                .expect("injected migration failure");
-            TEST_BLOB_SCHEMA_MIGRATION_FAULT.set(0);
-            assert_blob_schema_invariant(&error);
-            assert_eq!(blob_table_name_set(&root.database), before_tables);
-            assert_eq!(blob_database_digest(&root.database), before_digest);
-            drop(
-                Store::open_for_mission(&root.database, services.authority)
-                    .expect("migration retries atomically"),
-            );
-            let migrated = blob_table_name_set(&root.database);
-            assert!(migrated.contains(BLOB_UPLOADS.name()));
-            assert!(migrated.contains(pack_lifecycle::BLOB_PROFILE5_PACKS.name()));
-            assert!(!migrated.contains(OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME));
-            assert!(
-                stream_blob_table_names()
-                    .iter()
-                    .all(|name| !migrated.contains(*name))
-            );
-        }
-    }
-
-    #[test]
-    fn partial_experimental_stream_schema_fails_closed_without_repair() {
-        let root = BlobTestRoot::new("partial-experimental-stream-schema");
-        let services = blob_services(0x78);
-        drop(
-            Store::open_for_mission(&root.database, services.authority)
-                .expect("current schema fixture"),
-        );
-        {
-            let database = Database::open(&root.database).expect("raw partial database");
-            let write = database.begin_write().expect("partial schema write");
-            let _ = write.open_table(BLOB_STREAM_PUBLICATIONS).unwrap();
-            write.commit().expect("commit partial schema");
-        }
-        let before = blob_table_name_set(&root.database);
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&root.database)
-                .expect_err("read-only partial schema rejection"),
-        );
-        assert_blob_schema_invariant(
-            &Store::open_for_mission(&root.database, services.authority)
-                .err()
-                .expect("writable partial schema rejection"),
-        );
-        assert_eq!(blob_table_name_set(&root.database), before);
-
-        let wrong_kind = BlobTestRoot::new("wrong-kind-experimental-stream-schema");
-        drop(
-            Store::open_for_mission(&wrong_kind.database, services.authority)
-                .expect("wrong-kind schema fixture"),
-        );
-        {
-            let database = Database::open(&wrong_kind.database).expect("raw wrong-kind database");
-            let write = database.begin_write().expect("wrong-kind schema write");
-            let definition =
-                redb::MultimapTableDefinition::<&[u8], &[u8]>::new(BLOB_STREAM_PUBLICATIONS.name());
-            let _ = write.open_multimap_table(definition).unwrap();
-            write.commit().expect("commit wrong-kind schema");
-        }
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&wrong_kind.database)
-                .expect_err("read-only wrong-kind schema rejection"),
-        );
-        assert_blob_schema_invariant(
-            &Store::open_for_mission(&wrong_kind.database, services.authority)
-                .err()
-                .expect("writable wrong-kind schema rejection"),
-        );
     }
 
     #[test]
@@ -32184,162 +30220,8 @@ mod tests {
     }
 
     #[test]
-    fn predecessor_blob_schema_requires_writable_network_and_pressure_migration() {
-        let mut services = blob_services(0xc1);
-        let remove_network_tables = |path: &Path| {
-            downgrade_blob_policy_to_v4_for_test(path);
-            let database = Database::open(path).expect("raw predecessor database");
-            let write = database.begin_write().expect("predecessor schema write");
-            write
-                .delete_table(BLOB_PENDING_SOURCES)
-                .expect("delete predecessor pending table");
-            write
-                .delete_table(BLOB_CARRIER_PREFIXES)
-                .expect("delete predecessor carrier table");
-            write
-                .delete_table(BLOB_NETWORK_METADATA)
-                .expect("delete predecessor network metadata");
-            write
-                .delete_table(BLOB_CARRIER_FETCH_CURSORS)
-                .expect("delete predecessor cursor table");
-            write
-                .delete_table(BLOB_UPLOADS)
-                .expect("delete predecessor upload table");
-            write
-                .delete_table(pack_lifecycle::BLOB_PROFILE5_PACKS)
-                .expect("delete predecessor Profile-5 pack table");
-            write
-                .delete_table(pressure::BLOB_PRESSURE_METADATA)
-                .expect("delete predecessor pressure metadata");
-            for table in [
-                pressure::BLOB_PRESSURE_PUBLICATION_ROOTS,
-                pressure::BLOB_PRESSURE_PENDING_ROOTS,
-                pressure::BLOB_PRESSURE_VARIANT_SUMMARIES,
-                pressure::BLOB_PRESSURE_PUBLICATIONS,
-                pressure::BLOB_PRESSURE_CONTENT_PUBLICATIONS,
-            ] {
-                write
-                    .delete_table(table)
-                    .expect("delete predecessor pressure table");
-            }
-            write
-                .delete_table(pressure::BLOB_PRESSURE_PENDING_SOURCES)
-                .expect("delete predecessor pending pressure table");
-            write
-                .delete_table(pressure::BLOB_PRESSURE_VARIANTS)
-                .expect("delete predecessor variant pressure table");
-            write.commit().expect("commit predecessor schema");
-        };
-        let table_names = |path: &Path| {
-            let database = redb::Builder::new()
-                .open_read_only(path)
-                .expect("read predecessor database");
-            database
-                .begin_read()
-                .expect("predecessor read")
-                .list_tables()
-                .expect("predecessor tables")
-                .map(|table| table.name().to_owned())
-                .collect::<BTreeSet<_>>()
-        };
-
-        let empty = BlobTestRoot::new("predecessor-empty-owner-token");
-        drop(
-            Store::open_for_mission(&empty.database, services.authority)
-                .expect("empty predecessor base"),
-        );
-        remove_network_tables(&empty.database);
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&empty.database)
-                .expect_err("read-only predecessor requires writable pressure migration"),
-        );
-        let inspected_names = table_names(&empty.database);
-        assert!(
-            network_blob_table_names()
-                .iter()
-                .all(|table| !inspected_names.contains(*table))
-                && !inspected_names.contains(BLOB_UPLOADS.name())
-                && !inspected_names.contains(pack_lifecycle::BLOB_PROFILE5_PACKS.name()),
-            "read-only inspection must not migrate the additive network group"
-        );
-        drop(
-            Store::open_for_mission(&empty.database, services.authority)
-                .expect("writable predecessor migration"),
-        );
-        let migrated_names = table_names(&empty.database);
-        assert!(
-            network_blob_table_names()
-                .iter()
-                .all(|table| migrated_names.contains(*table))
-                && migrated_names.contains(BLOB_UPLOADS.name())
-                && migrated_names.contains(pack_lifecycle::BLOB_PROFILE5_PACKS.name()),
-            "writable migration must install the complete additive network and Profile-5 group"
-        );
-
-        let populated = BlobTestRoot::new("predecessor-populated-owner-token");
-        let plaintext = b"populated nine-table predecessor remains attributable".to_vec();
-        let prepared = prepared_blob(&plaintext);
-        let populated_store = Store::open_for_mission(&populated.database, services.authority)
-            .expect("populated predecessor base");
-        publish_blob(
-            &populated_store,
-            &mut services,
-            &prepared,
-            &plaintext,
-            1,
-            b"predecessor-populated",
-        );
-        let populated_stats = populated_store
-            .blob_stats()
-            .expect("populated predecessor stats");
-        drop(populated_store);
-        remove_network_tables(&populated.database);
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&populated.database)
-                .expect_err("populated predecessor requires writable pressure migration"),
-        );
-        let reopened = Store::open_for_mission(&populated.database, services.authority)
-            .expect("migrate populated attributed predecessor");
-        assert_eq!(
-            reopened.blob_stats().expect("migrated populated stats"),
-            populated_stats
-        );
-        drop(reopened);
-
-        let pre_token = BlobTestRoot::new("predecessor-empty-pre-token");
-        drop(
-            Store::open_for_mission(&pre_token.database, services.authority)
-                .expect("pre-token predecessor base"),
-        );
-        remove_network_tables(&pre_token.database);
-        {
-            let database = Database::open(&pre_token.database).expect("raw pre-token database");
-            let write = database.begin_write().expect("pre-token removal write");
-            let mut depot = write
-                .open_table(BLOB_DEPOT_METADATA)
-                .expect("pre-token depot metadata");
-            for field in depot_owner_token_fields() {
-                depot.remove(field).expect("remove predecessor token field");
-            }
-            for field in depot_owner_binding_fields() {
-                depot
-                    .remove(field)
-                    .expect("remove predecessor binding field");
-            }
-            drop(depot);
-            write.commit().expect("commit exact empty pre-token state");
-        }
-        assert!(
-            Store::inspect_existing(&pre_token.database).is_err(),
-            "read-only inspection cannot mint an absent owner token"
-        );
-        drop(
-            Store::open_for_mission(&pre_token.database, services.authority)
-                .expect("migrate exact empty pre-token predecessor"),
-        );
-        Store::inspect_existing(&pre_token.database)
-            .expect("inspect migrated pre-token predecessor");
-
+    fn partial_network_schema_is_rejected_without_repair() {
+        let services = blob_services(0xc1);
         let partial = BlobTestRoot::new("predecessor-partial-network");
         drop(
             Store::open_for_mission(&partial.database, services.authority)
@@ -32353,11 +30235,11 @@ mod tests {
                 .expect("delete one network table");
             write.commit().expect("commit partial network schema");
         }
-        let partial_names = table_names(&partial.database);
+        let partial_names = blob_table_name_set(&partial.database);
         assert!(Store::inspect_existing(&partial.database).is_err());
         assert!(Store::open_for_mission(&partial.database, services.authority).is_err());
         assert_eq!(
-            table_names(&partial.database),
+            blob_table_name_set(&partial.database),
             partial_names,
             "failed writable reopen must not repair a partial network group"
         );
@@ -33979,7 +31861,7 @@ mod tests {
     }
 
     #[test]
-    fn depot_owner_token_migration_is_rootless_empty_and_all_or_nothing() {
+    fn depot_owner_token_missing_or_partial_is_rejected_without_repair() {
         let services = blob_services(0xbb);
         let remove_all_owner_fields = |path: &Path| {
             let database = Database::open(path).expect("raw owner-token database");
@@ -33997,39 +31879,31 @@ mod tests {
             write.commit().expect("commit owner-token removal");
         };
 
-        let migratable = BlobTestRoot::new("owner-token-empty-migration");
+        let missing = BlobTestRoot::new("owner-token-empty-missing-token");
         drop(
-            Store::open_for_mission(&migratable.database, services.authority)
-                .expect("owner-token migration base"),
+            Store::open_for_mission(&missing.database, services.authority)
+                .expect("owner-token missing-token base"),
         );
-        remove_all_owner_fields(&migratable.database);
-        assert!(Store::inspect_existing(&migratable.database).is_err());
-        drop(
-            Store::open_for_mission(&migratable.database, services.authority)
-                .expect("migrate exact empty pre-token schema"),
-        );
-        Store::inspect_existing(&migratable.database).expect("inspect migrated owner token");
-        {
-            let database = redb::Builder::new()
-                .open_read_only(&migratable.database)
-                .expect("read migrated owner token");
-            let read = database.begin_read().expect("owner-token read transaction");
-            assert_ne!(
-                depot::depot_owner_token_read(&read).expect("canonical migrated owner token"),
-                [0; 32]
+        remove_all_owner_fields(&missing.database);
+        let before = blob_database_digest(&missing.database);
+        for error in [
+            Store::inspect_existing(&missing.database).expect_err("missing owner token"),
+            Store::open_for_mission(&missing.database, services.authority)
+                .err()
+                .expect("do not invent an owner token"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "Blob depot owner token is incomplete"
+                    ))
+                ),
+                "unexpected missing owner-token error: {error:?}"
             );
-            let depot = read
-                .open_table(BLOB_DEPOT_METADATA)
-                .expect("migrated depot metadata");
-            for field in depot_owner_binding_fields() {
-                assert!(
-                    depot
-                        .get(field)
-                        .expect("migrated owner binding read")
-                        .is_some()
-                );
-            }
         }
+        assert_eq!(blob_database_digest(&missing.database), before);
+        assert!(!missing.depot().exists());
 
         let partial = BlobTestRoot::new("owner-token-partial");
         drop(
@@ -34047,8 +31921,22 @@ mod tests {
             write.commit().expect("commit partial owner token");
         }
         let partial_before = blob_database_digest(&partial.database);
-        assert!(Store::inspect_existing(&partial.database).is_err());
-        assert!(Store::open_for_mission(&partial.database, services.authority).is_err());
+        for error in [
+            Store::inspect_existing(&partial.database).expect_err("partial owner token"),
+            Store::open_for_mission(&partial.database, services.authority)
+                .err()
+                .expect("do not repair partial owner token"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "Blob depot owner token is incomplete"
+                    ))
+                ),
+                "unexpected partial owner-token error: {error:?}"
+            );
+        }
         assert_eq!(blob_database_digest(&partial.database), partial_before);
         assert!(!partial.depot().exists());
 
@@ -34075,8 +31963,24 @@ mod tests {
                 write.commit().expect("commit unattributed Blob row");
             }
             let before = blob_database_digest(&populated.database);
-            assert!(Store::inspect_existing(&populated.database).is_err());
-            assert!(Store::open_for_mission(&populated.database, services.authority).is_err());
+            for (entrypoint, error) in [
+                (
+                    "inspect",
+                    Store::inspect_existing(&populated.database)
+                        .expect_err("unattributed Blob row"),
+                ),
+                (
+                    "reopen",
+                    Store::open_for_mission(&populated.database, services.authority)
+                        .err()
+                        .expect("do not repair unattributed Blob row"),
+                ),
+            ] {
+                assert!(
+                    matches!(error, StoreError::Blob(BlobStoreError::SchemaInvariant(_))),
+                    "unexpected {name} owner-token {entrypoint} error: {error:?}"
+                );
+            }
             assert_eq!(blob_database_digest(&populated.database), before);
             assert!(!populated.depot().exists());
         }
@@ -34098,8 +32002,22 @@ mod tests {
             write.commit().expect("commit nonzero Blob counter");
         }
         let counted_before = blob_database_digest(&counted.database);
-        assert!(Store::inspect_existing(&counted.database).is_err());
-        assert!(Store::open_for_mission(&counted.database, services.authority).is_err());
+        for error in [
+            Store::inspect_existing(&counted.database).expect_err("counted owner token"),
+            Store::open_for_mission(&counted.database, services.authority)
+                .err()
+                .expect("do not repair counted owner token"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "Blob depot owner token is incomplete"
+                    ))
+                ),
+                "unexpected counted owner-token error: {error:?}"
+            );
+        }
         assert_eq!(blob_database_digest(&counted.database), counted_before);
         assert!(!counted.depot().exists());
 
@@ -34115,8 +32033,22 @@ mod tests {
         remove_all_owner_fields(&rooted.database);
         let rooted_database_before = blob_database_digest(&rooted.database);
         let rooted_depot_before = depot_file_snapshot(&rooted.depot());
-        assert!(Store::inspect_existing(&rooted.database).is_err());
-        assert!(Store::open_for_mission(&rooted.database, services.authority).is_err());
+        for error in [
+            Store::inspect_existing(&rooted.database).expect_err("rooted owner token"),
+            Store::open_for_mission(&rooted.database, services.authority)
+                .err()
+                .expect("do not repair rooted owner token"),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    StoreError::Blob(BlobStoreError::SchemaInvariant(
+                        "Blob depot owner token is incomplete"
+                    ))
+                ),
+                "unexpected rooted owner-token error: {error:?}"
+            );
+        }
         assert_eq!(
             blob_database_digest(&rooted.database),
             rooted_database_before
@@ -36451,16 +34383,13 @@ mod tests {
             .expect("commit unknown-clock revocation removal");
         drop(store);
 
-        // Recreate the exact schema-v2 predecessor to prove read-only audit is
-        // non-mutating and writable migration builds resolver authority for
-        // already-retired records, including records with no initial clock.
-        downgrade_blob_lifecycle_to_v2_for_test(&root.database);
+        // Read-only current audit must preserve already-retired unknown-age records.
         let before_inspection = blob_database_digest(&root.database);
-        Store::inspect_existing(&root.database).expect("inspect lifecycle-v2 predecessor");
+        Store::inspect_existing(&root.database).expect("inspect current lifecycle");
         assert_eq!(
             blob_database_digest(&root.database),
             before_inspection,
-            "read-only lifecycle-v2 inspection must not migrate"
+            "read-only current lifecycle inspection must not rewrite"
         );
 
         let store = Store::open_for_mission(&root.database, services.authority)
@@ -36980,99 +34909,31 @@ mod tests {
         store
             .run_blob_maintenance_turn_with_sample(maintenance_budget(128), Some(retired_at))
             .expect("retire retirement-v3 publication");
-        let retirement_generation = {
-            let read = store
-                .database
-                .begin_read()
-                .expect("retirement generation read");
-            blob_subscription_retirement_generation_read(&read, stored.transfer_id)
-                .expect("retirement generation")
-                .expect("retired publication")
-        };
+        // The maintenance turn has created the current retirement ledgers.
+        // Remove only the synthetic revocation before strict restart audit.
+        let write = store
+            .database
+            .begin_write()
+            .expect("remove fixture revocation");
+        write
+            .open_table(CONTROL_REVOCATIONS)
+            .expect("fixture revocations")
+            .remove(services.publisher.identity().as_slice())
+            .expect("remove fixture revocation");
+        write.commit().expect("commit fixture revocation removal");
         drop(store);
 
-        // Recreate the accepted embedded-v2 predecessor exactly. Read-only
-        // inspection must stay byte-stable; the next writable open migrates
-        // the seed attempt, order row, and inverse owner atomically to v3.
-        {
-            let database = Database::open(&root.database).expect("retirement predecessor database");
-            let write = database
-                .begin_write()
-                .expect("retirement predecessor write");
-            for table in [
-                BLOB_RETIREMENT_DELIVERIES,
-                BLOB_RETIREMENT_DELIVERY_ORDER,
-                BLOB_RETIREMENT_ACKNOWLEDGEMENTS,
-                BLOB_RETIREMENT_DELIVERY_OWNERS,
-            ] {
-                write
-                    .delete_table(table)
-                    .expect("delete v3 retirement table");
-            }
-            let mut retired = Vec::with_capacity(41);
-            retired.push(2);
-            retired.extend_from_slice(stored.semantic_id.as_bytes());
-            retired.extend_from_slice(&retirement_generation.to_be_bytes());
-            let mut cursor = vec![1];
-            cursor.extend_from_slice(&stored.acceptance_marker.to_be_bytes());
-            cursor.extend_from_slice(&1u64.to_be_bytes());
-            cursor.extend_from_slice(&1u64.to_be_bytes());
-            cursor.extend_from_slice(&0u64.to_be_bytes());
-            cursor.extend_from_slice(&0u64.to_be_bytes());
-            for subscription_id in [subscription.id, removable_subscription.id] {
-                let mut pending_key = [0u8; 40];
-                pending_key[..32].copy_from_slice(subscription_id.as_bytes());
-                pending_key[32..].copy_from_slice(&stored.acceptance_marker.to_be_bytes());
-                write
-                    .open_table(BLOB_SUBSCRIPTION_PENDING)
-                    .expect("predecessor pending")
-                    .insert(pending_key.as_slice(), retired.as_slice())
-                    .expect("insert predecessor retired delivery");
-                let mut cursor_key = [0u8; 64];
-                cursor_key[..32].copy_from_slice(subscription_id.as_bytes());
-                cursor_key[32..].copy_from_slice(stored.semantic_id.as_bytes());
-                write
-                    .open_table(BLOB_DELIVERY_CURSORS)
-                    .expect("predecessor cursors")
-                    .insert(cursor_key.as_slice(), cursor.as_slice())
-                    .expect("insert predecessor cursor");
-                lifecycle::insert_delivery_owner(&write, stored.transfer_id, &pending_key)
-                    .expect("insert predecessor delivery owner");
-            }
-            write
-                .open_table(CONTROL_REVOCATIONS)
-                .expect("predecessor revocations")
-                .remove(services.publisher.identity().as_slice())
-                .expect("remove synthetic revocation before strict inspection");
-            {
-                let mut metadata = write.open_table(METADATA).expect("predecessor metadata");
-                metadata
-                    .insert(BLOB_DELIVERY_CURSOR_COUNT, 2)
-                    .expect("restore predecessor cursor count");
-                for field in [
-                    BLOB_RETIREMENT_DELIVERY_COUNT,
-                    BLOB_RETIREMENT_DELIVERY_ORDER_COUNT,
-                    BLOB_RETIREMENT_ACKNOWLEDGEMENT_COUNT,
-                    BLOB_RETIREMENT_DELIVERY_OWNER_COUNT,
-                ] {
-                    metadata
-                        .remove(field)
-                        .expect("remove v3 retirement counter");
-                }
-            }
-            write.commit().expect("commit retirement predecessor");
-        }
-        let predecessor_digest = blob_database_digest(&root.database);
+        let current_digest = blob_database_digest(&root.database);
         let inspected = Store::inspect_existing(&root.database)
-            .expect("read-only inspect embedded-v2 retirement predecessor");
+            .expect("read-only inspect current retirement ledgers");
         assert_eq!(inspected.blob_subscription_stats.pending_deliveries, 2);
-        assert_eq!(blob_database_digest(&root.database), predecessor_digest);
+        assert_eq!(blob_database_digest(&root.database), current_digest);
         let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("atomically migrate embedded-v2 retirement delivery");
+            .expect("reopen current retirement delivery");
         assert_eq!(
             store
                 .blob_subscription_stats()
-                .expect("audited migrated retirement stats")
+                .expect("audited current retirement stats")
                 .pending_deliveries,
             2
         );
@@ -37220,15 +35081,17 @@ mod tests {
             first.retirement_generation,
             1,
         );
+        let error = store
+            .acknowledge_blob_retirement_with_policy(
+                &policy,
+                subscription.id,
+                stored.semantic_id,
+                seed,
+            )
+            .expect_err("attempt-1 seed is not an issued retirement token");
         assert!(
-            store
-                .acknowledge_blob_retirement_with_policy(
-                    &policy,
-                    subscription.id,
-                    stored.semantic_id,
-                    seed,
-                )
-                .is_err()
+            matches!(error, StoreError::InvalidBlobDeliveryToken),
+            "unexpected seed-token error: {error:?}"
         );
         assert_eq!(blob_complete_logical_digest(&store), before_invalid);
 
@@ -37272,26 +35135,36 @@ mod tests {
             4,
         );
         let before_future = blob_complete_logical_digest(&store);
+        let error = store
+            .acknowledge_blob_retirement_with_policy(
+                &policy,
+                subscription.id,
+                stored.semantic_id,
+                future,
+            )
+            .expect_err("future retirement attempt was never issued");
         assert!(
-            store
-                .acknowledge_blob_retirement_with_policy(
-                    &policy,
-                    subscription.id,
-                    stored.semantic_id,
-                    future,
-                )
-                .is_err()
+            matches!(
+                error,
+                StoreError::BlobDeliveryAttemptChanged {
+                    current: 3,
+                    received: 4
+                }
+            ),
+            "unexpected future-token error: {error:?}"
         );
         assert_eq!(blob_complete_logical_digest(&store), before_future);
+        let error = store
+            .acknowledge_blob_retirement_with_policy(
+                &policy,
+                BlobSubscriptionId::from_bytes([0xff; 32]),
+                stored.semantic_id,
+                first.token,
+            )
+            .expect_err("retirement token cannot cross subscription bindings");
         assert!(
-            store
-                .acknowledge_blob_retirement_with_policy(
-                    &policy,
-                    BlobSubscriptionId::from_bytes([0xff; 32]),
-                    stored.semantic_id,
-                    first.token,
-                )
-                .is_err()
+            matches!(error, StoreError::BlobDeliveryTokenBindingMismatch),
+            "unexpected cross-binding error: {error:?}"
         );
 
         set_maintenance_next_class(
@@ -39974,88 +37847,39 @@ mod tests {
     }
 
     #[test]
-    fn blob_subscription_schema_backfills_predecessor_publications_and_rejects_partial_current_group()
-     {
-        let root = BlobTestRoot::new("subscription-migration");
+    fn blob_subscription_current_order_survives_reopen_and_partial_group_is_rejected() {
+        let root = BlobTestRoot::new("subscription-reopen");
         let mut services = blob_services(0xd2);
         let plaintext = vec![0xd2; 512];
         let prepared = prepared_blob(&plaintext);
         let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("migration source store");
+            .expect("reopen source store");
         let published = publish_blob(
             &store,
             &mut services,
             &prepared,
             &plaintext,
             1,
-            b"blob-subscription-migration",
+            b"blob-subscription-reopen",
         )
         .0;
         drop(store);
 
-        {
-            let database = Database::open(&root.database).expect("raw predecessor database");
-            let write = database.begin_write().expect("predecessor write");
-            write
-                .delete_table(BLOB_ACCEPTANCE_ORDER)
-                .expect("delete acceptance order");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_SUBSCRIPTIONS)
-                .expect("delete subscriptions");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_SUBSCRIPTION_PENDING)
-                .expect("delete pending");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_DELIVERY_ACKNOWLEDGEMENTS)
-                .expect("delete acknowledgements");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_DELIVERY_CURSORS)
-                .expect("delete cursors");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_RETIREMENT_DELIVERIES)
-                .expect("delete retirement deliveries");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_RETIREMENT_DELIVERY_ORDER)
-                .expect("delete retirement order");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_RETIREMENT_ACKNOWLEDGEMENTS)
-                .expect("delete retirement acknowledgements");
-            write
-                .delete_table(super::super::blob_subscription::BLOB_RETIREMENT_DELIVERY_OWNERS)
-                .expect("delete retirement owners");
-            {
-                let mut metadata = write.open_table(METADATA).expect("metadata");
-                for field in [
-                    super::super::blob_subscription::BLOB_SUBSCRIPTION_COUNT,
-                    super::super::blob_subscription::BLOB_PENDING_DELIVERY_COUNT,
-                    super::super::blob_subscription::BLOB_ACKNOWLEDGEMENT_COUNT,
-                    super::super::blob_subscription::BLOB_DELIVERY_CURSOR_COUNT,
-                    super::super::blob_subscription::BLOB_SELECTOR_GENERATION,
-                    super::super::blob_subscription::BLOB_RETIREMENT_DELIVERY_COUNT,
-                    super::super::blob_subscription::BLOB_RETIREMENT_DELIVERY_ORDER_COUNT,
-                    super::super::blob_subscription::BLOB_RETIREMENT_ACKNOWLEDGEMENT_COUNT,
-                    super::super::blob_subscription::BLOB_RETIREMENT_DELIVERY_OWNER_COUNT,
-                ] {
-                    metadata.remove(field).expect("remove extension metadata");
-                }
-            }
-            write.commit().expect("commit predecessor shape");
-        }
-
-        let old_inspection = Store::inspect_existing(&root.database).expect("inspect predecessor");
+        let old_inspection =
+            Store::inspect_existing(&root.database).expect("inspect current store");
         assert_eq!(old_inspection.blob_stats.publications, 1);
         assert_eq!(
             old_inspection.blob_subscription_stats,
             BlobSubscriptionStats::default()
         );
-        let migrated = Store::open_for_mission(&root.database, services.authority)
-            .expect("migrate predecessor");
+        let reopened = Store::open_for_mission(&root.database, services.authority)
+            .expect("reopen current store");
         assert_eq!(
-            migrated.blob_subscription_stats().expect("migrated stats"),
+            reopened.blob_subscription_stats().expect("reopened stats"),
             BlobSubscriptionStats::default()
         );
         {
-            let read = migrated.database.begin_read().expect("order read");
+            let read = reopened.database.begin_read().expect("order read");
             let order = read
                 .open_table(BLOB_ACCEPTANCE_ORDER)
                 .expect("acceptance order");
@@ -40063,35 +37887,33 @@ mod tests {
                 order
                     .get(published.acceptance_marker)
                     .expect("order lookup")
-                    .expect("backfilled row")
+                    .expect("persisted row")
                     .value(),
                 published.transfer_id.as_bytes().as_slice()
             );
         }
 
-        let policy = migrated
-            .control_policy_snapshot()
-            .expect("migration policy");
-        let created = migrated
+        let policy = reopened.control_policy_snapshot().expect("reopen policy");
+        let created = reopened
             .create_blob_subscription_with_policy(
                 &policy,
-                &BlobSubscriptionKey::new(b"migration-selector".to_vec()).expect("key"),
+                &BlobSubscriptionKey::new(b"reopen-selector".to_vec()).expect("key"),
                 BlobSubscriptionSpec {
                     topic: blob_topic(),
                     scope: blob_scope(),
                     include_descendant_scopes: false,
                 },
             )
-            .expect("create migrated selector");
+            .expect("create reopened selector");
         assert_eq!(
-            migrated
+            reopened
                 .prepare_blob_subscription_poll_with_policy(&policy, created.id, 1, 8)
-                .expect("migrated plan")
+                .expect("reopened plan")
                 .candidates()
                 .len(),
             1
         );
-        drop(migrated);
+        drop(reopened);
 
         {
             let database = Database::open(&root.database).expect("raw partial database");
@@ -40101,8 +37923,35 @@ mod tests {
                 .expect("delete current order");
             write.commit().expect("commit partial group");
         }
-        assert!(Store::inspect_existing(&root.database).is_err());
-        assert!(Store::open_for_mission(&root.database, services.authority).is_err());
+        // The original partial-group case required rejection, not byte-identical
+        // writable close. Preserve the missing table and logical Blob state;
+        // read-only inspection must additionally preserve the physical image.
+        let before = blob_database_digest(&root.database);
+        let tables_before = blob_table_name_set(&root.database);
+        assert!(!tables_before.contains(BLOB_ACCEPTANCE_ORDER.name()));
+        let file_before = file_digest(&root.database);
+        let error =
+            Store::inspect_existing(&root.database).expect_err("missing current acceptance order");
+        assert!(
+            matches!(
+                error,
+                StoreError::BlobInvariant("Blob subscription schema group is incomplete")
+            ),
+            "unexpected partial subscription inspection error: {error:?}"
+        );
+        assert_eq!(file_digest(&root.database), file_before);
+        let error = Store::open_for_mission(&root.database, services.authority)
+            .err()
+            .expect("do not rebuild missing current acceptance order");
+        assert!(
+            matches!(
+                error,
+                StoreError::BlobInvariant("Blob subscription schema group is incomplete")
+            ),
+            "unexpected partial subscription reopen error: {error:?}"
+        );
+        assert_eq!(blob_database_digest(&root.database), before);
+        assert_eq!(blob_table_name_set(&root.database), tables_before);
     }
 
     #[test]
@@ -41996,10 +39845,10 @@ mod tests {
                 true,
             ),
             (
-                "v8-custody",
+                "current-custody",
                 finite(BlobFiniteProvenance::NetworkV1 {
-                    semantic_version: 8,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    semantic_version: 9,
+                    profile_id: 5,
                 }),
                 false,
                 true,
@@ -42017,7 +39866,7 @@ mod tests {
                 "v7-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 7,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: 4,
                 }),
                 false,
                 false,
@@ -42026,7 +39875,7 @@ mod tests {
                 "future-version-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 9,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: 4,
                 }),
                 false,
                 false,
@@ -42040,7 +39889,7 @@ mod tests {
                 "{label}: legacy contact eligibility"
             );
             assert_eq!(
-                BlobContactEligibility::CustodyV1.admits(lifetime),
+                BlobContactEligibility::FiniteCustody.admits(lifetime),
                 custody_v1,
                 "{label}: custody contact eligibility"
             );
@@ -42048,74 +39897,18 @@ mod tests {
     }
 
     #[test]
-    fn blob_custody_pressure_skips_incompatible_finite_provenance() {
-        // Break caught: a v8 custody contact must not use local AllVisible
-        // pressure and evict a finite row from an unsupported profile. Keep
-        // the incompatible and eligible cases isolated: a bounded pressure
-        // pass is allowed to stop after exact revalidation rejects its oldest
-        // index candidate rather than scanning past it.
-        let root = BlobTestRoot::new("custody-pressure-provenance");
-        let mut services = blob_services(0x5c);
-        let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("custody pressure provenance store");
+    fn blob_custody_pressure_reclaims_current_finite_provenance() {
+        // Supported finite network custody remains eligible for pressure recovery.
         let checkpoint = CustodySample {
             clock_id: [0x5d; 16],
             tick_ms: 10_000,
         };
-        let future_plaintext = b"future provenance pressure row".to_vec();
-        let future_prepared = prepared_blob(&future_plaintext);
-        let (future, future_operation, _) = publish_blob(
-            &store,
-            &mut services,
-            &future_prepared,
-            &future_plaintext,
-            1,
-            b"custody-pressure-future",
-        );
-        rewrite_live_blob_as_finite_with_provenance_for_test(
-            &store,
-            &future,
-            Some(&future_operation),
-            60_000,
-            10,
-            checkpoint,
-            BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 9,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
-            },
-        );
-
-        let recovery = store
-            .run_custody_blob_pressure_recovery_after_cleanup(
-                &StoreError::ItemLimitExceeded {
-                    current: 1,
-                    limit: 0,
-                },
-                Priority::Flash,
-                None,
-                (0, 0),
-                BlobMaintenanceBudget::new(
-                    MAX_BLOB_PRESSURE_FINAL_ROOT_ROWS,
-                    2,
-                    MAX_BLOB_PRESSURE_FINAL_ROOT_BYTES,
-                )
-                .expect("custody pressure provenance budget"),
-                Some(CustodySample {
-                    clock_id: checkpoint.clock_id,
-                    tick_ms: checkpoint.tick_ms + 1,
-                }),
-            )
-            .expect("custody pressure provenance recovery")
-            .expect("typed custody pressure demand");
-        assert!(recovery.evicted_transfer_ids().is_empty());
-        assert!(store.get_blob(future.transfer_id).unwrap().is_some());
-
-        let eligible_root = BlobTestRoot::new("custody-pressure-v8-provenance");
+        let eligible_root = BlobTestRoot::new("custody-pressure-current-provenance");
         let mut eligible_services = blob_services(0x5e);
         let eligible_store =
             Store::open_for_mission(&eligible_root.database, eligible_services.authority)
-                .expect("v8 custody pressure provenance store");
-        let v8_plaintext = b"v8 custody pressure row".to_vec();
+                .expect("current custody pressure provenance store");
+        let v8_plaintext = b"current custody pressure row".to_vec();
         let v8_prepared = prepared_blob(&v8_plaintext);
         let (v8, v8_operation, _) = publish_blob(
             &eligible_store,
@@ -42123,7 +39916,7 @@ mod tests {
             &v8_prepared,
             &v8_plaintext,
             1,
-            b"custody-pressure-v8",
+            b"custody-pressure-current",
         );
         rewrite_live_blob_as_finite_with_provenance_for_test(
             &eligible_store,
@@ -42133,8 +39926,8 @@ mod tests {
             10,
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
-                semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                semantic_version: 9,
+                profile_id: 5,
             },
         );
         let eligible_recovery = eligible_store
@@ -42151,14 +39944,14 @@ mod tests {
                     2,
                     MAX_BLOB_PRESSURE_FINAL_ROOT_BYTES,
                 )
-                .expect("v8 custody pressure provenance budget"),
+                .expect("current custody pressure provenance budget"),
                 Some(CustodySample {
                     clock_id: checkpoint.clock_id,
                     tick_ms: checkpoint.tick_ms + 1,
                 }),
             )
-            .expect("v8 custody pressure provenance recovery")
-            .expect("typed v8 custody pressure demand");
+            .expect("current custody pressure provenance recovery")
+            .expect("typed current custody pressure demand");
         assert_eq!(eligible_recovery.evicted_transfer_ids(), &[v8.transfer_id]);
     }
 
@@ -47583,119 +45376,30 @@ mod tests {
             .expect("commit genuine pre-Task-5 pressure-v5 layout");
     }
 
-    fn strip_blob_pressure_schema_for_test(path: &Path) {
-        let database = Database::open(path).expect("raw pressure predecessor database");
-        let write = database.begin_write().expect("pressure predecessor write");
-        write
-            .delete_table(pressure::BLOB_PRESSURE_METADATA)
-            .expect("delete pressure metadata");
-        for table in [
-            pressure::BLOB_PRESSURE_PUBLICATION_ROOTS,
-            pressure::BLOB_PRESSURE_PENDING_ROOTS,
-            pressure::BLOB_PRESSURE_VARIANT_SUMMARIES,
-            pressure::BLOB_PRESSURE_PUBLICATIONS,
-            pressure::BLOB_PRESSURE_CONTENT_PUBLICATIONS,
-        ] {
-            write.delete_table(table).expect("delete pressure table");
-        }
-        write
-            .delete_table(pressure::BLOB_PRESSURE_PENDING_SOURCES)
-            .expect("delete pending pressure table");
-        write
-            .delete_table(pressure::BLOB_PRESSURE_VARIANTS)
-            .expect("delete variant pressure table");
-        for table in [
-            pressure::BLOB_PRESSURE_DURABLE_PUBLICATIONS,
-            pressure::BLOB_PRESSURE_DURABLE_CONTENT_PUBLICATIONS,
-        ] {
-            write
-                .delete_table(table)
-                .expect("delete durable pressure table");
-        }
-        write
-            .delete_table(pressure::BLOB_PRESSURE_DURABLE_PENDING_SOURCES)
-            .expect("delete durable pending pressure table");
-        write
-            .delete_table(pressure::BLOB_PRESSURE_DURABLE_VARIANTS)
-            .expect("delete durable variant pressure table");
-        write
-            .delete_table(pressure::BLOB_PRESSURE_REANCHOR_CURSORS)
-            .expect("delete pressure reanchor cursors");
-        write.commit().expect("commit pressure predecessor");
-    }
-
     #[test]
-    fn blob_pressure_schema_requires_writable_atomic_idempotent_migration() {
-        let root = BlobTestRoot::new("pressure-schema-migration");
-        drop(Store::open(&root.database).expect("current pressure schema"));
-        downgrade_blob_lifecycle_to_v3_for_test(&root.database);
-        strip_blob_pressure_schema_for_test(&root.database);
-
-        assert_blob_schema_invariant(
-            &Store::inspect_existing(&root.database)
-                .expect_err("read-only predecessor must not migrate"),
-        );
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(true);
-        let interrupted = match Store::open(&root.database) {
-            Ok(_) => panic!("interrupted migration must roll back"),
-            Err(error) => error,
-        };
-        assert_blob_schema_invariant(&interrupted);
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(false);
-        let database = redb::Builder::new()
-            .open_read_only(&root.database)
-            .expect("read rolled-back predecessor");
-        let tables = database
-            .begin_read()
-            .expect("rolled-back predecessor read")
-            .list_tables()
-            .expect("rolled-back predecessor tables")
-            .map(|table| table.name().to_owned())
-            .collect::<BTreeSet<_>>();
-        assert!(!tables.contains(pressure::BLOB_PRESSURE_METADATA.name()));
-
-        drop(database);
-        drop(Store::open(&root.database).expect("writable pressure migration"));
-        let first = pressure_database_digest(&root.database);
-        Store::inspect_existing(&root.database).expect("inspect migrated pressure schema");
-        drop(Store::open(&root.database).expect("idempotent pressure reopen"));
-        assert_eq!(pressure_database_digest(&root.database), first);
-    }
-
-    #[test]
-    fn blob_pressure_writable_migration_rebuilds_previous_expiry_order() {
-        let root = BlobTestRoot::new("pressure-expiry-order-migration");
+    fn blob_pressure_current_reopen_preserves_durable_summary_and_index() {
+        let root = BlobTestRoot::new("pressure-expiry-order-reopen");
         let mut services = blob_services(0xd7);
-        let plaintext = b"previous pressure expiry order".to_vec();
+        let plaintext = b"current pressure expiry order".to_vec();
         let prepared = prepared_blob(&plaintext);
         let store = Store::open_for_mission(&root.database, services.authority)
-            .expect("previous expiry-order store");
+            .expect("current expiry-order store");
         let (publication, _, _) = publish_blob(
             &store,
             &mut services,
             &prepared,
             &plaintext,
             1,
-            b"previous-expiry-order",
+            b"current-expiry-order",
         );
         drop(store);
-        downgrade_blob_lifecycle_to_v3_for_test(&root.database);
-        let database = Database::open(&root.database).unwrap();
-        let write = database.begin_write().unwrap();
-        write
-            .open_table(pressure::BLOB_PRESSURE_METADATA)
-            .unwrap()
-            .insert("schema_version", 2)
-            .unwrap();
-        write.commit().unwrap();
-        drop(database);
-        let predecessor = blob_database_digest(&root.database);
+        let before = blob_database_digest(&root.database);
         Store::inspect_existing(&root.database)
-            .expect("read-only previous order is audited without migration");
-        assert_eq!(blob_database_digest(&root.database), predecessor);
+            .expect("read-only current order is audited without reopen");
+        assert_eq!(blob_database_digest(&root.database), before);
         drop(
             Store::open_for_mission(&root.database, services.authority)
-                .expect("writable previous order rebuild"),
+                .expect("writable current order reopen"),
         );
         Store::inspect_existing(&root.database).expect("inspect rebuilt expiry order");
         let database = Database::open(&root.database).unwrap();
@@ -47730,19 +45434,21 @@ mod tests {
                     pressure::decode_variant_index_key(&key.value()).unwrap();
                 (variant == publication.variant_id).then_some(candidate)
             })
-            .expect("migrated finite variant index");
+            .expect("current durable variant index");
         assert_eq!(indexed, summary);
     }
 
     #[test]
-    fn finite_pressure_v2_and_v4_audit_then_migrate_to_current_indexes() {
-        for (label, pressure_version) in [("finite-pressure-v2", 2), ("finite-pressure-v4", 4)] {
+    fn finite_pressure_current_reopen_preserves_finite_aggregate_and_durable_exclusion() {
+        {
+            let label = "finite-pressure-current";
+            let fixture_seed = 0x64;
             let root = BlobTestRoot::new(label);
-            let mut services = blob_services(pressure_version as u8);
-            let plaintext = format!("{label} migration fixture").into_bytes();
+            let mut services = blob_services(fixture_seed);
+            let plaintext = format!("{label} reopen fixture").into_bytes();
             let prepared = prepared_blob(&plaintext);
             let store = Store::open_for_mission(&root.database, services.authority)
-                .expect("finite pressure predecessor store");
+                .expect("finite pressure current store");
             let (publication, operation, _) = publish_blob(
                 &store,
                 &mut services,
@@ -47758,55 +45464,21 @@ mod tests {
                 50_000,
                 100,
                 CustodySample {
-                    clock_id: [pressure_version as u8; 16],
+                    clock_id: [fixture_seed; 16],
                     tick_ms: 10_000,
                 },
             );
             drop(store);
 
-            if pressure_version == 2 {
-                downgrade_blob_policy_to_v4_for_test(&root.database);
-                let database = Database::open(&root.database).unwrap();
-                let write = database.begin_write().unwrap();
-                write
-                    .open_table(pressure::BLOB_PRESSURE_METADATA)
-                    .unwrap()
-                    .insert(pressure::PRESSURE_SCHEMA_VERSION_FIELD, 2)
-                    .unwrap();
-                write.commit().unwrap();
-            } else {
-                downgrade_blob_policy_to_v4_for_test(&root.database);
-            }
-
-            let database = Database::open(&root.database).unwrap();
-            let read = database.begin_read().unwrap();
-            let encoded = read
-                .open_table(pressure::BLOB_PRESSURE_VARIANT_SUMMARIES)
-                .unwrap()
-                .get(publication.variant_id.as_bytes().as_slice())
-                .unwrap()
-                .unwrap()
-                .value()
-                .to_vec();
-            assert_eq!(encoded[27] & 0x80, 0, "historical count must be raw");
-            assert!(
-                !pressure::decode_variant_summary(&encoded)
-                    .unwrap()
-                    .has_finite_roots,
-                "historical generations must not decode a v5 aggregate"
-            );
-            drop(read);
-            drop(database);
-
-            let predecessor = blob_database_digest(&root.database);
-            Store::inspect_existing(&root.database).expect("read-only finite predecessor audit");
-            assert_eq!(blob_database_digest(&root.database), predecessor);
+            let current = blob_database_digest(&root.database);
+            Store::inspect_existing(&root.database).expect("read-only finite current audit");
+            assert_eq!(blob_database_digest(&root.database), current);
 
             drop(
                 Store::open_for_mission(&root.database, services.authority)
-                    .expect("writable finite pressure migration"),
+                    .expect("writable finite pressure reopen"),
             );
-            Store::inspect_existing(&root.database).expect("inspect migrated finite pressure");
+            Store::inspect_existing(&root.database).expect("inspect persisted finite pressure");
             let database = Database::open(&root.database).unwrap();
             let read = database.begin_read().unwrap();
             let encoded = read
@@ -47841,25 +45513,25 @@ mod tests {
             );
             drop(read);
             drop(database);
-            let migrated = pressure_database_digest(&root.database);
+            let persisted = pressure_database_digest(&root.database);
             drop(Store::open(&root.database).expect("idempotent finite pressure reopen"));
-            assert_eq!(pressure_database_digest(&root.database), migrated);
+            assert_eq!(pressure_database_digest(&root.database), persisted);
         }
     }
 
     #[test]
-    fn exact_old_v5_pressure_layout_audits_then_populates_only_durable_indexes() {
-        let target_root = BlobTestRoot::new("pressure-old-v5-upgrade-target");
-        let source_root = BlobTestRoot::new("pressure-old-v5-upgrade-source");
+    fn blob_pressure_current_reopen_preserves_exact_durable_index_subsets() {
+        let target_root = BlobTestRoot::new("pressure-current-reopen-target");
+        let source_root = BlobTestRoot::new("pressure-current-reopen-source");
         let mut services = blob_services(0x65);
         let mut pending_services = blob_services_with_nodes(0x65, 3, 4);
         assert_eq!(services.authority, pending_services.authority);
         let source = Store::open_for_mission(&source_root.database, services.authority)
-            .expect("old-v5 source store");
+            .expect("current source store");
         let target = Store::open_for_mission(&target_root.database, services.authority)
-            .expect("old-v5 target store");
+            .expect("current target store");
 
-        let durable_plaintext = b"old-v5 durable publication".to_vec();
+        let durable_plaintext = b"current durable publication".to_vec();
         let durable_prepared = prepared_blob(&durable_plaintext);
         let (durable_publication, _, _) = publish_blob(
             &target,
@@ -47867,10 +45539,10 @@ mod tests {
             &durable_prepared,
             &durable_plaintext,
             1,
-            b"old-v5-durable-publication",
+            b"current-durable-publication",
         );
 
-        let finite_only_plaintext = b"old-v5 finite-only publication".to_vec();
+        let finite_only_plaintext = b"current finite-only publication".to_vec();
         let finite_only_prepared = prepared_blob(&finite_only_plaintext);
         let (finite_only_publication, finite_only_operation, _) = publish_blob(
             &target,
@@ -47878,10 +45550,10 @@ mod tests {
             &finite_only_prepared,
             &finite_only_plaintext,
             1,
-            b"old-v5-finite-only-publication",
+            b"current-finite-only-publication",
         );
 
-        let mixed_plaintext = b"old-v5 mixed finite and durable variant".to_vec();
+        let mixed_plaintext = b"current mixed finite and durable variant".to_vec();
         let mixed_prepared = prepared_blob(&mixed_plaintext);
         let (finite_publication, finite_operation, _) = publish_blob(
             &target,
@@ -47889,7 +45561,7 @@ mod tests {
             &mixed_prepared,
             &mixed_plaintext,
             1,
-            b"old-v5-finite-publication",
+            b"current-finite-publication",
         );
         let (mixed_durable_publication, _, _) = publish_blob(
             &target,
@@ -47897,7 +45569,7 @@ mod tests {
             &mixed_prepared,
             &mixed_plaintext,
             1,
-            b"old-v5-mixed-durable-publication",
+            b"current-mixed-durable-publication",
         );
         assert_eq!(
             finite_publication.variant_id,
@@ -47924,7 +45596,7 @@ mod tests {
             checkpoint,
         );
 
-        let finite_pending_plaintext = b"old-v5 finite pending source".to_vec();
+        let finite_pending_plaintext = b"current finite pending source".to_vec();
         let finite_pending_prepared = prepared_blob(&finite_pending_plaintext);
         let finite_pending_proof = prepare_blob_proof_with_lifetime(
             &source,
@@ -47938,9 +45610,9 @@ mod tests {
         let finite_pending_plan = finite_pending_proof
             .blob
             .transfer_plan(&finite_pending_proof.manifest_bytes)
-            .expect("old-v5 finite pending plan");
+            .expect("current finite pending plan");
         let finite_pending = BlobTransferId::new(finite_pending_proof.blob.envelope_id());
-        let policy = target.control_policy_snapshot().expect("old-v5 policy");
+        let policy = target.control_policy_snapshot().expect("current policy");
         assert_eq!(
             target
                 .test_stage_verified_finite_blob_source_with_policy(
@@ -47951,11 +45623,11 @@ mod tests {
                     100,
                     checkpoint,
                 )
-                .expect("stage old-v5 finite pending source"),
+                .expect("stage current finite pending source"),
             BlobSourceStageOutcome::Inserted
         );
 
-        let durable_pending_plaintext = b"old-v5 durable pending source".to_vec();
+        let durable_pending_plaintext = b"current durable pending source".to_vec();
         let durable_pending_prepared = prepared_blob(&durable_pending_plaintext);
         let durable_pending_proof = prepare_blob_proof(
             &source,
@@ -47967,7 +45639,7 @@ mod tests {
         let durable_pending_plan = durable_pending_proof
             .blob
             .transfer_plan(&durable_pending_proof.manifest_bytes)
-            .expect("old-v5 durable pending plan");
+            .expect("current durable pending plan");
         let durable_pending = BlobTransferId::new(durable_pending_proof.blob.envelope_id());
         assert_eq!(
             target
@@ -47978,7 +45650,7 @@ mod tests {
                     &durable_pending_plan,
                     None,
                 )
-                .expect("stage old-v5 durable pending source"),
+                .expect("stage current durable pending source"),
             BlobSourceStageOutcome::Inserted
         );
         drop(target);
@@ -48067,83 +45739,14 @@ mod tests {
         drop(read);
         drop(database);
 
-        rewrite_pressure_v5_as_pre_task5_for_test(&target_root.database);
-        let database = Database::open(&target_root.database).unwrap();
-        let read = database.begin_read().unwrap();
-        for (variant, expected_publication_roots) in [
-            (finite_only_publication.variant_id, 1),
-            (finite_publication.variant_id, 2),
-            (finite_pending_variant, 0),
-        ] {
-            let summary_bytes = read
-                .open_table(pressure::BLOB_PRESSURE_VARIANT_SUMMARIES)
-                .unwrap()
-                .get(variant.as_bytes().as_slice())
-                .unwrap()
-                .unwrap()
-                .value()
-                .to_vec();
-            let raw_publication_roots =
-                u64::from_be_bytes(summary_bytes[27..35].try_into().unwrap());
-            assert_eq!(
-                raw_publication_roots, expected_publication_roots,
-                "pre-Task-5 v5 summary stores the raw publication-root count"
-            );
-            assert_eq!(
-                raw_publication_roots & (1 << 63),
-                0,
-                "pre-Task-5 v5 summary has no finite-root aggregate"
-            );
-            assert!(
-                !pressure::decode_variant_summary(&summary_bytes)
-                    .unwrap()
-                    .has_finite_roots
-            );
-            let variant_key = read
-                .open_table(pressure::BLOB_PRESSURE_VARIANTS)
-                .unwrap()
-                .iter()
-                .unwrap()
-                .find_map(|row| {
-                    let (key, _) = row.unwrap();
-                    let (_, indexed_variant) =
-                        pressure::decode_variant_index_key(&key.value()).unwrap();
-                    (indexed_variant == variant).then_some(key.value())
-                })
-                .expect("pre-Task-5 v5 variant index");
-            assert_eq!(
-                u64::from_be_bytes(variant_key[68..76].try_into().unwrap()),
-                expected_publication_roots,
-                "pre-Task-5 v5 index stores the raw publication-root count"
-            );
-        }
-        drop(read);
-        drop(database);
-        let old_v5 = pressure_database_digest(&target_root.database);
-        Store::inspect_existing(&target_root.database)
-            .expect("read-only exact old-v5 audit without durable tables");
-        assert_eq!(pressure_database_digest(&target_root.database), old_v5);
-
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(true);
-        let interrupted = match Store::open_for_mission(&target_root.database, services.authority) {
-            Ok(_) => panic!("interrupted exact old-v5 upgrade must roll back"),
-            Err(error) => error,
-        };
-        assert_blob_schema_invariant(&interrupted);
-        pressure::TEST_PRESSURE_MIGRATION_FAULT.set(false);
-        assert_eq!(
-            pressure_database_digest(&target_root.database),
-            old_v5,
-            "old-v5 canonical bytes and table layout roll back atomically"
-        );
-        Store::inspect_existing(&target_root.database)
-            .expect("rolled-back exact old-v5 image remains byte-exact and auditable");
-
+        let before = pressure_database_digest(&target_root.database);
+        Store::inspect_existing(&target_root.database).expect("inspect current durable indexes");
+        assert_eq!(pressure_database_digest(&target_root.database), before);
         drop(
             Store::open_for_mission(&target_root.database, services.authority)
-                .expect("writable exact old-v5 durable-index upgrade"),
+                .expect("reopen current durable indexes"),
         );
-        Store::inspect_existing(&target_root.database).expect("post-upgrade current-v5 full audit");
+        assert_eq!(pressure_database_digest(&target_root.database), before);
         let database = Database::open(&target_root.database).unwrap();
         let read = database.begin_read().unwrap();
         for variant in [
@@ -48162,7 +45765,7 @@ mod tests {
             assert_ne!(
                 u64::from_be_bytes(summary_bytes[27..35].try_into().unwrap()) & (1 << 63),
                 0,
-                "current v5 summary restores the finite-root aggregate"
+                "current v5 summary retains the finite-root aggregate"
             );
             assert!(
                 pressure::decode_variant_summary(&summary_bytes)
@@ -48184,7 +45787,7 @@ mod tests {
             assert_ne!(
                 u64::from_be_bytes(variant_key.0[68..76].try_into().unwrap()) & (1 << 63),
                 0,
-                "current v5 index restores the finite-root aggregate"
+                "current v5 index retains the finite-root aggregate"
             );
             assert!(variant_key.1.has_finite_roots);
         }
@@ -48222,9 +45825,9 @@ mod tests {
         assert_eq!(actual_variants, expected_variants);
         drop(read);
         drop(database);
-        let upgraded = pressure_database_digest(&target_root.database);
+        let reopend = pressure_database_digest(&target_root.database);
         drop(Store::open(&target_root.database).expect("idempotent current-v5 reopen"));
-        assert_eq!(pressure_database_digest(&target_root.database), upgraded);
+        assert_eq!(pressure_database_digest(&target_root.database), reopend);
     }
 
     #[test]
@@ -48620,146 +46223,7 @@ mod tests {
     }
 
     #[test]
-    fn blob_pressure_migration_preflights_pending_order_growth_against_staging_cap() {
-        let source_root = BlobTestRoot::new("pressure-cap-source");
-        let target_root = BlobTestRoot::new("pressure-cap-target");
-        let mut services = blob_services(0xd6);
-        let source = Store::open_for_mission(&source_root.database, services.authority)
-            .expect("pressure-cap source store");
-        let target = Store::open_for_mission(&target_root.database, services.authority)
-            .expect("pressure-cap target store");
-        let plaintext = vec![0x61; 4_103];
-        let prepared = prepared_blob(&plaintext);
-        let proof = prepare_blob_proof(&source, &mut services, &prepared, &plaintext, 1);
-        let plan = proof
-            .blob
-            .transfer_plan(&proof.manifest_bytes)
-            .expect("pressure-cap plan");
-        let policy = target
-            .control_policy_snapshot()
-            .expect("pressure-cap policy");
-        target
-            .stage_verified_blob_source_with_policy(&policy, &proof.blob, &proof.sealed, &plan)
-            .expect("stage pressure-cap source");
-        let transfer = BlobTransferId::new(proof.blob.envelope_id());
-        drop(target);
-        downgrade_blob_lifecycle_to_v3_for_test(&target_root.database);
-
-        let exact_legacy_bytes = {
-            let database = Database::open(&target_root.database).expect("pressure-cap database");
-            let write = database
-                .begin_write()
-                .expect("pressure-cap predecessor write");
-            let mut pending = write
-                .open_table(BLOB_PENDING_SOURCES)
-                .expect("pressure-cap pending sources");
-            let current = pending
-                .get(transfer.as_bytes().as_slice())
-                .expect("read pressure-cap pending source")
-                .expect("pressure-cap pending source exists")
-                .value()
-                .to_vec();
-            let mut legacy = Vec::with_capacity(current.len() - 8);
-            legacy.push(LEGACY_PENDING_BLOB_SOURCE_VERSION);
-            legacy.extend_from_slice(&current[9..]);
-            pending
-                .insert(transfer.as_bytes().as_slice(), legacy.as_slice())
-                .expect("write pressure-cap legacy source");
-            drop(pending);
-            let mut metadata = write
-                .open_table(BLOB_NETWORK_METADATA)
-                .expect("pressure-cap network metadata");
-            let exact = metadata
-                .get(BLOB_NETWORK_STAGING_BYTES)
-                .expect("read pressure-cap staging bytes")
-                .expect("pressure-cap staging bytes exist")
-                .value()
-                .checked_sub(8)
-                .expect("legacy pending source is eight bytes smaller");
-            metadata
-                .insert(BLOB_NETWORK_STAGING_BYTES, exact)
-                .expect("store exact pressure-cap legacy bytes");
-            drop(metadata);
-            write.commit().expect("commit pressure-cap predecessor");
-            exact
-        };
-        strip_blob_pressure_schema_for_test(&target_root.database);
-
-        let database = Database::open(&target_root.database).expect("open pressure-cap boundary");
-        let boundary = MAX_BLOB_NETWORK_STAGING_BYTES - 7;
-        let write = database.begin_write().expect("set pressure-cap boundary");
-        write
-            .open_table(BLOB_NETWORK_METADATA)
-            .expect("pressure-cap metadata")
-            .insert(BLOB_NETWORK_STAGING_BYTES, boundary)
-            .expect("store pressure-cap boundary");
-        write.commit().expect("commit pressure-cap boundary");
-
-        let write = database
-            .begin_write()
-            .expect("attempt pressure-cap migration");
-        let error = pressure::audit_or_migrate_pressure_write(&write)
-            .expect_err("pending-order growth beyond staging cap must fail before mutation");
-        assert!(matches!(
-            error,
-            StoreError::Blob(BlobStoreError::NetworkStagingByteLimitExceeded {
-                current,
-                incoming: 8,
-                limit: MAX_BLOB_NETWORK_STAGING_BYTES,
-            }) if current == boundary
-        ));
-        drop(write);
-
-        let read = database
-            .begin_read()
-            .expect("read rolled-back pressure-cap state");
-        assert_eq!(
-            read.open_table(BLOB_NETWORK_METADATA)
-                .expect("rolled-back pressure-cap metadata")
-                .get(BLOB_NETWORK_STAGING_BYTES)
-                .expect("read rolled-back pressure-cap bytes")
-                .expect("rolled-back pressure-cap bytes exist")
-                .value(),
-            boundary
-        );
-        let legacy = read
-            .open_table(BLOB_PENDING_SOURCES)
-            .expect("rolled-back pressure-cap pending sources")
-            .get(transfer.as_bytes().as_slice())
-            .expect("read rolled-back pending source")
-            .expect("rolled-back pending source exists")
-            .value()
-            .to_vec();
-        assert_eq!(legacy[0], LEGACY_PENDING_BLOB_SOURCE_VERSION);
-        assert!(
-            !read
-                .list_tables()
-                .expect("rolled-back pressure-cap tables")
-                .any(|table| table.name() == pressure::BLOB_PRESSURE_METADATA.name())
-        );
-        drop(read);
-
-        let write = database
-            .begin_write()
-            .expect("restore exact legacy byte count");
-        write
-            .open_table(BLOB_NETWORK_METADATA)
-            .expect("restore pressure-cap metadata")
-            .insert(BLOB_NETWORK_STAGING_BYTES, exact_legacy_bytes)
-            .expect("restore exact legacy bytes");
-        write.commit().expect("commit exact legacy bytes");
-        drop(database);
-
-        drop(
-            Store::open_for_mission(&target_root.database, services.authority)
-                .expect("retry pressure migration after restoring capacity"),
-        );
-        Store::inspect_existing(&target_root.database)
-            .expect("reopen successfully migrated pressure-cap store");
-    }
-
-    #[test]
-    fn blob_pressure_migration_orders_legacy_pending_sources_by_transfer_identity() {
+    fn blob_pressure_current_pending_order_persists_and_overflow_is_atomic() {
         let source_root = BlobTestRoot::new("pressure-order-source");
         let target_root = BlobTestRoot::new("pressure-order-target");
         let mut services = blob_services(0xd4);
@@ -48816,54 +46280,11 @@ mod tests {
             );
         }
         drop(target);
-        downgrade_blob_lifecycle_to_v3_for_test(&target_root.database);
-        {
-            let database = Database::open(&target_root.database).expect("legacy pending database");
-            let write = database.begin_write().expect("legacy pending write");
-            let mut table = write
-                .open_table(BLOB_PENDING_SOURCES)
-                .expect("legacy pending sources");
-            for (transfer, _, _) in &sources {
-                let current = table
-                    .get(transfer.as_bytes().as_slice())
-                    .expect("read current pending source")
-                    .expect("current pending source exists")
-                    .value()
-                    .to_vec();
-                let mut legacy = Vec::with_capacity(current.len() - 8);
-                legacy.push(LEGACY_PENDING_BLOB_SOURCE_VERSION);
-                legacy.extend_from_slice(&current[9..]);
-                table
-                    .insert(transfer.as_bytes().as_slice(), legacy.as_slice())
-                    .expect("write legacy pending source");
-            }
-            drop(table);
-            let mut metadata = write
-                .open_table(BLOB_NETWORK_METADATA)
-                .expect("legacy network metadata");
-            let staging_bytes = metadata
-                .get(BLOB_NETWORK_STAGING_BYTES)
-                .expect("read legacy staging bytes")
-                .expect("legacy staging bytes exist")
-                .value();
-            metadata
-                .insert(
-                    BLOB_NETWORK_STAGING_BYTES,
-                    staging_bytes
-                        .checked_sub(8 * u64::try_from(sources.len()).expect("small source count"))
-                        .expect("legacy encoding shrinks staging rows"),
-                )
-                .expect("adjust legacy staging bytes");
-            drop(metadata);
-            write.commit().expect("commit legacy pending sources");
-        }
-        strip_blob_pressure_schema_for_test(&target_root.database);
-        assert!(
-            Store::inspect_existing(&target_root.database).is_err(),
-            "legacy pending pressure state needs writable migration"
-        );
+        let before_reopen = blob_database_digest(&target_root.database);
+        Store::inspect_existing(&target_root.database).expect("inspect current pending orders");
+        assert_eq!(blob_database_digest(&target_root.database), before_reopen);
         let target = Store::open_for_mission(&target_root.database, services.authority)
-            .expect("migrate pending pressure orders");
+            .expect("reopen pending pressure orders");
         let read = target.database.begin_read().expect("read pending orders");
         let roots = read
             .open_table(pressure::BLOB_PRESSURE_PENDING_ROOTS)
@@ -48871,7 +46292,7 @@ mod tests {
         let authoritative = read
             .open_table(BLOB_PENDING_SOURCES)
             .expect("authoritative pending sources");
-        for (index, (transfer, _, _)) in sources.iter().enumerate() {
+        for (index, (transfer, _, _)) in sources.iter().rev().enumerate() {
             let expected_order = u64::try_from(index + 1).expect("small order");
             let encoded = roots
                 .get(transfer.as_bytes().as_slice())
@@ -48912,15 +46333,17 @@ mod tests {
         drop(roots);
         drop(read);
 
-        let (_, proof, plan) = &sources[0];
+        let (_, proof, plan) = &sources[1];
+        let before_duplicate = blob_complete_logical_digest(&target);
         assert_eq!(
             target
                 .stage_verified_blob_source_with_policy(&policy, &proof.blob, &proof.sealed, plan,)
-                .expect("retry migrated pending source"),
+                .expect("retry current pending source"),
             BlobSourceStageOutcome::Duplicate
         );
+        assert_eq!(blob_complete_logical_digest(&target), before_duplicate);
 
-        let migrated_eviction = target
+        let current_eviction = target
             .run_blob_pressure_recovery(
                 pressure::BlobCapacityRecoveryDemand::new(
                     pressure::BlobCapacityPartition::NetworkStagingRows,
@@ -48938,10 +46361,10 @@ mod tests {
                 .unwrap(),
                 None,
             )
-            .expect("evict oldest migrated pending source");
-        assert_eq!(migrated_eviction.evicted_transfer_ids(), &[sources[0].0]);
-        assert!(target.pending_blob_source(sources[0].0).unwrap().is_none());
-        assert!(target.pending_blob_source(sources[1].0).unwrap().is_some());
+            .expect("evict oldest current pending source");
+        assert_eq!(current_eviction.evicted_transfer_ids(), &[sources[1].0]);
+        assert!(target.pending_blob_source(sources[1].0).unwrap().is_none());
+        assert!(target.pending_blob_source(sources[0].0).unwrap().is_some());
 
         let write = target
             .database
@@ -48967,16 +46390,21 @@ mod tests {
             .transfer_plan(&overflow.manifest_bytes)
             .expect("overflow pressure plan");
         let overflow_transfer = BlobTransferId::new(overflow.blob.envelope_id());
-        assert_blob_schema_invariant(
-            &target
-                .stage_verified_blob_source_with_policy(
-                    &policy,
-                    &overflow.blob,
-                    &overflow.sealed,
-                    &overflow_plan,
-                )
-                .expect_err("pending-order overflow must reject before commit"),
-        );
+        let before_overflow = blob_complete_logical_digest(&target);
+        let depot_before = depot_file_snapshot(&target_root.depot());
+        assert!(matches!(
+            target.stage_verified_blob_source_with_policy(
+                &policy,
+                &overflow.blob,
+                &overflow.sealed,
+                &overflow_plan,
+            ),
+            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(
+                "pending Blob acceptance order overflows before allocation"
+            )))
+        ));
+        assert_eq!(blob_complete_logical_digest(&target), before_overflow);
+        assert_eq!(depot_file_snapshot(&target_root.depot()), depot_before);
         assert!(
             target
                 .pending_blob_source(overflow_transfer)
@@ -48985,7 +46413,7 @@ mod tests {
         );
         drop(target);
         Store::inspect_existing(&target_root.database)
-            .expect("retry retains migrated pressure order");
+            .expect("retry retains current pressure order");
     }
 
     #[test]
