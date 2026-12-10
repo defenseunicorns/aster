@@ -43,12 +43,11 @@ struct OwnedCase(PathBuf);
 
 impl OwnedCase {
     fn new(id: &str) -> Self {
-        let parent =
-            std::env::var_os("TMPDIR").expect("TMPDIR must name the configured scratch root");
+        let parent = std::env::temp_dir();
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).unwrap();
         let nonce = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let root = PathBuf::from(parent).join(format!("aster-independent-{id}-{nonce}"));
+        let root = parent.join(format!("aster-independent-{id}-{nonce}"));
         private_directory(&root);
         Self(root)
     }
