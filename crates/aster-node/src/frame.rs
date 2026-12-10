@@ -1146,7 +1146,6 @@ impl Frame {
                 output.push(MUTABLE_OFFER);
                 encode_mutable_id(&mut output, *direction, *id);
                 encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "mutable offer")?;
-
             }
             Self::MutableApplyResult {
                 direction,
@@ -3670,17 +3669,6 @@ mod tests {
                 assert!(Frame::decode_for_semantic_version(&encoded, legacy_version).is_err());
             }
         }
-    }
-
-    fn literal_hex(encoded: &str) -> Vec<u8> {
-        assert_eq!(encoded.len() % 2, 0, "literal hexadecimal width");
-        (0..encoded.len())
-            .step_by(2)
-            .map(|offset| {
-                u8::from_str_radix(&encoded[offset..offset + 2], 16)
-                    .expect("literal hexadecimal byte")
-            })
-            .collect()
     }
 
     #[test]

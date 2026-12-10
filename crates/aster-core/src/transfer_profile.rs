@@ -694,9 +694,16 @@ mod tests {
         let legacy = TransferProfileOfferV1::legacy_only();
         for semantic_version in [SEMANTIC_PROTOCOL_V7, SEMANTIC_PROTOCOL_V8] {
             let current = TransferProfileOfferV1::for_semantic_version(semantic_version).unwrap();
-            assert!(current.known_lanes().iter().all(|(lane, _)| *lane != TransferLaneId::Blob));
+            assert!(
+                current
+                    .known_lanes()
+                    .iter()
+                    .all(|(lane, _)| *lane != TransferLaneId::Blob)
+            );
             let mut retired = current.clone();
-            retired.lanes.insert(1, (TransferLaneId::Blob as u16, vec![4]));
+            retired
+                .lanes
+                .insert(1, (TransferLaneId::Blob as u16, vec![4]));
             let retired = TransferProfileOfferV1::decode(&retired.encode().unwrap()).unwrap();
             for (initiator, responder) in [
                 (&current, &current),
@@ -734,12 +741,14 @@ mod tests {
             );
             let v9 = TransferProfileOfferV1::stream_v9();
             for (initiator, responder) in [(&current, &v9), (&v9, &current)] {
-                assert!(negotiate_transfer_profiles_for_semantic_version(
-                    SEMANTIC_PROTOCOL_V9,
-                    initiator,
-                    responder,
-                )
-                .is_err());
+                assert!(
+                    negotiate_transfer_profiles_for_semantic_version(
+                        SEMANTIC_PROTOCOL_V9,
+                        initiator,
+                        responder,
+                    )
+                    .is_err()
+                );
             }
         }
         assert_eq!(TransferProfileId::decode(4), None);

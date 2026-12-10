@@ -3,8 +3,8 @@ use crate::application::EventPublishRequest;
 
 #[cfg(test)]
 use aster_redb_store::{
-    EventOnceOutcome, EventOperationKey, EventOperationRequest, EventOperationResolution,
-    ReservedEventOnceCommit,
+    BlobCarrierObjectId, BlobSourceStageOutcome, EventOnceOutcome, EventOperationKey,
+    EventOperationRequest, EventOperationResolution, ReservedEventOnceCommit,
 };
 
 use std::{
@@ -35,7 +35,7 @@ use std::os::unix::{
     fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
 };
 #[cfg(test)]
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 
 use aster_contact::{CarrierPeerEvidence, ContactError, ContactErrorKind, OrderedContact};
 #[cfg(any(test, feature = "transport-startup-internal"))]
@@ -53,18 +53,17 @@ use aster_iroh::{
     PreparedNearbyDiscoveryBrowser,
 };
 use aster_mesh::{
-    BLOB_STREAM_SEGMENT_BYTES, BlobContentVerification, BlobCustodyTransferId, BlobId,
-    BlobPhysicalLineage, ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope, CustodyClaims,
-    CustodyError, CustodyExpectation, CustodyHop, CustodySample, CustodyTransferClaims,
-    CustodyTransferId, EventContentVerification, EventRouteLineage, MAX_CUSTODY_WRAPPER_BYTES,
+    BLOB_STREAM_SEGMENT_BYTES, BlobContentVerification, BlobId, BlobPhysicalLineage,
+    ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope, CustodyClaims, CustodyError,
+    CustodyExpectation, CustodyHop, CustodySample, CustodyTransferClaims, CustodyTransferId,
+    EventContentVerification, EventRouteLineage, MAX_CUSTODY_WRAPPER_BYTES,
     MIN_CUSTODY_SEMANTIC_VERSION, NodeId, Priority, ProvisioningAccess, ProvisioningLoadId,
     ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
     ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES, RecordContentVerification,
     ReferenceEnvelopeSealer, ReferenceProvisioner, RouteVerifiedEventEnvelope,
     RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope, ScopeRekeyRecipient,
-    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobContentCompletion,
-    VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan, VerifiedControlEnvelope,
-    VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
+    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobStreamPublicationSource,
+    VerifiedControlEnvelope, VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
 };
 use aster_negentropy::{
     DEFAULT_FRAME_SIZE_LIMIT, Difference, Initiator, InitiatorStep, MAX_CARDINALITY_LIMIT,
@@ -72,25 +71,23 @@ use aster_negentropy::{
 };
 use aster_profile::{InventorySnapshot, ItemId};
 use aster_redb_store::{
-    ApplyOutcome, BlobCapacityGcTarget, BlobCarrierObjectId, BlobCarrierPrefixStatus,
-    BlobDepotCompletion, BlobDepotLimits, BlobLeaseLimits, BlobLifecycleLimits, BlobMaintenanceBudget,
-    BlobMaintenanceProgress, BlobSemanticId, BlobSourceProjection, BlobSourceRetention,
-    BlobSourceStageOutcome, BlobStoreError, BlobTransferId, BlobVariantId, ControlOutcome,
-    ControlPolicySnapshot, ControlRejectionReason, ControlTransferId, CustodyObjectKey,
-    CustodyPeerApplyDisposition, CustodyPeerApplyEvidence, CustodyPeerSelectorRevision,
-    CustodyPolicyRevision, CustodyPressureDemand, CustodyQuota, CustodyReconciliationEvidence,
-    CustodyReconciliationSelection, CustodySendAuthorization, CustodySenderProjection,
-    CustodyStoreError, CustodyUsage, EventOperationAuditProgress, EventOperationAuditState,
-    EventOperationAuditStatus, EventOperationLimits, EventPageAttemptCursor,
-    EventPageAttemptCursorUpdate, EventPublicationIntent, EventPublicationSpec,
-    EventReplicationPolicySnapshot, EventSemanticId, EventSubscriptionKey, EventSubscriptionMode,
-    EventSubscriptionSpec, EventTransferId, LocalCustodyCheckpoint, MAX_BLOB_NETWORK_STAGING_ROWS,
-    MAX_CUSTODY_PAGE, MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE, MAX_MUTABLE_TRANSFER_CURSOR_PEERS,
-    MAX_ROUTE_CACHE_ITEMS,
-    MutableTransferCursorClass, MutableTransferCursorMode, NumberedEventOperationRequest,
-    NumberedEventPublishOutcome, RecordSenderProjection, RecordTransferId, RejectedControl,
-    ReservedNumberedEventCommit, RouteCacheOutcome, ScopeRekeyPublicationIntent,
-    StateSenderProjection, StateTransferId, Store,
+    ApplyOutcome, BlobCapacityGcTarget, BlobDepotCompletion, BlobDepotLimits, BlobLeaseLimits,
+    BlobLifecycleLimits, BlobMaintenanceBudget, BlobMaintenanceProgress, BlobSemanticId,
+    BlobSourceProjection, BlobSourceRetention, BlobStoreError, BlobTransferId, BlobVariantId,
+    ControlOutcome, ControlPolicySnapshot, ControlRejectionReason, ControlTransferId,
+    CustodyObjectKey, CustodyPeerApplyDisposition, CustodyPeerApplyEvidence,
+    CustodyPeerSelectorRevision, CustodyPolicyRevision, CustodyPressureDemand, CustodyQuota,
+    CustodyReconciliationEvidence, CustodyReconciliationSelection, CustodySendAuthorization,
+    CustodySenderProjection, CustodyStoreError, CustodyUsage, EventOperationAuditProgress,
+    EventOperationAuditState, EventOperationAuditStatus, EventOperationLimits,
+    EventPageAttemptCursor, EventPageAttemptCursorUpdate, EventPublicationIntent,
+    EventPublicationSpec, EventReplicationPolicySnapshot, EventSemanticId, EventSubscriptionKey,
+    EventSubscriptionMode, EventSubscriptionSpec, EventTransferId, LocalCustodyCheckpoint,
+    MAX_BLOB_NETWORK_STAGING_ROWS, MAX_CUSTODY_PAGE, MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE,
+    MAX_MUTABLE_TRANSFER_CURSOR_PEERS, MAX_ROUTE_CACHE_ITEMS, MutableTransferCursorClass,
+    MutableTransferCursorMode, NumberedEventOperationRequest, NumberedEventPublishOutcome,
+    RecordSenderProjection, RecordTransferId, RejectedControl, ReservedNumberedEventCommit,
+    RouteCacheOutcome, ScopeRekeyPublicationIntent, StateSenderProjection, StateTransferId, Store,
     StoreBackingIdentity, StoreError, StoreInspection, StoreLimits, StoreZeroizationState,
     StoredBlob, StoredControl, StoredControlEffect, StoredEvent, StoredEventTransfer, StoredRecord,
     StoredState, TransferLease, ZeroizationArtifact, ZeroizationIntent, ZeroizationStore,
@@ -166,9 +163,9 @@ use crate::{
     format_node_id, format_path_field, format_receipt_field,
     frame::{
         BlobInterest, BlobInterestSelector, BlobStreamSourceOfferV1, BridgeRouteDisposition,
-        EventApplyDisposition, EventDirection,
-        EventInterest, EventInterestSelector, Frame, FrameEmissionPolicy, MAX_EVENT_INTEREST_BYTES,
-        MAX_OBJECT_BYTES, MutableApplyDisposition, MutableClass, MutableTransferId,
+        EventApplyDisposition, EventDirection, EventInterest, EventInterestSelector, Frame,
+        FrameEmissionPolicy, MAX_EVENT_INTEREST_BYTES, MAX_OBJECT_BYTES, MutableApplyDisposition,
+        MutableClass, MutableTransferId,
     },
     mission::{
         HybridMissionSession, MissionHandshakeReceipt, MissionPeerBinding, MissionPeerExpectation,
@@ -769,8 +766,7 @@ fn mutable_classes_for_semantic(semantic_version: u16) -> &'static [MutableClass
     }
 }
 
-const ACTIVE_RECONCILIATION_CLASSES: &str =
-    "event,state,record,blob-v9-profile5";
+const ACTIVE_RECONCILIATION_CLASSES: &str = "event,state,record,blob-v9-profile5";
 const READY_RECONCILIATION_CLASSES: &str =
     "event,state,record,blob-v9-profile5,event-bridge-v6-opt-in";
 const ORDERED_EVENT_RECONCILIATION_CLASSES: &str = "event";
@@ -9662,8 +9658,8 @@ impl AuthenticatedBlobRouteClaim {
                 "authenticated Blob source retention differs from its finalized depot proof".into(),
             ));
         }
-        let matches = store
-            .retained_blob_source_matches_verified(projection, retention, verified, sealed)?;
+        let matches =
+            store.retained_blob_source_matches_verified(projection, retention, verified, sealed)?;
         if !matches {
             return Err(NodeError::Protocol(
                 "authenticated Blob source differs from its verified durable metadata".into(),
@@ -9737,61 +9733,9 @@ impl AuthenticatedBlobRouteClaim {
             && self.metadata_fingerprint == projection.metadata_fingerprint
     }
 
-    fn projection(&self) -> BlobSourceProjection {
-        BlobSourceProjection {
-            transfer_id: self.transfer_id,
-            semantic_id: BlobSemanticId::new(self.semantic_id),
-            publisher: self.source_publisher,
-            topic: self.topic.clone(),
-            scope: self.scope.clone(),
-            epoch: self.key_epoch,
-            sealed_len: self.exact_len,
-            route_lineage: *self.route_lineage.binding(),
-            physical_lineage: *self.physical_lineage.binding(),
-            manifest_digest: self.manifest_digest,
-            blob_id: self.blob_id,
-            total_len: self.total_len,
-            chunk_size: self.chunk_size,
-            chunk_count: self.chunk_count,
-            metadata_fingerprint: self.metadata_fingerprint,
-        }
-    }
-
-    fn matches_verified(&self, verified: &ContentVerifiedBlobEnvelope, sealed: &[u8]) -> bool {
-        self.transfer_id == BlobTransferId::new(verified.envelope_id())
-            && self.mission_authority == verified.mission_authority_id()
-            && self.semantic_id == verified.item_id()
-            && self.source_publisher == verified.publisher()
-            && self.topic == *verified.topic()
-            && self.scope == *verified.scope()
-            && self.key_epoch == verified.key_epoch()
-            && self.route_lineage == verified.route_lineage()
-            && self.physical_lineage == verified.physical_lineage()
-            && self.exact_len == u64::try_from(sealed.len()).unwrap_or(u64::MAX)
-            && self.sealed_sha256 == <[u8; 32]>::from(Sha256::digest(sealed))
-            && self.manifest_digest == *verified.manifest_digest()
-            && self.blob_id == verified.blob_id()
-            && self.variant_id
-                == BlobVariantId::for_content(
-                    verified.blob_id(),
-                    verified.manifest().content_group(),
-                    verified.manifest().content_epoch(),
-                )
-            && self.total_len == verified.manifest().total_len()
-            && self.chunk_size == verified.manifest().chunk_size()
-            && self.chunk_count == verified.manifest().chunk_count()
-    }
-
     fn has_canonical_manifest_shape(&self) -> bool {
         self.chunk_size == aster_mesh::SELECTED_BLOB_CHUNK_SIZE
             && self.chunk_count == self.total_len.div_ceil(u64::from(self.chunk_size))
-    }
-
-    #[cfg(test)]
-    fn with_total_len_for_test(mut self, total_len: u64) -> Self {
-        self.total_len = total_len;
-        self.chunk_count = total_len.div_ceil(u64::from(self.chunk_size));
-        self
     }
 
     fn matches_retention(&self, retention: BlobSourceRetention) -> bool {
@@ -9925,93 +9869,6 @@ struct AuthenticatedMutableSenderSnapshot {
     claims: BTreeMap<MutableTransferId, AuthenticatedMutableRouteClaim>,
 }
 
-#[derive(Clone)]
-struct PendingBlobCompletionMemo {
-    transfer_id: BlobTransferId,
-    metadata_fingerprint: [u8; 32],
-    route_lineage: SourceRouteLineage,
-    physical_lineage: BlobPhysicalLineage,
-    key_epoch: u64,
-    variant_id: BlobVariantId,
-    depot: BlobDepotCompletion,
-    content: VerifiedBlobContentCompletion,
-}
-
-impl PendingBlobCompletionMemo {
-    fn new(
-        claim: &AuthenticatedBlobRouteClaim,
-        depot: BlobDepotCompletion,
-        content: VerifiedBlobContentCompletion,
-    ) -> Result<Self, NodeError> {
-        let memo = Self {
-            transfer_id: claim.transfer_id,
-            metadata_fingerprint: claim.metadata_fingerprint,
-            route_lineage: claim.route_lineage,
-            physical_lineage: claim.physical_lineage,
-            key_epoch: claim.key_epoch,
-            variant_id: claim.variant_id,
-            depot,
-            content,
-        };
-        if !memo.matches_claim(claim) {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo differs from its authenticated claim".into(),
-            ));
-        }
-        Ok(memo)
-    }
-
-    fn matches_claim(&self, claim: &AuthenticatedBlobRouteClaim) -> bool {
-        claim.retention == BlobSourceRetention::Pending
-            && claim.depot_completion.is_none()
-            && self.transfer_id == claim.transfer_id
-            && self.metadata_fingerprint == claim.metadata_fingerprint
-            && self.route_lineage == claim.route_lineage
-            && self.physical_lineage == claim.physical_lineage
-            && self.key_epoch == claim.key_epoch
-            && self.variant_id == claim.variant_id
-            && self.depot.variant_id() == claim.variant_id
-            && self.depot.blob_id() == claim.blob_id
-            && self.depot.content_epoch() == claim.key_epoch
-            && self.depot.physical_lineage() == claim.physical_lineage.binding()
-            && self.depot.manifest_digest() == &claim.manifest_digest
-            && self.depot.total_len() == claim.total_len
-            && self.depot.chunk_size() == claim.chunk_size
-            && self.depot.chunk_count() == claim.chunk_count
-            && self.content.mission_authority_id() == claim.mission_authority
-            && BlobTransferId::new(self.content.source_envelope().into()) == claim.transfer_id
-            && self.content.blob_id() == claim.blob_id
-            && self.content.manifest_digest() == &claim.manifest_digest
-            && self.content.physical_lineage() == claim.physical_lineage
-            && self.content.chunk_count() == claim.chunk_count
-            && self.content.plaintext_bytes() == claim.total_len
-    }
-
-    fn matches_verified(&self, blob: &ContentVerifiedBlobEnvelope) -> bool {
-        self.transfer_id == BlobTransferId::new(blob.envelope_id())
-            && self.key_epoch == blob.key_epoch()
-            && self.variant_id
-                == BlobVariantId::for_content(
-                    blob.blob_id(),
-                    blob.manifest().content_group(),
-                    blob.manifest().content_epoch(),
-                )
-            && self.route_lineage == blob.route_lineage()
-            && self.physical_lineage == blob.physical_lineage()
-            && self.depot.blob_id() == blob.blob_id()
-            && self.depot.manifest_digest() == blob.manifest_digest()
-            && self.depot.total_len() == blob.manifest().total_len()
-            && self.depot.chunk_size() == blob.manifest().chunk_size()
-            && self.depot.chunk_count() == blob.manifest().chunk_count()
-            && self.content.source_envelope() == blob.envelope_id().into()
-            && self.content.blob_id() == blob.blob_id()
-            && self.content.manifest_digest() == blob.manifest_digest()
-            && self.content.physical_lineage() == blob.physical_lineage()
-            && self.content.chunk_count() == blob.manifest().chunk_count()
-            && self.content.plaintext_bytes() == blob.manifest().total_len()
-    }
-}
-
 impl AuthenticatedMutableSenderSnapshot {
     fn new(
         class: MutableClass,
@@ -10022,10 +9879,7 @@ impl AuthenticatedMutableSenderSnapshot {
                 "authenticated mutable sender snapshot crossed data classes".into(),
             ));
         }
-        Ok(Self {
-            class,
-            claims,
-        })
+        Ok(Self { class, claims })
     }
 
     fn claim(&self, id: MutableTransferId) -> Option<&AuthenticatedMutableRouteClaim> {
@@ -10033,7 +9887,6 @@ impl AuthenticatedMutableSenderSnapshot {
             .then(|| self.claims.get(&id))
             .flatten()
     }
-
 }
 
 const MAX_AUTHENTICATED_MUTABLE_ROUTE_CLAIMS: usize = 8_192;
@@ -10046,7 +9899,6 @@ struct AuthenticatedEventRouteCacheInner {
     mutable_claims: BTreeMap<MutableTransferId, AuthenticatedMutableRouteClaim>,
     blob_claims: BTreeMap<BlobTransferId, AuthenticatedBlobRouteClaim>,
     profile5_blob_claims: BTreeMap<BlobTransferId, AuthenticatedProfile5BlobRouteClaim>,
-    pending_blob_completions: BTreeMap<BlobTransferId, PendingBlobCompletionMemo>,
 }
 
 pub(crate) struct AuthenticatedEventRouteCache {
@@ -10068,8 +9920,6 @@ pub(crate) struct AuthenticatedEventRouteCache {
     startup_blob_replay_candidate_visits: AtomicU64,
     #[cfg(test)]
     pending_blob_cleanup_source_visits: AtomicU64,
-    #[cfg(test)]
-    blob_capacity_recovery_attempts: AtomicU64,
 }
 
 impl AuthenticatedEventRouteCache {
@@ -10084,7 +9934,6 @@ impl AuthenticatedEventRouteCache {
                 mutable_claims: BTreeMap::new(),
                 blob_claims: BTreeMap::new(),
                 profile5_blob_claims: BTreeMap::new(),
-                pending_blob_completions: BTreeMap::new(),
             }),
             capacity: MAX_CARDINALITY_LIMIT,
             blob_capacity: MAX_CARDINALITY_LIMIT + MAX_BLOB_NETWORK_STAGING_ROWS as usize,
@@ -10098,8 +9947,6 @@ impl AuthenticatedEventRouteCache {
             startup_blob_replay_candidate_visits: AtomicU64::new(0),
             #[cfg(test)]
             pending_blob_cleanup_source_visits: AtomicU64::new(0),
-            #[cfg(test)]
-            blob_capacity_recovery_attempts: AtomicU64::new(0),
         }
     }
 
@@ -10159,9 +10006,6 @@ impl AuthenticatedEventRouteCache {
             return Err(NodeError::Protocol(
                 "authenticated Event route cache belongs to another verifier".into(),
             ));
-        }
-        if inner.control_head != control_head {
-            inner.pending_blob_completions.clear();
         }
         inner.control_head = control_head;
         Ok(())
@@ -10367,7 +10211,6 @@ impl AuthenticatedEventRouteCache {
             ));
         }
         inner.blob_claims = claims;
-        inner.pending_blob_completions.clear();
         Ok(())
     }
 
@@ -10473,79 +10316,6 @@ impl AuthenticatedEventRouteCache {
         Ok(inner.blob_claims.get(&transfer_id).cloned())
     }
 
-    fn get_pending_blob_completion(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        transfer_id: BlobTransferId,
-    ) -> Result<Option<PendingBlobCompletionMemo>, NodeError> {
-        let inner = self.inner.read().map_err(|_| {
-            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
-        })?;
-        if inner.verifier_identity != verifier.identity()
-            || inner.mission_authority != verifier.mission_authority_id()
-        {
-            return Err(NodeError::Protocol(
-                "authenticated Event route cache belongs to another verifier".into(),
-            ));
-        }
-        let memo = inner.pending_blob_completions.get(&transfer_id).cloned();
-        if let Some(memo) = &memo {
-            let claim = inner.blob_claims.get(&transfer_id).ok_or_else(|| {
-                NodeError::Protocol(
-                    "pending Blob completion memo lacks its authenticated claim".into(),
-                )
-            })?;
-            if !memo.matches_claim(claim) {
-                return Err(NodeError::Protocol(
-                    "pending Blob completion memo conflicts with its authenticated claim".into(),
-                ));
-            }
-        }
-        Ok(memo)
-    }
-
-    fn insert_pending_blob_completion(
-        &self,
-        verifier: &ReferenceEnvelopeSealer,
-        memo: PendingBlobCompletionMemo,
-    ) -> Result<(), NodeError> {
-        let mut inner = self.inner.write().map_err(|_| {
-            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
-        })?;
-        if inner.verifier_identity != verifier.identity()
-            || inner.mission_authority != verifier.mission_authority_id()
-        {
-            return Err(NodeError::Protocol(
-                "authenticated Event route cache belongs to another verifier".into(),
-            ));
-        }
-        let claim = inner.blob_claims.get(&memo.transfer_id).ok_or_else(|| {
-            NodeError::Protocol("pending Blob completion memo lacks its authenticated claim".into())
-        })?;
-        if !memo.matches_claim(claim) {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo conflicts with its authenticated claim".into(),
-            ));
-        }
-        if let Some(existing) = inner.pending_blob_completions.get(&memo.transfer_id) {
-            if existing.depot != memo.depot || existing.content != memo.content {
-                return Err(NodeError::Protocol(
-                    "pending Blob completion memo changed for one exact source".into(),
-                ));
-            }
-            return Ok(());
-        }
-        if inner.pending_blob_completions.len() >= self.blob_capacity {
-            return Err(NodeError::Protocol(
-                "pending Blob completion memo cache exhausted before durable class caps".into(),
-            ));
-        }
-        inner
-            .pending_blob_completions
-            .insert(memo.transfer_id, memo);
-        Ok(())
-    }
-
     fn pending_blob_claim_ids(
         &self,
         verifier: &ReferenceEnvelopeSealer,
@@ -10636,7 +10406,6 @@ impl AuthenticatedEventRouteCache {
                 ) if existing.depot_completion.is_none() && claim.depot_completion.is_some() => {
                     existing.retention = incoming;
                     existing.depot_completion = claim.depot_completion;
-                    inner.pending_blob_completions.remove(&claim.transfer_id);
                     Ok(())
                 }
                 (BlobSourceRetention::Completed { .. }, BlobSourceRetention::Pending)
@@ -10653,9 +10422,6 @@ impl AuthenticatedEventRouteCache {
             return Err(NodeError::Protocol(
                 "authenticated Blob route cache exhausted before durable class caps".into(),
             ));
-        }
-        if matches!(claim.retention, BlobSourceRetention::Completed { .. }) {
-            inner.pending_blob_completions.remove(&claim.transfer_id);
         }
         inner.blob_claims.insert(claim.transfer_id, claim);
         Ok(())
@@ -10681,7 +10447,6 @@ impl AuthenticatedEventRouteCache {
                 if existing == claim && claim.retention == BlobSourceRetention::Pending =>
             {
                 inner.blob_claims.remove(&claim.transfer_id);
-                inner.pending_blob_completions.remove(&claim.transfer_id);
                 Ok(())
             }
             Some(_) => Err(NodeError::Protocol(
@@ -10722,24 +10487,10 @@ impl AuthenticatedEventRouteCache {
                     "evicted Blob cache key conflicts with its authenticated claim".into(),
                 ));
             }
-            if let Some(memo) = inner.pending_blob_completions.get(transfer_id) {
-                let claim = inner.blob_claims.get(transfer_id).ok_or_else(|| {
-                    NodeError::Protocol(
-                        "evicted Blob completion memo lacks its authenticated claim".into(),
-                    )
-                })?;
-                if !memo.matches_claim(claim) {
-                    return Err(NodeError::Protocol(
-                        "evicted Blob completion memo conflicts with its authenticated claim"
-                            .into(),
-                    ));
-                }
-            }
         }
         for transfer_id in exact {
             inner.blob_claims.remove(&transfer_id);
             inner.profile5_blob_claims.remove(&transfer_id);
-            inner.pending_blob_completions.remove(&transfer_id);
         }
         Ok(())
     }
@@ -11037,18 +10788,6 @@ impl AuthenticatedEventRouteCache {
         self.pending_blob_cleanup_source_visits
             .load(Ordering::Relaxed)
     }
-
-    #[cfg(test)]
-    fn record_blob_capacity_recovery_attempt(&self) {
-        self.blob_capacity_recovery_attempts
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    #[cfg(test)]
-    fn blob_capacity_recovery_attempts(&self) -> u64 {
-        self.blob_capacity_recovery_attempts.load(Ordering::Relaxed)
-    }
-
 }
 
 /// Cancellation-safe owner of one durable async-transfer lease.
@@ -13934,7 +13673,9 @@ fn cached_mutable_sender_snapshot(
             }
         }
         MutableClass::Blob => {
-            return Err(NodeError::Protocol("Blob uses a separate transfer lane".into()));
+            return Err(NodeError::Protocol(
+                "Blob uses a separate transfer lane".into(),
+            ));
         }
     }
     if store.control_head()? != control_head {
@@ -14036,7 +13777,9 @@ fn load_verified_mutable_for_peer(
             stored.sealed
         }
         MutableTransferId::Blob(_) => {
-            return Err(NodeError::Protocol("Blob uses a separate transfer lane".into()));
+            return Err(NodeError::Protocol(
+                "Blob uses a separate transfer lane".into(),
+            ));
         }
     };
     if sealed.len() > MAX_OBJECT_BYTES {
@@ -14062,8 +13805,6 @@ fn load_verified_mutable_for_peer(
     }
     Ok(sealed)
 }
-
-
 
 #[cfg(test)]
 fn apply_test_blob_finalization_delay() -> Result<(), NodeError> {
@@ -14220,7 +13961,6 @@ fn cache_committed_record_route_claim(
     cache.record_mutable_source_verification();
     cache.insert_mutable(verifier, claim)
 }
-
 
 fn accept_received_mutable(
     store: &Store,
@@ -21951,7 +21691,10 @@ fn directional_event_schedule_limits(
     to_initiator_count: usize,
     max_protected_frame_bytes: usize,
 ) -> Result<(EventPageScheduleLimits, EventPageScheduleLimits), NodeError> {
-    let total_items = event_transfer_capacity(receipt, Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)))?;
+    let total_items = event_transfer_capacity(
+        receipt,
+        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+    )?;
     let (to_responder_items, to_initiator_items) =
         split_directional_capacity(total_items, to_responder_count, to_initiator_count);
     let reserve = event_turn_reserve(receipt.semantic_version);
@@ -22824,8 +22567,8 @@ fn record_receiptful_event_offer(receipt: &mut PeerReceipt) -> Result<(), NodeEr
 }
 
 fn event_turn_reserve(semantic_version: u16) -> ContactReserve {
-    let mut reserve = post_event_reserve(semantic_version.max(SEMANTIC_PROTOCOL_V7))
-        .unwrap_or_default();
+    let mut reserve =
+        post_event_reserve(semantic_version.max(SEMANTIC_PROTOCOL_V7)).unwrap_or_default();
     if semantic_version >= SEMANTIC_PROTOCOL_V9 {
         // Keep the existing profile5 Event-page allocation.
         reserve.protected_bytes =
@@ -24638,7 +24381,6 @@ impl MutableReceiveInterest<'_> {
             Self::StateOrRecord(interest) => interest.matches(topic, scope),
         }
     }
-
 }
 
 #[derive(Clone, Copy)]
@@ -24872,11 +24614,17 @@ const fn mutable_lane_fetch_result_exchanges(direction: EventDirection) -> usize
     }
 }
 
-const fn mutable_transfer_exchange_max_bytes(_semantic_version: u16, _class: MutableClass) -> usize {
+const fn mutable_transfer_exchange_max_bytes(
+    _semantic_version: u16,
+    _class: MutableClass,
+) -> usize {
     MUTABLE_TRANSFER_EXCHANGE_MAX_BYTES
 }
 
-const fn mutable_fetch_result_exchange_bytes(_semantic_version: u16, _class: MutableClass) -> usize {
+const fn mutable_fetch_result_exchange_bytes(
+    _semantic_version: u16,
+    _class: MutableClass,
+) -> usize {
     MUTABLE_FETCH_RESULT_EXCHANGE_BYTES
 }
 
@@ -25973,25 +25721,6 @@ fn cleanup_ineligible_pending_blobs(
     .map_err(|error| fatal_blob_coherence("pending Blob cleanup", error))
 }
 
-fn blob_apply_capacity_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ItemLimitExceeded { .. }
-            | StoreError::PayloadByteLimitExceeded { .. }
-            | StoreError::Blob(
-                BlobStoreError::PublicationLimitExceeded { .. }
-                    | BlobStoreError::CausalFrontierLimitExceeded { .. }
-                    | BlobStoreError::DepotByteLimitExceeded { .. }
-                    | BlobStoreError::DepotChunkLimitExceeded { .. }
-                    | BlobStoreError::DepotVariantLimitExceeded { .. }
-                    | BlobStoreError::NetworkStagingRowLimitExceeded { .. }
-                    | BlobStoreError::NetworkStagingByteLimitExceeded { .. }
-                    | BlobStoreError::LeaseCapacity
-                    | BlobStoreError::VariantDeleting
-            )
-    )
-}
-
 pub(crate) fn blob_capacity_gc_target(error: &StoreError) -> Option<BlobCapacityGcTarget> {
     match error {
         StoreError::Blob(
@@ -26083,8 +25812,6 @@ pub(crate) fn recover_local_blob_capacity_after_cleanup(
     let Some(target) = blob_capacity_gc_target(error) else {
         return Ok(false);
     };
-    #[cfg(test)]
-    cache.record_blob_capacity_recovery_attempt();
     let budget = blob_capacity_recovery_budget();
     // Depot cleanup leaves the just-rejected partial import available for retry.
     if target == BlobCapacityGcTarget::Depot {
@@ -26110,69 +25837,6 @@ pub(crate) fn recover_local_blob_capacity_after_cleanup(
         store.continue_blob_pressure_recovery_after_cache_reconciliation(recovery)?
     };
     Ok(recovery.deficit_met())
-}
-
-fn blob_publication_capacity_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ItemLimitExceeded { .. }
-            | StoreError::PayloadByteLimitExceeded { .. }
-            | StoreError::Blob(
-                BlobStoreError::PublicationLimitExceeded { .. }
-                    | BlobStoreError::CausalFrontierLimitExceeded { .. }
-                    | BlobStoreError::VariantDeleting
-            )
-    )
-}
-
-fn blob_contact_policy_transition_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::ControlPolicyUnsettled { .. }
-            | StoreError::ControlPolicyChanged
-            | StoreError::Blob(
-                BlobStoreError::PublisherRevoked(_)
-                    | BlobStoreError::KeyEpochStale { .. }
-                    | BlobStoreError::KeyEpochNotActive { .. }
-                    | BlobStoreError::ExpiredOrRetired
-                    | BlobStoreError::ReadPlanChanged
-            )
-    )
-}
-
-fn blob_stage_ordinary_contact_error(error: &StoreError) -> bool {
-    blob_apply_capacity_error(error)
-        || blob_contact_policy_transition_error(error)
-        || matches!(
-            error,
-            StoreError::ReservationChanged
-                | StoreError::Blob(
-                    BlobStoreError::InvalidPublication(_)
-                        | BlobStoreError::Verification(_)
-                        | BlobStoreError::ReservationChanged
-                        | BlobStoreError::NetworkBlobTooLarge { .. }
-                        | BlobStoreError::NetworkSourceTooLarge { .. }
-                        | BlobStoreError::InvalidCarrierObjectId
-                        | BlobStoreError::InvalidCarrierRange(_)
-                        | BlobStoreError::PhysicalLineageConflict
-                        | BlobStoreError::PhysicalLineageMigrationRequired
-                )
-        )
-}
-
-fn blob_pending_completion_ordinary_error(error: &StoreError) -> bool {
-    blob_contact_policy_transition_error(error)
-        || matches!(
-            error,
-            StoreError::Blob(BlobStoreError::PendingSourceMissing)
-        )
-}
-
-fn blob_lease_backpressure_error(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::Blob(BlobStoreError::LeaseCapacity | BlobStoreError::VariantDeleting)
-    )
 }
 
 async fn sync_mutable_transfer_lane(
@@ -26388,7 +26052,12 @@ async fn sync_mutable_class(
     let full_class = mutable_class_can_start(receipt, mission.semantic_version(), class)?;
     let local_interest = interests.for_class(class)?;
     let peer_interest = sync_mutable_interests(
-        connection, mission, class, &local_interest, full_class, receipt,
+        connection,
+        mission,
+        class,
+        &local_interest,
+        full_class,
+        receipt,
     )
     .await?;
     if !full_class {
@@ -27565,8 +27234,7 @@ async fn sync_profile5_blob_lane_if_selected(
         NodeError::Protocol("profile-5 Blob lane has no authenticated profiles".into())
     })?;
     let local_interest = protected_blob_interest(store, &verifier, interests, true)?;
-    let peer_interest =
-        sync_blob_interests(connection, mission, &local_interest, receipt).await?;
+    let peer_interest = sync_blob_interests(connection, mission, &local_interest, receipt).await?;
     if send_enabled {
         send_profile5_blob_direction(
             Profile5BlobSendDirection {
@@ -30161,10 +29829,8 @@ async fn serve_mutable_class(
     } = contact;
     guard.check(store)?;
     let local_interest = interests.for_class(class)?;
-    let peer_interest = serve_mutable_interests(
-        connection, mission, class, &local_interest, receipt,
-    )
-    .await?;
+    let peer_interest =
+        serve_mutable_interests(connection, mission, class, &local_interest, receipt).await?;
     let source_snapshot = cached_mutable_sender_snapshot(store, guard.policy(), verifier, class)?;
     let to_responder = DirectedMutableLane {
         guard,
@@ -31048,7 +30714,11 @@ fn authorize_transfer_item(
 
 fn authorize_event_page_entry(receipt: &PeerReceipt) -> Result<(), NodeError> {
     authorize_transfer_item(true, receipt, "Event page")?;
-    if event_transfer_capacity(receipt, Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)))? == 0 {
+    if event_transfer_capacity(
+        receipt,
+        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+    )? == 0
+    {
         return Err(NodeError::Protocol(
             "Event page entry would consume the later-lane item reserve".into(),
         ));
@@ -34413,8 +34083,7 @@ mod tests {
                 .then_some(record)
             })
             .expect("STOP lifecycle diagnostic");
-        let current =
-            "reconciliation_classes=event,state,record,blob-v9-profile5";
+        let current = "reconciliation_classes=event,state,record,blob-v9-profile5";
         assert!(ready.contains(current), "stale READY diagnostic: {ready}");
         assert!(stop.contains(current), "stale STOP diagnostic: {stop}");
         assert!(!ready.contains("blob-v7-v8-profile4"));
@@ -35541,16 +35210,28 @@ mod tests {
                 ..PeerReceipt::default()
             };
             let reserve = event_turn_reserve(semantic_version);
-            assert_eq!(mutable_classes_for_semantic(semantic_version), &MUTABLE_V4_CLASSES);
+            assert_eq!(
+                mutable_classes_for_semantic(semantic_version),
+                &MUTABLE_V4_CLASSES
+            );
             let (mutable_exchanges, mutable_bytes) =
                 mutable_interest_reserve(semantic_version, MutableClass::State).unwrap();
             let (expected_exchanges, expected_bytes) = if semantic_version == SEMANTIC_PROTOCOL_V9 {
-                (PROFILE5_POST_EVENT_RESERVE_EXCHANGES, PROFILE5_POST_EVENT_RESERVE_BYTES)
+                (
+                    PROFILE5_POST_EVENT_RESERVE_EXCHANGES,
+                    PROFILE5_POST_EVENT_RESERVE_BYTES,
+                )
             } else {
-                (MUTABLE_CONTACT_RESERVE_EXCHANGES, MUTABLE_CONTACT_RESERVE_BYTES)
+                (
+                    MUTABLE_CONTACT_RESERVE_EXCHANGES,
+                    MUTABLE_CONTACT_RESERVE_BYTES,
+                )
             };
             assert_eq!(mutable_exchanges + 1, expected_exchanges);
-            assert_eq!(mutable_bytes + MUTABLE_INTEREST_EXCHANGE_MAX_BYTES, expected_bytes);
+            assert_eq!(
+                mutable_bytes + MUTABLE_INTEREST_EXCHANGE_MAX_BYTES,
+                expected_bytes
+            );
             let (to_responder, to_initiator) = directional_event_schedule_limits(
                 &receipt,
                 MAX_CONTACT_ITEMS,
@@ -43983,44 +43664,6 @@ mod tests {
     }
 
     #[test]
-    fn blob_capacity_classifier_is_exact_and_includes_causal_frontier() {
-        for error in [
-            StoreError::Blob(BlobStoreError::CausalFrontierLimitExceeded {
-                current: 1,
-                limit: 1,
-            }),
-            StoreError::Blob(BlobStoreError::NetworkStagingRowLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }),
-            StoreError::Blob(BlobStoreError::DepotByteLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }),
-        ] {
-            assert!(blob_apply_capacity_error(&error));
-        }
-        assert!(!blob_apply_capacity_error(&StoreError::Blob(
-            BlobStoreError::CompletionMismatch
-        )));
-        assert!(blob_publication_capacity_error(&StoreError::Blob(
-            BlobStoreError::CausalFrontierLimitExceeded {
-                current: 1,
-                limit: 1,
-            }
-        )));
-        assert!(!blob_publication_capacity_error(&StoreError::Blob(
-            BlobStoreError::DepotByteLimitExceeded {
-                current: 1,
-                incoming: 1,
-                limit: 1,
-            }
-        )));
-    }
-
-    #[test]
     fn blob_node_lease_limits_match_every_bounded_runtime_source() {
         let limits = node_blob_lease_limits().expect("checked node Blob lease bounds");
         assert_eq!(limits.application_pages(), APPLICATION_COMMAND_CAPACITY);
@@ -44031,51 +43674,6 @@ mod tests {
                 .expect("network bound")
         );
         assert_eq!(limits.blob_workers(), BLOB_WORKER_CAPACITY);
-    }
-
-    #[test]
-    fn blob_variant_deleting_maps_to_deferred_existing_wire_outcomes() {
-        let deleting = StoreError::Blob(BlobStoreError::VariantDeleting);
-        let saturated = StoreError::Blob(BlobStoreError::LeaseCapacity);
-        assert!(blob_apply_capacity_error(&deleting));
-        assert!(blob_publication_capacity_error(&deleting));
-        assert!(blob_stage_ordinary_contact_error(&deleting));
-        assert!(blob_lease_backpressure_error(&deleting));
-        assert!(blob_lease_backpressure_error(&saturated));
-    }
-
-    #[test]
-    fn blob_stage_classifier_keeps_authenticated_durable_conflicts_fatal() {
-        assert!(!blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::PendingSourceConflict,
-        )));
-        assert!(!blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::SchemaInvariant("injected durable contradiction"),
-        )));
-        assert!(blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::Verification("malformed authenticated source".into()),
-        )));
-        assert!(blob_stage_ordinary_contact_error(&StoreError::Blob(
-            BlobStoreError::PhysicalLineageConflict,
-        )));
-        assert!(blob_pending_completion_ordinary_error(&StoreError::Blob(
-            BlobStoreError::PendingSourceMissing
-        )));
-        for fatal in [
-            BlobStoreError::Verification("exact staged proof changed".into()),
-            BlobStoreError::NetworkBlobTooLarge {
-                total_len: 1,
-                chunk_count: 1,
-                max_total_len: 0,
-                max_chunks: 0,
-            },
-            BlobStoreError::InvalidCarrierObjectId,
-            BlobStoreError::PhysicalLineageConflict,
-        ] {
-            assert!(!blob_pending_completion_ordinary_error(&StoreError::Blob(
-                fatal
-            )));
-        }
     }
 
     fn exact_event_interest(topic: &Topic, scope: &Scope) -> EventInterest {
@@ -55876,7 +55474,7 @@ mod tests {
     }
 
     #[test]
-    fn pressure_cache_reconciliation_removes_pending_memo_and_rejects_wrong_verifier() {
+    fn pressure_cache_reconciliation_removes_pending_claim_and_rejects_wrong_verifier() {
         let state = root("blob-pressure-cache-reconciliation");
         fs::create_dir_all(&state).expect("pressure cache state");
         let services = control_test_services([0xf1; 32]);
@@ -55892,7 +55490,7 @@ mod tests {
             &services.topic,
             &services.scope,
             1,
-            b"pressure pending memo fixture",
+            b"pressure pending claim fixture",
         );
         let unrelated = publish_test_blob(
             &store,
@@ -55907,66 +55505,42 @@ mod tests {
 
         let stored = store
             .get_blob(evicted)
-            .expect("memo fixture lookup")
-            .expect("memo fixture source");
+            .expect("claim fixture lookup")
+            .expect("claim fixture source");
         let route = verifier
             .verify_blob(&stored.sealed)
-            .expect("memo fixture route");
+            .expect("claim fixture route");
         let BlobContentVerification::ContentVerified {
             blob,
             manifest_bytes,
         } = verifier
             .verify_blob_content(route, &stored.sealed)
-            .expect("memo fixture content")
+            .expect("claim fixture content")
         else {
-            panic!("memo fixture lost content grant")
+            panic!("claim fixture lost content grant")
         };
         let projection = store
             .blob_source_projection(evicted)
-            .expect("memo fixture projection lookup")
-            .expect("memo fixture projection");
+            .expect("claim fixture projection lookup")
+            .expect("claim fixture projection");
         let depot_completion = store
             .blob_depot()
             .and_then(|mut depot| depot.completed_blob(&blob, &manifest_bytes))
-            .expect("memo fixture depot completion");
-        let content_completion = {
-            let depot = store.blob_depot().expect("memo fixture content depot");
-            let mut service = verifier
-                .blob_service_with_store(blob.scope(), blob.topic(), blob.key_epoch(), depot)
-                .expect("memo fixture content service");
-            service
-                .install_verified_manifest(&blob, &manifest_bytes)
-                .expect("activate memo fixture manifest");
-            service
-                .verify_blob_content_completion(&blob, &manifest_bytes)
-                .expect("memo fixture content completion")
-        };
+            .expect("claim fixture depot completion");
         let mut pending_claim = AuthenticatedBlobRouteClaim::from_verified(
             &store,
             &blob,
             &stored.sealed,
             &projection.source,
             projection.retention,
-            Some(depot_completion.clone()),
+            Some(depot_completion),
         )
         .expect("synthetic pending cache claim");
         pending_claim.retention = BlobSourceRetention::Pending;
         pending_claim.depot_completion = None;
         cache
-            .insert_blob(&verifier, pending_claim.clone())
+            .insert_blob(&verifier, pending_claim)
             .expect("cache pending claim");
-        cache
-            .insert_pending_blob_completion(
-                &verifier,
-                PendingBlobCompletionMemo::new(
-                    &pending_claim,
-                    depot_completion,
-                    content_completion,
-                )
-                .expect("valid pending completion memo"),
-            )
-            .expect("cache pending completion memo");
-
         let unrelated_stored = store
             .get_blob(unrelated)
             .expect("unrelated source lookup")
@@ -56013,23 +55587,11 @@ mod tests {
             Err(NodeError::Protocol(_))
         ));
         assert!(cache.has_blob_claim_for_test(evicted));
-        assert!(
-            cache
-                .get_pending_blob_completion(&verifier, evicted)
-                .expect("memo after rejected verifier")
-                .is_some()
-        );
 
         cache
             .remove_evicted_blobs(&verifier, &[evicted], &lifecycle)
             .expect("remove exact evicted cache state");
         assert!(!cache.has_blob_claim_for_test(evicted));
-        assert!(
-            cache
-                .get_pending_blob_completion(&verifier, evicted)
-                .expect("memo after exact removal")
-                .is_none()
-        );
         assert!(cache.has_blob_claim_for_test(unrelated));
 
         drop(lifecycle);
@@ -56472,25 +56034,29 @@ mod tests {
             let allowed = BTreeSet::from([client.id()]);
             async move {
                 let connection = endpoint.accept(&allowed).await.expect("accept carrier");
-                with_test_contact_hooks(
-                    server_reconciliation_exchanges_before_defer,
-                    Vec::new(),
-                    Box::pin(serve_connection_with_forwarding(InboundContact {
-                        store: server_store,
-                        connection,
-                        mission: server_mission,
-                        expected_peer: Some(peer),
-                        #[cfg(feature = "nearby-discovery")]
-                        automatic_admission: None,
-                        policy_lock: Arc::new(RwLock::new(())),
-                        emission_policy: server_policy,
-                        custody_clock: NodeCustodyClock::injected([0xb1; 16], 0, 0),
-                        event_route_cache: server_cache,
-                        event_bridge: server_bridge,
-                        mutable_interests: server_interests,
-                    })),
-                )
-                .await
+                TEST_PREACCOUNTED_CONTACT_ITEMS
+                    .scope(
+                        std::cell::Cell::new(preaccounted_contact_items),
+                        with_test_contact_hooks(
+                            server_reconciliation_exchanges_before_defer,
+                            Vec::new(),
+                            Box::pin(serve_connection_with_forwarding(InboundContact {
+                                store: server_store,
+                                connection,
+                                mission: server_mission,
+                                expected_peer: Some(peer),
+                                #[cfg(feature = "nearby-discovery")]
+                                automatic_admission: None,
+                                policy_lock: Arc::new(RwLock::new(())),
+                                emission_policy: server_policy,
+                                custody_clock: NodeCustodyClock::injected([0xb1; 16], 0, 0),
+                                event_route_cache: server_cache,
+                                event_bridge: server_bridge,
+                                mutable_interests: server_interests,
+                            })),
+                        ),
+                    )
+                    .await
             }
         });
         let snapshot = client_policy.snapshot().expect("client policy snapshot");
@@ -56520,7 +56086,9 @@ mod tests {
                             emission_policy: client_policy,
                             emission_snapshot: snapshot,
                             custody_clock: NodeCustodyClock::injected(
-                                BLOB_CONTACT_TEST_CLIENT_CLOCK_ID, 0, 0,
+                                BLOB_CONTACT_TEST_CLIENT_CLOCK_ID,
+                                0,
+                                0,
                             ),
                             event_route_cache: client_cache,
                             event_bridge: client_bridge,
@@ -56533,8 +56101,14 @@ mod tests {
         )
         .await;
         let server_receipt = server_task.await.expect("server task");
-        client_owner.shutdown().await.expect("client owner shutdown");
-        server_owner.shutdown().await.expect("server owner shutdown");
+        client_owner
+            .shutdown()
+            .await
+            .expect("client owner shutdown");
+        server_owner
+            .shutdown()
+            .await
+            .expect("server owner shutdown");
         (client_receipt, server_receipt)
     }
 
@@ -56993,10 +56567,13 @@ mod tests {
             SEMANTIC_PROTOCOL_V9,
         ] {
             let offer = TransferProfileOfferV1::for_semantic_version(semantic_version).unwrap();
-            let negotiated = negotiate_transfer_profiles_for_semantic_version(
-                semantic_version, &offer, &offer,
-            ).unwrap();
-            let profiles = V7TransferProfiles { negotiated, digest: [0; 32] };
+            let negotiated =
+                negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer)
+                    .unwrap();
+            let profiles = V7TransferProfiles {
+                negotiated,
+                digest: [0; 32],
+            };
             assert_eq!(
                 BlobTransferMode::from_authenticated_profiles(semantic_version, Some(&profiles))
                     .unwrap(),
