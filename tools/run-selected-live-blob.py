@@ -63,16 +63,12 @@ ADMITTED_PATHS = tuple(
             "crates/aster-node/src/runtime.rs",
             "crates/aster-node/examples/live_blob_acceptance.rs",
             "tools/run-selected-live-blob.py",
-            "tools/check-selected-live-blob-receipt.py",
-            "tools/test-selected-live-blob-receipt.py",
         )
     )
 )
 TOOL_PATHS = {
     "producer": "crates/aster-node/examples/live_blob_acceptance.rs",
     "runner": "tools/run-selected-live-blob.py",
-    "checker": "tools/check-selected-live-blob-receipt.py",
-    "test": "tools/test-selected-live-blob-receipt.py",
 }
 
 

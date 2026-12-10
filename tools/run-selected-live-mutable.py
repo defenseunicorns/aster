@@ -60,16 +60,12 @@ ADMITTED_PATHS = tuple(
             "crates/aster-redb-store/Cargo.toml",
             "crates/aster-redb-store/src/lib.rs",
             "tools/run-selected-live-mutable.py",
-            "tools/check-selected-live-mutable-receipt.py",
-            "tools/test-selected-live-mutable-receipt.py",
         )
     )
 )
 TOOL_PATHS = {
     "producer": "crates/aster-node/examples/live_mutable_acceptance.rs",
     "runner": "tools/run-selected-live-mutable.py",
-    "checker": "tools/check-selected-live-mutable-receipt.py",
-    "test": "tools/test-selected-live-mutable-receipt.py",
 }
 
 
