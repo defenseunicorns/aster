@@ -1,6 +1,9 @@
 **
 !Cargo.toml
 !Cargo.lock
+!rust-toolchain.toml
+!tools/
+!tools/stable-rust-version.sh
 !LICENSE
 !THIRD_PARTY_NOTICES.md
 !crates/**

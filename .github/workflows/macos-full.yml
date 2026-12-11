@@ -25,7 +25,7 @@ env:
   RUSTC_WRAPPER: "sccache"
   SCCACHE_GHA_ENABLED: "true"
   SCCACHE_GHA_RW_MODE: "READ_WRITE"
-  SCCACHE_GHA_VERSION: "aster-macos-arm64-rust-1.98.0-v1"
+  SCCACHE_GHA_VERSION: "aster-macos-arm64-rust-v1"
   SCCACHE_IDLE_TIMEOUT: "0"
 
 jobs:
@@ -46,13 +46,13 @@ jobs:
         with:
           version: "v0.16.0"
 
-      - name: Install Rust 1.98.0
-        run: rustup toolchain install 1.98.0 --profile minimal
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Acquire Rust dependencies
-        run: cargo +1.98.0 fetch --locked
+        run: cargo fetch --locked
 
       - name: Run complete workspace tests offline
         env:
           CARGO_NET_OFFLINE: "true"
-        run: sh tools/with-test-resources.sh cargo +1.98.0 test --locked --workspace --all-features
+        run: sh tools/with-test-resources.sh cargo test --locked --workspace --all-features

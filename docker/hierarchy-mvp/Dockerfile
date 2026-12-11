@@ -6,10 +6,11 @@ ARG ASTER_HIERARCHY_BASE_IMAGE=rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f
 FROM ${ASTER_HIERARCHY_BASE_IMAGE} AS build
 ENV PATH="/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 WORKDIR /work
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY tools/stable-rust-version.sh ./tools/
 COPY crates ./crates
 COPY proto ./proto
-RUN cargo build --locked --release \
+RUN rustup run "$(sh tools/stable-rust-version.sh)" cargo build --locked --release \
     -p aster-node \
     --bin aster-hierarchy-demo-node \
     --features aster-node/nearby-discovery

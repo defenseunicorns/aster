@@ -42,7 +42,7 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_GHA_RW_MODE: "READ_WRITE"
       # Change v1 to invalidate the complete compatible compiler cache.
-      SCCACHE_GHA_VERSION: "aster-linux-x86_64-rust-1.98.0-v1"
+      SCCACHE_GHA_VERSION: "aster-linux-x86_64-rust-v1"
       # Preserve statistics across the long test-only tail of rust-tests.
       SCCACHE_IDLE_TIMEOUT: "0"
 
@@ -124,7 +124,7 @@ jobs:
           mise exec -- mise run ci-python-preflight
 
       - name: Install Rust formatting and conformance lint components
-        run: rustup component add --toolchain 1.98.0 rustfmt clippy
+        run: rustup component add rustfmt clippy
 
       - name: Acquire Rust dependencies
         run: |
@@ -167,11 +167,9 @@ jobs:
       - *checkout-source
 
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install 1.98.0 --profile minimal
+        run: rustup toolchain install --no-self-update
 
       - name: Validate every committed Cargo dependency graph
-        env:
-          RUSTUP_TOOLCHAIN: "1.98.0"
         run: sh tools/check-cargo-lockfiles.sh
 
   path-lab-smoke:
@@ -255,18 +253,18 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       SCCACHE_GHA_RW_MODE: "READ_WRITE"
       # Apple ARM objects are incompatible with the Linux cache namespaces.
-      SCCACHE_GHA_VERSION: "aster-macos-arm64-rust-1.98.0-v1"
+      SCCACHE_GHA_VERSION: "aster-macos-arm64-rust-v1"
       SCCACHE_IDLE_TIMEOUT: "0"
     steps:
       - *checkout-source
 
       - *setup-sccache
 
-      - name: Install Rust 1.98.0
-        run: rustup toolchain install 1.98.0 --profile minimal
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Acquire Rust dependencies
-        run: cargo +1.98.0 fetch --locked
+        run: cargo fetch --locked
 
       - name: Run path diagnostic tests
         run: python3 tools/test_aster_path_diagnostic.py
@@ -292,7 +290,7 @@ jobs:
       - *setup-sccache
 
       - name: Install Clippy
-        run: rustup component add --toolchain 1.98.0 clippy
+        run: rustup component add clippy
 
       - name: Acquire Rust dependencies
         run: cargo fetch --locked
@@ -448,8 +446,13 @@ jobs:
     steps:
       - *checkout-source
 
-      - name: Install Rust 1.98.0
-        run: rustup toolchain install 1.98.0 --profile minimal
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+
+      - name: Select stable Rust for policy tools
+        run: |
+          stable_rust=$(sh tools/stable-rust-version.sh)
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$stable_rust" >> "$GITHUB_ENV"
 
       - name: Cache pinned policy tools
         id: policy-tools-cache
@@ -458,13 +461,13 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-deny
             ~/.cargo/bin/cargo-audit
-          key: ubuntu-24.04-${{ runner.arch }}-policy-rust-1.98.0-deny-${{ env.CARGO_DENY_VERSION }}-audit-${{ env.CARGO_AUDIT_VERSION }}-v1
+          key: ubuntu-24.04-${{ runner.arch }}-policy-rust-${{ hashFiles('rust-toolchain.toml') }}-deny-${{ env.CARGO_DENY_VERSION }}-audit-${{ env.CARGO_AUDIT_VERSION }}-v1
 
       - name: Install pinned policy tools
         if: steps.policy-tools-cache.outputs.cache-hit != 'true'
         run: |
-          cargo +1.98.0 install --locked cargo-deny --version "$CARGO_DENY_VERSION"
-          cargo +1.98.0 install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+          cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+          cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
 
       - name: Verify policy tool versions
         run: |
@@ -473,22 +476,22 @@ jobs:
 
       - name: Acquire dependency and advisory data
         run: |
-          cargo +1.98.0 fetch --locked
-          cargo +1.98.0 fetch --locked --manifest-path fuzz/Cargo.toml
-          cargo +1.98.0 deny fetch all
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+          cargo deny fetch all
           CARGO_NET_OFFLINE=true sh ./tools/check-dependency-exception-scope.sh
-          cargo +1.98.0 audit \
+          cargo audit \
             --file Cargo.lock
 
       - name: Enforce dependency policy offline
         run: |
           CARGO_NET_OFFLINE=true sh ./tools/check-dependency-exception-scope.sh
           CARGO_NET_OFFLINE=true sh ./tools/test-dependency-exception-scope.sh
-          cargo +1.98.0 deny --locked --offline check
-          cargo +1.98.0 deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked --offline check
+          cargo deny --locked --offline check
+          cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked --offline check
 
       - name: Audit the fuzz lockfile with the refreshed database
-        run: cargo +1.98.0 audit --no-fetch --file fuzz/Cargo.lock
+        run: cargo audit --no-fetch --file fuzz/Cargo.lock
 
   fuzz-smoke:
     needs: cargo-lockfiles

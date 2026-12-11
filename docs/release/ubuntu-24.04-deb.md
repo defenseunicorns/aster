@@ -161,7 +161,7 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
 2. Add `debian/control`, `debian/rules`, install lists, systemd unit,
    maintainer scripts and operator documentation. Use debhelper 13 and native
    `dpkg-buildpackage`; calculate shared-library dependencies from the actual
-   binaries. Build with Rust 1.98.0 and locked offline Cargo inputs.
+   binaries. Use the repository Rust toolchain and locked offline Cargo inputs.
 3. Document and test the existing admin CLI and manual reference handoff: reject nonzero admin exit,
    partial/invalid output and insecure paths; make replacement atomic;
    leave the service stopped on failure. Avoid a new provisioning backend.
@@ -178,8 +178,8 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
 
 ## Build and inspect
 
-Build natively on each Ubuntu 24.04 architecture with Rust 1.98.0,
-cargo-cyclonedx 0.5.9, and cdx-ev 0.34.0 on PATH. Debian build dependencies are
+Build natively on each Ubuntu 24.04 architecture with the repository Rust
+toolchain, cargo-cyclonedx 0.5.9, and cdx-ev 0.34.0. Debian build dependencies are
 in `debian/control`; provisioning the Python validator additionally needs
 `python3-venv`, `python3-dev`, and `libicu-dev`. Acquire tools through the
 approved package source, then fetch the locked Cargo inputs before the offline
