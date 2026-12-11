@@ -13,6 +13,7 @@ import tempfile
 # Independent fixture inventory, not derived by interpreting ignore patterns.
 REQUIRED = {
     "Cargo.toml", "Cargo.lock", "LICENSE", "THIRD_PARTY_NOTICES.md",
+    "rust-toolchain.toml", "tools/stable-rust-version.sh",
     "docker/debian.sources", "tools/aster_path_delivery.py", "tools/aster_lan_mvp.py",
     "docker/path-lab/delivery-provision.py",
     "docker/path-lab/delivery-network-init.py",
