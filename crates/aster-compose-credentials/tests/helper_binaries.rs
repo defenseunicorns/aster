@@ -27,7 +27,7 @@ fn healthcheck_accepts_only_a_bounded_ready_response() {
     // reviewed health.listen value; accepting a non-200 still fails closed.
     let fixture = Fixture::new();
     let ready = OneShotHttp::start("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-    let config = fixture.write_config("127.0.0.1:41831", &ready.address);
+    let config = fixture.write_health_config("127.0.0.1:41831", &ready.address);
     let output = Command::new(env!("CARGO_BIN_EXE_aster-compose-healthcheck"))
         .args(["--config", config.to_str().unwrap()])
         .output()
@@ -39,7 +39,7 @@ fn healthcheck_accepts_only_a_bounded_ready_response() {
 
     let unavailable =
         OneShotHttp::start("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
-    let config = fixture.write_config("127.0.0.1:41831", &unavailable.address);
+    let config = fixture.write_health_config("127.0.0.1:41831", &unavailable.address);
     let output = Command::new(env!("CARGO_BIN_EXE_aster-compose-healthcheck"))
         .args(["--config", config.to_str().unwrap()])
         .output()
@@ -48,6 +48,22 @@ fn healthcheck_accepts_only_a_bounded_ready_response() {
     assert_eq!(utf8(output.stdout), "");
     assert_eq!(utf8(output.stderr), "ERROR health status is not ready\n");
     unavailable.join();
+}
+
+#[cfg(all(target_os = "linux", feature = "compose-btle"))]
+#[test]
+fn healthcheck_accepts_the_compose_btle_policy() {
+    let fixture = Fixture::new();
+    let ready = OneShotHttp::start("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let config = fixture.write_btle_config("127.0.0.1:41831", &ready.address);
+    let output = Command::new(env!("CARGO_BIN_EXE_aster-compose-healthcheck"))
+        .args(["--config", config.to_str().unwrap()])
+        .output()
+        .expect("run healthcheck");
+
+    assert!(output.status.success(), "{}", utf8(output.stderr));
+    assert_eq!(utf8(output.stdout), "HEALTH status=ready\n");
+    ready.join();
 }
 
 #[test]
@@ -143,6 +159,10 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
     );
 
     let verify = &services["verify"];
+    assert_eq!(
+        verify["command"],
+        serde_json::json!(["/usr/local/bin/aster-compose-verify"])
+    );
     assert_eq!(verify["network_mode"], "service:aster-agent");
     assert_eq!(verify["volumes"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -215,12 +235,96 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "compose-btle"))]
+#[test]
+fn rendered_btle_compose_model_adds_only_the_approved_host_access() {
+    let model = render_btle_compose_model("aster-compose-btle-test");
+    let services = model["services"].as_object().expect("services object");
+    let runtime = &services["aster-agent"];
+
+    assert_eq!(runtime["network_mode"], "host");
+    assert_eq!(runtime["read_only"], true);
+    assert_eq!(runtime["cap_drop"], serde_json::json!(["ALL"]));
+    assert_eq!(
+        runtime["security_opt"],
+        serde_json::json!(["no-new-privileges:true", "apparmor=aster-compose-btle"])
+    );
+    assert_eq!(
+        secret_targets(runtime),
+        [
+            "/run/secrets/aster-client-token",
+            "/run/secrets/aster-mission-activation",
+            "/run/secrets/aster-provisioning-bundle",
+            "/run/secrets/aster-credential-policy",
+            "/run/secrets/aster-btle-roster",
+        ]
+    );
+    assert_eq!(
+        runtime["volumes"],
+        serde_json::json!([
+            {
+                "type": "bind",
+                "source": "/srv/aster/state-test",
+                "target": "/var/lib/aster"
+            },
+            {
+                "type": "bind",
+                "source": "/run/dbus/system_bus_socket",
+                "target": "/run/dbus/system_bus_socket",
+                "read_only": true
+            },
+            {
+                "type": "bind",
+                "source": "/run/aster-agent/btle-authority.lock",
+                "target": "/run/aster-agent/btle-authority.lock",
+                "read_only": true
+            }
+        ])
+    );
+
+    let preflight = &services["preflight"];
+    assert_eq!(preflight["network_mode"], "none");
+    assert!(preflight.get("volumes").is_none());
+    assert_eq!(
+        secret_targets(preflight),
+        [
+            "/run/secrets/aster-client-token",
+            "/run/secrets/aster-mission-activation",
+            "/run/secrets/aster-provisioning-bundle",
+            "/run/secrets/aster-credential-policy",
+            "/run/secrets/aster-btle-roster",
+        ]
+    );
+    assert_eq!(services["verify"]["network_mode"], "service:aster-agent");
+    assert_eq!(
+        services["verify"]["command"],
+        serde_json::json!(["/usr/local/bin/aster-compose-verify", "--btle"])
+    );
+    assert_eq!(services["asterctl"]["network_mode"], "service:aster-agent");
+}
+
 #[cfg(target_os = "linux")]
 fn render_compose_model(project: &str) -> Value {
+    render_compose_model_files(project, false)
+}
+
+#[cfg(all(target_os = "linux", feature = "compose-btle"))]
+fn render_btle_compose_model(project: &str) -> Value {
+    render_compose_model_files(project, true)
+}
+
+#[cfg(target_os = "linux")]
+fn render_compose_model_files(project: &str, btle: bool) -> Value {
     let compose = workspace_root().join("docker/compose-agent/compose.yaml");
-    let output = Command::new("docker")
+    let btle_compose = workspace_root().join("docker/compose-agent/compose.btle.yaml");
+    let mut command = Command::new("docker");
+    command
         .args(["compose", "--project-name", project, "-f"])
-        .arg(&compose)
+        .arg(&compose);
+    if btle {
+        command.arg("-f").arg(&btle_compose);
+    }
+    let output = command
         .args(["config", "--format", "json"])
         .env("ASTER_CREDENTIAL_GENERATION_DIR", "/srv/aster/generation-test")
         .env(
@@ -248,6 +352,7 @@ fn render_compose_model(project: &str) -> Value {
             "ASTER_ADMIN_IMAGE_DIGEST",
             "registry.example/aster-admin@sha256:2222222222222222222222222222222222222222222222222222222222222222",
         )
+        .env("ASTER_BTLE_ROSTER_FILE", "/srv/aster/btle-roster")
         .output()
         .expect("render Compose model");
     assert!(
@@ -306,6 +411,32 @@ impl Fixture {
             ),
         )
         .expect("write config");
+        path
+    }
+
+    fn write_health_config(&self, application: &str, health: &str) -> PathBuf {
+        #[cfg(not(feature = "compose-btle"))]
+        return self.write_config(application, health);
+        #[cfg(feature = "compose-btle")]
+        self.write_btle_config(application, health)
+    }
+
+    #[cfg(feature = "compose-btle")]
+    fn write_btle_config(&self, application: &str, health: &str) -> PathBuf {
+        let path = self.write_config(application, health);
+        let mut config: Value =
+            serde_json::from_slice(&fs::read(&path).expect("read config")).expect("parse config");
+        config["btle"] = serde_json::json!({
+            "enabled": true,
+            "peer": "aa".repeat(32),
+            "deployment_scope_id": "42".repeat(32),
+            "policy": "rostered",
+            "emission_policy": "normal",
+            "priority": 100,
+            "credential": "aster-btle-roster"
+        });
+        fs::write(&path, serde_json::to_vec(&config).expect("encode config"))
+            .expect("write BTLE config");
         path
     }
 }

@@ -1,4 +1,5 @@
 use std::{
+    env,
     fs::{self, File, Metadata},
     io::Read as _,
     net::SocketAddr,
@@ -8,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use aster_agent::config::load_and_validate_compose_config;
+use aster_agent::config::{validate_compose_btle_config_bytes, validate_compose_config_bytes};
 use aster_agent::proto::aster::application::v1alpha1 as api;
 use aster_compose_credentials::{ComposeClientToken, ComposeCredentialGeneration};
 use connectrpc::client::{ClientConfig, HttpClient};
@@ -35,6 +36,10 @@ struct Manifest {
 }
 
 fn main() -> ExitCode {
+    let allow_btle = match parse_allow_btle(env::args().skip(1)) {
+        Ok(allow_btle) => allow_btle,
+        Err(message) => return fail(message),
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -42,7 +47,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(_) => return fail("verification runtime failed"),
     };
-    match runtime.block_on(verify()) {
+    match runtime.block_on(verify(allow_btle)) {
         Ok(()) => {
             println!("VERIFY status=pass");
             ExitCode::SUCCESS
@@ -56,7 +61,15 @@ fn fail(message: &'static str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-async fn verify() -> Result<(), &'static str> {
+fn parse_allow_btle(mut arguments: impl Iterator<Item = String>) -> Result<bool, &'static str> {
+    match (arguments.next(), arguments.next()) {
+        (None, None) => Ok(false),
+        (Some(flag), None) if flag == "--btle" => Ok(true),
+        _ => Err("invalid invocation"),
+    }
+}
+
+async fn verify(allow_btle: bool) -> Result<(), &'static str> {
     if !rustix::process::geteuid().is_root() {
         // The positive branch is intentional: verification must be non-root.
     } else {
@@ -67,12 +80,21 @@ async fn verify() -> Result<(), &'static str> {
         .map_err(|_| "verification input is unavailable")?
         .into_token_for_generation(generation)
         .map_err(|_| "verification generation does not match")?;
-    let address = read_application_address_from(Path::new(CONFIG_PATH))?;
+    let address = read_application_address_from(Path::new(CONFIG_PATH), allow_btle)?;
     verify_status(address, STATUS_TIMEOUT, &token, generation).await
 }
 
-fn read_application_address_from(path: &Path) -> Result<SocketAddr, &'static str> {
-    load_and_validate_compose_config(path)
+fn read_application_address_from(
+    path: &Path,
+    allow_btle: bool,
+) -> Result<SocketAddr, &'static str> {
+    let bytes = fs::read(path).map_err(|_| "verification configuration failed")?;
+    let config = if allow_btle {
+        validate_compose_btle_config_bytes(&bytes)
+    } else {
+        validate_compose_config_bytes(&bytes)
+    };
+    config
         .map(|config| config.runtime().application())
         .map_err(|_| "verification configuration failed")
 }
@@ -260,7 +282,34 @@ mod tests {
         let path = fixture.root.join("agent.json");
         fs::write(&path, compose_config("127.0.0.1:42831", "127.0.0.1:42832")).unwrap();
         assert_eq!(
-            read_application_address_from(&path),
+            read_application_address_from(&path, false),
+            Ok("127.0.0.1:42831".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn normal_application_address_rejects_the_compose_btle_policy() {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("agent.json");
+        let mut config: serde_json::Value =
+            serde_json::from_str(&compose_config("127.0.0.1:42831", "127.0.0.1:42832")).unwrap();
+        config["btle"] = serde_json::json!({
+            "enabled": true,
+            "peer": "aa".repeat(32),
+            "deployment_scope_id": "42".repeat(32),
+            "policy": "rostered",
+            "emission_policy": "normal",
+            "priority": 100,
+            "credential": "aster-btle-roster"
+        });
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+
+        assert_eq!(
+            read_application_address_from(&path, false),
+            Err("verification configuration failed")
+        );
+        assert_eq!(
+            read_application_address_from(&path, true),
             Ok("127.0.0.1:42831".parse().unwrap())
         );
     }
