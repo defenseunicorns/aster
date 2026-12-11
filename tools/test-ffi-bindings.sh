@@ -3,8 +3,14 @@
 # Real local ABI tests; no transport, operational credentials or external services.
 set -eu
 umask 077
-cargo build --locked -p aster-ffi --examples
-cargo build --locked -p aster-ffi
+if [ "$(uname -s)" = Darwin ]; then
+    # Rust 1.98 fixes Mach-O alignment when stripping (rust-lang/rust#157750).
+    set -- mise exec rust@1.98.0 -- cargo
+else
+    set -- cargo
+fi
+"$@" build --locked -p aster-ffi --examples
+"$@" build --locked -p aster-ffi
 task_root=$(mktemp -d /tmp/aster-ffi-bindings.XXXXXX)
 trap 'rm -rf "$task_root"' EXIT HUP INT TERM
 cc -std=c11 -Wall -Wextra -Werror -pedantic -Ibindings/c bindings/c/runtime_smoke.c \
