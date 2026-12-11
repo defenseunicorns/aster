@@ -1085,6 +1085,7 @@ impl CustomerFixture {
         });
     }
 
+    #[cfg(target_os = "linux")]
     fn enable_btle_policy(&self) {
         self.update_config(|config| {
             config["btle"] = serde_json::json!({

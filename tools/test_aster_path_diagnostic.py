@@ -166,6 +166,7 @@ class OutageRestorationTests(unittest.TestCase):
         self.assertEqual(record['restored_monotonic'], 100)
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'requires Linux network namespaces')
 class OutageProfileTests(unittest.TestCase):
     """Real controller/restorer; deterministic clock and bounded fake Docker/IPC."""
     def run_outage(self, failure=None):
@@ -558,6 +559,7 @@ class OracleTests(unittest.TestCase):
             diagnostic.netem_args('invalid', 40, 5, 1, 100, 10)
 
 
+@unittest.skipUnless(sys.platform == 'linux', 'requires Linux network namespaces')
 class FinalizationTests(unittest.TestCase):
     """Real workload threads, with only Docker/IPC and the RPC peer replaced."""
 
