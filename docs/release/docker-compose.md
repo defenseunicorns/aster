@@ -191,15 +191,15 @@ local tags above. Both registry digests and verified local image IDs are
 immutable deployment inputs; mutable tags remain invalid. The manually
 triggered `build-compose-images.yml` workflow is packaging automation, not
 runtime qualification. It retains architecture-specific Docker-loadable
-archives, digest-pinned OCI archives, and five binary-rooted CycloneDX SBOMs
-grouped as the two-binary agent image set and three-binary administration image
-set, which includes `asterctl`. Each
+archives, digest-pinned OCI archives, and binary-rooted CycloneDX SBOMs for the
+normal agent, BTLE agent, and administration images. The administration image
+includes `asterctl`. Each
 SBOM retains its binary component identity, carries the corresponding OCI
 digest as an explicit property, passes schema and root/dependency license
 checks, and is listed in the release manifest. The bundle also retains
-`LICENSE`, notices, `compose.yaml`, the opt-in `compose.remote-mesh.yaml`, the
-`agent.example.json` configuration template, their digests, architecture, source
-revision, builder versions,
+`LICENSE`, notices, `compose.yaml`, the opt-in remote-mesh and BTLE files, the
+BTLE host-policy files, the `agent.example.json` configuration template, their
+digests, architecture, source revision, builder versions,
 checksums, and build provenance. A repository-owned bounded static
 inspector selects the requested Linux `amd64` or Linux `arm64` image manifest
 instead of provenance attestations, checks the config and exact scratch
@@ -210,6 +210,9 @@ Buildx `containerimage.digest`; the wrapper `index.json` hash is not substituted
 for that digest. It does not run or create a container. Generated
 evidence is not included until produced by a successful workflow run and
 reviewed.
+
+Use the [Docker Compose BTLE procedure](docker-compose-btle.md) only for the
+opt-in BTLE evaluation.
 
 ## Prepare user-owned deployment paths
 

@@ -102,6 +102,8 @@ struct GenerationObserver {
 
 #[derive(Default)]
 struct GenerationOptions {
+    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    btle_provider_factory: Option<Box<BtleArtifactProviderFactory>>,
     #[cfg(all(
         feature = "sdk-test-support",
         feature = "systemd-provider",
@@ -135,6 +137,10 @@ type TestBtleFactory = dyn FnMut(
         &TransportNeutralNodeConfig,
         crate::config::ValidatedBtlePolicy,
     ) -> Result<LinuxBtleStartup, AgentRuntimeError>
+    + Send;
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+type BtleArtifactProviderFactory = dyn FnMut() -> Result<Box<dyn DiscoveryCredentialArtifactProvider + Send>, AgentRuntimeError>
     + Send;
 
 #[derive(Default)]
@@ -381,6 +387,46 @@ where
         signals,
         reload,
         RuntimeControls::default(),
+    ))
+    .await
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<L, S, P, F>(
+    config: ValidatedRuntimeConfig,
+    source: S,
+    signals: mpsc::Receiver<AgentSignal>,
+    mut provider_factory: F,
+) -> Result<AgentExit, AgentRuntimeError>
+where
+    L: ProvisioningSecretLoader,
+    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    P: DiscoveryCredentialArtifactProvider + Send + 'static,
+    F: FnMut() -> Result<P, AgentRuntimeError> + Send + 'static,
+{
+    let btle_provider_factory: Box<BtleArtifactProviderFactory> = Box::new(move || {
+        provider_factory().map(|provider| {
+            Box::new(provider) as Box<dyn DiscoveryCredentialArtifactProvider + Send>
+        })
+    });
+    #[cfg(not(feature = "sdk-test-support"))]
+    let generation_options = GenerationOptions {
+        btle_provider_factory: Some(btle_provider_factory),
+    };
+    #[cfg(feature = "sdk-test-support")]
+    let generation_options = GenerationOptions {
+        btle_provider_factory: Some(btle_provider_factory),
+        ..GenerationOptions::default()
+    };
+    Box::pin(run_customer_agent_inner(
+        config,
+        source,
+        signals,
+        TokenReloadPolicy::Disabled,
+        RuntimeControls {
+            generation_options,
+            ..RuntimeControls::default()
+        },
     ))
     .await
 }
@@ -1027,8 +1073,6 @@ fn compose_linux_btle(
     routes: &mut Vec<AuthorizedEventRoute>,
     generation_options: &mut GenerationOptions,
 ) -> Result<Option<LinuxBtleStartup>, AgentRuntimeError> {
-    #[cfg(not(feature = "sdk-test-support"))]
-    let _ = generation_options;
     let Some(policy) = config.btle_policy().copied() else {
         return Ok(None);
     };
@@ -1042,11 +1086,16 @@ fn compose_linux_btle(
     if let Some(factory) = generation_options.btle_factory.as_mut() {
         return factory(node, policy).map(Some);
     }
-    let provider = SystemdBtleRosterCredentialLoader::from_environment()
-        .map(SystemdBtleArtifactLoader)
-        .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+    let provider = if let Some(factory) = generation_options.btle_provider_factory.as_mut() {
+        factory()?
+    } else {
+        let provider = SystemdBtleRosterCredentialLoader::from_environment()
+            .map(SystemdBtleArtifactLoader)
+            .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+        Box::new(provider)
+    };
     let prepared = prepare_discovery_credential(
-        provider,
+        BtleArtifactLoader(provider),
         SystemTrustedClock,
         *policy.deployment_scope_id(),
         config.state(),
@@ -1090,6 +1139,18 @@ fn compose_linux_btle(
         )
         .with_credential_authority(authority),
     ))
+}
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+struct BtleArtifactLoader(Box<dyn DiscoveryCredentialArtifactProvider + Send>);
+
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+impl DiscoveryCredentialArtifactProvider for BtleArtifactLoader {
+    fn load_bounded_artifact(
+        &mut self,
+    ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
+        self.0.load_bounded_artifact()
+    }
 }
 
 #[cfg(all(feature = "systemd-provider", target_os = "linux"))]

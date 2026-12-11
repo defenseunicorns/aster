@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use aster_agent::config::load_and_validate_compose_config;
+#[cfg(feature = "compose-btle")]
+use aster_agent::config::load_and_validate_compose_btle_config as load_compose_config;
+#[cfg(not(feature = "compose-btle"))]
+use aster_agent::config::load_and_validate_compose_config as load_compose_config;
 
 const DEFAULT_CONFIG: &str = "/etc/aster/agent.json";
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -28,7 +31,7 @@ fn main() -> ExitCode {
 
 fn execute() -> Result<(), &'static str> {
     let config = parse_config_path(env::args().skip(1))?;
-    let address = load_and_validate_compose_config(&config)
+    let address = load_compose_config(&config)
         .map_err(|_| "health configuration is invalid")?
         .runtime()
         .health();

@@ -1,0 +1,54 @@
+{
+  "x-aster-metadata": {
+    "copyright": "Copyright 2026 Defense Unicorns, Inc.",
+    "license": "SPDX-License-Identifier: Apache-2.0",
+    "qualified_source": "canonical-json-form-yaml/v1"
+  },
+  "services": {
+    "preflight": {
+      "secrets": [
+        {
+          "source": "aster-btle-roster",
+          "target": "/run/secrets/aster-btle-roster"
+        }
+      ]
+    },
+    "aster-agent": {
+      "network_mode": "host",
+      "security_opt": [
+        "apparmor=aster-compose-btle"
+      ],
+      "secrets": [
+        {
+          "source": "aster-btle-roster",
+          "target": "/run/secrets/aster-btle-roster"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "/run/dbus/system_bus_socket",
+          "target": "/run/dbus/system_bus_socket",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "/run/aster-agent/btle-authority.lock",
+          "target": "/run/aster-agent/btle-authority.lock",
+          "read_only": true
+        }
+      ]
+    },
+    "verify": {
+      "command": [
+        "/usr/local/bin/aster-compose-verify",
+        "--btle"
+      ]
+    }
+  },
+  "secrets": {
+    "aster-btle-roster": {
+      "file": "${ASTER_BTLE_ROSTER_FILE:?required}"
+    }
+  }
+}

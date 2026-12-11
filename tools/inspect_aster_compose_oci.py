@@ -66,6 +66,12 @@ EXPECTED_FILES = {
         "usr/share/licenses/aster/LICENSE": 0o444,
         "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": 0o444,
     },
+    "btle-agent": {
+        "usr/local/bin/aster-agent": 0o555,
+        "usr/local/bin/aster-compose-healthcheck": 0o555,
+        "usr/share/licenses/aster/LICENSE": 0o444,
+        "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": 0o444,
+    },
     "admin": {
         "usr/local/bin/aster-compose-credential-admin": 0o555,
         "usr/local/bin/aster-compose-verify": 0o555,
@@ -96,12 +102,57 @@ EXPECTED_CONFIG = {
             "Retries": 12,
         },
     },
+    "btle-agent": {
+        "User": EXPECTED_USER,
+        "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+        "Entrypoint": ["/usr/local/bin/aster-agent"],
+        "WorkingDir": "/",
+        "Healthcheck": {
+            "Test": ["CMD", "/usr/local/bin/aster-compose-healthcheck"],
+            "Interval": 5_000_000_000,
+            "Timeout": 3_000_000_000,
+            "StartPeriod": 5_000_000_000,
+            "Retries": 12,
+        },
+    },
     "admin": {
         "User": EXPECTED_USER,
         "Env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
         "WorkingDir": "/",
     },
 }
+
+BTLE_LIBRARY_NAMES = (
+    "libc.so.6",
+    "libcap.so.2",
+    "libdbus-1.so.3",
+    "libgcc_s.so.1",
+    "libgcrypt.so.20",
+    "libgpg-error.so.0",
+    "liblz4.so.1",
+    "liblzma.so.5",
+    "libm.so.6",
+    "libsystemd.so.0",
+    "libzstd.so.1",
+)
+
+
+def _expected_rootfs(profile: str, architecture: str):
+    directories = dict(EXPECTED_DIRECTORIES)
+    files = dict(EXPECTED_FILES[profile])
+    if profile != "btle-agent":
+        return directories, files
+    if architecture == "amd64":
+        library_directory = "lib/x86_64-linux-gnu"
+        loader = "lib64/ld-linux-x86-64.so.2"
+        directories.update({"lib": 0o755, library_directory: 0o755, "lib64": 0o755})
+    else:
+        library_directory = "lib/aarch64-linux-gnu"
+        loader = "lib/ld-linux-aarch64.so.1"
+        directories.update({"lib": 0o755, library_directory: 0o755})
+    files.update({f"{library_directory}/{name}": 0o555 for name in BTLE_LIBRARY_NAMES})
+    files[loader] = 0o555
+    return directories, files
 
 
 class InspectionError(ValueError):
@@ -643,10 +694,10 @@ def inspect_oci_archive(
         if {name for name, member in names.items() if member.isfile()} != referenced:
             raise InspectionError("oci-layout-invalid")
 
-    expected = EXPECTED_FILES[profile]
-    if set(root_entries) != set(expected).union(EXPECTED_DIRECTORIES):
+    expected_directories, expected = _expected_rootfs(profile, architecture)
+    if set(root_entries) != set(expected).union(expected_directories):
         raise InspectionError("rootfs-allowlist-invalid")
-    for name, expected_mode in EXPECTED_DIRECTORIES.items():
+    for name, expected_mode in expected_directories.items():
         if root_entries[name] != ("directory", expected_mode, b""):
             raise InspectionError("rootfs-allowlist-invalid")
     for name, expected_mode in expected.items():

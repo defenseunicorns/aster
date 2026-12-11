@@ -31,6 +31,19 @@ AGENT_FILES = {
     "usr/share/licenses/aster/LICENSE": b"Apache-2.0",
     "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": b"notices",
 }
+BTLE_LIBRARY_NAMES = (
+    "libc.so.6",
+    "libcap.so.2",
+    "libdbus-1.so.3",
+    "libgcc_s.so.1",
+    "libgcrypt.so.20",
+    "libgpg-error.so.0",
+    "liblz4.so.1",
+    "liblzma.so.5",
+    "libm.so.6",
+    "libsystemd.so.0",
+    "libzstd.so.1",
+)
 ADMIN_FILES = {
     "usr/local/bin/aster-compose-credential-admin": b"admin-binary",
     "usr/local/bin/aster-compose-verify": b"verify-binary",
@@ -59,13 +72,14 @@ def layer(
     files: dict[str, bytes],
     extra=None,
     *,
+    directories=DIRECTORIES,
     member_mutator: Callable[[tarfile.TarInfo], None] | None = None,
     extra_directory: str | None = None,
     raw_padding: bytes = b"",
 ) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as archive:
-        for name in DIRECTORIES:
+        for name in directories:
             info = tarfile.TarInfo(name)
             info.type = tarfile.DIRTYPE
             info.mode = 0o755
@@ -79,7 +93,11 @@ def layer(
             archive.addfile(info)
         for name, content in files.items():
             info = tarfile.TarInfo(name)
-            info.mode = 0o555 if name.startswith("usr/local/bin/") else 0o444
+            info.mode = (
+                0o555
+                if name.startswith(("usr/local/bin/", "lib/", "lib64/"))
+                else 0o444
+            )
             info.size = len(content)
             if member_mutator is not None:
                 member_mutator(info)
@@ -101,6 +119,7 @@ class OciFixture:
         files: dict[str, bytes],
         *,
         architecture: str = "amd64",
+        directories=DIRECTORIES,
         user: str = "10001:10001",
         extra=None,
         include_attestation: bool = True,
@@ -128,6 +147,7 @@ class OciFixture:
         layer_bytes = layer(
             files,
             extra,
+            directories=directories,
             member_mutator=member_mutator,
             extra_directory=extra_directory,
             raw_padding=raw_padding,
@@ -296,6 +316,39 @@ class InspectorTests(unittest.TestCase):
                 )
                 self.assertEqual(result.architecture, architecture)
                 self.assertEqual(result.config_digest, fixture.config_digest)
+
+    def test_accepts_only_the_exact_btle_runtime_libraries(self):
+        for architecture, library_directory, loader, runtime_directories in (
+            (
+                "amd64",
+                "lib/x86_64-linux-gnu",
+                "lib64/ld-linux-x86-64.so.2",
+                ("lib", "lib/x86_64-linux-gnu", "lib64"),
+            ),
+            (
+                "arm64",
+                "lib/aarch64-linux-gnu",
+                "lib/ld-linux-aarch64.so.1",
+                ("lib", "lib/aarch64-linux-gnu"),
+            ),
+        ):
+            with self.subTest(architecture=architecture):
+                files = dict(AGENT_FILES)
+                files.update({
+                    f"{library_directory}/{name}": name.encode()
+                    for name in BTLE_LIBRARY_NAMES
+                })
+                files[loader] = b"loader"
+                fixture = OciFixture(
+                    self.root,
+                    files,
+                    architecture=architecture,
+                    directories=DIRECTORIES + runtime_directories,
+                )
+
+                result = fixture.inspect("btle-agent")
+
+                self.assertEqual(result.architecture, architecture)
 
     def test_rejects_architecture_and_config_digest_mismatch(self):
         fixture = OciFixture(self.root, AGENT_FILES, architecture="arm64")
