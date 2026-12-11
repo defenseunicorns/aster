@@ -18280,16 +18280,9 @@ fn initialize_blob_schema(write: &redb::WriteTransaction) -> Result<(), StoreErr
         depot.insert(DEPOT_RESERVED_FILE_BYTES, 0)?;
         for (field, chunk) in depot_owner_token_fields()
             .into_iter()
-            .zip(owner_token.chunks_exact(8))
+            .zip(owner_token.as_chunks::<8>().0)
         {
-            depot.insert(
-                field,
-                u64::from_be_bytes(chunk.try_into().map_err(|_| {
-                    blob_error(BlobStoreError::SchemaInvariant(
-                        "Blob depot owner token chunk has invalid length",
-                    ))
-                })?),
-            )?;
+            depot.insert(field, u64::from_be_bytes(*chunk))?;
         }
     }
     let mut metadata = write.open_table(METADATA)?;

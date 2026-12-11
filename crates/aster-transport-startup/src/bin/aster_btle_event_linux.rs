@@ -70,7 +70,7 @@ fn parse_command(arguments: Vec<String>) -> Result<EvaluationCommand, String> {
     }
 
     let mut options = BTreeMap::new();
-    for pair in arguments.chunks_exact(2) {
+    for pair in arguments.as_chunks::<2>().0 {
         if !matches!(
             pair[0].as_str(),
             "--transport"

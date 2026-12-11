@@ -19,7 +19,7 @@ export CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/sbom-build}"
 CARGO_TARGET_DIR=$(realpath -m "$CARGO_TARGET_DIR")
 target=x86_64-unknown-linux-gnu
-[[ $(rustc --version) == 'rustc 1.97.1 '* ]]
+[[ $(rustc --version) == 'rustc 1.98.0 '* ]]
 [[ $(cargo cyclonedx --version) =~ (^|[[:space:]])0\.5\.9$ ]]
 [[ $(cdx-ev --version) =~ (^|[[:space:]])0\.34\.0$ ]]
 

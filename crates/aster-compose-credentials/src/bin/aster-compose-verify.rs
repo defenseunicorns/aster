@@ -184,7 +184,7 @@ fn decode_generation(value: &str) -> Result<[u8; 32], &'static str> {
         return Err("verification input is invalid");
     }
     let mut bytes = [0_u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     Ok(bytes)
@@ -202,7 +202,7 @@ fn nibble(byte: u8) -> Result<u8, &'static str> {
 mod tests {
     use std::{
         fs::{self, File, OpenOptions},
-        io::{Read as _, Write as _},
+        io::Write as _,
         net::{SocketAddr, TcpListener},
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},

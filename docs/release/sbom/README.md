@@ -11,7 +11,7 @@ reproducible builds, provenance, signing, or release authorization.
 ## Automated build and artifact
 
 Run `mise run build` from a checkout with committed tracked changes. It uses
-Rust 1.97.1, cargo-cyclonedx 0.5.9 and cdx-ev 0.34.0 from PATH. Provision the
+Rust 1.98.0, cargo-cyclonedx 0.5.9 and cdx-ev 0.34.0 from PATH. Provision the
 pinned tools as described below, then run `cargo fetch --locked` once with
 approved network access. The task itself runs offline and installs nothing.
 
@@ -77,7 +77,7 @@ is not required to generate these CycloneDX documents.
 
 ## Scope and tools
 
-The evaluation target is Ubuntu 24.04 amd64, using Rust/Cargo 1.97.1 and
+The build target is Ubuntu 24.04 amd64, using Rust/Cargo 1.98.0 and
 `x86_64-unknown-linux-gnu`. This is an agreed build target, not a general
 platform-support claim. The historical evaluation ran in an Ubuntu 24.04
 chroot on an Ubuntu 26.04 host and used cargo-auditable for its binaries. The stable plain-build commands
@@ -96,11 +96,11 @@ cache. The workflow does not install tools or change host configuration.
 `cargo install --locked` uses the tool's lockfile; it does not make dependency
 acquisition offline or establish a fully locked Python tool environment.
 
-Evaluated Cargo tool installation commands, inside the chroot as `builder`:
+Cargo tool installation commands, inside the chroot as `builder`:
 
 ```bash
 . "$HOME/.cargo/env"
-export RUSTUP_TOOLCHAIN=1.97.1
+export RUSTUP_TOOLCHAIN=1.98.0
 cargo install --locked --version 0.5.9 cargo-cyclonedx
 ```
 
@@ -128,7 +128,7 @@ identify uncommitted or omitted files.
 
 ```bash
 . "$HOME/.cargo/env"
-export RUSTUP_TOOLCHAIN=1.97.1
+export RUSTUP_TOOLCHAIN=1.98.0
 cd /build/aster
 set -euo pipefail
 mkdir -p /build/logs /build/sbom
@@ -155,7 +155,7 @@ smoke check, not a node functional test or proof of bit-for-bit reproducibility.
 
 ## Generate a Cargo SBOM for each executable
 
-Run from the same `/build/aster` snapshot, using Rust/Cargo 1.97.1:
+Run from the same `/build/aster` snapshot, using Rust/Cargo 1.98.0:
 
 ```bash
 sha256sum Cargo.lock > /build/sbom/Cargo.lock.before.sha256

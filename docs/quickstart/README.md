@@ -73,7 +73,7 @@ class, binding, platform, or deployment profile.
 
 ## Shared toolchain prerequisite
 
-The repository pins Rust 1.97.1, installed with `mise install`. The crates’
+The repository pins Rust 1.98.0, installed with `mise install`. The crates’
 minimum supported Rust version is Rust 1.91. Each language quickstart uses the
 pinned toolchain to build the Rust core or native library.
 

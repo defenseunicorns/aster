@@ -722,7 +722,7 @@ fn parse_hex_32(value: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut bytes = [0_u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
     }
     Some(bytes)
@@ -982,7 +982,7 @@ fn parse_mission_load_id(value: &str) -> Result<ProvisioningLoadId, ConfigError>
         return Err(ConfigError::new(ConfigReason::InvalidMissionLoadId));
     }
     let mut bytes = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_digit(pair[0])
             .ok_or_else(|| ConfigError::new(ConfigReason::InvalidMissionLoadId))?;
         let low = hex_digit(pair[1])

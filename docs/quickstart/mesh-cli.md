@@ -21,7 +21,7 @@ paths are outside this walkthrough.
 
 ## Prerequisites
 
-The repository pins Rust 1.97.1 and the workspace MSRV is Rust 1.91. The
+The repository pins Rust 1.98.0 and the workspace MSRV is Rust 1.91. The
 selected CLI currently requires Unix, and its local demonstrations require UDP
 loopback binding. Install the pinned tools:
 
