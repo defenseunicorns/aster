@@ -141,7 +141,7 @@ fn decode_config_digest(encoded: &str) -> Result<[u8; 32], BoxError> {
         return Err("configuration digest is invalid".into());
     }
     let mut digest = [0_u8; 32];
-    for (index, pair) in encoded.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in encoded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         digest[index] = (digest_nibble(pair[0])? << 4) | digest_nibble(pair[1])?;
     }
     Ok(digest)

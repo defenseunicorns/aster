@@ -144,7 +144,7 @@ fn parse_operation_id(value: &str) -> Result<[u8; 32], ProvisioningSecretStoreEr
         return Err(ProvisioningSecretStoreError::Rejected);
     }
     let mut decoded = [0_u8; 32];
-    for (index, pair) in bytes.chunks_exact(2).enumerate() {
+    for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         decoded[index] = decode_nibble(pair[0])? << 4 | decode_nibble(pair[1])?;
     }
     Ok(decoded)
@@ -174,7 +174,7 @@ fn parse_reference(value: &str) -> Result<ProvisioningSecretRef, ProvisioningSec
         return Err(ProvisioningSecretStoreError::Rejected);
     }
     let mut decoded = Zeroizing::new(Vec::with_capacity(bytes.len() / 2));
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         decoded.push(decode_nibble(pair[0])? << 4 | decode_nibble(pair[1])?);
     }
     let reference = ProvisioningSecretRef::from_bytes(&decoded)?;

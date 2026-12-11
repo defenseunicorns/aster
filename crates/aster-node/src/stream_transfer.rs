@@ -2050,7 +2050,9 @@ mod stream_frame_codec {
             assert!(fields.next().is_none(), "unexpected vector field: {name}");
             let wire = hex
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect::<Vec<_>>();
             assert_eq!(
@@ -2157,7 +2159,9 @@ mod stream_frame_codec {
             assert_eq!(fields.len(), 3, "unexpected profile-5 vector row");
             let wire = fields[2]
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect::<Vec<_>>();
             let decoded = StreamFrame::decode_for_context(9, 5, &wire);

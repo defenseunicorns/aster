@@ -25,13 +25,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from types import ModuleType
 from typing import Any
 
 
 RAW_SCHEMA = "aster-selected-linux-event-custody-raw/v2"
 CLAIM = "selected-linux-arm64-event-custody-ttl-quota-receive-only-acceptance"
-IMAGE = "rust@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97"
+IMAGE = "rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922"
 PLATFORM = "linux/arm64"
 EXAMPLE_NAME = "linux_event_custody_acceptance"
 BINARY_NAME = "aster-linux-event-custody-acceptance"
@@ -54,6 +55,7 @@ ADMITTED_PATHS = tuple(
             "Cargo.lock",
             "Cargo.toml",
             "mise.toml",
+            "rust-toolchain.toml",
             "crates/aster-core/Cargo.toml",
             "crates/aster-core/src/custody.rs",
             "crates/aster-core/src/crypto/reference.rs",
@@ -306,6 +308,10 @@ def build_release(
     *,
     allow_network: bool,
 ) -> tuple[Path, list[str]]:
+    with (source / "rust-toolchain.toml").open("rb") as toolchain:
+        rust_version = tomllib.load(toolchain)["toolchain"]["channel"]
+    if not isinstance(rust_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", rust_version):
+        raise RunnerFailure()
     source_mount = f"type=bind,src={source},dst=/source,readonly"
     build_mount = f"type=bind,src={build_root},dst=/build"
     argv = [
@@ -318,7 +324,7 @@ def build_release(
         "--mount", source_mount, "--mount", build_mount,
         "--env", "CARGO_HOME=/build/cargo-home",
         "--env", "CARGO_TARGET_DIR=/build/target",
-        "--env", "RUSTUP_TOOLCHAIN=1.97.1-aarch64-unknown-linux-gnu",
+        "--env", f"RUSTUP_TOOLCHAIN={rust_version}-aarch64-unknown-linux-gnu",
         "--env", "CARGO_INCREMENTAL=0", "--workdir", "/source",
         IMAGE, *BUILD_COMMAND,
     ]

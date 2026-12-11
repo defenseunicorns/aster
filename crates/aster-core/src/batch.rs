@@ -480,7 +480,7 @@ impl BatchMerkleTree {
                 path.push(nodes[position ^ 1]);
             }
             let mut parents = Vec::with_capacity(nodes.len() / 2);
-            for pair in nodes.chunks_exact(2) {
+            for pair in nodes.as_chunks::<2>().0 {
                 let mut input = [0u8; 64];
                 input[..32].copy_from_slice(&pair[0]);
                 input[32..].copy_from_slice(&pair[1]);
@@ -2157,7 +2157,9 @@ pub mod conformance {
         }
         value
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let high = hex_nibble(pair[0]).ok_or("non-hex digit")?;
                 let low = hex_nibble(pair[1]).ok_or("non-hex digit")?;
