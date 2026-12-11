@@ -8,9 +8,8 @@ values whose absence has defined behavior, and new complete cryptographic suites
 A 1.x reader must continue accepting every valid, policy-permitted 1.0 object.
 Semantic changes require a new major version.
 
-The project will support the latest two minor releases of an active major and no
-less than 24 months from each minor release, whichever is longer. A published
-major remains readable for at least five years after its successor is released;
+The project will support the latest two minor releases of an active major.
+A published major remains readable for at least five years after its successor is released;
 adopting programs should retain the conformance corpus and source-envelope
 reader for the lifetime of mission data they must recover.
 
