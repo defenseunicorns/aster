@@ -50697,6 +50697,10 @@ mod tests {
             blob_bytes
         );
 
+        // Delivery can finish before both nodes record the completed contact.
+        wait_for_authenticated_contacts(&source.selected_events(), 1, "prepared-port source").await;
+        wait_for_authenticated_contacts(&receiver_events, 1, "prepared-port receiver").await;
+
         let (source_receipt, receiver_receipt) =
             tokio::join!(source.shutdown(), receiver.shutdown());
         let source_receipt = source_receipt.expect("prepared-port source shutdown");

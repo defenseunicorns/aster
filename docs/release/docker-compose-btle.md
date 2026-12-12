@@ -99,6 +99,7 @@ expected_lock_acl="$(printf \
 test "$(sudo getfacl -cnp /run/aster-agent/btle-authority.lock)" = \
   "$expected_lock_acl"
 systemctl is-active --quiet bluetooth.service
+test "$(bluetoothctl list | grep -c '^Controller ')" -eq 1
 bluetoothctl show | grep -F 'Powered: yes'
 ```
 
@@ -292,6 +293,17 @@ ASTER_ACTIVE_COMPOSE_FILES=(
   -f "$ASTER_BTLE_COMPOSE_FILE"
 )
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" config --quiet
+wait_for_btle() {
+  expected=$1
+  since=$2
+  for attempt in $(seq 1 45); do
+    if docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
+      logs --no-color --since "$since" aster-agent \
+      | grep -F "BTLE status=$expected" >/dev/null; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
 proof_passed=0
 cleanup_node_proof() {
   cleanup_status=0
@@ -304,9 +316,8 @@ cleanup_node_proof() {
   fi
   return "$cleanup_status"
 }
-if test "${ASTER_STOP_ON_PROOF_FAILURE:-0}" = 1; then
-  trap cleanup_node_proof EXIT
-fi
+trap cleanup_node_proof EXIT
+mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 activate_selected_generation "${ASTER_ACTIVE_COMPOSE_FILES[@]}"
 ```
 
@@ -314,9 +325,6 @@ Arm cleanup before the site restores the raw client token:
 
 ```sh
 cleanup_operator_token() { sudo rm -f -- "$ASTER_TOKEN_INPUT"; }
-if test "${ASTER_STOP_ON_PROOF_FAILURE:-0}" = 0; then
-  trap cleanup_operator_token EXIT
-fi
 ```
 
 Use the normal site mechanism to restore the raw client token at
@@ -331,6 +339,7 @@ case "$(sudo stat -c '%u:%g %a %h' "$ASTER_TOKEN_INPUT")" in
 esac
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" run --rm asterctl status \
   >/dev/null
+wait_for_btle available "$mark"
 ```
 
 ## Prove one Event
@@ -392,17 +401,6 @@ docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" run --rm asterctl \
 Use a fresh log marker for each action:
 
 ```sh
-wait_for_btle() {
-  expected=$1
-  since=$2
-  for attempt in $(seq 1 45); do
-    if docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
-      logs --no-color --since "$since" aster-agent \
-      | grep -F "BTLE status=$expected" >/dev/null; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
 wait_for_btle_transition() {
   since=$1
   for attempt in $(seq 1 45); do
@@ -437,7 +435,7 @@ cleanup_adapter_test() {
       ! systemctl --user is-active --quiet blueman-applet.service; }; then
     printf '%s\n' 'INCIDENT: Blueman Applet did not restart' >&2
   fi
-  cleanup_operator_token
+  cleanup_node_proof
 }
 trap cleanup_adapter_test EXIT
 if test "$blueman_applet_was_active" -eq 1; then
@@ -456,7 +454,7 @@ if test "$blueman_applet_was_active" -eq 1; then
   systemctl --user start blueman-applet.service
   systemctl --user is-active --quiet blueman-applet.service
 fi
-trap cleanup_operator_token EXIT
+trap cleanup_node_proof EXIT
 ```
 
 The journal setup in **Prove one Event** runs once. For this recovery proof,
@@ -570,6 +568,8 @@ validate_deployment_root() {
 }
 validate_deployment_root
 systemctl is-active --quiet bluetooth.service
+test "$(bluetoothctl list | grep -c '^Controller ')" -eq 1
+bluetoothctl show | grep -F 'Powered: yes'
 sudo cmp --silent "$ASTER_ARTIFACT_DIR/aster-bluez.conf" \
   /usr/share/dbus-1/system.d/aster-bluez.conf
 sudo cmp --silent "$ASTER_ARTIFACT_DIR/aster-compose-btle.apparmor" \
@@ -694,14 +694,9 @@ When both new nodes are ready, stop each old agent in its recorded shell:
 stop_after_failed_switch "${ASTER_ACTIVE_COMPOSE_FILES[@]}"
 ```
 
-In both new-node shells, enable failure cleanup:
-
-```sh
-export ASTER_STOP_ON_PROOF_FAILURE=1
-```
-
-Then start both new agents with **Start both nodes**. Its cleanup trap stops a new
-agent if activation, token validation, or proof fails. Run **Prove one Event**.
+In both new-node shells, start the new agents with **Start both nodes**. Its
+cleanup trap stops a new agent if activation, token validation, or proof fails.
+Run **Prove one Event**.
 If all proof commands pass, run this block in both new shells:
 
 ```sh

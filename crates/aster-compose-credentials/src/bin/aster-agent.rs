@@ -128,10 +128,7 @@ fn check_btle_roster_source(_config: &ValidatedComposeAgentConfig) -> Result<(),
 }
 
 #[cfg(feature = "compose-btle")]
-fn check_btle_roster_source(config: &ValidatedComposeAgentConfig) -> Result<(), BoxError> {
-    if config.runtime().btle_policy().is_none() {
-        return Ok(());
-    }
+fn check_btle_roster_source(_config: &ValidatedComposeAgentConfig) -> Result<(), BoxError> {
     ComposeBtleRosterCredentialLoader::new()
         .load_bounded_artifact()
         .map(|_| ())

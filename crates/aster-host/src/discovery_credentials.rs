@@ -2727,6 +2727,7 @@ mod tests {
         assert!(!prepared.matches_binding(SCOPE, &foreign_root).unwrap());
 
         let authority = prepared.retire_material();
+        #[cfg(target_os = "linux")]
         let pinned_root = File::open(&root).unwrap();
         #[cfg(target_os = "linux")]
         let pinned_path = {

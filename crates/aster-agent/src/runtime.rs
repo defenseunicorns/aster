@@ -363,7 +363,10 @@ where
                     entered: replacement_entered,
                     release: Some(replacement_release),
                 }),
-                ..GenerationOptions::default()
+                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                btle_factory: None,
+                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                btle_provider_factory: None,
             },
             ..RuntimeControls::default()
         },
