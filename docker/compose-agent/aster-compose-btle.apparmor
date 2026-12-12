@@ -57,20 +57,26 @@ profile aster-compose-btle flags=(attach_disconnected,mediate_deleted) {
        bus=system
        path=/org/bluez/bluer/advertising/**
        interface=org.freedesktop.DBus.Properties
-       member=GetAll
-       peer=(name=org.bluez,label=unconfined),
+       member={GetAll,Set}
+       peer=(label=unconfined),
+  dbus receive
+       bus=system
+       path=/org/bluez/bluer/advertising/**
+       interface=org.freedesktop.DBus.ObjectManager
+       member=GetManagedObjects
+       peer=(label=unconfined),
   dbus receive
        bus=system
        path=/
        interface=org.freedesktop.DBus.ObjectManager
        member={InterfacesAdded,InterfacesRemoved}
-       peer=(name=org.bluez,label=unconfined),
+       peer=(label=unconfined),
   dbus receive
        bus=system
        path=/org/bluez/**
        interface=org.freedesktop.DBus.Properties
        member=PropertiesChanged
-       peer=(name=org.bluez,label=unconfined),
+       peer=(label=unconfined),
   dbus send
        bus=system
        peer=(name=org.bluez),
