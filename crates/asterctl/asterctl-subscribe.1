@@ -11,8 +11,8 @@ asterctl-subscribe \- create an Event subscription
 .BI \-\-scope " SCOPE"
 .BI \-\-operation\-key " KEY|auto"
 .I TOPIC
-.BI \-\-journal " PATH"
-.BI \-\-client\-id " CLIENT_ID"
+.RI [ \-\-journal " PATH" ]
+.RI [ \-\-client\-id " ID" ]
 .YS
 .SH DESCRIPTION
 Create a persistent Event subscription for TOPIC. Subscriptions remain active
@@ -30,8 +30,9 @@ to generate a new key.
 For retries, use the actual key from the previous attempt and the same
 subscription parameters.
 .PP
-Require the owning stable client ID and its retained durable journal. Explicit
-recovery precedes mutation; a fenced incarnation cannot change subscriptions.
+Use the saved UUID and default journal, or select the subscription owner with
+\-\-client\-id and \-\-journal. See asterctl(1) for default paths.
+Recovery precedes mutation; a fenced incarnation cannot change subscriptions.
 .SH OUTPUT
 Prints the Base64 subscription ID to stdout.
 .PP

@@ -9,15 +9,16 @@ asterctl-unsubscribe \- remove an Event subscription
 .RI [ GLOBAL-OPTIONS ]
 .B unsubscribe
 .I SUBSCRIPTION_ID
-.BI \-\-journal " PATH"
-.BI \-\-client\-id " CLIENT_ID"
+.RI [ \-\-journal " PATH" ]
+.RI [ \-\-client\-id " ID" ]
 .YS
 .SH DESCRIPTION
 Remove an Event subscription. Use the subscription ID returned by subscribe
 or listed by subscriptions.
 .PP
-Require the owning stable client ID and its retained durable journal. Explicit
-recovery precedes mutation; a fenced incarnation cannot change subscriptions.
+Use the saved UUID and default journal, or select the subscription owner with
+\-\-client\-id and \-\-journal. See asterctl(1) for default paths.
+Recovery precedes mutation; a fenced incarnation cannot change subscriptions.
 .SH OUTPUT
 Prints "Subscription removed" or "Subscription already absent" to stdout.
 Both outcomes succeed.

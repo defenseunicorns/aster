@@ -49,7 +49,7 @@ Inspect or wait for receiver-local durable Blob publication state. See
 Explicit partial journal-loss recovery. Preserves retained receipts without
 inventing unsent intents or recovering application effects. Existing paths are refused.
 .TP
-.BI client-status " --journal PATH --client-id ID"
+.BI client-status " [--journal PATH] [--client-id ID]"
 Observe current Event ownership without recovery or takeover.
 .TP
 .B query
@@ -116,8 +116,20 @@ Either this option or
 .B \-\-token
 is required to run a command; they cannot be used together.
 .SH NUMBERED PUBLICATION
-Use publication-init with \-\-journal PATH and \-\-client\-id ID once.
-Publish requires the same journal and stable identity. Recover uncertain work
+The CLI saves a UUID v4 in $XDG_DATA_HOME/aster/asterctl/client-id.
+The default journal is
+$XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
+Unset or empty XDG variables use $HOME/.local/share and $HOME/.local/state.
+Publish, subscribe, unsubscribe, and client-status initialize a missing default
+journal on first use. Recovery commands reuse existing state.
+.PP
+Use \-\-client\-id ID to override the saved UUID without changing its file.
+IDs accept 1\(en64 UTF-8 bytes. UUID v4 directory names remain unchanged.
+Other IDs use id- followed by hexadecimal UTF-8 bytes.
+Use \-\-journal PATH to select an explicit journal. Initialize an explicit
+path once with publication-init and reuse the same identity.
+.PP
+Recover uncertain work
 with publication-recover and publication-retry. Acknowledge applied results
 with publication-ack. Retry, acknowledgement, and explicit publication-abandon
 take \-\-sequence N. Initialization is local and requires no token.

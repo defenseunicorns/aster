@@ -198,8 +198,24 @@ See [asterctl-blob-publish(1)](asterctl-blob-publish.1),
 
 ## Publish
 
-Initialize one journal for a stable application identity, then reuse it across
-CLI invocations:
+Event commands use a UUID v4 saved once in
+`${XDG_DATA_HOME:-$HOME/.local/share}/aster/asterctl/client-id`.
+The default journal is
+`${XDG_STATE_HOME:-$HOME/.local/state}/aster/asterctl/<client_id>/<host>_<port>/journal.redb`.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` initialize a missing
+default journal on first use. Recovery commands reuse existing state and never
+initialize a replacement automatically.
+
+```sh
+asterctl --token-file ./client.token publish \
+    --topic chat.events --scope mission/team/alpha "Hello, Aster!"
+```
+
+`--client-id` overrides the saved UUID without changing its file. Explicit IDs
+remain UTF-8 strings of 1–64 bytes. UUID v4 directory names are unchanged;
+other IDs use `id-` followed by the hexadecimal encoding of their UTF-8 bytes.
+`--journal` overrides the journal location and requires explicit initialization.
+For example:
 
 ```sh
 asterctl publication-init --journal ./publisher.redb --client-id chat-controller
@@ -214,7 +230,7 @@ cat image.png | asterctl --token-file ./client.token publish \
 
 Journal initialization is local and requires no token. It refuses an existing
 file. Keep the journal in a protected directory: it contains complete plaintext
-intents and payloads. Opening a missing, corrupt, already-open, or differently
+intents and payloads. Opening a missing explicit journal, or a corrupt, already-open, or differently
 configured journal fails before reading stdin or contacting the agent. Do not
 delete and recreate an established journal or choose a new client ID to retry
 an uncertain operation. If the journal is lost, explicit partial reconstruction into a new path is
@@ -322,9 +338,9 @@ asterctl --token-file ./client.token --json subscribe \
     --scope 'mission/team/*' --operation-key chat-reader chat.events
 ```
 
-`subscribe` and `unsubscribe` require `--journal` and `--client-id` for the
-subscription owner. Initialize once as shown under Publish, then retain that
-journal across restarts. These CLI commands explicitly recover before mutation.
+`subscribe` and `unsubscribe` use the same identity and journal defaults as
+`publish`. To use a different subscription owner, pass `--journal` and
+`--client-id`. Retain that journal across restarts. These CLI commands explicitly recover before mutation.
 `client-status --journal PATH --client-id ID` observes the journal caller
 without recovery or takeover, including immediately after `publication-init`.
 A client absent from the server returns unregistered status, no current session,

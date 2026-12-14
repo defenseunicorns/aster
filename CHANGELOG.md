@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced required `asterctl` Event identity and journal arguments with a saved UUID v4 and per-endpoint journal defaults.
+
 ### Removed
 
 - Removed unused support for the CBOR binary format and all related code.

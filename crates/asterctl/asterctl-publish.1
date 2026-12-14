@@ -10,8 +10,8 @@ asterctl-publish \- publish an Event to Aster
 .B publish
 .BI \-\-topic " TOPIC"
 .BI \-\-scope " SCOPE"
-.BI \-\-journal " PATH"
-.BI \-\-client\-id " ID"
+.RI [ \-\-journal " PATH" ]
+.RI [ \-\-client\-id " ID" ]
 .RI [ PUBLISH-OPTIONS ]
 .RI [ MSG ]
 .YS
@@ -109,13 +109,14 @@ Requires an empty payload and cannot be combined with
 Default: false.
 .TP
 .BI \-\-journal " PATH"
-Required. Open an existing durable publication journal.
-Create it once using publication-init with the same journal path and client ID.
-Missing, corrupt, or differently configured journals fail closed.
+Override the default journal with an existing journal.
+Create an explicit path once with publication-init.
+Without this option, the CLI initializes the default journal on first use.
+See asterctl(1) for default paths.
 .TP
 .BI \-\-client\-id " ID"
-Required. Stable UTF-8 application identity of 1\(en64 bytes.
-Reuse the journal and identity across process restarts.
+Override the saved UUID with a UTF-8 application identity of 1\(en64 bytes.
+This option does not change the saved UUID.
 .SH RECOVERY
 Use publication-recover to reconcile uncertain operations.
 Use publication-retry with \-\-sequence N to resume the original intent.

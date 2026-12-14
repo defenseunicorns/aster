@@ -14,7 +14,7 @@ use std::{
 
 pub const HELP: &str =
     "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] [COMMAND [ARGS...]]
-       asterctl publication-init --journal PATH --client-id ID
+       asterctl publication-init [--journal PATH] [--client-id ID]
        asterctl --help
 
 Introspect and control Aster nodes through a running Aster agent.
@@ -22,7 +22,7 @@ Introspect and control Aster nodes through a running Aster agent.
 COMMANDS:
   status            Display node status (default)
   publish           Publish a journaled numbered Event
-  publication-init  Create a new journal; --journal PATH --client-id ID
+  publication-init  Create a new journal at the default or explicit path
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
   publication-recover  Recover journaled operations
@@ -30,7 +30,7 @@ COMMANDS:
   publication-retry Retry a journaled intent; --sequence N
   publication-abandon  Explicitly consume an unadmitted sequence; --sequence N
   publication-ack   Compact an applied committed result; --sequence N
-                    Recovery/retry/abandon/ack require --journal PATH --client-id ID
+                    Recovery/retry/abandon/ack reuse the journal and client ID
   blob-publish      Publish a file as a Blob
   blob-read         Read a Blob to a new file
   blob-status       Inspect or wait for a local Blob publication
@@ -49,6 +49,12 @@ OPTIONS:
   -t, --token TOKEN      Aster node API token as plain text
       --token-file PATH  Read the agent API token from a file
       --help             Show this help
+
+Event client defaults:
+  A UUID v4 is saved in $XDG_DATA_HOME/aster/asterctl/client-id.
+  Journals use $XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
+  Unset XDG roots use $HOME/.local/share and $HOME/.local/state.
+  --client-id ID and --journal PATH override these defaults on Event commands.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -81,7 +87,7 @@ pub enum Command {
     Subscriptions(Options),
     Unsubscribe(Options, Vec<u8>, crate::journal::Identity),
     Publish(Options, Box<Publication>),
-    PublicationInitialize(crate::journal::Identity),
+    PublicationInitialize(crate::journal::Identity, std::net::SocketAddr),
     PublicationAction(
         Options,
         crate::journal::Identity,
@@ -573,7 +579,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             return Err("--sequence is required".into());
         }
         if action == crate::journal::Action::Initialize {
-            return Ok(Command::PublicationInitialize(journal_identity));
+            return Ok(Command::PublicationInitialize(
+                journal_identity,
+                std::net::SocketAddr::new(host, port),
+            ));
         }
     }
     let options = Options {
