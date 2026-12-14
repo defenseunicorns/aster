@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Removed `asterctl publication-init`; ordinary Event operations create missing default and explicitly selected journals.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added

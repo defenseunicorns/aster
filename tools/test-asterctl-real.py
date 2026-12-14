@@ -69,7 +69,6 @@ class RealAgentTest(unittest.TestCase):
                     self.assertEqual(cli("subscriptions").stdout, b"")
                     self.assertEqual(json.loads(cli("subscriptions", "--json").stdout), [])
                     publication = ["--journal", str(root / "publication.redb"), "--client-id", "cli-smoke-source"]
-                    cli("publication-init", *publication)
                     publish = ["--json", "publish", *publication, "--topic", "chat.events",
                                "--scope", "mission/team/alpha"]
                     finite = sys.platform == "linux"

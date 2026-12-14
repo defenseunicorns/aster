@@ -49,17 +49,6 @@ fn run(port: u16, args: &[&str]) -> Output {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
     let journal = path.to_str().unwrap();
-    assert!(
-        cli(&[
-            "publication-init",
-            "--journal",
-            journal,
-            "--client-id",
-            "fixture-client"
-        ])
-        .status
-        .success()
-    );
     let split = args
         .iter()
         .position(|arg| *arg == "--")

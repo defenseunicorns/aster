@@ -23,7 +23,7 @@ PUBLISH OPTIONS:
       --help                    Show this help
 
 See asterctl --help for global options.
-The default journal is initialized on first use. Explicit paths need publication-init.
+Missing journals are initialized on first use, including explicit paths.
 Assigned sequences are printed before sending.
 Use publication-recover after an uncertain outcome; acknowledge results explicitly.
 ";

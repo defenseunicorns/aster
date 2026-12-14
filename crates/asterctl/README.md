@@ -203,7 +203,7 @@ Event commands use a UUID v4 saved once in
 The default journal is
 `${XDG_STATE_HOME:-$HOME/.local/state}/aster/asterctl/<client_id>/<host>_<port>/journal.redb`.
 `publish`, `subscribe`, `unsubscribe`, and `client-status` initialize a missing
-default journal on first use. Recovery commands reuse existing state and never
+journal on first use, including an explicit `--journal` path. Recovery commands reuse existing state and never
 initialize a replacement automatically.
 
 ```sh
@@ -214,11 +214,10 @@ asterctl --token-file ./client.token publish \
 `--client-id` overrides the saved UUID without changing its file. Explicit IDs
 remain UTF-8 strings of 1–64 bytes. UUID v4 directory names are unchanged;
 other IDs use `id-` followed by the hexadecimal encoding of their UTF-8 bytes.
-`--journal` overrides the journal location and requires explicit initialization.
+`--journal` overrides the journal location. Its parent directory must already exist.
 For example:
 
 ```sh
-asterctl publication-init --journal ./publisher.redb --client-id chat-controller
 asterctl --token-file ./client.token publish \
     --journal ./publisher.redb --client-id chat-controller \
     --topic chat.events --scope mission/team/alpha "Hello, Aster!"
@@ -228,10 +227,10 @@ cat image.png | asterctl --token-file ./client.token publish \
     --topic chat.events --scope mission/team/alpha
 ```
 
-Journal initialization is local and requires no token. It refuses an existing
-file. Keep the journal in a protected directory: it contains complete plaintext
-intents and payloads. Opening a missing explicit journal, or a corrupt, already-open, or differently
-configured journal fails before reading stdin or contacting the agent. Do not
+Keep the journal in a protected directory: it contains complete plaintext
+intents and payloads. Existing journals are opened with the selected client ID,
+not replaced. A corrupt, empty, already-open, or differently configured journal
+fails before reading stdin or contacting the agent. Do not
 delete and recreate an established journal or choose a new client ID to retry
 an uncertain operation. If the journal is lost, explicit partial reconstruction into a new path is
 available:
@@ -342,7 +341,7 @@ asterctl --token-file ./client.token --json subscribe \
 `publish`. To use a different subscription owner, pass `--journal` and
 `--client-id`. Retain that journal across restarts. These CLI commands explicitly recover before mutation.
 `client-status --journal PATH --client-id ID` observes the journal caller
-without recovery or takeover, including immediately after `publication-init`.
+without recovery or takeover, creating the journal if it is absent.
 A client absent from the server returns unregistered status, no current session,
 and zero ownership counts. The journal retains session zero until recovery;
 the status request omits that unissued session. A registered client with no

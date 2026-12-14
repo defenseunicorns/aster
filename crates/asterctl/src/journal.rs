@@ -67,21 +67,26 @@ impl Identity {
     ) -> Result<Option<std::fs::File>, String> {
         let automatic = self.path.as_os_str().is_empty();
         self.resolve(address, create)?;
-        if !automatic || !create {
+        if !create {
             return Ok(None);
         }
-        let lock = private_options()
-            .create(true)
-            .truncate(false)
-            .open(self.path.with_file_name("journal.lock"))
-            .map_err(local_error)?;
-        lock.lock().map_err(local_error)?;
+        let lock = if automatic {
+            let lock = private_options()
+                .create(true)
+                .truncate(false)
+                .open(self.path.with_file_name("journal.lock"))
+                .map_err(local_error)?;
+            lock.lock().map_err(local_error)?;
+            Some(lock)
+        } else {
+            None
+        };
         match std::fs::symlink_metadata(&self.path) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.initialize()?,
             Err(error) => return Err(local_error(error)),
         }
-        Ok(Some(lock))
+        Ok(lock)
     }
 
     pub fn initialize(&self) -> Result<(), String> {
@@ -215,7 +220,6 @@ fn default_client_id(create: bool) -> Result<Vec<u8>, String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     ClientStatus,
-    Initialize,
     Recover,
     Reconstruct,
     Show,

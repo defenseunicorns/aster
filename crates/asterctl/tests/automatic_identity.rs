@@ -1,7 +1,7 @@
 use aster_agent::sdk::PublicationJournal;
 use std::{fs, path::PathBuf, process::Command};
 
-struct Fixture(PathBuf);
+struct Fixture(PathBuf, std::net::TcpListener);
 impl Fixture {
     fn new() -> Self {
         let mut random = [0; 16];
@@ -11,7 +11,7 @@ impl Fixture {
             u128::from_ne_bytes(random)
         ));
         fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(path, std::net::TcpListener::bind("127.0.0.1:0").unwrap())
     }
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_asterctl"));
@@ -19,6 +19,20 @@ impl Fixture {
             .env("XDG_STATE_HOME", self.0.join("state"))
             .env("HOME", &self.0);
         cmd
+    }
+    // Keep the endpoint reserved without serving RPC; inspect state after timeout.
+    fn ordinary(&self) -> Command {
+        let mut command = self.command();
+        command.args([
+            "--token",
+            "automatic-identity-test-token-00000",
+            "--port",
+            &self.1.local_addr().unwrap().port().to_string(),
+            "--timeout",
+            "1",
+            "client-status",
+        ]);
+        command
     }
     fn id_path(&self) -> PathBuf {
         self.0.join("data/aster/asterctl/client-id")
@@ -187,8 +201,8 @@ fn overrides_preserve_arbitrary_ids_without_touching_default_identity() {
     let explicit = f.0.join("explicit.redb");
     let id = "../arbitrary/ї";
     assert!(
-        f.command()
-            .args(["publication-init", "--client-id", id, "--journal"])
+        !f.ordinary()
+            .args(["--client-id", id, "--journal"])
             .arg(&explicit)
             .output()
             .unwrap()
@@ -197,8 +211,8 @@ fn overrides_preserve_arbitrary_ids_without_touching_default_identity() {
     );
     drop(PublicationJournal::open(explicit, id.as_bytes()).unwrap());
     assert!(
-        f.command()
-            .args(["publication-init", "--client-id", id])
+        !f.ordinary()
+            .args(["--client-id", id])
             .output()
             .unwrap()
             .status
@@ -211,7 +225,16 @@ fn overrides_preserve_arbitrary_ids_without_touching_default_identity() {
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     );
-    drop(PublicationJournal::open(f.journal(&encoded, "127.0.0.1_8181"), id.as_bytes()).unwrap());
+    drop(
+        PublicationJournal::open(
+            f.journal(
+                &encoded,
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            ),
+            id.as_bytes(),
+        )
+        .unwrap(),
+    );
     assert_eq!(fs::read(f.id_path()).unwrap(), b"existing-invalid-id");
 }
 
@@ -225,21 +248,17 @@ fn refuses_existing_empty_or_corrupt_identity_and_journal() {
         let f = Fixture::new();
         fs::create_dir_all(f.id_path().parent().unwrap()).unwrap();
         fs::write(f.id_path(), bytes).unwrap();
-        assert!(
-            !f.command()
-                .arg("publication-init")
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(!f.ordinary().output().unwrap().status.success());
         assert_eq!(fs::read(f.id_path()).unwrap(), bytes);
         assert!(!f.0.join("state").exists());
     }
     for bytes in [b"".as_slice(), b"not-a-journal"] {
         let f = Fixture::new();
         let id = "00000000-0000-4000-8000-000000000000";
-        let path = f.journal(id, "127.0.0.1_8181");
+        let path = f.journal(
+            id,
+            &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+        );
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         assert!(
@@ -247,6 +266,8 @@ fn refuses_existing_empty_or_corrupt_identity_and_journal() {
                 .args([
                     "--token",
                     "automatic-identity-test-token-00000",
+                    "--port",
+                    &f.1.local_addr().unwrap().port().to_string(),
                     "publish",
                     "--client-id",
                     id,
@@ -311,20 +332,14 @@ fn automatic_state_root_can_be_a_directory_alias() {
     let real = f.0.join("real-state");
     fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(&real, f.0.join("state")).unwrap();
-    assert!(
-        f.command()
-            .arg("publication-init")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert!(!f.ordinary().output().unwrap().status.success());
     let id = fs::read_to_string(f.id_path()).unwrap();
     drop(
         PublicationJournal::open(
-            real.join("aster/asterctl")
-                .join(id.trim())
-                .join("127.0.0.1_8181/journal.redb"),
+            real.join("aster/asterctl").join(id.trim()).join(format!(
+                "127.0.0.1_{}/journal.redb",
+                f.1.local_addr().unwrap().port()
+            )),
             id.trim().as_bytes(),
         )
         .unwrap(),
@@ -334,18 +349,20 @@ fn automatic_state_root_can_be_a_directory_alias() {
 #[test]
 fn home_fallback_keeps_the_same_uuid() {
     let f = Fixture::new();
-    let mut command = f.command();
+    let mut command = f.ordinary();
     command
         .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_STATE_HOME")
-        .arg("publication-init");
-    assert!(command.output().unwrap().status.success());
+        .env_remove("XDG_STATE_HOME");
+    assert!(!command.output().unwrap().status.success());
     let id = fs::read_to_string(f.0.join(".local/share/aster/asterctl/client-id")).unwrap();
     drop(
         PublicationJournal::open(
             f.0.join(".local/state/aster/asterctl")
                 .join(id.trim())
-                .join("127.0.0.1_8181/journal.redb"),
+                .join(format!(
+                    "127.0.0.1_{}/journal.redb",
+                    f.1.local_addr().unwrap().port()
+                )),
             id.trim().as_bytes(),
         )
         .unwrap(),
@@ -356,17 +373,23 @@ fn home_fallback_keeps_the_same_uuid() {
 fn simultaneous_initialization_uses_one_identity_without_replacing_journal() {
     let f = Fixture::new();
     let mut children = (0..4)
-        .map(|_| f.command().arg("publication-init").spawn().unwrap())
+        .map(|_| f.ordinary().spawn().unwrap())
         .collect::<Vec<_>>();
     let successes = children
         .iter_mut()
         .filter_map(|child| child.wait().unwrap().success().then_some(()))
         .count();
-    assert_eq!(successes, 1);
+    assert_eq!(successes, 0);
     let id = fs::read_to_string(f.id_path()).unwrap();
     drop(
-        PublicationJournal::open(f.journal(id.trim(), "127.0.0.1_8181"), id.trim().as_bytes())
-            .unwrap(),
+        PublicationJournal::open(
+            f.journal(
+                id.trim(),
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            ),
+            id.trim().as_bytes(),
+        )
+        .unwrap(),
     );
 }
 
@@ -430,13 +453,7 @@ fn ordinary_publication_initializes_defaults_before_connecting() {
 #[test]
 fn initializes_persistent_uuid_and_endpoint_scoped_journal() {
     let f = Fixture::new();
-    assert!(
-        f.command()
-            .arg("publication-init")
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!f.ordinary().status().unwrap().success());
     let text = fs::read_to_string(f.id_path()).unwrap();
     let id = text.trim_end_matches('\n');
     assert_eq!(id.len(), 36);
@@ -449,14 +466,32 @@ fn initializes_persistent_uuid_and_endpoint_scoped_journal() {
             c.is_ascii_hexdigit()
         });
     }
-    drop(PublicationJournal::open(f.journal(id, "127.0.0.1_8181"), id.as_bytes()).unwrap());
+    drop(
+        PublicationJournal::open(
+            f.journal(
+                id,
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            ),
+            id.as_bytes(),
+        )
+        .unwrap(),
+    );
     assert!(
-        f.command()
-            .args(["publication-init", "--port", "8182"])
+        !f.ordinary()
+            .args(["--host", "127.0.0.2"])
             .status()
             .unwrap()
             .success()
     );
     assert_eq!(fs::read_to_string(f.id_path()).unwrap(), text);
-    drop(PublicationJournal::open(f.journal(id, "127.0.0.1_8182"), id.as_bytes()).unwrap());
+    drop(
+        PublicationJournal::open(
+            f.journal(
+                id,
+                &format!("127.0.0.2_{}", f.1.local_addr().unwrap().port()),
+            ),
+            id.as_bytes(),
+        )
+        .unwrap(),
+    );
 }

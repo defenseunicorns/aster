@@ -109,9 +109,9 @@ Requires an empty payload and cannot be combined with
 Default: false.
 .TP
 .BI \-\-journal " PATH"
-Override the default journal with an existing journal.
-Create an explicit path once with publication-init.
-Without this option, the CLI initializes the default journal on first use.
+Override the default journal path. A missing journal is initialized on first use.
+The parent directory of an explicit path must already exist.
+Existing journals must match the selected client ID and are not replaced.
 See asterctl(1) for default paths.
 .TP
 .BI \-\-client\-id " ID"
@@ -139,8 +139,7 @@ Command failed or the operation's outcome is unknown.
 .B 2
 Invalid or missing arguments.
 .SH EXAMPLES
-Initialize once with asterctl publication-init \-\-journal ./publisher.redb
-\-\-client\-id chat-controller. Then publish text:
+Publish text:
 .PP
 .nf
 .RS

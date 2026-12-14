@@ -134,11 +134,6 @@ fn run() -> Result<(), (u8, String)> {
             output::numbered_publish_response(&result, rpc.json)
                 .map_err(|_| (1, "cannot format committed publication result".to_owned()))?
         }
-        args::Command::PublicationInitialize(mut identity, address) => {
-            identity.resolve(address, true).map_err(|e| (1, e))?;
-            identity.initialize().map_err(|e| (1, e))?;
-            "Publication journal initialized.\n".to_owned()
-        }
         args::Command::PublicationAction(options, mut identity, action, sequence) => {
             let rpc = RpcContext::new(options)?;
             let _lock = identity
@@ -192,7 +187,6 @@ fn run() -> Result<(), (u8, String)> {
                     journal::Action::Show => unreachable!("local inspection already returned"),
                     journal::Action::ClientStatus => unreachable!("read-only status already returned"),
                     journal::Action::Reconstruct => unreachable!("explicit reconstruction already returned"),
-                    journal::Action::Initialize => unreachable!("initialization does not use RPC"),
                 }
             }).map_err(|e| (1, e))?
         }
