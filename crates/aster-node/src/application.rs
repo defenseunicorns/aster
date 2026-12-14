@@ -78,7 +78,6 @@ pub mod blob_stream;
 mod operation_capacity_test;
 mod record;
 mod state;
-pub(crate) use blob::SelectedBlobCommand;
 pub use blob::{
     BLOB_DELIVERY_TOKEN_BYTES, BlobAcknowledgement, BlobCapacityStatus, BlobDelivery,
     BlobDeliveryItem, BlobDeliveryPage, BlobDeliveryStatus, BlobDeliveryToken, BlobDepotLimits,
@@ -93,6 +92,7 @@ pub use blob::{
     MAX_SELECTED_LIVE_BLOB_BYTES, MAX_SELECTED_LIVE_BLOB_CHUNKS, PendingBlobTransferStatus,
     SelectedBlobHandle, SelectedBlobNode, SelectedBlobOptions,
 };
+pub(crate) use blob::{BlobReceivePolicyCommand, SelectedBlobCommand};
 pub use blob_stream::{BlobPublishProgress, BlobPublishStreamRequest, SelectedBlobPublishStream};
 pub(crate) use record::SelectedRecordCommand;
 pub use record::{

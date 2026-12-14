@@ -160,8 +160,6 @@ where
 /// rejects before this fallback handler can run.
 pub(crate) fn rejection_router() -> connectrpc::Router {
     connectrpc::Router::new()
-        .route_bidi_stream(APPLICATION_SERVICE_NAME, "GetBlobInterests", rejection_handler::<api::GetBlobInterestsRequest, api::GetBlobInterestsResponse>())
-        .route_bidi_stream(APPLICATION_SERVICE_NAME, "SetBlobInterests", rejection_handler::<api::SetBlobInterestsRequest, api::SetBlobInterestsResponse>())
         .route_bidi_stream(
             APPLICATION_SERVICE_NAME,
             "GetStatus",

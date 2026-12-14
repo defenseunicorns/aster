@@ -1,71 +1,61 @@
-//! Profile-5 receive-policy boundaries, keyed by test-owned Store allocations.
+//! Pause a test-owned sender after the receiver has admitted its transfer.
 use super::*;
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Boundary {
-    ReceivePolicy,
-    Checkpoint,
-    ReceiveTerminal,
+#[derive(Default)]
+pub(super) struct Gate {
+    pub paused: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
 }
 
-pub(super) struct Fault {
-    pub sender_store: usize,
-    pub fired: AtomicBool,
-    pub boundary: Boundary,
-    pub sender_paused: tokio::sync::Notify,
-    pub receiver_paused: tokio::sync::Notify,
-    pub release_sender: tokio::sync::Notify,
-    pub release_receiver: tokio::sync::Notify,
-    pub storage_release: (StdMutex<bool>, std::sync::Condvar),
-}
-
-fn registry() -> &'static StdMutex<BTreeMap<usize, Arc<Fault>>> {
-    static REGISTRY: OnceLock<StdMutex<BTreeMap<usize, Arc<Fault>>>> = OnceLock::new();
+fn registry() -> &'static StdMutex<BTreeMap<usize, Arc<Gate>>> {
+    static REGISTRY: OnceLock<StdMutex<BTreeMap<usize, Arc<Gate>>>> = OnceLock::new();
     REGISTRY.get_or_init(StdMutex::default)
 }
 
-pub(super) fn install_boundary(sender: &Store, receiver: &Store, boundary: Boundary) -> Arc<Fault> {
-    let fault = Arc::new(Fault {
-        sender_store: sender as *const Store as usize,
-        fired: AtomicBool::new(false),
-        boundary,
-        sender_paused: tokio::sync::Notify::new(),
-        receiver_paused: tokio::sync::Notify::new(),
-        release_sender: tokio::sync::Notify::new(),
-        release_receiver: tokio::sync::Notify::new(),
-        storage_release: (StdMutex::new(false), std::sync::Condvar::new()),
-    });
-    let mut registry = registry().lock().unwrap();
-    registry.insert(sender as *const Store as usize, fault.clone());
-    registry.insert(receiver as *const Store as usize, fault.clone());
-    fault
+pub(super) struct SenderGuard {
+    gate: Arc<Gate>,
+    store: usize,
 }
 
-pub(super) fn remove(store: &Store) {
-    registry()
-        .lock()
-        .unwrap()
-        .remove(&(store as *const Store as usize));
+impl std::ops::Deref for SenderGuard {
+    type Target = Gate;
+    fn deref(&self) -> &Gate {
+        &self.gate
+    }
 }
 
-pub(super) fn get(store: &Store) -> Option<Arc<Fault>> {
-    registry()
+impl Drop for SenderGuard {
+    fn drop(&mut self) {
+        self.gate.release.notify_one();
+        registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.store);
+    }
+}
+
+pub(super) fn pause_sender(store: &Store) -> SenderGuard {
+    let gate = Arc::new(Gate::default());
+    let store = store as *const Store as usize;
+    assert!(
+        registry()
+            .lock()
+            .unwrap()
+            .insert(store, gate.clone())
+            .is_none()
+    );
+    SenderGuard { gate, store }
+}
+
+pub(super) async fn after_accept(store: &Store) {
+    let gate = registry()
         .lock()
         .unwrap()
         .get(&(store as *const Store as usize))
-        .cloned()
-}
-
-/// Holds an actual blocking checkpoint before its redb transaction begins.
-pub(super) fn checkpoint_boundary(store: &Store) {
-    if let Some(fault) = get(store)
-        && fault.boundary == Boundary::Checkpoint
-        && !fault.fired.swap(true, Ordering::SeqCst)
-    {
-        fault.receiver_paused.notify_one();
-        let (released, changed) = &fault.storage_release;
-        let released = released.lock().unwrap();
-        drop(changed.wait_while(released, |released| !*released).unwrap());
+        .cloned();
+    if let Some(gate) = gate {
+        gate.paused.notify_one();
+        gate.release.notified().await;
     }
 }

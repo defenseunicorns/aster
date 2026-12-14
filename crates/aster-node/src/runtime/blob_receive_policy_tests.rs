@@ -1,3 +1,73 @@
+#[test]
+fn blob_interest_uses_static_epoch_one_exact_proof_and_receive_only_discloses_none() {
+    let mut issued = issue_missions(1);
+    let mission = issued.pop().expect("issued Blob-interest mission");
+    let state = root("blob-interest-proof");
+    fs::create_dir_all(&state).expect("Blob-interest state");
+    let store = Store::open_for_mission(
+        state.join(STORE_FILE),
+        mission.credentials.mission_authority_id(),
+    )
+    .expect("Blob-interest store");
+    let sealer = open_test_sealer(&mission.credentials);
+    let scope = Scope::new("test/runtime-contact").expect("Blob scope");
+    let topic = Topic::new("opaque").expect("Blob topic");
+    assert_eq!(store.active_scope_epoch(&scope).expect("scope epoch"), None);
+    store_blob_receive_fixture(&store, &topic, &scope);
+    let interest = protected_blob_interest(&store, &sealer, true).expect("protected Blob interest");
+    assert_eq!(interest.len(), 1);
+    let selector = interest.selector(&topic, &scope).expect("exact selector");
+    assert_eq!(selector.epoch(), 1);
+    assert_eq!(
+        selector.content_proof(),
+        sealer
+            .mint_blob_peer_content_proof(&scope, &topic, 1)
+            .expect("epoch-one proof")
+            .as_wire_bytes()
+    );
+    assert!(
+        protected_blob_interest(&store, &sealer, false)
+            .expect("ReceiveOnly Blob interest")
+            .is_empty()
+    );
+    store.replace_blob_receive_interests(&[]).unwrap();
+    assert!(
+        protected_blob_interest(&store, &sealer, true)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.blob_receive_interests().unwrap().is_empty());
+    store_blob_receive_fixture(&store, &Topic::new("not-granted").unwrap(), &scope);
+    assert!(
+        protected_blob_interest(&store, &sealer, true)
+            .expect("unauthorized selector is omitted")
+            .is_empty()
+    );
+    drop(store);
+    fs::remove_dir_all(state).expect("Blob-interest cleanup");
+}
+
+fn store_blob_receive_fixture_at(
+    state: &Path,
+    mission: &UnprotectedReferenceMission,
+    topic: &Topic,
+    scope: &Scope,
+) {
+    fs::create_dir_all(state).unwrap();
+    let store =
+        Store::open_for_mission(state.join(STORE_FILE), mission.mission_authority_id()).unwrap();
+    store_blob_receive_fixture(&store, topic, scope);
+}
+
+fn store_blob_receive_fixture(store: &Store, topic: &Topic, scope: &Scope) {
+    store
+        .replace_blob_receive_interests(&[aster_redb_store::BlobReceiveInterest::new(
+            topic.clone(),
+            scope.clone(),
+        )])
+        .unwrap();
+}
+
 #[tokio::test]
 async fn live_blob_receive_policy_replaces_retries_clears_and_restarts() {
     let mut missions = issue_missions(1);
@@ -93,14 +163,14 @@ async fn blob_receive_policy_flood_preserves_ordinary_application_progress() {
     for _ in 0..BLOB_WORKER_CAPACITY {
         let (response, _received) = oneshot::channel();
         policy_sender
-            .try_send(SelectedBlobCommand::GetInterests { response })
+            .try_send(BlobReceivePolicyCommand::GetInterests { response })
             .unwrap();
     }
     let flood = tokio::spawn(async move {
         loop {
             let (response, _received) = oneshot::channel();
             if policy_sender
-                .send(SelectedBlobCommand::GetInterests { response })
+                .send(BlobReceivePolicyCommand::GetInterests { response })
                 .await
                 .is_err()
             {
@@ -150,42 +220,20 @@ async fn blob_receive_policy_flood_preserves_ordinary_application_progress() {
 }
 
 macro_rules! blob_policy_profile_test {
-    ($name:ident, $version:expr, $server:expr, $terminal:expr) => {
+    ($name:ident, $server:expr) => {
         #[tokio::test]
         async fn $name() {
-            blob_policy_range_cancellation($version, $server, $terminal).await;
+            blob_policy_admitted_transfer_finishes($server).await;
         }
     };
 }
 
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v9_server_data,
-    SEMANTIC_PROTOCOL_V9,
-    true,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v9_server_terminal,
-    SEMANTIC_PROTOCOL_V9,
-    true,
-    true
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v9_client_data,
-    SEMANTIC_PROTOCOL_V9,
-    false,
-    false
-);
-blob_policy_profile_test!(
-    blob_receive_policy_profiles_v9_client_terminal,
-    SEMANTIC_PROTOCOL_V9,
-    false,
-    true
-);
+blob_policy_profile_test!(blob_receive_policy_admitted_server_finishes, true);
+blob_policy_profile_test!(blob_receive_policy_admitted_client_finishes, false);
 
-async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, terminal: bool) {
+async fn blob_policy_admitted_transfer_finishes(receiver_is_server: bool) {
     let services = control_test_services([0x92; 32]);
-    let case = format!("v{version}-server-{receiver_is_server}-terminal-{terminal}");
+    let case = format!("v9-server-{receiver_is_server}");
     let source_root = root(&format!("policy-range-source-{case}"));
     let receiver_root = root(&format!("policy-range-receiver-{case}"));
     fs::create_dir_all(&source_root).unwrap();
@@ -228,36 +276,42 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     );
     // Profile 5 selects one publication per contact in cursor order. Anchor
     // that cursor past the reverse publication so receiving it during this
-    // contact cannot replace the cancelled publication on the next retry.
+    // contact cannot replace the incoming publication on the next retry.
     let source_direction = if receiver_is_server {
         EventDirection::ToSessionResponder
     } else {
         EventDirection::ToSessionInitiator
     };
-    if version == SEMANTIC_PROTOCOL_V9 {
-        assert!(
-            source
-                .compare_and_advance_mutable_transfer_cursor(
-                    services.other.identity(),
-                    MutableTransferCursorClass::BlobStream,
-                    mutable_transfer_cursor_mode(source_direction),
-                    None,
-                    *outgoing.as_bytes(),
-                )
-                .unwrap()
-        );
-    }
+    assert!(
+        source
+            .compare_and_advance_mutable_transfer_cursor(
+                services.other.identity(),
+                MutableTransferCursorClass::BlobStream,
+                mutable_transfer_cursor_mode(source_direction),
+                None,
+                *outgoing.as_bytes(),
+            )
+            .unwrap()
+    );
+    // Select the distinct outgoing publication on the reverse turn even after
+    // the incoming publication has completed locally.
+    let reverse_direction = if receiver_is_server {
+        EventDirection::ToSessionInitiator
+    } else {
+        EventDirection::ToSessionResponder
+    };
+    receiver
+        .compare_and_advance_mutable_transfer_cursor(
+            services.member.identity(),
+            MutableTransferCursorClass::BlobStream,
+            mutable_transfer_cursor_mode(reverse_direction),
+            None,
+            *incoming.as_bytes(),
+        )
+        .unwrap();
     let source_cache = test_event_route_cache(&source, &services.member);
     let receiver_cache = test_event_route_cache(&receiver, &services.other);
-    let fault = blob_receive_policy_test_hooks::install_boundary(
-        &source,
-        &receiver,
-        if terminal {
-            StreamBoundary::ReceiveTerminal
-        } else {
-            StreamBoundary::ReceivePolicy
-        },
-    );
+    let fault = blob_receive_policy_test_hooks::pause_sender(&source);
     let contact = |source: Arc<Store>,
                    receiver: Arc<Store>,
                    source_cache: Arc<AuthenticatedEventRouteCache>,
@@ -289,7 +343,7 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
             )
         };
         with_test_semantic_version(
-            version,
+            SEMANTIC_PROTOCOL_V9,
             blob_contact_test_pair_with_caches_results(
                 server_store,
                 server_mission,
@@ -313,16 +367,9 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
         source_cache.clone(),
         receiver_cache.clone(),
     ));
-    timeout(Duration::from_secs(20), async {
-        if !terminal {
-            fault.sender_paused.notified().await;
-        }
-        if terminal {
-            fault.receiver_paused.notified().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(Duration::from_secs(20), fault.paused.notified())
+        .await
+        .unwrap();
     timeout(
         Duration::from_secs(3),
         receiver_cache
@@ -330,41 +377,52 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
             .replace(receiver.clone(), Vec::new()),
     )
     .await
-    .expect("cancel must not wait for blocked peer")
+    .expect("clear must not wait for blocked peer")
     .unwrap();
     assert!(receiver.get_blob(incoming).unwrap().is_none());
     assert!(receiver.get_blob(outgoing).unwrap().is_some());
-    fault.release_sender.notify_one();
-    fault.release_receiver.notify_one();
+    if receiver_is_server {
+        // Both peers already exchanged interests on this connection. The
+        // reverse transfer has not been admitted yet and must recheck policy.
+        source_cache
+            .blob_receive_policy
+            .replace(source.clone(), Vec::new())
+            .await
+            .unwrap();
+    }
+    fault.release.notify_one();
     let (client_result, server_result) = timeout(Duration::from_secs(20), running)
         .await
         .unwrap()
         .unwrap();
     assert!(client_result.is_ok(), "client: {:?}", client_result.err());
     assert!(server_result.is_ok(), "server: {:?}", server_result.err());
-    assert!(
+    assert_eq!(
         source.get_blob(outgoing).unwrap().is_some(),
-        "removal must preserve serving and reverse receive"
+        !receiver_is_server,
+        "new reverse admission must use live policy on the existing connection"
     );
     assert!(
-        receiver.get_blob(incoming).unwrap().is_none(),
-        "no stale promotion after setter success"
+        receiver.get_blob(incoming).unwrap().is_some(),
+        "already admitted transfer must finish after setter success"
     );
-    if version == SEMANTIC_PROTOCOL_V9 {
-        assert_eq!(
-            source
-                .mutable_transfer_cursor(
-                    services.other.identity(),
-                    MutableTransferCursorClass::BlobStream,
-                    mutable_transfer_cursor_mode(source_direction),
-                )
-                .unwrap(),
-            Some(*outgoing.as_bytes()),
-            "cancellation must not settle the send cursor"
-        );
-    }
-    blob_receive_policy_test_hooks::remove(&source);
-    blob_receive_policy_test_hooks::remove(&receiver);
+    assert_eq!(
+        source
+            .mutable_transfer_cursor(
+                services.other.identity(),
+                MutableTransferCursorClass::BlobStream,
+                mutable_transfer_cursor_mode(source_direction),
+            )
+            .unwrap(),
+        Some(*incoming.as_bytes()),
+        "completed transfer settles the send cursor"
+    );
+    drop(fault);
+    source_cache
+        .blob_receive_policy
+        .replace(source.clone(), interests.clone())
+        .await
+        .unwrap();
     receiver_cache
         .blob_receive_policy
         .replace(receiver.clone(), interests)
@@ -380,56 +438,184 @@ async fn blob_policy_range_cancellation(version: u16, receiver_is_server: bool, 
     assert!(client.is_ok(), "retry client: {:?}", client.err());
     assert!(server.is_ok(), "retry server: {:?}", server.err());
     assert!(receiver.get_blob(incoming).unwrap().is_some());
+    assert!(source.get_blob(outgoing).unwrap().is_some());
     drop(source);
     drop(receiver);
     fs::remove_dir_all(source_root).unwrap();
     fs::remove_dir_all(receiver_root).unwrap();
 }
 
-#[test]
-fn blob_receive_policy_cancels_native_pipeline_while_sender_is_blocked() {
-    run_native_profile5_test(Box::pin(
-        assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
-            NativeProfile5LifecycleScenario {
-                cancel_pending_data: true,
-                cancel_receive_policy: true,
-                fixture_override: Some(("policy-blocked-sender", 0x91)),
-                ..Default::default()
-            },
-        ),
-    ));
-}
-
-#[test]
-fn blob_receive_policy_waits_for_blocked_native_checkpoint_without_promoting() {
-    run_native_profile5_test(Box::pin(
-        assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
-            NativeProfile5LifecycleScenario {
-                cancel_receive_policy: true,
-                cancel_during_checkpoint: true,
-                fixture_override: Some(("policy-blocked-checkpoint", 0x93)),
-                ..Default::default()
-            },
-        ),
-    ));
-}
-
-#[test]
-fn blob_receive_policy_cancels_native_finish_before_promotion() {
-    run_native_profile5_test(Box::pin(
-        assert_lifecycle_native_profile5_pack_crosses_without_legacy_repack(
-            NativeProfile5LifecycleScenario {
-                cancel_receive_policy: true,
-                cancel_at_finish: true,
-                fixture_override: Some(("policy-blocked-finish", 0x96)),
-                ..Default::default()
-            },
-        ),
-    ));
-}
-
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blob_receive_policy_bypasses_queued_subscription_and_contact_lease() {
-    assert_application_policy_lease_retains_fifo_position(true, false, false, true).await;
+    use crate::application::{
+        EventClientContext, EventClientId, EventPublicationSession, EventSubscriptionRequest,
+    };
+    let state = root("blob-policy-behind-subscription");
+    fs::create_dir_all(&state).expect("policy-lease state");
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700))
+        .expect("owner-only policy-lease state");
+    let services = control_test_services([0xd1; 32]);
+    let policy_lock = Arc::new(RwLock::new(()));
+    let blocking_lease = policy_lock.clone().read_owned().await;
+    let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
+    let application_admission = Arc::new(AtomicBool::new(true));
+    let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    let blobs = SelectedBlobHandle::new(
+        application_sender.clone(),
+        blob_policy_sender,
+        application_admission.clone(),
+        services.authority.identity(),
+        services.authority.mission_authority_id(),
+    );
+    let (_control_sender, control_receiver) = mpsc::channel(CONTROL_COMMAND_CAPACITY);
+    let (_contact_sender, ordered_event_contact_receiver) =
+        mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+    let (shutdown_sender, shutdown_receiver) = mpsc::channel(1);
+    let (ready_sender, ready_receiver) = oneshot::channel();
+    let (before_loop_ready, before_loop_reached) = oneshot::channel();
+    let (before_loop_release, release_loop) = oneshot::channel();
+    let (zeroization_queued, _zeroization_observer) = oneshot::channel();
+    let (application_polled, mut application_poll_observer) = mpsc::unbounded_channel();
+    let (lease_observations, mut lease_observer) = mpsc::unbounded_channel();
+    let mut actor = tokio::spawn(run_node_actor_inner(
+        NodeConfig {
+            state: state.clone(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            mission: services.authority.clone(),
+            peers: Vec::new(),
+            mutable_interests: Default::default(),
+            sync_interval: Duration::from_secs(60),
+            run_for: None,
+            application: NodeApplication::Relay,
+        },
+        SelectedForwardingConfig::default(),
+        Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
+        NodeActorChannels {
+            handle_sigint: false,
+            iroh_transport_enabled: false,
+            prepared_iroh_port: None,
+            deferred_iroh_port: None,
+            prebind_ready: None,
+            automatic_event_transports: None,
+            embedded_zeroization: None,
+            automatic_iroh_event_peer: None,
+            automatic_iroh_event_registration: None,
+            application_receiver,
+            blob_policy_receiver,
+            application_admission,
+            transport_admission: Arc::new(TransportAdmission::open()),
+            control_receiver,
+            ordered_event_contact_receiver,
+            shutdown_receiver,
+            ready: ready_sender,
+            contact_activity: Arc::new(ContactActivityProbe::default()),
+            test_control: Some(RunNodeActorTestControl {
+                allow_legacy_publication_fixture: false,
+                policy_lease: Some(PolicyLeaseTestControl {
+                    lock: policy_lock,
+                    application_polled,
+                    observations: lease_observations,
+                }),
+                event_operation_audit: None,
+                before_loop_ready,
+                before_loop_release: release_loop,
+                zeroization_queued,
+                blob_worker_fatal_on_shutdown: false,
+                blob_maintenance_gate: None,
+                blob_final_read_gate: None,
+                event_group_execution_gate: None,
+                outbound_contact: None,
+                contact_lifecycle: None,
+                initial_peer_contact_activity: Vec::new(),
+            }),
+        },
+    ));
+    match timeout(Duration::from_secs(10), ready_receiver).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => panic!(
+            "policy-lease actor readiness channel failed ({error}); actor={:?}",
+            (&mut actor).await
+        ),
+        Err(error) => panic!(
+            "policy-lease actor readiness timed out ({error}); actor={:?}",
+            (&mut actor).await
+        ),
+    }
+    timeout(Duration::from_secs(10), before_loop_reached)
+        .await
+        .expect("policy-lease loop gate deadline")
+        .expect("policy-lease loop gate");
+
+    let command = {
+        let (response, _received) = oneshot::channel();
+        SelectedApplicationCommand::Event(SelectedEventCommand::Subscribe {
+            request: EventSubscriptionRequest {
+                client: EventClientContext {
+                    client_id: EventClientId::new(b"policy-lease-test".to_vec())
+                        .expect("bounded client id"),
+                    session: EventPublicationSession::new(1).expect("nonzero session"),
+                },
+                operation_key: b"policy-lease-test".to_vec(),
+                topic: services.topic.clone(),
+                scope: services.scope.clone(),
+                include_descendant_scopes: false,
+            },
+            response,
+        })
+    };
+    application_sender
+        .send(command)
+        .await
+        .expect("queue application command");
+    let policy_without_actor =
+        timeout(Duration::from_secs(3), blobs.blob_receive_interests()).await;
+    before_loop_release.send(()).unwrap();
+    assert!(policy_without_actor.unwrap().unwrap().is_empty());
+    timeout(Duration::from_secs(10), application_poll_observer.recv())
+        .await
+        .expect("application lease poll deadline")
+        .expect("application lease polled");
+
+    {
+        let interests = vec![aster_redb_store::BlobReceiveInterest::new(
+            services.topic.clone(),
+            services.scope.clone(),
+        )];
+        timeout(
+            Duration::from_secs(3),
+            blobs.replace_blob_receive_interests(interests.clone()),
+        )
+        .await
+        .expect("Blob policy must bypass the queued subscription and active contact lease")
+        .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(3), blobs.blob_receive_interests())
+                .await
+                .unwrap()
+                .unwrap(),
+            interests
+        );
+        assert!(
+            lease_observer.try_recv().is_err(),
+            "ordinary subscription must remain blocked"
+        );
+    }
+
+    drop(blocking_lease);
+    assert_eq!(
+        timeout(Duration::from_secs(5), lease_observer.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        PolicyLeaseObservation::Application
+    );
+    shutdown_sender.send(()).await.unwrap();
+    timeout(Duration::from_secs(10), actor)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(blobs.blob_receive_interests().await.is_err());
+    fs::remove_dir_all(state).unwrap();
 }

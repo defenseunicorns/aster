@@ -883,7 +883,7 @@ pub struct SelectedBlobOptions {
 #[derive(Clone)]
 pub struct SelectedBlobHandle {
     commands: mpsc::Sender<SelectedApplicationCommand>,
-    receive_policy_commands: mpsc::Sender<SelectedBlobCommand>,
+    receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
     admission: Arc<AtomicBool>,
     identity: NodeId,
     mission_authority: NodeId,
@@ -895,8 +895,8 @@ impl SelectedBlobHandle {
         &self,
     ) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
         let (response, received) = oneshot::channel();
-        self.send(
-            SelectedBlobCommand::GetInterests { response },
+        self.send_policy(
+            BlobReceivePolicyCommand::GetInterests { response },
             received,
             "blob receive interests",
         )
@@ -904,16 +904,16 @@ impl SelectedBlobHandle {
     }
 
     /// Replaces the complete policy. Empty means receive none. Success follows
-    /// a mission database commit, live application, and completion of receive
-    /// cancellation.
+    /// a mission database commit and live policy update. Already admitted
+    /// transfers finish normally; only new admissions use the replacement.
     /// Once admitted, dropping the waiter does not cancel the replacement.
     pub async fn replace_blob_receive_interests(
         &self,
         interests: Vec<BlobReceiveInterest>,
     ) -> Result<(), ApplicationError> {
         let (response, received) = oneshot::channel();
-        self.send(
-            SelectedBlobCommand::SetInterests {
+        self.send_policy(
+            BlobReceivePolicyCommand::SetInterests {
                 interests,
                 response,
             },
@@ -925,7 +925,7 @@ impl SelectedBlobHandle {
 
     pub(crate) fn new(
         commands: mpsc::Sender<SelectedApplicationCommand>,
-        receive_policy_commands: mpsc::Sender<SelectedBlobCommand>,
+        receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
         admission: Arc<AtomicBool>,
         identity: NodeId,
         mission_authority: NodeId,
@@ -1215,6 +1215,27 @@ impl SelectedBlobHandle {
         .await
     }
 
+    async fn send_policy<T>(
+        &self,
+        command: BlobReceivePolicyCommand,
+        received: oneshot::Receiver<Result<T, ApplicationError>>,
+        operation: &'static str,
+    ) -> Result<T, ApplicationError> {
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        let permit = self
+            .receive_policy_commands
+            .reserve()
+            .await
+            .map_err(|_| actor_unavailable(operation))?;
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        permit.send(command);
+        received.await.map_err(|_| actor_unavailable(operation))?
+    }
+
     async fn send<T>(
         &self,
         command: SelectedBlobCommand,
@@ -1224,22 +1245,15 @@ impl SelectedBlobHandle {
         if !self.admission.load(Ordering::Acquire) {
             return Err(actor_unavailable(operation));
         }
-        if command.is_receive_policy() {
-            self.receive_policy_commands
-                .send(command)
-                .await
-                .map_err(|_| actor_unavailable(operation))?;
-        } else {
-            self.commands
-                .send(SelectedApplicationCommand::Blob(command))
-                .await
-                .map_err(|_| actor_unavailable(operation))?;
-        }
+        self.commands
+            .send(SelectedApplicationCommand::Blob(command))
+            .await
+            .map_err(|_| actor_unavailable(operation))?;
         received.await.map_err(|_| actor_unavailable(operation))?
     }
 }
 
-pub(crate) enum SelectedBlobCommand {
+pub(crate) enum BlobReceivePolicyCommand {
     GetInterests {
         response: oneshot::Sender<Result<Vec<BlobReceiveInterest>, ApplicationError>>,
     },
@@ -1247,6 +1261,9 @@ pub(crate) enum SelectedBlobCommand {
         interests: Vec<BlobReceiveInterest>,
         response: oneshot::Sender<Result<(), ApplicationError>>,
     },
+}
+
+pub(crate) enum SelectedBlobCommand {
     Publish {
         request: BlobPublishRequest,
         options: BlobPublishOptions,
@@ -1308,11 +1325,7 @@ pub(crate) enum SelectedBlobCommand {
     },
 }
 
-impl SelectedBlobCommand {
-    pub(crate) fn is_receive_policy(&self) -> bool {
-        matches!(self, Self::GetInterests { .. } | Self::SetInterests { .. })
-    }
-
+impl BlobReceivePolicyCommand {
     pub(crate) fn reject(self) {
         match self {
             Self::GetInterests { response } => {
@@ -1321,6 +1334,13 @@ impl SelectedBlobCommand {
             Self::SetInterests { response, .. } => {
                 let _ = response.send(Err(actor_unavailable("blob receive interests")));
             }
+        }
+    }
+}
+
+impl SelectedBlobCommand {
+    pub(crate) fn reject(self) {
+        match self {
             Self::Publish { response, .. } => {
                 _ = response.send(Err(actor_unavailable("blob publish")));
             }
@@ -1365,18 +1385,6 @@ impl SelectedBlobCommand {
 
     pub(crate) fn reject_resource_limit(self) {
         match self {
-            Self::GetInterests { response } => {
-                let _ = response.send(Err(ApplicationError::new(
-                    ApplicationErrorKind::ResourceLimit,
-                    "blob receive interests",
-                )));
-            }
-            Self::SetInterests { response, .. } => {
-                let _ = response.send(Err(ApplicationError::new(
-                    ApplicationErrorKind::ResourceLimit,
-                    "blob receive interests",
-                )));
-            }
             Self::Publish { response, .. } => {
                 _ = response.send(Err(ApplicationError::new(
                     ApplicationErrorKind::ResourceLimit,
@@ -2721,11 +2729,6 @@ impl SelectedBlobNode {
         }
         self.cleanup_abandoned_publish_streams();
         match command {
-            command @ (SelectedBlobCommand::GetInterests { .. }
-            | SelectedBlobCommand::SetInterests { .. }) => {
-                command.reject();
-                Ok(())
-            }
             SelectedBlobCommand::Publish {
                 request,
                 options,
