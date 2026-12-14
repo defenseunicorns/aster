@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Blob receive interests saved per mission, with live Rust API, agent RPC, and
+  `asterctl blob interests` commands. Removing interests cancels unmatched receives.
+
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh
   parity implementation, selected-runtime integration, and an implemented-

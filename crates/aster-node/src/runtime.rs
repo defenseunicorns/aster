@@ -112,6 +112,9 @@ use zeroize::Zeroize as _;
 #[path = "runtime/blob_progress_test.rs"]
 mod blob_progress_test;
 
+mod blob_receive_policy;
+#[cfg(test)]
+mod blob_receive_policy_test_hooks;
 pub(crate) mod blob_stream;
 #[cfg(test)]
 #[path = "runtime/convergence_test.rs"]
@@ -1138,40 +1141,54 @@ impl SourceInterestSelector {
 pub struct MutableSourceInterests {
     state: Vec<SourceInterestSelector>,
     record: Vec<SourceInterestSelector>,
-    blob: Vec<SourceInterestSelector>,
+    #[cfg(test)]
+    test_blob_policy: Option<Vec<SourceInterestSelector>>,
 }
 
 impl MutableSourceInterests {
-    /// Creates explicit State and Record selector sets; Blob remains opt-in via
-    /// [`Self::with_blob`]. Empty means receive none.
+    /// Creates explicit State and Record selector sets. Blob receive policy is
+    /// stored in the mission database through the selected Blob API.
     pub fn new(state: Vec<SourceInterestSelector>, record: Vec<SourceInterestSelector>) -> Self {
         Self {
             state,
             record,
-            blob: Vec::new(),
+            #[cfg(test)]
+            test_blob_policy: None,
         }
     }
 
-    /// Adds the explicit Blob source/content selector set.
-    ///
-    /// Selected carrier transfer uses semantic-v9 profile 5 with bounded,
-    /// receiver-checkpointed canonical streaming. Keeping this additive
-    /// preserves the semantic-v4 constructor contract; callers which
-    /// do not opt in disclose and receive no Blob identifiers.
-    pub fn with_blob(mut self, blob: Vec<SourceInterestSelector>) -> Self {
-        self.blob = blob;
+    // Contact fixtures save receive interests explicitly in their harness.
+    #[cfg(test)]
+    fn with_test_blob_policy(mut self, blob: Vec<SourceInterestSelector>) -> Self {
+        self.test_blob_policy = Some(blob);
         self
     }
 
-    fn blob_selectors(&self) -> &[SourceInterestSelector] {
-        &self.blob
+    #[cfg(test)]
+    fn seed_blob_fixture(&self, store: &Store, cache: Option<&AuthenticatedEventRouteCache>) {
+        if let Some(selectors) = self.test_blob_policy.as_ref() {
+            let interests = selectors
+                .iter()
+                .map(|selector| {
+                    assert!(!selector.include_descendant_scopes);
+                    aster_redb_store::BlobReceiveInterest::new(
+                        selector.topic.clone(),
+                        selector.scope.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            store.replace_blob_receive_interests(&interests).unwrap();
+            if let Some(cache) = cache {
+                cache.blob_receive_policy.seed_fixture(interests);
+            }
+        }
     }
 
     fn for_class(&self, class: MutableClass) -> Result<EventInterest, NodeError> {
-        let selectors = match class {
+        let selectors: &[SourceInterestSelector] = match class {
             MutableClass::State => &self.state,
             MutableClass::Record => &self.record,
-            MutableClass::Blob => &self.blob,
+            MutableClass::Blob => &[],
         };
         EventInterest::new(
             selectors
@@ -1191,19 +1208,18 @@ impl MutableSourceInterests {
 fn protected_blob_interest(
     store: &Store,
     verifier: &ReferenceEnvelopeSealer,
-    interests: &MutableSourceInterests,
+    _interests: &MutableSourceInterests,
     enabled: bool,
 ) -> Result<BlobInterest, NodeError> {
     if !enabled {
         return Ok(BlobInterest::empty());
     }
+    #[cfg(test)]
+    if CONTACT_EVENT_ROUTE_CACHE.try_with(|_| ()).is_err() {
+        _interests.seed_blob_fixture(store, None);
+    }
     let mut selectors = Vec::new();
-    for configured in interests.blob_selectors() {
-        if configured.include_descendant_scopes() {
-            return Err(NodeError::Configuration(
-                "Blob interests must use exact scopes".into(),
-            ));
-        }
+    for configured in store.blob_receive_interests()? {
         // Static initial provisioning is epoch one even before a durable rekey
         // establishes an explicit scope high-water.
         let epoch = store
@@ -4898,24 +4914,28 @@ fn ordered_iroh_carrier_outcome(error: &CarrierError, authenticated: bool) -> Co
         | CarrierError::RemoteTurnTooLarge { .. } => {
             ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)
         }
-        CarrierError::Transport(_) if authenticated => ContactOutcome::authenticated_transport(
-            ContactScope::Attempt,
-            ContactProvenance::AuthenticatedMission,
-            ContactDisposition::Reselect,
-            ContactReason::TransportInterrupted,
-        ),
+        CarrierError::TransferCancelled | CarrierError::Transport(_) if authenticated => {
+            ContactOutcome::authenticated_transport(
+                ContactScope::Attempt,
+                ContactProvenance::AuthenticatedMission,
+                ContactDisposition::Reselect,
+                ContactReason::TransportInterrupted,
+            )
+        }
         CarrierError::Timeout(_) if authenticated => ContactOutcome::authenticated_transport(
             ContactScope::Attempt,
             ContactProvenance::AuthenticatedMission,
             ContactDisposition::Reselect,
             ContactReason::TransportTimeout,
         ),
-        CarrierError::Transport(_) => ContactOutcome::pre_auth_transport(
-            ContactScope::Attempt,
-            ContactProvenance::UnauthenticatedRemote,
-            ContactDisposition::RetryLater,
-            ContactReason::TransportInterrupted,
-        ),
+        CarrierError::TransferCancelled | CarrierError::Transport(_) => {
+            ContactOutcome::pre_auth_transport(
+                ContactScope::Attempt,
+                ContactProvenance::UnauthenticatedRemote,
+                ContactDisposition::RetryLater,
+                ContactReason::TransportInterrupted,
+            )
+        }
         CarrierError::Timeout(_) => ContactOutcome::pre_auth_transport(
             ContactScope::Attempt,
             ContactProvenance::UnauthenticatedRemote,
@@ -9902,6 +9922,7 @@ struct AuthenticatedEventRouteCacheInner {
 }
 
 pub(crate) struct AuthenticatedEventRouteCache {
+    blob_receive_policy: blob_receive_policy::BlobReceivePolicy,
     // Serializes every live durable Blob source transition with the matching
     // authenticated-cache update. Lock order is policy/EventLaneGuard, this
     // lifecycle lock, Store/depot/redb, then `inner`; callers must never hold
@@ -9925,6 +9946,7 @@ pub(crate) struct AuthenticatedEventRouteCache {
 impl AuthenticatedEventRouteCache {
     fn empty(verifier: &ReferenceEnvelopeSealer) -> Self {
         Self {
+            blob_receive_policy: blob_receive_policy::BlobReceivePolicy::default(),
             blob_lifecycle: StdMutex::new(()),
             inner: StdRwLock::new(AuthenticatedEventRouteCacheInner {
                 verifier_identity: verifier.identity(),
@@ -9955,6 +9977,7 @@ impl AuthenticatedEventRouteCache {
         store: &Store,
     ) -> Result<Self, NodeError> {
         let mut cache = Self::empty(verifier);
+        cache.blob_receive_policy = blob_receive_policy::BlobReceivePolicy::load(store)?;
         cache.blob_capacity = usize::try_from(store.limits().max_items())
             .map_err(|_| NodeError::Configuration("store item limit exceeds usize".into()))?
             .checked_add(
@@ -14999,16 +15022,6 @@ fn validate_node_config_fields(
     for class in MUTABLE_V5_CLASSES {
         mutable_interests.for_class(class)?;
     }
-    if mutable_interests
-        .blob_selectors()
-        .iter()
-        .any(SourceInterestSelector::include_descendant_scopes)
-    {
-        return Err(NodeError::Configuration(
-            "Blob interests must name exact scopes; descendant scope selectors cannot bind one current content epoch"
-                .into(),
-        ));
-    }
     let allowed = peers
         .iter()
         .map(|peer| (peer.carrier.id, peer.mission))
@@ -15408,11 +15421,20 @@ impl BlobWorkerCommand {
 
 #[derive(Clone)]
 struct BlobWorkerSender {
+    policy: mpsc::Sender<SelectedBlobCommand>,
     sender: mpsc::Sender<BlobWorkerCommand>,
     priority: BlobOperationalPriorityGate,
 }
 
 fn dispatch_selected_blob_command(worker: &BlobWorkerSender, command: SelectedBlobCommand) {
+    if command.is_receive_policy() {
+        match worker.policy.try_send(command) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(command)) => command.reject_resource_limit(),
+            Err(mpsc::error::TrySendError::Closed(command)) => command.reject(),
+        }
+        return;
+    }
     let command = BlobWorkerCommand {
         command,
         _permit: worker.priority.acquire(),
@@ -16473,6 +16495,7 @@ fn spawn_node_with_shutdown_ownership(
             }
         });
     let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
+    let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
     let application_admission = Arc::new(AtomicBool::new(true));
     let transport_admission = Arc::new(match initial_transport_admission {
         InitialTransportAdmission::Open | InitialTransportAdmission::Embedded => {
@@ -16504,6 +16527,7 @@ fn spawn_node_with_shutdown_ownership(
     );
     let selected_blobs = SelectedBlobHandle::new(
         application_sender,
+        blob_policy_sender,
         application_admission.clone(),
         identity,
         mission_authority,
@@ -16544,6 +16568,7 @@ fn spawn_node_with_shutdown_ownership(
         shutdown_receiver,
         ready_sender,
     );
+    channels.blob_policy_receiver = blob_policy_receiver;
     #[cfg(unix)]
     let embedded_zeroization = if matches!(
         initial_transport_admission,
@@ -16959,6 +16984,7 @@ struct NodeActorChannels {
     automatic_iroh_event_peer: Option<NodeId>,
     automatic_iroh_event_registration: Option<mpsc::Receiver<EventAdapterRegistration>>,
     application_receiver: mpsc::Receiver<SelectedApplicationCommand>,
+    blob_policy_receiver: mpsc::Receiver<SelectedBlobCommand>,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
     control_receiver: mpsc::Receiver<SelectedControlCommand>,
@@ -17271,6 +17297,7 @@ impl NodeActorChannels {
     ) -> Self {
         Self {
             application_receiver,
+            blob_policy_receiver: mpsc::channel(1).1,
             handle_sigint: true,
             iroh_transport_enabled: true,
             prepared_iroh_port: None,
@@ -17375,6 +17402,7 @@ async fn run_node_actor_inner(
         automatic_iroh_event_peer,
         mut automatic_iroh_event_registration,
         mut application_receiver,
+        mut blob_policy_receiver,
         application_admission,
         transport_admission,
         mut control_receiver,
@@ -17491,6 +17519,8 @@ async fn run_node_actor_inner(
         )?
     });
     store.require_process_exclusive_lock()?;
+    #[cfg(test)]
+    config.mutable_interests.seed_blob_fixture(&store, None);
     #[cfg(unix)]
     {
         let store_identity = local_store_identity(&store_path)?;
@@ -18113,7 +18143,14 @@ async fn run_node_actor_inner(
         gate.observe_worker_constructed();
     }
     let (blob_worker_channel, blob_worker_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    let (blob_policy_sender, blob_policy_worker_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    let blob_policy_task = tokio::spawn(blob_receive_policy::run(
+        event_route_cache.blob_receive_policy.clone(),
+        Arc::clone(&store),
+        blob_policy_worker_receiver,
+    ));
     let blob_worker_sender = BlobWorkerSender {
+        policy: blob_policy_sender,
         sender: blob_worker_channel,
         priority: blob_operational_priority.clone(),
     };
@@ -18181,6 +18218,7 @@ async fn run_node_actor_inner(
         .last_store_metrics
         .set(Some(initial_status_metrics));
     let mut application_commands_open = true;
+    let mut blob_policy_commands_open = true;
     let mut pending_application_command = None::<SelectedApplicationCommand>;
     let mut pending_application_lease = None::<ApplicationPolicyLeaseFuture>;
     let mut control_commands_open = true;
@@ -18356,10 +18394,12 @@ async fn run_node_actor_inner(
     });
     let mut audit_progress_open = owner_ready;
     let mut audit_yield_required = false;
+    let mut blob_policy_yield_required = false;
     if owner_ready {
         loop {
             // Each audit notification yields one select turn to ordinary work.
             let audit_can_progress = !std::mem::take(&mut audit_yield_required);
+            let blob_policy_can_progress = !std::mem::take(&mut blob_policy_yield_required);
             if network_events_since_application >= NETWORK_EVENT_BUDGET
                 && pending_application_command.is_none()
                 && application_commands_open
@@ -20069,6 +20109,19 @@ async fn run_node_actor_inner(
                     tokio::task::yield_now().await;
                 }
             }
+            // A selector command may be waiting for a contact's read lease.
+            // Receive-policy updates must still reach their serial worker so
+            // they can cancel that contact's unmatched Blob receive.
+            command = blob_policy_receiver.recv(),
+                if blob_policy_commands_open && blob_policy_can_progress => {
+                match command {
+                    Some(command) => dispatch_selected_blob_command(&blob_worker_sender, command),
+                    None => blob_policy_commands_open = false,
+                }
+                network_events_since_application = 0;
+                blob_policy_yield_required = true;
+                tokio::task::yield_now().await;
+            }
             command = application_receiver.recv(),
                 if application_commands_open
                     && pending_application_command.is_none()
@@ -20138,6 +20191,7 @@ async fn run_node_actor_inner(
             }
             _ = tokio::task::yield_now(),
                 if !audit_can_progress
+                    || !blob_policy_can_progress
                     || ordered_event_contact_must_yield
                     || control_yield_required
                     || discovery_yield_required
@@ -20162,6 +20216,7 @@ async fn run_node_actor_inner(
     // page checkpoint. Join before zeroization or releasing the store owner.
     audit_progress_receiver.close();
     application_receiver.close();
+    blob_policy_receiver.close();
     control_receiver.close();
     ordered_event_contact_receiver.close();
     pending_control_lease.take();
@@ -20170,6 +20225,9 @@ async fn run_node_actor_inner(
         command.reject();
     }
     while let Ok(command) = application_receiver.try_recv() {
+        command.reject();
+    }
+    while let Ok(command) = blob_policy_receiver.try_recv() {
         command.reject();
     }
     if let Some(command) = pending_control_command.take() {
@@ -20226,6 +20284,13 @@ async fn run_node_actor_inner(
     drop(application);
     drop(state_application);
     drop(record_application);
+    if let Err(error) = blob_policy_task.await
+        && fatal_error.is_none()
+    {
+        fatal_error = Some(NodeError::Protocol(format!(
+            "Blob receive policy worker stopped: {error}"
+        )));
+    }
     if let Err(error) = blob_worker_task.await
         && fatal_error.is_none()
     {
@@ -20683,7 +20748,7 @@ fn native_iroh_carrier_open_outcome(error: &NodeError) -> ContactOutcome {
             | CarrierError::RemoteTurnTooLarge { .. } => {
                 ContactOutcome::rejected_carrier_open(ContactReason::ProtocolViolation)
             }
-            CarrierError::Transport(_) => {
+            CarrierError::TransferCancelled | CarrierError::Transport(_) => {
                 ContactOutcome::unauthenticated_carrier_open(ContactReason::TransportInterrupted)
             }
             CarrierError::Timeout(_) => {
@@ -27072,7 +27137,7 @@ async fn send_profile5_blob_direction(
     // the boxed operation.
     let transport = blob_stream::select_production_stream_transport(connection.clone())
         .map_err(profile5_blob_network_error)?;
-    let report = Box::pin(blob_stream::send_canonical_blob_profile5(
+    let result = Box::pin(blob_stream::send_canonical_blob_profile5(
         transport.as_ref(),
         Arc::clone(&store),
         guard.policy(),
@@ -27082,8 +27147,12 @@ async fn send_profile5_blob_direction(
         direction,
         nonce,
     ))
-    .await
-    .map_err(profile5_blob_network_error)?;
+    .await;
+    let report = match result {
+        Ok(report) => report,
+        Err(error) if blob_stream::is_cancelled(&error) => return Ok(()),
+        Err(error) => return Err(profile5_blob_network_error(error)),
+    };
     record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Sent)?;
     settle_blob_stream_cursor(
         &store,
@@ -27130,8 +27199,13 @@ async fn receive_profile5_blob_direction(
             let acknowledged_nonce = match (attempt_nonce, source) {
                 (None, None) => None,
                 (Some(nonce), Some(source)) => {
-                    if profile5_plan_matches_local_interest(local_interest, &source) {
-                        accepted = Some((nonce, source));
+                    let policy = contact_mutable_route_cache(verifier)?;
+                    if profile5_plan_matches_local_interest(local_interest, &source)
+                        && let Some(receive) = policy
+                            .blob_receive_policy
+                            .register_pending(&source.topic, &source.scope)
+                    {
+                        accepted = Some((nonce, source, receive));
                         Some(nonce)
                     } else {
                         None
@@ -27158,7 +27232,7 @@ async fn receive_profile5_blob_direction(
             "Blob stream plan exchange did not complete".into(),
         ));
     }
-    let Some((nonce, source)) = accepted else {
+    let Some((nonce, source, receive)) = accepted else {
         return Ok(());
     };
     local_interest
@@ -27186,19 +27260,27 @@ async fn receive_profile5_blob_direction(
     guard.check(&store)?;
     let transport = blob_stream::select_production_stream_transport(connection.clone())
         .map_err(profile5_blob_network_error)?;
-    let report = Box::pin(blob_stream::receive_canonical_blob_profile5(
-        transport.as_ref(),
-        Arc::clone(&store),
-        guard.policy(),
-        verifier,
-        mission,
-        profiles.digest,
-        direction,
-        nonce,
-        &source,
-    ))
-    .await
-    .map_err(profile5_blob_network_error)?;
+    let result = blob_stream::ACTIVE_RECEIVE
+        .scope(
+            Arc::clone(&receive),
+            Box::pin(blob_stream::receive_canonical_blob_profile5(
+                transport.as_ref(),
+                Arc::clone(&store),
+                guard.policy(),
+                verifier,
+                mission,
+                profiles.digest,
+                direction,
+                nonce,
+                &source,
+            )),
+        )
+        .await;
+    let report = match result {
+        Ok(report) => report,
+        Err(_) if receive.is_cancelled() => return Ok(()),
+        Err(error) => return Err(profile5_blob_network_error(error)),
+    };
     record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Received)?;
     guard.check(&store)
 }
@@ -33433,6 +33515,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -33688,6 +33771,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -33752,6 +33836,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let selected = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -33793,6 +33878,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -37343,6 +37429,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -37596,6 +37683,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -43625,12 +43713,9 @@ mod tests {
         let scope = Scope::new("test/runtime-contact").expect("Blob scope");
         let topic = Topic::new("opaque").expect("Blob topic");
         assert_eq!(store.active_scope_epoch(&scope).expect("scope epoch"), None);
-        let configured =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
+        let configured = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(topic.clone(), scope.clone(), false),
+        ]);
         let interest = protected_blob_interest(&store, &sealer, &configured, true)
             .expect("protected Blob interest");
         assert_eq!(interest.len(), 1);
@@ -43648,12 +43733,13 @@ mod tests {
                 .expect("ReceiveOnly Blob interest")
                 .is_empty()
         );
-        let unauthorized =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
+        let unauthorized = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(
                 Topic::new("not-granted").expect("unauthorized topic"),
                 scope,
                 false,
-            )]);
+            ),
+        ]);
         assert!(
             protected_blob_interest(&store, &sealer, &unauthorized, true)
                 .expect("unauthorized selector is omitted")
@@ -46236,6 +46322,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -46354,6 +46441,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let blobs = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -46392,6 +46480,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -46967,6 +47056,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47138,6 +47228,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47311,6 +47402,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47847,6 +47939,7 @@ mod tests {
         );
         let selected_blob = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -48792,6 +48885,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver: receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver: controls,
@@ -50491,7 +50585,7 @@ mod tests {
         let selector = SourceInterestSelector::new(topic.clone(), scope.clone(), false);
         let receiver_interests =
             MutableSourceInterests::new(vec![selector.clone()], vec![selector.clone()])
-                .with_blob(vec![selector]);
+                .with_test_blob_policy(vec![selector]);
         let source_config = NodeConfig {
             state: source_state,
             bind: source_address,
@@ -51586,12 +51680,9 @@ mod tests {
 
         let source_address = SocketAddr::from(([127, 0, 0, 1], 0));
         let receiver_address = source_address;
-        let interests =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
+        let interests = MutableSourceInterests::default().with_test_blob_policy(vec![
+            SourceInterestSelector::new(topic.clone(), scope.clone(), false),
+        ]);
         let source_config = NodeConfig {
             state: source_state.clone(),
             bind: source_address,
@@ -53660,6 +53751,7 @@ mod tests {
         write: bool,
         exercise_nonterminal_exit: bool,
         shutdown_while_blocked: bool,
+        blob_policy_while_blocked: bool,
     ) {
         use std::num::NonZeroU64;
 
@@ -53671,7 +53763,9 @@ mod tests {
             control_admin::RevocationRequest,
         };
 
-        let state = root(if shutdown_while_blocked {
+        let state = root(if blob_policy_while_blocked {
+            "blob-policy-behind-subscription"
+        } else if shutdown_while_blocked {
             "application-policy-lease-blocked-shutdown"
         } else if exercise_nonterminal_exit {
             "application-policy-lease-nonterminal-exit"
@@ -53685,10 +53779,26 @@ mod tests {
             .expect("owner-only policy-lease state");
         let services = control_test_services(if write { [0xd1; 32] } else { [0xd2; 32] });
         let policy_lock = Arc::new(RwLock::new(()));
-        let blocking_lease = policy_lock.clone().write_owned().await;
+        let blocking_lease = if blob_policy_while_blocked {
+            ApplicationPolicyLease::Read {
+                _guard: policy_lock.clone().read_owned().await,
+            }
+        } else {
+            ApplicationPolicyLease::Write {
+                _guard: policy_lock.clone().write_owned().await,
+            }
+        };
         let (application_sender, application_receiver) =
             mpsc::channel(APPLICATION_COMMAND_CAPACITY);
         let application_admission = Arc::new(AtomicBool::new(true));
+        let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+        let blobs = SelectedBlobHandle::new(
+            application_sender.clone(),
+            blob_policy_sender,
+            application_admission.clone(),
+            services.authority.identity(),
+            services.authority.mission_authority_id(),
+        );
         let (control_sender, control_receiver) = mpsc::channel(CONTROL_COMMAND_CAPACITY);
         let (ordered_event_contact_sender, ordered_event_contact_receiver) =
             mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
@@ -53723,6 +53833,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -53798,6 +53909,31 @@ mod tests {
             .await
             .expect("application lease poll deadline")
             .expect("application lease polled");
+
+        if blob_policy_while_blocked {
+            let interests = vec![aster_redb_store::BlobReceiveInterest::new(
+                services.topic.clone(),
+                services.scope.clone(),
+            )];
+            timeout(
+                Duration::from_secs(3),
+                blobs.replace_blob_receive_interests(interests.clone()),
+            )
+            .await
+            .expect("Blob policy must bypass the queued subscription and active contact lease")
+            .unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(3), blobs.blob_receive_interests())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                interests
+            );
+            assert!(
+                lease_observer.try_recv().is_err(),
+                "ordinary subscription must remain blocked"
+            );
+        }
 
         if exercise_nonterminal_exit {
             let contact = Arc::new(StalledOrderedContact::default());
@@ -53903,25 +54039,25 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_read_policy_lease_retains_fifo_position() {
-        assert_application_policy_lease_retains_fifo_position(false, false, false).await;
+        assert_application_policy_lease_retains_fifo_position(false, false, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_write_policy_lease_retains_fifo_position() {
-        assert_application_policy_lease_retains_fifo_position(true, false, false).await;
+        assert_application_policy_lease_retains_fifo_position(true, false, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_policy_lease_survives_nonterminal_scheduler_exit() {
-        assert_application_policy_lease_retains_fifo_position(false, true, false).await;
+        assert_application_policy_lease_retains_fifo_position(false, true, false, false).await;
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn application_policy_lease_shutdown_drops_blocked_waiter() {
-        assert_application_policy_lease_retains_fifo_position(false, false, true).await;
+        assert_application_policy_lease_retains_fifo_position(false, false, true, false).await;
     }
 
     #[tokio::test]
@@ -54189,6 +54325,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -55964,6 +56101,9 @@ mod tests {
         fs::remove_dir_all(state).expect("startup distinct-variant cleanup");
     }
 
+    use super::blob_receive_policy_test_hooks::Boundary as StreamBoundary;
+    include!("runtime/blob_receive_policy_tests.rs");
+
     const BLOB_CONTACT_TEST_CLIENT_CLOCK_ID: [u8; 16] = [0xb2; 16];
 
     #[allow(clippy::too_many_arguments)]
@@ -56027,6 +56167,8 @@ mod tests {
         Result<CompletedPeerContact, NodeError>,
         Result<CompletedPeerContact, NodeError>,
     ) {
+        server_interests.seed_blob_fixture(&server_store, Some(&server_cache));
+        client_interests.seed_blob_fixture(&client_store, Some(&client_cache));
         let (server_owner, server) = bind_owned_direct_test_endpoint().await;
         let (client_owner, client) = bind_owned_direct_test_endpoint().await;
         let server_policy = Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal));
@@ -56312,7 +56454,7 @@ mod tests {
             let selector =
                 || SourceInterestSelector::new(topic.clone(), source_scope.clone(), false);
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
+                .with_test_blob_policy(vec![selector()])
         };
         let source_cache = test_event_route_cache(&source_store, &source_mission);
         let receiver_cache = test_event_route_cache(&receiver_store, &receiver_mission);
@@ -56492,7 +56634,7 @@ mod tests {
                 SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false)
             };
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
+                .with_test_blob_policy(vec![selector()])
         };
         let source_cache = test_event_route_cache(&source_store, &services.member);
         let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
@@ -56650,11 +56792,9 @@ mod tests {
         let peer_interest = protected_blob_interest(
             store.as_ref(),
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .expect("canonical peer interest");
@@ -56755,11 +56895,9 @@ mod tests {
         let interested = protected_blob_interest(
             &store,
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .unwrap();
@@ -56911,11 +57049,9 @@ mod tests {
         let peer_interest = protected_blob_interest(
             &store,
             &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
+            &MutableSourceInterests::default().with_test_blob_policy(vec![
+                SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false),
+            ]),
             true,
         )
         .expect("finite peer interest");
@@ -56949,6 +57085,9 @@ mod tests {
         expire_before_promotion: bool,
         revoke_before_promotion: bool,
         cancel_pending_data: bool,
+        cancel_receive_policy: bool,
+        cancel_during_checkpoint: bool,
+        cancel_at_finish: bool,
         sender_finalization_delay_ms: Option<u64>,
         source_clock_tick_ms: u64,
         fixture_override: Option<(&'static str, u8)>,
@@ -57220,6 +57359,9 @@ mod tests {
             expire_before_promotion,
             revoke_before_promotion,
             cancel_pending_data,
+            cancel_receive_policy,
+            cancel_during_checkpoint,
+            cancel_at_finish,
             sender_finalization_delay_ms,
             source_clock_tick_ms,
             fixture_override,
@@ -57443,7 +57585,9 @@ mod tests {
         let pipeline_probe = (expire_before_promotion
             || revoke_before_promotion
             || fail_after_receives.is_some()
-            || cancel_pending_data)
+            || cancel_pending_data
+            || cancel_during_checkpoint
+            || cancel_at_finish)
             .then(|| {
                 crate::stream_pipeline::PipelineTestProbe::install(
                     crate::stream_pipeline::StreamJobId::from_bytes(receiver_job),
@@ -57788,6 +57932,17 @@ mod tests {
             None
         };
 
+        let storage_gate = (cancel_during_checkpoint || cancel_at_finish).then(|| {
+            blob_receive_policy_test_hooks::install_boundary(
+                &source_store,
+                &target_store,
+                if cancel_at_finish {
+                    StreamBoundary::ReceiveTerminal
+                } else {
+                    StreamBoundary::Checkpoint
+                },
+            )
+        });
         let sender_adapter = Arc::clone(&adapter);
         let sender_store = Arc::clone(&source_store);
         let sender_source = Arc::clone(&source);
@@ -57812,6 +57967,24 @@ mod tests {
         } else {
             tokio::spawn(sender_inner)
         };
+        let receive_policy_lease = if cancel_receive_policy {
+            target_route_cache
+                .blob_receive_policy
+                .replace(
+                    Arc::clone(&target_store),
+                    vec![aster_redb_store::BlobReceiveInterest::new(
+                        services.topic.clone(),
+                        services.scope.clone(),
+                    )],
+                )
+                .await
+                .unwrap();
+            target_route_cache
+                .blob_receive_policy
+                .register(&services.topic, &services.scope)
+        } else {
+            None
+        };
         let receiver_adapter = Arc::clone(&adapter);
         let receiver_store = Arc::clone(&target_store);
         let receiver_offer = Arc::clone(&offer);
@@ -57834,6 +58007,16 @@ mod tests {
                 (result, target_verifier)
             }),
         );
+        let receiver_inner = async move {
+            match receive_policy_lease {
+                Some(receive) => {
+                    blob_stream::ACTIVE_RECEIVE
+                        .scope(receive, receiver_inner)
+                        .await
+                }
+                None => receiver_inner.await,
+            }
+        };
         let receiver_handle = if let Some(hook) = promotion_hook {
             tokio::spawn(async move {
                 blob_stream::tests::with_native_profile5_prepromotion_hook(hook, receiver_inner)
@@ -57842,6 +58025,66 @@ mod tests {
         } else {
             tokio::spawn(receiver_inner)
         };
+
+        if let Some(gate) = storage_gate {
+            timeout(Duration::from_secs(10), gate.receiver_paused.notified())
+                .await
+                .expect("blocking checkpoint reached");
+            let setter = tokio::spawn({
+                let policy = target_route_cache.blob_receive_policy.clone();
+                let store = Arc::clone(&target_store);
+                async move { policy.replace(store, Vec::new()).await }
+            });
+            timeout(Duration::from_secs(5), async {
+                while !target_route_cache.blob_receive_policy.snapshot().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("policy switches while checkpoint is blocked");
+            if cancel_during_checkpoint {
+                assert!(
+                    !setter.is_finished(),
+                    "success must wait for the blocking commit"
+                );
+            }
+            {
+                let (released, changed) = &gate.storage_release;
+                *released.lock().unwrap() = true;
+                changed.notify_all();
+            }
+            timeout(Duration::from_secs(5), setter)
+                .await
+                .expect("setter joins outstanding commit")
+                .unwrap()
+                .unwrap();
+            let (received, _) = receiver_handle.await.unwrap();
+            assert!(received.is_err());
+            assert!(sender_handle.await.unwrap().is_err());
+            assert!(
+                target_store.get_blob(publication).unwrap().is_none(),
+                "cancelled commit must not promote"
+            );
+            let (_, checkpoint) = target_store
+                .resume_blob_upload_by_publication_id(publication_stream_id)
+                .unwrap()
+                .unwrap();
+            assert!(
+                checkpoint.durable_pack_checkpoint().is_some(),
+                "admitted database commit finishes before success"
+            );
+            drop(checkpoint);
+            let probe = pipeline_probe.as_ref().unwrap();
+            assert_eq!(probe.active_workers(), 0);
+            assert_eq!(probe.joined_workers(), probe.worker_exits());
+            blob_receive_policy_test_hooks::remove(&source_store);
+            blob_receive_policy_test_hooks::remove(&target_store);
+            drop(target_store);
+            drop(source_store);
+            fs::remove_dir_all(source_state).unwrap();
+            fs::remove_dir_all(target_state).unwrap();
+            return;
+        }
 
         if let Some(control) = pending_data_control {
             control.wait_entered().await;
@@ -57855,6 +58098,18 @@ mod tests {
             })
             .await
             .expect("native receiver map worker becomes active before cancellation");
+            if cancel_receive_policy {
+                timeout(
+                    Duration::from_secs(5),
+                    target_route_cache
+                        .blob_receive_policy
+                        .replace(Arc::clone(&target_store), Vec::new()),
+                )
+                .await
+                .expect("policy cancellation must join receiver without sender progress")
+                .unwrap();
+                assert_eq!(cancellation_probe.active_workers(), 0);
+            }
             sender_handle.abort();
             let cancelled = sender_handle
                 .await
@@ -59311,6 +59566,8 @@ mod tests {
             reconciliation_exchanges_before_defer: client_defer,
             preopen_custody_races: client_races,
         } = client_node;
+        server_interests.seed_blob_fixture(&server_store, None);
+        client_interests.seed_blob_fixture(&client_store, None);
         let server_event_route_cache = test_event_route_cache(&server_store, &server_mission);
         let client_event_route_cache = test_event_route_cache(&client_store, &client_mission);
         let server_event_inserted = Arc::new(AtomicBool::new(false));

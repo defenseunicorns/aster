@@ -736,6 +736,8 @@ impl EndpointConfig {
 /// Carrier failure at a bounded, operator-visible stage.
 #[derive(Debug)]
 pub enum CarrierError {
+    /// The peer cancelled only this transfer direction.
+    TransferCancelled,
     /// Invalid local carrier configuration.
     Configuration(String),
     /// The authenticated peer emitted bytes that violate carrier framing.
@@ -767,6 +769,7 @@ pub type IrohError = CarrierError;
 impl fmt::Display for CarrierError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TransferCancelled => write!(formatter, "transfer direction cancelled"),
             Self::Configuration(message) => write!(formatter, "carrier configuration: {message}"),
             Self::Protocol(message) => write!(formatter, "carrier protocol: {message}"),
             Self::Invariant(message) => write!(formatter, "carrier invariant: {message}"),
@@ -2687,6 +2690,26 @@ pub struct ReceiveUniTurn {
     eof: bool,
 }
 
+const TRANSFER_CANCELLED_CODE: u32 = 0x270;
+
+fn stream_write_error(error: iroh::endpoint::WriteError) -> CarrierError {
+    if matches!(error, iroh::endpoint::WriteError::Stopped(code) if code == TRANSFER_CANCELLED_CODE.into())
+    {
+        CarrierError::TransferCancelled
+    } else {
+        CarrierError::Transport(error.to_string())
+    }
+}
+
+fn stream_read_error(error: iroh::endpoint::ReadError) -> CarrierError {
+    if matches!(error, iroh::endpoint::ReadError::Reset(code) if code == TRANSFER_CANCELLED_CODE.into())
+    {
+        CarrierError::TransferCancelled
+    } else {
+        CarrierError::Transport(error.to_string())
+    }
+}
+
 const STREAM_DATA_MAGIC: &[u8; 8] = b"ASTRSD\x01\x01";
 const STREAM_CONTROL_MAGIC: &[u8; 8] = b"ASTRSC\x01\x01";
 
@@ -3312,7 +3335,7 @@ impl BoundedSendStream {
         timeout_at(self.deadline, self.stream.write_all(self.magic))
             .await
             .map_err(|_| CarrierError::Timeout("stream pair send"))?
-            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+            .map_err(stream_write_error)?;
         self.started = true;
         Ok(())
     }
@@ -3371,7 +3394,7 @@ impl BoundedSendStream {
         })
         .await
         .map_err(|_| CarrierError::Timeout("stream pair send"))?
-        .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        .map_err(stream_write_error)?;
         self.written_bytes = next;
         Ok(())
     }
@@ -3395,10 +3418,22 @@ impl BoundedSendStream {
                 self.complete = true;
                 Ok(())
             }
+            Some(code) if code == TRANSFER_CANCELLED_CODE.into() => {
+                Err(CarrierError::TransferCancelled)
+            }
             Some(code) => Err(CarrierError::Transport(format!(
                 "peer reset stream direction with code {code}"
             ))),
         }
+    }
+
+    /// Cancels this direction without closing the connection.
+    pub fn cancel(&mut self) -> Result<(), CarrierError> {
+        self.stream
+            .reset(TRANSFER_CANCELLED_CODE.into())
+            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        self.complete = true;
+        Ok(())
     }
 
     pub fn reset(&mut self) -> Result<(), CarrierError> {
@@ -3443,7 +3478,7 @@ impl BoundedReceiveStream {
         timeout_at(self.deadline, self.stream.read(output))
             .await
             .map_err(|_| CarrierError::Timeout("stream pair receive"))?
-            .map_err(|error| CarrierError::Transport(error.to_string()))
+            .map_err(stream_read_error)
     }
 
     async fn ensure_started(&mut self) -> Result<(), CarrierError> {
@@ -3523,6 +3558,15 @@ impl BoundedReceiveStream {
         }
         self.read_bytes = next;
         Ok(Some(frame))
+    }
+
+    /// Stops this direction with a recoverable transfer cancellation.
+    pub fn cancel(&mut self) -> Result<(), CarrierError> {
+        self.stream
+            .stop(TRANSFER_CANCELLED_CODE.into())
+            .map_err(|error| CarrierError::Transport(error.to_string()))?;
+        self.complete = true;
+        Ok(())
     }
 
     pub fn stop(&mut self) -> Result<(), CarrierError> {

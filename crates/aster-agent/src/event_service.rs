@@ -160,6 +160,8 @@ where
 /// rejects before this fallback handler can run.
 pub(crate) fn rejection_router() -> connectrpc::Router {
     connectrpc::Router::new()
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "GetBlobInterests", rejection_handler::<api::GetBlobInterestsRequest, api::GetBlobInterestsResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "SetBlobInterests", rejection_handler::<api::SetBlobInterestsRequest, api::SetBlobInterestsResponse>())
         .route_bidi_stream(
             APPLICATION_SERVICE_NAME,
             "GetStatus",
@@ -307,6 +309,40 @@ impl api::AsterApplicationService for AsterConnectService {
             ),
             PublicOperation::GetStatus,
         )
+    }
+
+    async fn get_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, api::GetBlobInterestsRequest>,
+    ) -> ServiceResult<api::GetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::GetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.get_interests().await
+    }
+
+    async fn set_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::SetBlobInterestsRequest>,
+    ) -> ServiceResult<api::SetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::SetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.set_interests(request.to_owned_message()).await
     }
 
     async fn inspect_blob_publication(
