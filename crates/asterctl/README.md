@@ -232,8 +232,7 @@ cat image.png | asterctl --token-file ./client.token publish \
 Keep the journal in a protected directory. It contains publication requests
 and payloads in plaintext. The CLI opens an existing journal with the selected
 client ID and does not replace it.
-If the journal is corrupt, empty, or belongs to a different client ID,
-the command fails before it reads stdin or contacts the agent. Do not
+Do not
 delete and recreate an established journal or choose a new client ID to retry
 an uncertain operation. If the journal is lost, explicit partial reconstruction into a new path is
 available:
