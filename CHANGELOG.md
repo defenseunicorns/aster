@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Removed the public replication-wire version constants and their C, Go, and Python binding APIs.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
