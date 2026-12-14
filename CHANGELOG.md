@@ -17,9 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Blob receive interests saved per mission, with live Rust API, agent RPC, and
-  `asterctl blob interests` commands. Changes gate new receives; already admitted
-  transfers finish normally.
+- Manage Blob receive interests through the Rust API, agent RPC, or
+  `asterctl blob interests`. The node saves interests in the mission database.
+  Changes apply to new transfers. Transfers that the node already accepted continue.
 
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh
