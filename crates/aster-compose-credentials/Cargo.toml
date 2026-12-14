@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+compose-btle = ["aster-agent/systemd-provider", "dep:aster-host"]
+
 [[bin]]
 name = "aster-compose-agent"
 path = "src/bin/aster-agent.rs"
@@ -22,6 +25,7 @@ path = "src/bin/aster-compose-verify.rs"
 [dependencies]
 aster-core = { version = "=0.1.0-alpha.1", path = "../aster-core", default-features = false, features = ["reference-session"] }
 aster-agent = { path = "../aster-agent", default-features = false, features = ["client", "server"] }
+aster-host = { path = "../aster-host", optional = true }
 connectrpc = { workspace = true, features = ["client"] }
 getrandom.workspace = true
 libc.workspace = true

@@ -285,7 +285,7 @@ dependencies = [
  "connectrpc",
  "connectrpc-build",
  "futures",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "http",
  "http-body-util",
  "hyper",
@@ -347,7 +347,7 @@ dependencies = [
  "aster-core",
  "bluer",
  "futures",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rustix",
  "tokio",
 ]
@@ -358,8 +358,9 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "aster-agent",
  "aster-core",
+ "aster-host",
  "connectrpc",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "libc",
  "rustix",
  "serde",
@@ -378,7 +379,7 @@ name = "aster-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aes-gcm 0.11.1",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hkdf",
  "ml-dsa",
  "ml-kem",
@@ -455,7 +456,7 @@ dependencies = [
  "aster-negentropy",
  "aster-profile",
  "aster-redb-store",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "libc",
  "redb",
  "rustix",
@@ -487,7 +488,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "aster-core",
  "aster-profile",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "redb",
  "rustix",
  "sha2",
@@ -499,7 +500,7 @@ name = "aster-systemd-credentials"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aster-core",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rustix",
  "sha2",
  "zeroize",
@@ -530,7 +531,7 @@ dependencies = [
  "aster-node",
  "clap",
  "ed25519-dalek",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rustix",
  "serde_json",
  "zeroize",
@@ -546,7 +547,7 @@ dependencies = [
  "connectrpc",
  "connectrpc-build",
  "futures",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "http",
  "libc",
  "rustix",
@@ -1100,7 +1101,7 @@ checksum = "d811ea23fdfbcce2e2d5132344d471abdb8f901ac496a0893a3df92e70525e52"
 dependencies = [
  "cpubits",
  "ctutils",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hybrid-array",
  "num-traits",
  "rand_core",
@@ -1124,7 +1125,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hybrid-array",
  "rand_core",
 ]
@@ -1425,9 +1426,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest",
@@ -1788,9 +1789,9 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "js-sys",
@@ -2006,9 +2007,9 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hybrid-array"
-version = "0.4.14"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "707114b52a152fa7bdb290cd7cd5912d9467273b6d74e21b8d81aca1f8533f6b"
+checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "ctutils",
  "subtle",
@@ -2370,7 +2371,7 @@ dependencies = [
  "derive_more",
  "ed25519-dalek",
  "futures-util",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "http",
  "ipnet",
  "iroh-base",
@@ -2415,7 +2416,7 @@ dependencies = [
  "data-encoding-macro",
  "derive_more",
  "ed25519-dalek",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "n0-error",
  "rand",
  "serde",
@@ -2515,7 +2516,7 @@ dependencies = [
  "dashmap",
  "data-encoding",
  "derive_more",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "http",
  "http-body-util",
  "hyper",
@@ -3128,7 +3129,7 @@ dependencies = [
  "bytes",
  "derive_more",
  "enum-assoc",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "identity-hash",
  "lru-slab",
  "rand",
@@ -3695,9 +3696,9 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rand"
@@ -3706,7 +3707,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7f5fa3a058cd35567ef9bfa5e75732bee0f9e4c55fa90477bef2dfcdbc4be80"
 dependencies = [
  "chacha20",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rand_core",
 ]
 
@@ -4597,7 +4598,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4813,7 +4814,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "http",
  "httparse",
  "rand",
@@ -5135,7 +5136,7 @@ version = "1.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "js-sys",
  "wasm-bindgen",
 ]

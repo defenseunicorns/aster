@@ -121,10 +121,7 @@ BUILD_ARGV = [
 
 PRODUCER_PATH = "crates/aster-node/examples/live_blob_subscription_acceptance.rs"
 RUNNER_PATH = "tools/run-selected-live-blob-subscription.py"
-CHECKER_PATH = "tools/check-selected-live-blob-subscription-receipt.py"
-TEST_PATH = "tools/test-selected-live-blob-subscription-receipt.py"
 RUNNER_SUPPORT_PATH = "tools/run-selected-live-event.py"
-CHECKER_SUPPORT_PATH = "tools/check-selected-live-event-receipt.py"
 
 ADMITTED_PATHS = tuple(
     sorted(
@@ -157,18 +154,13 @@ ADMITTED_PATHS = tuple(
             "crates/aster-redb-store/src/lib.rs",
             PRODUCER_PATH,
             RUNNER_PATH,
-            CHECKER_PATH,
-            TEST_PATH,
             RUNNER_SUPPORT_PATH,
-            CHECKER_SUPPORT_PATH,
         }
     )
 )
 TOOL_PATHS = {
     "producer": PRODUCER_PATH,
     "runner": RUNNER_PATH,
-    "checker": CHECKER_PATH,
-    "test": TEST_PATH,
 }
 
 FIXED_EXPECTED_DIRECTORIES = {
