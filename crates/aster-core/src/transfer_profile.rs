@@ -67,6 +67,7 @@ impl TransferProfileId {
 /// Selects the Blob profile which can represent one exact canonical
 /// publication for an already-authenticated semantic version.
 ///
+/// Only semantic v9 supports Blob transfer.
 #[doc(hidden)]
 pub fn blob_profile_for_canonical_shape(
     semantic_version: u16,
@@ -502,10 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn native_profile5_requires_segment_shape() {
+    fn native_profile5_shapes_are_version_scoped() {
         let total_len = 64 * 1024 * 1024;
-        let profile4_chunks = total_len / (64 * 1024);
+        let legacy_chunks = total_len / (64 * 1024);
         let profile5_segments = total_len / crate::BLOB_STREAM_SEGMENT_BYTES as u64;
+        assert_eq!(
+            blob_profile_for_canonical_shape(8, total_len, 64 * 1024, legacy_chunks),
+            None
+        );
         assert_eq!(
             blob_profile_for_canonical_shape(
                 9,
@@ -516,30 +521,30 @@ mod tests {
             Some(TransferProfileId::BlobStreamV1)
         );
         assert_eq!(
-            blob_profile_for_canonical_shape(9, total_len, 64 * 1024, profile4_chunks),
+            blob_profile_for_canonical_shape(9, total_len, 64 * 1024, legacy_chunks),
             None
         );
     }
 
     #[test]
-    fn profile4_and_profile5_size_boundaries_are_version_scoped() {
-        let profile4_max = 64 * 1024 * 1024_u64;
+    fn profile5_size_boundaries_are_version_scoped() {
+        let legacy_size = 64 * 1024 * 1024_u64;
         let profile5_max = 8 * 1024 * 1024 * 1024_u64;
         assert_eq!(
             blob_profile_for_canonical_shape(
                 8,
-                profile4_max + 1,
+                legacy_size + 1,
                 64 * 1024,
-                (profile4_max + 1).div_ceil(64 * 1024),
+                (legacy_size + 1).div_ceil(64 * 1024),
             ),
             None
         );
         assert_eq!(
             blob_profile_for_canonical_shape(
                 9,
-                profile4_max + 1,
+                legacy_size + 1,
                 crate::BLOB_STREAM_SEGMENT_BYTES as u32,
-                (profile4_max + 1).div_ceil(crate::BLOB_STREAM_SEGMENT_BYTES as u64),
+                (legacy_size + 1).div_ceil(crate::BLOB_STREAM_SEGMENT_BYTES as u64),
             ),
             Some(TransferProfileId::BlobStreamV1)
         );

@@ -46,6 +46,7 @@ fn run() -> Result<(), (u8, String)> {
         }
         args::Command::Help => return write_output(args::HELP),
         args::Command::PublishHelp => return write_output(publish::HELP),
+        args::Command::BlobHelp => return write_output(args::BLOB_HELP),
         args::Command::BlobPublishHelp => return write_output(blob_publish::HELP),
         args::Command::BlobReadHelp => return write_output(blob_read::HELP),
         args::Command::BlobStatusHelp => return write_output(blob_status::HELP),

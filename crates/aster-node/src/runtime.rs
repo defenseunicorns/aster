@@ -379,12 +379,7 @@ const EVENT_LANE_DEFER_EXCHANGE_BYTES: usize =
     2 * (DIRECTION_ONLY_PLAINTEXT_BYTES + APPLICATION_PROTECTION_OVERHEAD_BYTES);
 const EXCHANGE_FRAMES: usize = 2;
 const MIN_MUTABLE_SEMANTIC_VERSION: u16 = 4;
-const MIN_BLOB_NETWORK_SEMANTIC_VERSION: u16 = 5;
 const MIN_EVENT_BRIDGE_SEMANTIC_VERSION: u16 = 6;
-// Contact-driven pending cleanup belongs to the selected multi-range stream,
-// not the legacy v5/v6 Blob-network accounting boundary above.
-const MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION: u16 = SEMANTIC_PROTOCOL_V7;
-const _: () = assert!(MIN_BLOB_NETWORK_SEMANTIC_VERSION < MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION);
 const MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION: usize = 8;
 // Semantic v7 runs EventBridge after Event. Its selected runtime reserve proves
 // one opaque route in each direction plus both finishes; unsent routes remain
@@ -1078,8 +1073,8 @@ pub struct SourceInterestSelector {
 impl SourceInterestSelector {
     /// Creates one topic/scope selector for mutable replication.
     ///
-    /// State and Record may include descendant scopes. The selected semantic-v7/v8
-    /// profile-4 Blob lane requires an exact scope so its protected content-key proof
+    /// State and Record may include descendant scopes. The semantic-v9
+    /// Blob lane requires an exact scope so its protected content-key proof
     /// can bind one unambiguous current epoch.
     pub const fn new(topic: Topic, scope: Scope, include_descendant_scopes: bool) -> Self {
         Self {
@@ -1127,10 +1122,8 @@ impl MutableSourceInterests {
     /// Adds the explicit Blob source/content selector set.
     ///
     /// Selected carrier transfer uses semantic-v9 profile 5 with bounded,
-    /// receiver-checkpointed canonical streaming. Contacts negotiated at
-    /// semantic v7/v8 retain profile 4 compatibility: v7 is durable-only and
-    /// v8 additionally admits authenticated finite custody. Keeping this
-    /// additive preserves the semantic-v4 constructor contract; callers which
+    /// receiver-checkpointed canonical streaming. Keeping this additive
+    /// preserves the semantic-v4 constructor contract; callers which
     /// do not opt in disclose and receive no Blob identifiers.
     pub fn with_blob(mut self, blob: Vec<SourceInterestSelector>) -> Self {
         self.blob = blob;
@@ -1160,21 +1153,6 @@ impl MutableSourceInterests {
                 .collect(),
         )
     }
-}
-
-fn reject_unsupported_blob_intent(
-    semantic_version: u16,
-    interests: &MutableSourceInterests,
-) -> Result<(), NodeError> {
-    if (MIN_BLOB_NETWORK_SEMANTIC_VERSION..MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        .contains(&semantic_version)
-        && !interests.blob_selectors().is_empty()
-    {
-        return Err(NodeError::Protocol(
-            "Blob transfer intent requires authenticated semantic protocol v7 or later".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn protected_blob_interest(
@@ -8706,26 +8684,8 @@ enum Profile5BlobSourceAuthentication {
 }
 
 impl AuthenticatedBlobRouteClaim {
-    fn from_verified(
-        store: &Store,
-        verified: &ContentVerifiedBlobEnvelope,
-        sealed: &[u8],
-        projection: &BlobSourceProjection,
-        retention: BlobSourceRetention,
-        depot_completion: Option<BlobDepotCompletion>,
-    ) -> Result<Self, NodeError> {
-        Self::from_verified_with_contact_mode(
-            store,
-            verified,
-            sealed,
-            projection,
-            retention,
-            depot_completion,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn from_verified_with_contact_mode(
+    fn from_verified(
         store: &Store,
         verified: &ContentVerifiedBlobEnvelope,
         sealed: &[u8],
@@ -9293,7 +9253,6 @@ impl AuthenticatedEventRouteCache {
             ));
         }
         inner.blob_claims = claims;
-
         Ok(())
     }
 
@@ -9489,7 +9448,6 @@ impl AuthenticatedEventRouteCache {
                 ) if existing.depot_completion.is_none() && claim.depot_completion.is_some() => {
                     existing.retention = incoming;
                     existing.depot_completion = claim.depot_completion;
-
                     Ok(())
                 }
                 (BlobSourceRetention::Completed { .. }, BlobSourceRetention::Pending)
@@ -9531,7 +9489,6 @@ impl AuthenticatedEventRouteCache {
                 if existing == claim && claim.retention == BlobSourceRetention::Pending =>
             {
                 inner.blob_claims.remove(&claim.transfer_id);
-
                 Ok(())
             }
             Some(_) => Err(NodeError::Protocol(
@@ -10369,24 +10326,6 @@ fn try_authenticate_blob_source(
     .map(Some)
 }
 
-fn authenticate_blob_source(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    sealed: &[u8],
-    projection: &BlobSourceProjection,
-    retention: BlobSourceRetention,
-    startup_completions: Option<&mut BTreeMap<BlobVariantId, BlobDepotCompletion>>,
-) -> Result<AuthenticatedBlobRouteClaim, NodeError> {
-    authenticate_blob_source_with_contact_mode(
-        store,
-        verifier,
-        sealed,
-        projection,
-        retention,
-        startup_completions,
-    )
-}
-
 /// Authenticates the signed semantic publication and the independently signed
 /// physical Profile-5 pack it references. `None` means the retained source
 /// uses the legacy envelope/depot representation; `Some(false)` means this
@@ -10541,7 +10480,7 @@ pub(crate) fn cache_authenticated_profile5_blob_route_claim(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn authenticate_blob_source_with_contact_mode(
+fn authenticate_blob_source(
     store: &Store,
     verifier: &mut ReferenceEnvelopeSealer,
     sealed: &[u8],
@@ -12006,13 +11945,13 @@ fn blob_projection_fits_profile5_bound(projection: &BlobSourceProjection) -> boo
         ) == Some(TransferProfileId::BlobStreamV1)
 }
 
-fn cached_state_record_sender_snapshot(
+fn cached_mutable_sender_snapshot(
     store: &Store,
     policy: &ControlPolicySnapshot,
     verifier: &mut ReferenceEnvelopeSealer,
     class: MutableClass,
 ) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    let cache_result = match CONTACT_EVENT_ROUTE_CACHE.try_with(Arc::clone) {
+    let cache = match CONTACT_EVENT_ROUTE_CACHE.try_with(Arc::clone) {
         Ok(cache) => cache.require_binding(verifier).map(|()| cache),
         Err(_) => {
             #[cfg(not(test))]
@@ -12023,33 +11962,10 @@ fn cached_state_record_sender_snapshot(
             let result = Ok(Arc::new(AuthenticatedEventRouteCache::empty(verifier)));
             result
         }
-    };
-    let cache = cache_result.map_err(|error| {
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot cache binding", error)
-        } else {
-            error
-        }
-    })?;
-    let control_head = store.control_head().map_err(|error| {
-        let error = NodeError::from(error);
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot control head", error)
-        } else {
-            error
-        }
-    })?;
-    cache
-        .observe_control_head(verifier, control_head)
-        .map_err(|error| {
-            if class == MutableClass::Blob {
-                fatal_blob_coherence("Blob sender snapshot cache head", error)
-            } else {
-                error
-            }
-        })?;
+    }?;
+    let control_head = store.control_head()?;
+    cache.observe_control_head(verifier, control_head)?;
     let mut claims = BTreeMap::new();
-
     match class {
         MutableClass::State => {
             let projections = store.state_sender_inventory_with_policy(policy)?;
@@ -12129,46 +12045,11 @@ fn cached_state_record_sender_snapshot(
             ));
         }
     }
-    let observed_control_head = store.control_head().map_err(|error| {
-        let error = NodeError::from(error);
-        if class == MutableClass::Blob {
-            fatal_blob_coherence("Blob sender snapshot control head", error)
-        } else {
-            error
-        }
-    })?;
-    if observed_control_head != control_head {
+    if store.control_head()? != control_head {
         return Err(NodeError::EmissionPolicyChanged);
     }
-    cache
-        .observe_control_head(verifier, control_head)
-        .map_err(|error| {
-            if class == MutableClass::Blob {
-                fatal_blob_coherence("Blob sender snapshot cache head", error)
-            } else {
-                error
-            }
-        })?;
+    cache.observe_control_head(verifier, control_head)?;
     AuthenticatedMutableSenderSnapshot::new(class, claims)
-}
-
-#[cfg(test)]
-fn cached_mutable_sender_snapshot(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    verifier: &mut ReferenceEnvelopeSealer,
-    class: MutableClass,
-) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    cached_state_record_sender_snapshot(store, policy, verifier, class)
-}
-
-fn cached_mutable_sender_snapshot_for_contact(
-    store: &Store,
-    policy: &ControlPolicySnapshot,
-    verifier: &mut ReferenceEnvelopeSealer,
-    class: MutableClass,
-) -> Result<AuthenticatedMutableSenderSnapshot, NodeError> {
-    cached_state_record_sender_snapshot(store, policy, verifier, class)
 }
 
 fn mutable_inventory(
@@ -12290,25 +12171,6 @@ fn load_verified_mutable_for_peer(
         ));
     }
     Ok(sealed)
-}
-
-struct LoadedContactMutableSource {
-    bytes: Vec<u8>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn load_verified_mutable_for_contact_peer(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    snapshot: &AuthenticatedMutableSenderSnapshot,
-    id: MutableTransferId,
-    peer: NodeId,
-    commitments: &[[u8; 32]],
-    interest: MutableReceiveInterest<'_>,
-) -> Result<LoadedContactMutableSource, NodeError> {
-    let bytes =
-        load_verified_mutable_for_peer(store, verifier, snapshot, id, peer, commitments, interest)?;
-    Ok(LoadedContactMutableSource { bytes })
 }
 
 #[cfg(test)]
@@ -12595,21 +12457,9 @@ fn accept_received_mutable(
             }
         }
         MutableTransferId::Blob(_) => Err(NodeError::Protocol(
-            "Blob requires the native stream lane".into(),
+            "Blob uses a separate transfer lane".into(),
         )),
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn accept_received_mutable_for_contact(
-    store: &Store,
-    guard: &EventLaneGuard,
-    verifier: &mut ReferenceEnvelopeSealer,
-    admission: MutablePeerAdmission<'_>,
-    id: MutableTransferId,
-    bytes: &[u8],
-) -> Result<MutableApplyDisposition, NodeError> {
-    accept_received_mutable(store, guard, verifier, admission, id, bytes)
 }
 
 fn format_transfer_id(id: EventTransferId) -> String {
@@ -21818,18 +21668,6 @@ enum MutableReceiveInterest<'a> {
     StateOrRecord(&'a EventInterest),
 }
 
-enum OwnedMutableReceiveInterest {
-    StateOrRecord(EventInterest),
-}
-
-impl OwnedMutableReceiveInterest {
-    fn borrowed(&self) -> MutableReceiveInterest<'_> {
-        match self {
-            Self::StateOrRecord(interest) => MutableReceiveInterest::StateOrRecord(interest),
-        }
-    }
-}
-
 impl MutableReceiveInterest<'_> {
     fn matches(&self, topic: &Topic, scope: &Scope, _epoch: u64) -> bool {
         match self {
@@ -22049,7 +21887,6 @@ fn settle_mutable_transfer_cursor(
         ));
     }
     *expected = Some(*id.as_bytes());
-
     Ok(())
 }
 
@@ -22152,11 +21989,10 @@ fn mutable_future_reserve(
         .len()
         .checked_sub(mutable_class_index(semantic_version, class)?.saturating_add(1))
         .ok_or_else(|| NodeError::Protocol("mutable class order differs".into()))?;
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
+    let carrier_exchanges = usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7)
+        * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
+    let carrier_bytes =
+        usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7) * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = future_lanes
         .checked_mul(MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES)
         .and_then(|count| count.checked_add(future_fetch_lanes))
@@ -22204,11 +22040,10 @@ fn mutable_interest_reserve(
         .ok_or_else(|| NodeError::Protocol("mutable interest lane count overflow".into()))?;
     let fetch_lanes = remaining_classes;
     let future_interests = remaining_classes.saturating_sub(1);
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
+    let carrier_exchanges = usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7)
+        * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
+    let carrier_bytes =
+        usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7) * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = lanes
         .checked_mul(MUTABLE_LANE_FULL_GUARANTEE_EXCHANGES)
         .and_then(|count| count.checked_add(fetch_lanes))
@@ -22256,11 +22091,10 @@ fn mutable_minimal_interest_reserve(
         .checked_mul(2)
         .ok_or_else(|| NodeError::Protocol("mutable minimal lane count overflow".into()))?;
     let future_interests = remaining_classes.saturating_sub(1);
-    let carrier_exchanges =
-        usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-            * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
-    let carrier_bytes = usize::from(semantic_version >= MIN_BLOB_RANGES_STREAM_SEMANTIC_VERSION)
-        * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
+    let carrier_exchanges = usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7)
+        * BLOB_CARRIER_CONTACT_RESERVE_EXCHANGES;
+    let carrier_bytes =
+        usize::from(semantic_version >= SEMANTIC_PROTOCOL_V7) * BLOB_CARRIER_CONTACT_RESERVE_BYTES;
     let exchanges = deferred_lanes
         .checked_add(future_interests)
         .and_then(|count| count.checked_add(carrier_exchanges))
@@ -22631,12 +22465,6 @@ impl MutableFetchSettlement {
         self.pending = None;
         self.deferred_capacity = next_deferred_capacity;
         receipt.duplicates = next_duplicates;
-        if class == MutableClass::Blob && disposition == MutableApplyDisposition::DeferredCapacity {
-            receipt.blob_deferred = receipt
-                .blob_deferred
-                .checked_add(1)
-                .ok_or_else(|| NodeError::Protocol("Blob deferral count overflow".into()))?;
-        }
         Ok(acknowledgement)
     }
 
@@ -23275,37 +23103,11 @@ pub(crate) fn recover_local_blob_capacity_after_cleanup(
     custody_sample: Option<CustodySample>,
     lifecycle: &std::sync::MutexGuard<'_, ()>,
 ) -> Result<bool, NodeError> {
-    recover_blob_capacity_after_cleanup_with_visibility(
-        store,
-        verifier,
-        cache,
-        error,
-        incoming_priority,
-        content,
-        incoming_depot_chunks,
-        incoming_depot_variants,
-        custody_sample,
-        lifecycle,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recover_blob_capacity_after_cleanup_with_visibility(
-    store: &Store,
-    verifier: &ReferenceEnvelopeSealer,
-    cache: &AuthenticatedEventRouteCache,
-    error: &StoreError,
-    incoming_priority: Priority,
-    content: Option<(&Topic, &Scope, BlobId)>,
-    incoming_depot_chunks: u64,
-    incoming_depot_variants: u64,
-    custody_sample: Option<CustodySample>,
-    lifecycle: &std::sync::MutexGuard<'_, ()>,
-) -> Result<bool, NodeError> {
     let Some(target) = blob_capacity_gc_target(error) else {
         return Ok(false);
     };
     let budget = blob_capacity_recovery_budget();
+    // Depot cleanup leaves the just-rejected partial import available for retry.
     if target == BlobCapacityGcTarget::Depot {
         store.run_durable_blob_capacity_gc_for(target, budget, custody_sample)?;
     } else {
@@ -23371,7 +23173,7 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                let loaded = load_verified_mutable_for_contact_peer(
+                let loaded = load_verified_mutable_for_peer(
                     store,
                     verifier,
                     source_snapshot,
@@ -23386,7 +23188,7 @@ async fn sync_mutable_transfer_lane(
                     Frame::MutableOffer {
                         direction,
                         id,
-                        bytes: loaded.bytes,
+                        bytes: loaded,
                     },
                     receipt,
                 )
@@ -23405,9 +23207,6 @@ async fn sync_mutable_transfer_lane(
                     MutableApplyDisposition::Inserted => {}
                     MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                     MutableApplyDisposition::DeferredCapacity => {
-                        if class == MutableClass::Blob {
-                            receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                        }
                         deferred_capacity = deferred_capacity.checked_add(1).ok_or_else(|| {
                             NodeError::Protocol("mutable capacity deferral count overflow".into())
                         })?;
@@ -23427,15 +23226,13 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-                let response = {
-                    request_mission_frame(
-                        connection,
-                        mission,
-                        Frame::MutableFetch { direction, id },
-                        receipt,
-                    )
-                    .await?
-                };
+                let response = request_mission_frame(
+                    connection,
+                    mission,
+                    Frame::MutableFetch { direction, id },
+                    receipt,
+                )
+                .await?;
                 let Frame::MutableObject {
                     direction: response_direction,
                     id: received,
@@ -23453,8 +23250,7 @@ async fn sync_mutable_transfer_lane(
                     ));
                 }
                 guard.check(store)?;
-
-                let disposition = accept_received_mutable_for_contact(
+                let disposition = accept_received_mutable(
                     store,
                     guard,
                     verifier,
@@ -23471,7 +23267,6 @@ async fn sync_mutable_transfer_lane(
                     id: received,
                     disposition,
                 };
-
                 let acknowledgement =
                     request_mission_frame(connection, mission, result, receipt).await?;
                 settle_mutable_fetch_result_ack(
@@ -23488,9 +23283,6 @@ async fn sync_mutable_transfer_lane(
                     MutableApplyDisposition::Inserted => receipt.inserted += 1,
                     MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                     MutableApplyDisposition::DeferredCapacity => {
-                        if class == MutableClass::Blob {
-                            receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                        }
                         deferred_capacity = deferred_capacity.checked_add(1).ok_or_else(|| {
                             NodeError::Protocol("mutable capacity deferral count overflow".into())
                         })?;
@@ -23544,7 +23336,7 @@ async fn sync_mutable_class(
     verifier: &mut ReferenceEnvelopeSealer,
     contact: MutableClassContact<'_>,
     receipt: &mut PeerReceipt,
-) -> Result<Option<(BlobInterest, BlobInterest)>, NodeError> {
+) -> Result<(), NodeError> {
     let MutableClassContact {
         guard,
         interests,
@@ -23552,15 +23344,16 @@ async fn sync_mutable_class(
     } = contact;
     guard.check(store)?;
     let full_class = mutable_class_can_start(receipt, mission.semantic_version(), class)?;
-    let (local_interest, peer_interest) = {
-        let local = interests.for_class(class)?;
-        let peer =
-            sync_mutable_interests(connection, mission, class, &local, full_class, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::StateOrRecord(local),
-            OwnedMutableReceiveInterest::StateOrRecord(peer),
-        )
-    };
+    let local_interest = interests.for_class(class)?;
+    let peer_interest = sync_mutable_interests(
+        connection,
+        mission,
+        class,
+        &local_interest,
+        full_class,
+        receipt,
+    )
+    .await?;
     if !full_class {
         for direction in [
             EventDirection::ToSessionResponder,
@@ -23571,14 +23364,13 @@ async fn sync_mutable_class(
             )
             .await?;
         }
-        return Ok(None);
+        return Ok(());
     }
-    let source_snapshot =
-        cached_mutable_sender_snapshot_for_contact(store, guard.policy(), verifier, class)?;
+    let source_snapshot = cached_mutable_sender_snapshot(store, guard.policy(), verifier, class)?;
     let to_responder = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: peer_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&peer_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionResponder,
@@ -23608,7 +23400,7 @@ async fn sync_mutable_class(
     let to_initiator = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: local_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&local_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionInitiator,
@@ -23634,7 +23426,7 @@ async fn sync_mutable_class(
         )
         .await?;
     }
-    Ok(None)
+    Ok(())
 }
 
 fn sync_mutable_classes<'a>(
@@ -25252,7 +25044,6 @@ async fn sync_authenticated_event_session(
     };
     mark_event_contact_authenticated();
     require_event_contact_semantic_v9(contact.iroh().is_some(), mission.semantic_version())?;
-    reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&contact, &mission, handshake)?;
     #[cfg(test)]
     apply_test_preaccounted_contact_items(&mut receipt)?;
@@ -26589,8 +26380,7 @@ async fn serve_mutable_transfer_lane(
                         ));
                     }
                     check_account(receipt, request_wire_len, 4_096)?;
-
-                    let disposition = accept_received_mutable_for_contact(
+                    let disposition = accept_received_mutable(
                         store,
                         guard,
                         verifier,
@@ -26606,9 +26396,6 @@ async fn serve_mutable_transfer_lane(
                         MutableApplyDisposition::Inserted => receipt.inserted += 1,
                         MutableApplyDisposition::Duplicate => receipt.duplicates += 1,
                         MutableApplyDisposition::DeferredCapacity => {
-                            if class == MutableClass::Blob {
-                                receipt.blob_deferred = receipt.blob_deferred.saturating_add(1);
-                            }
                             deferred_offers = deferred_offers.checked_add(1).ok_or_else(|| {
                                 NodeError::Protocol(
                                     "mutable capacity deferral count overflow".into(),
@@ -26622,7 +26409,6 @@ async fn serve_mutable_transfer_lane(
                         id,
                         disposition,
                     };
-
                     Ok((response, false))
                 }
                 Frame::MutableFetch {
@@ -26635,7 +26421,7 @@ async fn serve_mutable_transfer_lane(
                 {
                     guard.check(store)?;
                     authorize_transfer_item(authorization.authorize(id), receipt, "mutable fetch")?;
-                    let loaded = load_verified_mutable_for_contact_peer(
+                    let loaded = load_verified_mutable_for_peer(
                         store,
                         verifier,
                         source_snapshot,
@@ -26644,14 +26430,13 @@ async fn serve_mutable_transfer_lane(
                         &commitments,
                         receiver_interest,
                     )?;
-
                     receipt.offered += 1;
                     fetch_settlement.begin(id)?;
                     Ok((
                         Frame::MutableObject {
                             direction,
                             id,
-                            bytes: loaded.bytes,
+                            bytes: loaded,
                         },
                         false,
                     ))
@@ -26663,7 +26448,6 @@ async fn serve_mutable_transfer_lane(
                     guard.check(store)?;
                     let acknowledgement =
                         fetch_settlement.acknowledge(frame, class, direction, receipt)?;
-
                     Ok((acknowledgement, false))
                 }
                 frame @ Frame::MutableFinish { .. } => {
@@ -26722,27 +26506,21 @@ async fn serve_mutable_class(
     verifier: &mut ReferenceEnvelopeSealer,
     contact: MutableClassContact<'_>,
     receipt: &mut PeerReceipt,
-) -> Result<Option<(BlobInterest, BlobInterest)>, NodeError> {
+) -> Result<(), NodeError> {
     let MutableClassContact {
         guard,
         interests,
         class,
     } = contact;
     guard.check(store)?;
-    let (local_interest, peer_interest) = {
-        let local = interests.for_class(class)?;
-        let peer = serve_mutable_interests(connection, mission, class, &local, receipt).await?;
-        (
-            OwnedMutableReceiveInterest::StateOrRecord(local),
-            OwnedMutableReceiveInterest::StateOrRecord(peer),
-        )
-    };
-    let source_snapshot =
-        cached_mutable_sender_snapshot_for_contact(store, guard.policy(), verifier, class)?;
+    let local_interest = interests.for_class(class)?;
+    let peer_interest =
+        serve_mutable_interests(connection, mission, class, &local_interest, receipt).await?;
+    let source_snapshot = cached_mutable_sender_snapshot(store, guard.policy(), verifier, class)?;
     let to_responder = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: local_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&local_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionResponder,
@@ -26772,7 +26550,7 @@ async fn serve_mutable_class(
     let to_initiator = DirectedMutableLane {
         guard,
         source_snapshot: &source_snapshot,
-        receiver_interest: peer_interest.borrowed(),
+        receiver_interest: MutableReceiveInterest::StateOrRecord(&peer_interest),
         semantic_version: mission.semantic_version(),
         class,
         direction: EventDirection::ToSessionInitiator,
@@ -26798,7 +26576,7 @@ async fn serve_mutable_class(
         )
         .await?;
     }
-    Ok(None)
+    Ok(())
 }
 
 fn serve_mutable_classes<'a>(
@@ -26969,7 +26747,6 @@ async fn serve_selected_event_session(
         selected_contact.iroh().is_some(),
         mission.semantic_version(),
     )?;
-    reject_unsupported_blob_intent(mission.semantic_version(), &mutable_interests)?;
     let mut receipt = authenticated_receipt(&selected_contact, &mission, handshake)?;
     #[cfg(test)]
     apply_test_preaccounted_contact_items(&mut receipt)?;
@@ -41595,25 +41372,16 @@ mod tests {
         receipt: &mut PeerReceipt,
     ) {
         for &class in mutable_classes_for_semantic(mission.semantic_version()) {
-            if mission.semantic_version() >= SEMANTIC_PROTOCOL_V9 && class == MutableClass::Blob {
+            if class == MutableClass::Blob {
                 continue;
             }
-            let (request, expected) = if class == MutableClass::Blob {
-                (
-                    Frame::BlobInterest(BlobInterest::empty()),
-                    Frame::BlobInterestReply(BlobInterest::empty()),
-                )
-            } else {
-                (
-                    Frame::MutableInterest {
-                        class,
-                        interest: EventInterest::empty(),
-                    },
-                    Frame::MutableInterestReply {
-                        class,
-                        interest: EventInterest::empty(),
-                    },
-                )
+            let request = Frame::MutableInterest {
+                class,
+                interest: EventInterest::empty(),
+            };
+            let expected = Frame::MutableInterestReply {
+                class,
+                interest: EventInterest::empty(),
             };
             assert_eq!(
                 request_mission_frame(connection, mission, request, receipt)
@@ -46550,6 +46318,10 @@ mod tests {
             blob_bytes
         );
 
+        // Delivery can finish before both nodes record the completed contact.
+        wait_for_authenticated_contacts(&source.selected_events(), 1, "prepared-port source").await;
+        wait_for_authenticated_contacts(&receiver_events, 1, "prepared-port receiver").await;
+
         let (source_receipt, receiver_receipt) =
             tokio::join!(source.shutdown(), receiver.shutdown());
         let source_receipt = source_receipt.expect("prepared-port source shutdown");
@@ -51324,7 +51096,7 @@ mod tests {
             &services.topic,
             &services.scope,
             1,
-            b"pressure pending memo fixture",
+            b"pressure pending claim fixture",
         );
         let unrelated = publish_test_blob(
             &store,
@@ -51339,44 +51111,42 @@ mod tests {
 
         let stored = store
             .get_blob(evicted)
-            .expect("memo fixture lookup")
-            .expect("memo fixture source");
+            .expect("claim fixture lookup")
+            .expect("claim fixture source");
         let route = verifier
             .verify_blob(&stored.sealed)
-            .expect("memo fixture route");
+            .expect("claim fixture route");
         let BlobContentVerification::ContentVerified {
             blob,
             manifest_bytes,
         } = verifier
             .verify_blob_content(route, &stored.sealed)
-            .expect("memo fixture content")
+            .expect("claim fixture content")
         else {
-            panic!("memo fixture lost content grant")
+            panic!("claim fixture lost content grant")
         };
         let projection = store
             .blob_source_projection(evicted)
-            .expect("memo fixture projection lookup")
-            .expect("memo fixture projection");
+            .expect("claim fixture projection lookup")
+            .expect("claim fixture projection");
         let depot_completion = store
             .blob_depot()
             .and_then(|mut depot| depot.completed_blob(&blob, &manifest_bytes))
-            .expect("memo fixture depot completion");
-
+            .expect("claim fixture depot completion");
         let mut pending_claim = AuthenticatedBlobRouteClaim::from_verified(
             &store,
             &blob,
             &stored.sealed,
             &projection.source,
             projection.retention,
-            Some(depot_completion.clone()),
+            Some(depot_completion),
         )
         .expect("synthetic pending cache claim");
         pending_claim.retention = BlobSourceRetention::Pending;
         pending_claim.depot_completion = None;
         cache
-            .insert_blob(&verifier, pending_claim.clone())
+            .insert_blob(&verifier, pending_claim)
             .expect("cache pending claim");
-
         let unrelated_stored = store
             .get_blob(unrelated)
             .expect("unrelated source lookup")
@@ -51428,7 +51198,6 @@ mod tests {
             .remove_evicted_blobs(&verifier, &[evicted], &lifecycle)
             .expect("remove exact evicted cache state");
         assert!(!cache.has_blob_claim_for_test(evicted));
-
         assert!(cache.has_blob_claim_for_test(unrelated));
 
         drop(lifecycle);
@@ -51996,7 +51765,7 @@ mod tests {
             ),
         )
         .await;
-        let server_receipt = server_task.await.expect("Blob server task");
+        let server_receipt = server_task.await.expect("server task");
         client_owner
             .shutdown()
             .await
@@ -54461,7 +54230,7 @@ mod tests {
     #[test]
     fn startup_restores_authenticated_local_finite_blob_evidence() {
         // Mutation caught: rebuilding the general local Blob cache from the
-        // contact-only durable projection silently discards authenticated
+        // contact-only view silently discards authenticated
         // finite evidence and makes legacy cleanup misclassify it as retired.
         let services = control_test_services([0xe5; 32]);
         let state = root("finite-blob-startup-cache");

@@ -1,15 +1,13 @@
 #![cfg(unix)]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::process::Command;
 
 #[cfg(target_os = "linux")]
 use std::{
+    fs,
     io::{Read as _, Write as _},
     net::TcpListener,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
 };
@@ -268,6 +266,7 @@ fn secret_targets(service: &Value) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

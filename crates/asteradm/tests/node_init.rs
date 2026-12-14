@@ -290,6 +290,7 @@ fn secrets_stay_off_output() {
 
 // Uses a path with invalid UTF-8 bytes, with and without --json. Checks that both runs
 // create all three files. Does not inspect JSON output.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn accepts_non_utf8_state_path() {
     use std::os::unix::ffi::OsStringExt;

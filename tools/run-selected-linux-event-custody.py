@@ -48,8 +48,6 @@ RUNTIME_CPUS = 1_000_000_000
 
 PRODUCER_PATH = "crates/aster-node/examples/linux_event_custody_acceptance.rs"
 RUNNER_PATH = "tools/run-selected-linux-event-custody.py"
-CHECKER_PATH = "tools/check-selected-linux-event-custody-receipt.py"
-TEST_PATH = "tools/test-selected-linux-event-custody-receipt.py"
 ADMITTED_PATHS = tuple(
     sorted(
         {
@@ -65,8 +63,6 @@ ADMITTED_PATHS = tuple(
             "crates/aster-iroh/src/lib.rs",
             "crates/aster-node/Cargo.toml",
             "crates/aster-node/src/publication_journal.rs",
-            "tools/historical/check-selected-live-event-receipt.py",
-            "tools/historical/check-selected-linux-event-custody-receipt.py",
 
             "crates/aster-node/src/application.rs",
             "crates/aster-node/src/frame.rs",
@@ -79,10 +75,7 @@ ADMITTED_PATHS = tuple(
             "crates/aster-redb-store/src/lib.rs",
             PRODUCER_PATH,
             RUNNER_PATH,
-            CHECKER_PATH,
-            TEST_PATH,
             "tools/run-selected-live-event.py",
-            "tools/check-selected-live-event-receipt.py",
         }
     )
 )

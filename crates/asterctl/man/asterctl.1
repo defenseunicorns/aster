@@ -25,48 +25,58 @@ It communicates with a running
 .B aster-agent
 over RPC.
 .SH COMMANDS
-.TP
+.PP
 .B status
+.RS 4
 Display node status. Default, if no command provided.
-.TP
+.RE
+.PP
 .B publish
+.RS 4
 Publish an Event. See
 .BR asterctl-publish (1)
-.TP
-.B blob-publish
-Publish a local file as a Blob. See
-.BR asterctl-blob-publish (1)
-.TP
-.B blob-read
-Read a Blob to a new local file. See
-.BR asterctl-blob-read (1)
-.TP
-.B blob-status
-Inspect or wait for receiver-local durable Blob publication state. See
-.BR asterctl-blob-status (1)
-.TP
+.RE
+.PP
+.B blob
+.RS 4
+Publish, read, or inspect Blobs. See
+.BR asterctl-blob (1).
+.RE
+.PP
 .BI publication-reconstruct " --journal NEW_PATH --client-id ID"
+.RS 4
 Explicit partial journal-loss recovery. Preserves retained receipts without
 inventing unsent intents or recovering application effects. Existing paths are refused.
-.TP
+.RE
+.PP
 .BI client-status " --journal PATH --client-id ID"
+.RS 4
 Observe current Event ownership without recovery or takeover.
-.TP
+.RE
+.PP
 .B query
+.RS 4
 Query stored Events. See
 .BR asterctl-query (1)
-.TP
+.RE
+.PP
 .BI subscribe " TOPIC"
+.RS 4
 Create a persistent Event subscription and print its ID. See
 .BR asterctl-subscribe (1)
-.TP
+.RE
+.PP
 .B subscriptions
+.RS 4
 List Event subscriptions. See
 .BR asterctl-subscriptions (1)
-.TP
+.RE
+.PP
 .BI unsubscribe " SUBSCRIPTION_ID"
+.RS 4
 Remove an Event subscription. See
 .BR asterctl-unsubscribe (1)
+.RE
 .SH OPTION SYNTAX
 Long options with values accept both
 .B \-\-name value
@@ -122,12 +132,12 @@ with publication-recover and publication-retry. Acknowledge applied results
 with publication-ack. Retry, acknowledgement, and explicit publication-abandon
 take \-\-sequence N. Initialization is local and requires no token.
 .SH OPERATION KEYS
-Blob-publish and subscribe require
+Blob publish and subscribe require
 .BR "\-\-operation\-key KEY|auto" .
 Use an explicit key or auto to generate one.
 For retries, use the actual key from the previous attempt and the same request.
 .SH OUTPUT
-Results go to stdout. 
+Results go to stdout.
 Diagnostics go to stderr.
 .SH EXIT STATUS
 .TP
@@ -142,9 +152,7 @@ Command failed.
 Invalid command-line arguments.
 .SH SEE ALSO
 .BR asterctl-publish (1),
-.BR asterctl-blob-publish (1),
-.BR asterctl-blob-read (1),
-.BR asterctl-blob-status (1),
+.BR asterctl-blob (1),
 .BR asterctl-query (1),
 .BR asterctl-subscribe (1),
 .BR asterctl-subscriptions (1),
