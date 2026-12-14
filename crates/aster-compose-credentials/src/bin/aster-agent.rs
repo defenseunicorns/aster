@@ -14,13 +14,18 @@ use aster_agent::runtime::run_customer_agent_with_credentials_and_btle_provider_
 use aster_agent::{
     ClientToken,
     config::ValidatedComposeAgentConfig,
-    credentials::{CredentialGeneration, CredentialReason, StartupCredentials},
-    runtime::{AgentExit, AgentRuntimeError, AgentSignal, wait_for_retained_runtime_cleanup},
+    credentials::{CredentialGeneration, StartupCredentials},
+    runtime::{AgentExit, wait_for_retained_runtime_cleanup},
 };
 #[cfg(not(feature = "compose-btle"))]
 use aster_agent::{
     config::validate_compose_config_bytes,
     runtime::{TokenReloadPolicy, run_customer_agent_with_credentials},
+};
+#[cfg(any(not(feature = "compose-btle"), target_os = "linux"))]
+use aster_agent::{
+    credentials::CredentialReason,
+    runtime::{AgentRuntimeError, AgentSignal},
 };
 #[cfg(feature = "compose-btle")]
 use aster_compose_credentials::ComposeBtleRosterCredentialLoader;
@@ -73,6 +78,12 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             check_btle_roster_source(&config)?;
             Ok(None)
         }
+        #[cfg(all(feature = "compose-btle", not(target_os = "linux")))]
+        Invocation::Run(path) => {
+            load_digest_bound_config(&path)?;
+            Err("BTLE Compose requires Linux".into())
+        }
+        #[cfg(any(not(feature = "compose-btle"), target_os = "linux"))]
         Invocation::Run(path) => {
             let config = load_digest_bound_config(&path)?;
             let signals = translated_signals()?;
@@ -98,9 +109,6 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
                 || Ok(ComposeBtleRosterCredentialLoader::new()),
             )
             .await?;
-            #[cfg(all(feature = "compose-btle", not(target_os = "linux")))]
-            return Err("BTLE Compose requires Linux".into());
-            #[cfg(any(not(feature = "compose-btle"), target_os = "linux"))]
             Ok(Some(exit))
         }
     }
@@ -253,7 +261,7 @@ const fn exit_code(exit: AgentExit) -> u8 {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(not(feature = "compose-btle"), target_os = "linux")))]
 fn translated_signals() -> Result<tokio::sync::mpsc::Receiver<AgentSignal>, BoxError> {
     use tokio::signal::unix::{SignalKind, signal};
 
@@ -364,7 +372,7 @@ mod tests {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), any(not(feature = "compose-btle"), target_os = "linux")))]
 fn translated_signals() -> Result<tokio::sync::mpsc::Receiver<AgentSignal>, BoxError> {
     let (sender, receiver) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
