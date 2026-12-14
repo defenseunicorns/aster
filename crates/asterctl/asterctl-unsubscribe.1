@@ -16,9 +16,12 @@ asterctl-unsubscribe \- remove an Event subscription
 Remove an Event subscription. Use the subscription ID returned by subscribe
 or listed by subscriptions.
 .PP
-Use the saved UUID and default journal, or select the subscription owner with
-\-\-client\-id and \-\-journal. See asterctl(1) for default paths.
-Recovery precedes mutation; a fenced incarnation cannot change subscriptions.
+The command uses the saved UUID and default journal.
+Use \-\-client\-id to select a different subscription owner
+and \-\-journal to select a journal path.
+See asterctl(1) for default paths.
+The command recovers the client session before it changes subscriptions.
+The server rejects changes from a session that another session has replaced.
 .SH OUTPUT
 Prints "Subscription removed" or "Subscription already absent" to stdout.
 Both outcomes succeed.

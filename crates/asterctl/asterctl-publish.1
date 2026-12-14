@@ -109,13 +109,13 @@ Requires an empty payload and cannot be combined with
 Default: false.
 .TP
 .BI \-\-journal " PATH"
-Override the default journal path. A missing journal is initialized on first use.
+Override the default journal path. If the journal is absent, the command creates it.
 The parent directory of an explicit path must already exist.
-Existing journals must match the selected client ID and are not replaced.
+The CLI opens an existing journal only if its client ID matches. It does not replace the journal.
 See asterctl(1) for default paths.
 .TP
 .BI \-\-client\-id " ID"
-Override the saved UUID with a UTF-8 application identity of 1\(en64 bytes.
+Override the saved UUID with a client ID of 1\(en64 UTF-8 bytes.
 This option does not change the saved UUID.
 .SH RECOVERY
 Use publication-recover to reconcile uncertain operations.

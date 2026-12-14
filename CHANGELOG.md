@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Replaced required `asterctl` Event identity and journal arguments with a saved UUID v4 and per-endpoint journal defaults.
+- `asterctl` uses a saved UUID v4 and selects a journal for each client ID and agent address by default.
 
 ### Removed
 
-- Removed `asterctl publication-init`; ordinary Event operations create missing default and explicitly selected journals.
+- Removed `asterctl publication-init`. Event commands create missing journals on first use, including paths set with `--journal`.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added

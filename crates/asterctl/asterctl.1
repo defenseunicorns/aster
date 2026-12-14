@@ -119,13 +119,17 @@ is required to run a command; they cannot be used together.
 The CLI saves a UUID v4 in $XDG_DATA_HOME/aster/asterctl/client-id.
 The default journal is
 $XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
-Unset or empty XDG variables use $HOME/.local/share and $HOME/.local/state.
-Publish, subscribe, unsubscribe, and client-status initialize a missing
-journal on first use, including explicit paths. Recovery commands reuse existing state.
+If an XDG variable is unset, empty, or relative, the CLI uses its HOME-based default:
+$HOME/.local/share for data and $HOME/.local/state for journals.
+The publish, subscribe, unsubscribe, and client-status commands create missing
+journals on first use, including paths set with \-\-journal.
+Recovery commands require the existing journal.
+Use publication-reconstruct to recover available results into a new journal after journal loss.
 .PP
 Use \-\-client\-id ID to override the saved UUID without changing its file.
-IDs accept 1\(en64 UTF-8 bytes. UUID v4 directory names remain unchanged.
-Other IDs use id- followed by hexadecimal UTF-8 bytes.
+An explicit ID can contain 1\(en64 UTF-8 bytes.
+For a lowercase UUID v4, the directory name is the UUID.
+For other IDs, the directory name is id- followed by the hexadecimal encoding of the ID bytes.
 Use \-\-journal PATH to select an explicit journal. Its parent directory
 must already exist. Reuse the same identity for an existing journal.
 .PP
