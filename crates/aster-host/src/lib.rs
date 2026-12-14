@@ -15,8 +15,9 @@ pub use discovery_credentials::{
     ActiveDiscoveryCredentialAuthority, BTLE_AUTHORITY_LOCK_PATH,
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialAdapterParts,
     DiscoveryCredentialArtifactProvider, DiscoveryCredentialError,
-    DiscoveryCredentialMaterialParts, PreparedDiscoveryCredential, TrustedClock,
-    TrustedClockLeaseGuard, TrustedClockSample, prepare_discovery_credential,
+    DiscoveryCredentialMaterialParts, MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES,
+    PreparedDiscoveryCredential, TrustedClock, TrustedClockLeaseGuard, TrustedClockSample,
+    prepare_discovery_credential,
 };
 #[cfg(target_os = "linux")]
 pub use discovery_credentials::{

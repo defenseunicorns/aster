@@ -64,7 +64,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build OCI evidence and Docker-loadable archives
-        timeout-minutes: 35
+        timeout-minutes: 45
         run: |
           mkdir -p target/compose-release
           docker buildx build --builder ${{ steps.buildx.outputs.name }} --pull=false --platform ${{ matrix.platform }} --provenance=mode=max \
@@ -83,6 +83,19 @@ jobs:
           docker buildx build --builder ${{ steps.buildx.outputs.name }} --pull=false --platform ${{ matrix.platform }} --provenance=mode=max \
             --build-arg SOURCE_DATE_EPOCH=946684800 \
             --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+            --file docker/compose-agent/Dockerfile.agent-btle \
+            --tag "aster-compose-agent-btle:${GITHUB_SHA}-${{ matrix.arch }}" \
+            --metadata-file target/compose-release/btle-agent-build-metadata.json \
+            --output type=oci,oci-artifact=true,dest=target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.oci .
+          docker buildx build --builder ${{ steps.buildx.outputs.name }} --pull=false --platform ${{ matrix.platform }} --provenance=false \
+            --build-arg SOURCE_DATE_EPOCH=946684800 \
+            --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+            --file docker/compose-agent/Dockerfile.agent-btle \
+            --tag "aster-compose-agent-btle:${GITHUB_SHA}-${{ matrix.arch }}" \
+            --output type=docker,dest=target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.docker.tar .
+          docker buildx build --builder ${{ steps.buildx.outputs.name }} --pull=false --platform ${{ matrix.platform }} --provenance=mode=max \
+            --build-arg SOURCE_DATE_EPOCH=946684800 \
+            --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
             --file docker/compose-agent/Dockerfile.admin \
             --tag "aster-compose-admin:${GITHUB_SHA}-${{ matrix.arch }}" \
             --metadata-file target/compose-release/admin-build-metadata.json \
@@ -98,8 +111,10 @@ jobs:
         timeout-minutes: 5
         run: |
           agent_digest=$(jq -er '."containerimage.digest"' target/compose-release/agent-build-metadata.json)
+          btle_agent_digest=$(jq -er '."containerimage.digest"' target/compose-release/btle-agent-build-metadata.json)
           admin_digest=$(jq -er '."containerimage.digest"' target/compose-release/admin-build-metadata.json)
           agent_config_digest=$(tar -xOf target/compose-release/aster-compose-agent-${{ matrix.arch }}.docker.tar manifest.json | jq -er 'if length == 1 and (.[0].Config | test("^blobs/sha256/[0-9a-f]{64}$")) then (.[0].Config | sub("^blobs/sha256/"; "sha256:")) else error("invalid Docker archive manifest") end')
+          btle_agent_config_digest=$(tar -xOf target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.docker.tar manifest.json | jq -er 'if length == 1 and (.[0].Config | test("^blobs/sha256/[0-9a-f]{64}$")) then (.[0].Config | sub("^blobs/sha256/"; "sha256:")) else error("invalid Docker archive manifest") end')
           admin_config_digest=$(tar -xOf target/compose-release/aster-compose-admin-${{ matrix.arch }}.docker.tar manifest.json | jq -er 'if length == 1 and (.[0].Config | test("^blobs/sha256/[0-9a-f]{64}$")) then (.[0].Config | sub("^blobs/sha256/"; "sha256:")) else error("invalid Docker archive manifest") end')
           python3 tools/inspect_aster_compose_oci.py \
             --profile agent \
@@ -108,6 +123,13 @@ jobs:
             --expected-digest "$agent_digest" \
             --expected-config-digest "$agent_config_digest" \
             --result-file target/compose-release/agent-inspection.json
+          python3 tools/inspect_aster_compose_oci.py \
+            --profile btle-agent \
+            --architecture "${{ matrix.arch }}" \
+            --archive target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.oci \
+            --expected-digest "$btle_agent_digest" \
+            --expected-config-digest "$btle_agent_config_digest" \
+            --result-file target/compose-release/btle-agent-inspection.json
           python3 tools/inspect_aster_compose_oci.py \
             --profile admin \
             --architecture "${{ matrix.arch }}" \
@@ -127,6 +149,15 @@ jobs:
             *) exit 1 ;;
           esac
           printf '%s\n' "$agent_image_id" > "$RUNNER_TEMP/agent-image-id"
+          docker image load --input target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.docker.tar
+          btle_agent_image_id=$(docker image inspect --format '{{.Id}}' "aster-compose-agent-btle:${GITHUB_SHA}-${{ matrix.arch }}")
+          btle_agent_config_digest=$(jq -er '.config_digest' target/compose-release/btle-agent-inspection.json)
+          btle_agent_manifest_digest=$(jq -er '.manifest_digest' target/compose-release/btle-agent-inspection.json)
+          case "$btle_agent_image_id" in
+            "$btle_agent_config_digest"|"$btle_agent_manifest_digest") ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' "$btle_agent_image_id" > "$RUNNER_TEMP/btle-agent-image-id"
           docker image load --input target/compose-release/aster-compose-admin-${{ matrix.arch }}.docker.tar
           admin_image_id=$(docker image inspect --format '{{.Id}}' "aster-compose-admin:${GITHUB_SHA}-${{ matrix.arch }}")
           admin_config_digest=$(jq -er '.config_digest' target/compose-release/admin-inspection.json)
@@ -147,12 +178,18 @@ jobs:
           cargo cyclonedx --format json --spec-version 1.5 --describe binaries \
             --manifest-path crates/asterctl/Cargo.toml
           agent_digest=$(jq -er '."containerimage.digest"' target/compose-release/agent-build-metadata.json)
+          btle_agent_digest=$(jq -er '."containerimage.digest"' target/compose-release/btle-agent-build-metadata.json)
           admin_digest=$(jq -er '."containerimage.digest"' target/compose-release/admin-build-metadata.json)
           install -m 0444 crates/aster-compose-credentials/aster-compose-agent_bin.cdx.json target/compose-release/
           install -m 0444 crates/aster-compose-credentials/aster-compose-healthcheck_bin.cdx.json target/compose-release/
           install -m 0444 crates/aster-compose-credentials/aster-compose-credential-admin_bin.cdx.json target/compose-release/
           install -m 0444 crates/aster-compose-credentials/aster-compose-verify_bin.cdx.json target/compose-release/
           install -m 0444 crates/asterctl/asterctl_bin.cdx.json target/compose-release/
+          cargo cyclonedx --format json --spec-version 1.5 --describe binaries \
+            --features compose-btle \
+            --manifest-path crates/aster-compose-credentials/Cargo.toml
+          install -m 0444 crates/aster-compose-credentials/aster-compose-agent_bin.cdx.json target/compose-release/aster-compose-agent-btle_bin.cdx.json
+          install -m 0444 crates/aster-compose-credentials/aster-compose-healthcheck_bin.cdx.json target/compose-release/aster-compose-healthcheck-btle_bin.cdx.json
           bind_sbom() {
             sbom=$1
             binary=$2
@@ -172,6 +209,8 @@ jobs:
           }
           bind_sbom target/compose-release/aster-compose-agent_bin.cdx.json aster-compose-agent "$agent_digest"
           bind_sbom target/compose-release/aster-compose-healthcheck_bin.cdx.json aster-compose-healthcheck "$agent_digest"
+          bind_sbom target/compose-release/aster-compose-agent-btle_bin.cdx.json aster-compose-agent "$btle_agent_digest"
+          bind_sbom target/compose-release/aster-compose-healthcheck-btle_bin.cdx.json aster-compose-healthcheck "$btle_agent_digest"
           bind_sbom target/compose-release/aster-compose-credential-admin_bin.cdx.json aster-compose-credential-admin "$admin_digest"
           bind_sbom target/compose-release/aster-compose-verify_bin.cdx.json aster-compose-verify "$admin_digest"
           bind_sbom target/compose-release/asterctl_bin.cdx.json asterctl "$admin_digest"
@@ -181,9 +220,17 @@ jobs:
         run: |
           cp docker/compose-agent/compose.yaml target/compose-release/compose.yaml
           cp docker/compose-agent/compose.remote-mesh.yaml target/compose-release/compose.remote-mesh.yaml
+          cp docker/compose-agent/compose.btle.yaml target/compose-release/compose.btle.yaml
+          cp docker/compose-agent/aster-compose-btle.apparmor target/compose-release/aster-compose-btle.apparmor
+          cp debian/aster-bluez.conf target/compose-release/aster-bluez.conf
+          cp debian/aster.tmpfiles target/compose-release/aster.tmpfiles
           cp docker/compose-agent/agent.example.json target/compose-release/agent.example.json
           compose_digest=$(sha256sum docker/compose-agent/compose.yaml | cut -d' ' -f1)
           remote_mesh_digest=$(sha256sum docker/compose-agent/compose.remote-mesh.yaml | cut -d' ' -f1)
+          btle_compose_digest=$(sha256sum docker/compose-agent/compose.btle.yaml | cut -d' ' -f1)
+          btle_apparmor_digest=$(sha256sum docker/compose-agent/aster-compose-btle.apparmor | cut -d' ' -f1)
+          btle_dbus_digest=$(sha256sum debian/aster-bluez.conf | cut -d' ' -f1)
+          btle_tmpfiles_digest=$(sha256sum debian/aster.tmpfiles | cut -d' ' -f1)
           {
             printf 'schema=aster-compose-image-release/v2\n'
             printf 'source_revision=%s\n' "$GITHUB_SHA"
@@ -191,6 +238,10 @@ jobs:
             printf 'runner_architecture=%s\n' "$RUNNER_ARCH"
             printf 'compose_sha256=%s\n' "$compose_digest"
             printf 'remote_mesh_sha256=%s\n' "$remote_mesh_digest"
+            printf 'btle_compose_sha256=%s\n' "$btle_compose_digest"
+            printf 'btle_apparmor_sha256=%s\n' "$btle_apparmor_digest"
+            printf 'btle_dbus_sha256=%s\n' "$btle_dbus_digest"
+            printf 'btle_tmpfiles_sha256=%s\n' "$btle_tmpfiles_digest"
             docker version --format 'docker_client={{.Client.Version}}'
             docker buildx version
             rustc -Vv
@@ -203,8 +254,13 @@ jobs:
         run: |
           compose_digest=$(sha256sum docker/compose-agent/compose.yaml | cut -d' ' -f1)
           remote_mesh_digest=$(sha256sum docker/compose-agent/compose.remote-mesh.yaml | cut -d' ' -f1)
+          btle_compose_digest=$(sha256sum docker/compose-agent/compose.btle.yaml | cut -d' ' -f1)
+          btle_apparmor_digest=$(sha256sum docker/compose-agent/aster-compose-btle.apparmor | cut -d' ' -f1)
+          btle_dbus_digest=$(sha256sum debian/aster-bluez.conf | cut -d' ' -f1)
+          btle_tmpfiles_digest=$(sha256sum debian/aster.tmpfiles | cut -d' ' -f1)
           config_template_digest=$(sha256sum docker/compose-agent/agent.example.json | cut -d' ' -f1)
           agent_tag="aster-compose-agent:${GITHUB_SHA}-${{ matrix.arch }}"
+          btle_agent_tag="aster-compose-agent-btle:${GITHUB_SHA}-${{ matrix.arch }}"
           admin_tag="aster-compose-admin:${GITHUB_SHA}-${{ matrix.arch }}"
           jq -n \
             --arg schema 'aster-compose-image-release/v2' \
@@ -215,6 +271,11 @@ jobs:
             --arg agent_config_digest "$(jq -er '.config_digest' target/compose-release/agent-inspection.json)" \
             --arg agent_docker_image_id "$(cat "$RUNNER_TEMP/agent-image-id")" \
             --arg agent_tag "$agent_tag" \
+            --arg btle_agent_oci_digest "$(jq -er '.oci_digest' target/compose-release/btle-agent-inspection.json)" \
+            --arg btle_agent_manifest_digest "$(jq -er '.manifest_digest' target/compose-release/btle-agent-inspection.json)" \
+            --arg btle_agent_config_digest "$(jq -er '.config_digest' target/compose-release/btle-agent-inspection.json)" \
+            --arg btle_agent_docker_image_id "$(cat "$RUNNER_TEMP/btle-agent-image-id")" \
+            --arg btle_agent_tag "$btle_agent_tag" \
             --arg admin_oci_digest "$(jq -er '.oci_digest' target/compose-release/admin-inspection.json)" \
             --arg admin_manifest_digest "$(jq -er '.manifest_digest' target/compose-release/admin-inspection.json)" \
             --arg admin_config_digest "$(jq -er '.config_digest' target/compose-release/admin-inspection.json)" \
@@ -222,9 +283,13 @@ jobs:
             --arg admin_tag "$admin_tag" \
             --arg compose_sha256 "$compose_digest" \
             --arg remote_mesh_sha256 "$remote_mesh_digest" \
+            --arg btle_compose_sha256 "$btle_compose_digest" \
+            --arg btle_apparmor_sha256 "$btle_apparmor_digest" \
+            --arg btle_dbus_sha256 "$btle_dbus_digest" \
+            --arg btle_tmpfiles_sha256 "$btle_tmpfiles_digest" \
             --arg config_template_sha256 "$config_template_digest" \
             --arg arch "${{ matrix.arch }}" \
-            '{schema:$schema,source_revision:$source_revision,architecture:$architecture,images:{agent:{oci_index_digest:$agent_oci_digest,manifest_digest:$agent_manifest_digest,config_digest:$agent_config_digest,docker_image_id:$agent_docker_image_id,transport_tag:$agent_tag,oci:("aster-compose-agent-"+$arch+".oci"),docker:("aster-compose-agent-"+$arch+".docker.tar"),sbom_set:["aster-compose-agent_bin.cdx.json","aster-compose-healthcheck_bin.cdx.json"]},admin:{oci_index_digest:$admin_oci_digest,manifest_digest:$admin_manifest_digest,config_digest:$admin_config_digest,docker_image_id:$admin_docker_image_id,transport_tag:$admin_tag,oci:("aster-compose-admin-"+$arch+".oci"),docker:("aster-compose-admin-"+$arch+".docker.tar"),sbom_set:["aster-compose-credential-admin_bin.cdx.json","aster-compose-verify_bin.cdx.json","asterctl_bin.cdx.json"]}},compose:{file:"compose.yaml",sha256:$compose_sha256,remote_mesh_override:{file:"compose.remote-mesh.yaml",sha256:$remote_mesh_sha256},config_template:{file:"agent.example.json",sha256:$config_template_sha256}}}' \
+            '{schema:$schema,source_revision:$source_revision,architecture:$architecture,images:{agent:{oci_index_digest:$agent_oci_digest,manifest_digest:$agent_manifest_digest,config_digest:$agent_config_digest,docker_image_id:$agent_docker_image_id,transport_tag:$agent_tag,oci:("aster-compose-agent-"+$arch+".oci"),docker:("aster-compose-agent-"+$arch+".docker.tar"),sbom_set:["aster-compose-agent_bin.cdx.json","aster-compose-healthcheck_bin.cdx.json"]},btle_agent:{oci_index_digest:$btle_agent_oci_digest,manifest_digest:$btle_agent_manifest_digest,config_digest:$btle_agent_config_digest,docker_image_id:$btle_agent_docker_image_id,transport_tag:$btle_agent_tag,oci:("aster-compose-agent-btle-"+$arch+".oci"),docker:("aster-compose-agent-btle-"+$arch+".docker.tar"),sbom_set:["aster-compose-agent-btle_bin.cdx.json","aster-compose-healthcheck-btle_bin.cdx.json"]},admin:{oci_index_digest:$admin_oci_digest,manifest_digest:$admin_manifest_digest,config_digest:$admin_config_digest,docker_image_id:$admin_docker_image_id,transport_tag:$admin_tag,oci:("aster-compose-admin-"+$arch+".oci"),docker:("aster-compose-admin-"+$arch+".docker.tar"),sbom_set:["aster-compose-credential-admin_bin.cdx.json","aster-compose-verify_bin.cdx.json","asterctl_bin.cdx.json"]}},compose:{file:"compose.yaml",sha256:$compose_sha256,remote_mesh_override:{file:"compose.remote-mesh.yaml",sha256:$remote_mesh_sha256},btle_override:{file:"compose.btle.yaml",sha256:$btle_compose_sha256,apparmor:{file:"aster-compose-btle.apparmor",sha256:$btle_apparmor_sha256},dbus_policy:{file:"aster-bluez.conf",sha256:$btle_dbus_sha256},tmpfiles:{file:"aster.tmpfiles",sha256:$btle_tmpfiles_sha256}},config_template:{file:"agent.example.json",sha256:$config_template_sha256}}}' \
             > target/compose-release/release-manifest.json
           cd target/compose-release
           sha256sum ./* > SHA256SUMS
@@ -234,15 +299,20 @@ jobs:
         timeout-minutes: 5
         run: |
           agent_digest=$(jq -er '.images.agent.oci_index_digest' target/compose-release/release-manifest.json)
+          btle_agent_digest=$(jq -er '.images.btle_agent.oci_index_digest' target/compose-release/release-manifest.json)
           admin_digest=$(jq -er '.images.admin.oci_index_digest' target/compose-release/release-manifest.json)
           agent_config_digest=$(jq -er '.images.agent.config_digest' target/compose-release/release-manifest.json)
+          btle_agent_config_digest=$(jq -er '.images.btle_agent.config_digest' target/compose-release/release-manifest.json)
           admin_config_digest=$(jq -er '.images.admin.config_digest' target/compose-release/release-manifest.json)
           artifact_args=()
           for artifact in \
             target/compose-release/agent-build-metadata.json \
+            target/compose-release/btle-agent-build-metadata.json \
             target/compose-release/admin-build-metadata.json \
             target/compose-release/aster-compose-agent_bin.cdx.json \
             target/compose-release/aster-compose-healthcheck_bin.cdx.json \
+            target/compose-release/aster-compose-agent-btle_bin.cdx.json \
+            target/compose-release/aster-compose-healthcheck-btle_bin.cdx.json \
             target/compose-release/aster-compose-credential-admin_bin.cdx.json \
             target/compose-release/aster-compose-verify_bin.cdx.json \
             target/compose-release/asterctl_bin.cdx.json \
@@ -250,8 +320,13 @@ jobs:
             target/compose-release/THIRD_PARTY_NOTICES.md \
             target/compose-release/compose.yaml \
             target/compose-release/compose.remote-mesh.yaml \
+            target/compose-release/compose.btle.yaml \
+            target/compose-release/aster-compose-btle.apparmor \
+            target/compose-release/aster-bluez.conf \
+            target/compose-release/aster.tmpfiles \
             target/compose-release/agent.example.json \
             target/compose-release/agent-inspection.json \
+            target/compose-release/btle-agent-inspection.json \
             target/compose-release/admin-inspection.json \
             target/compose-release/release-manifest.json \
             target/compose-release/BUILD-PROVENANCE.txt \
@@ -265,6 +340,13 @@ jobs:
             --archive target/compose-release/aster-compose-agent-${{ matrix.arch }}.oci \
             --expected-digest "$agent_digest" \
             --expected-config-digest "$agent_config_digest" \
+            "${artifact_args[@]}"
+          python3 tools/inspect_aster_compose_oci.py \
+            --profile btle-agent \
+            --architecture "${{ matrix.arch }}" \
+            --archive target/compose-release/aster-compose-agent-btle-${{ matrix.arch }}.oci \
+            --expected-digest "$btle_agent_digest" \
+            --expected-config-digest "$btle_agent_config_digest" \
             "${artifact_args[@]}"
           python3 tools/inspect_aster_compose_oci.py \
             --profile admin \

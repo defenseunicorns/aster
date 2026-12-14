@@ -13,7 +13,10 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-use aster_agent::runtime::run_customer_agent_with_credentials_and_btle_factory;
+use aster_agent::runtime::{
+    run_customer_agent_with_credentials_and_btle_factory,
+    run_customer_agent_with_credentials_and_btle_provider_factory,
+};
 use aster_agent::{
     config::load_and_validate_config,
     credentials::{CredentialReason, load_startup_credentials},
@@ -25,6 +28,11 @@ use aster_agent::{
         run_customer_agent_with_runtime_observer_and_replacement_gate,
         run_customer_agent_with_runtime_observer_and_replacement_server_gate,
     },
+};
+#[cfg(target_os = "linux")]
+use aster_host::{
+    BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
+    DiscoveryCredentialError,
 };
 use aster_mesh::{
     ProvisioningLoadId, ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
@@ -128,6 +136,50 @@ async fn enabled_btle_requires_the_systemd_roster_credential_before_startup() {
             .is_none(),
         "missing BTLE roster credential must not create state"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn btle_runtime_uses_the_supplied_roster_provider() {
+    let fixture = CustomerFixture::new();
+    fixture.enable_btle_policy();
+    let config = load_and_validate_config(fixture.config_path()).expect("validated BTLE config");
+    let credential_paths = config.credential_paths().clone();
+    let (runtime, _) = config.into_parts();
+    let (_signals, receiver) = tokio::sync::mpsc::channel(4);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed_calls = Arc::clone(&calls);
+
+    assert_eq!(
+        run_customer_agent_with_credentials_and_btle_provider_factory(
+            runtime,
+            move || {
+                let credentials = load_startup_credentials(&credential_paths)
+                    .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
+                Ok((credentials, RecordingLoader::default()))
+            },
+            receiver,
+            move || {
+                observed_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(UnavailableBtleRoster)
+            },
+        )
+        .await,
+        Err(AgentRuntimeError::Credential(CredentialReason::FileAccess))
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(target_os = "linux")]
+struct UnavailableBtleRoster;
+
+#[cfg(target_os = "linux")]
+impl DiscoveryCredentialArtifactProvider for UnavailableBtleRoster {
+    fn load_bounded_artifact(
+        &mut self,
+    ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
+        Err(DiscoveryCredentialError::ArtifactUnavailable)
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
