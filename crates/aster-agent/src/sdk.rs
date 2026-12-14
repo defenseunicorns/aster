@@ -214,7 +214,8 @@ impl<'a, T> NumberedPipelinedEventPublisher<'a, T>
 where
     T: ClientTransport,
     T::ResponseBody: Unpin,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     /// Creates a publisher. `max_disconnect_retries` bounds consecutive
     /// transport failures and consecutive sessions that expire without one
@@ -704,7 +705,8 @@ pub struct NumberedEventSdk<T> {
 impl<T> NumberedEventSdk<T>
 where
     T: ClientTransport,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     /// Opens durable state without contacting the agent. Call [`Self::recover`]
     /// before allocating, publishing, abandoning, or acknowledging work.
