@@ -53,7 +53,7 @@ iroh-mdns-address-lookup = { version = "=0.6.1", default-features = false }
 http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["http1", "http2", "server"] }
-hyper-util = { version = "=0.1.21", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "=0.1.22", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }
 libc = "=0.2.191"
 memchr = "=2.8.3"
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
