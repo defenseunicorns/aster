@@ -2271,7 +2271,8 @@ async fn claim_rpc_fixture<T>(client: &api::AsterApplicationServiceClient<T>)
 where
     T: connectrpc::client::ClientTransport,
     T::ResponseBody: Unpin,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: std::fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let mut claim = [0; 32];
     getrandom::fill(&mut claim).unwrap();
