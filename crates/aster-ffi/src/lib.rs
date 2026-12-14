@@ -602,14 +602,6 @@ pub extern "C" fn aster_abi_version() -> u32 {
     ABI_VERSION
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn aster_protocol_version() -> u16 {
-    aster_mesh::PROTOCOL_VERSION
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn aster_replication_wire_version() -> u16 {
-    aster_mesh::REPLICATION_WIRE_VERSION
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn aster_default_semantic_version() -> u16 {
     aster_mesh::DEFAULT_SEMANTIC_VERSION
 }

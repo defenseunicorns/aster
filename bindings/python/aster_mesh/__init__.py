@@ -57,8 +57,6 @@ def _library():
 
 _lib = _library()
 ABI_VERSION = A.ABI_VERSION
-PROTOCOL_VERSION = _lib.aster_protocol_version()
-REPLICATION_WIRE_VERSION = _lib.aster_replication_wire_version()
 DEFAULT_SEMANTIC_VERSION = _lib.aster_default_semantic_version()
 HIGHEST_SUPPORTED_SEMANTIC_VERSION = _lib.aster_highest_supported_semantic_version()
 

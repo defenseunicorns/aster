@@ -2028,13 +2028,13 @@ where
         },
         deadline: scan_deadline,
     };
-    let advertisement_deadline = tokio::time::Instant::now() + ADVERTISEMENT_ROTATION_INTERVAL;
+    let mut advertisement_deadline = tokio::time::Instant::now() + ADVERTISEMENT_ROTATION_INTERVAL;
     let credential_deadline = tokio::time::Instant::from_std(expires_at);
     let mut contact_phase = ContactPhase::accepting(sockets.clone(), listener.clone());
     let mut outbound_delay = OutboundDelay::Ready;
     let mut outbound_candidate_pending = false;
     let mut contact_backoff = CappedBackoff::new(INITIAL_EPOCH_RETRY, MAXIMUM_EPOCH_RETRY);
-    let mut owner_loss_required = true;
+    let owner_loss_required = true;
     let mut selector_ready = !mode.is_automatic();
     let mut result = if cancellation.is_cancelled() {
         Err(SupervisorError::Controller(DriverErrorKind::Cancelled))
@@ -2134,8 +2134,27 @@ where
                     if let Err(error) = release_advertisement(previous.as_mut()).await {
                         break Err(owned_cleanup_unconfirmed(error));
                     }
-                    owner_loss_required = false;
-                    break Err(SupervisorError::Controller(DriverErrorKind::Transport));
+                    let record = match encode_advertisement(&config, listener_psm, nonces.as_ref())
+                    {
+                        Ok(record) => record,
+                        Err(error) => break Err(supervisor_error(error)),
+                    };
+                    let replacement = match await_owned_discovery_start(
+                        discovery.as_ref(),
+                        expires_at,
+                        config.open_timeout(),
+                        &cancellation,
+                        discovery.start_advertisement(config.controller(), record),
+                        |mut owner| async move { release_advertisement(owner.as_mut()).await },
+                    )
+                    .await
+                    {
+                        Ok(owner) => owner,
+                        Err(error) => break Err(error),
+                    };
+                    advertisement = Some(replacement);
+                    advertisement_deadline =
+                        tokio::time::Instant::now() + ADVERTISEMENT_ROTATION_INTERVAL;
                 }
                 EpochEvent::Observation(Some(observation)) => {
                     let now = lifecycle_now();
@@ -3606,6 +3625,7 @@ mod tests {
     struct BarrierDiscovery {
         events: Arc<Mutex<Vec<&'static str>>>,
         advertisement_release_completed: Option<Arc<Notify>>,
+        replacement_started: Option<Arc<Notify>>,
         advertisement_terminated: Arc<Notify>,
         scan_started: Arc<Notify>,
         owner_loss_forced: Arc<AtomicU8>,
@@ -3618,7 +3638,16 @@ mod tests {
             _controller: &'a ValidatedControllerConfig,
             _advertisement: RosterAdvertisement,
         ) -> PlatformFuture<'a, Box<dyn OwnedAdvertisement>> {
-            self.events.lock().unwrap().push("advertise");
+            let replacement = {
+                let mut events = self.events.lock().unwrap();
+                let replacement = events.contains(&"advertise");
+                events.push("advertise");
+                replacement
+            };
+            if replacement && let Some(started) = &self.replacement_started {
+                started.notify_one();
+                return Box::pin(pending());
+            }
             let owner = BlockingAdvertisementOwner {
                 events: self.events.clone(),
                 release_completed: self.advertisement_release_completed.clone(),
@@ -5426,8 +5455,8 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn below_floor_inbound_is_rejected_then_exact_mission_peer_is_admitted() {
+    #[tokio::test(start_paused = true)]
+    async fn rotation_keeps_candidate_for_exact_inbound_admission() {
         let config = config_with_ids([0x22; 32], [0x11; 32]);
         let locator =
             crate::CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom)
@@ -5465,7 +5494,7 @@ mod tests {
                 Arc::new(config),
                 sockets,
                 task_discovery,
-                Arc::new(FixedNonce([0x33; 16])),
+                Arc::new(SequenceNonce(AtomicU8::new(0x33))),
                 task_contacts,
                 EpochSignals::default(),
                 task_cancellation,
@@ -5488,6 +5517,17 @@ mod tests {
             )
             .await
             .unwrap();
+        let (before_rotation, _peer) = tokio::io::duplex(4096);
+        accept_sender
+            .send(
+                SocketOpen::with_observed_mtu(Box::new(before_rotation), 128, 96)
+                    .map(|opened| (AcceptedSocket::ready(opened), locator)),
+            )
+            .await
+            .unwrap();
+        contacts.admitted.notified().await;
+        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::task::yield_now().await;
         let (below_floor, _peer) = tokio::io::duplex(4096);
         accept_sender
             .send(
@@ -5509,15 +5549,21 @@ mod tests {
         cancellation.cancel();
         task.await.unwrap().unwrap();
 
-        assert_eq!(*contacts.roles.lock().unwrap(), [FixedRole::Listener]);
+        assert_eq!(
+            *contacts.roles.lock().unwrap(),
+            [FixedRole::Listener, FixedRole::Listener]
+        );
         assert!(matches!(
             contacts.evidence.lock().unwrap().as_slice(),
-            [aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. }]
+            [
+                aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. },
+                aster_contact::CarrierPeerEvidence::UnauthenticatedLocator { .. }
+            ]
         ));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn scan_owner_runs_ten_seconds_then_remains_idle_until_epoch_rotation() {
+    async fn scan_schedule_continues_across_advertisement_rotation() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let scan_started = Arc::new(Notify::new());
         let discovery = Arc::new(FakeDiscovery {
@@ -5526,6 +5572,8 @@ mod tests {
             scan_started: scan_started.clone(),
             observation_sender: Mutex::new(None),
         });
+        let cancellation = LifecycleCancellation::new();
+        let task_cancellation = cancellation.clone();
         let socket_events = events.clone();
         let task = tokio::spawn(async move {
             run_available_epoch(
@@ -5537,7 +5585,7 @@ mod tests {
                 Arc::new(SequenceNonce(AtomicU8::new(0x33))),
                 recording_admission(),
                 EpochSignals::default(),
-                LifecycleCancellation::new(),
+                task_cancellation,
             )
             .await
         });
@@ -5579,12 +5627,23 @@ mod tests {
                 .count(),
             1
         );
-        assert!(task.is_finished(), "rotation must end the current epoch");
+        assert!(!task.is_finished(), "rotation must keep the epoch active");
 
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
         assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            SupervisorError::Controller(DriverErrorKind::Transport)
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "scan")
+                .count(),
+            2,
+            "the original idle deadline must restart the scan"
         );
+
+        cancellation.cancel();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -5646,6 +5705,7 @@ mod tests {
         let discovery = Arc::new(BarrierDiscovery {
             events: events.clone(),
             advertisement_release_completed: None,
+            replacement_started: None,
             advertisement_terminated: Arc::new(Notify::new()),
             scan_started: scan_started.clone(),
             owner_loss_forced: owner_loss_forced.clone(),
@@ -5694,6 +5754,7 @@ mod tests {
         let discovery = Arc::new(BarrierDiscovery {
             events: events.clone(),
             advertisement_release_completed: None,
+            replacement_started: None,
             advertisement_terminated: Arc::new(Notify::new()),
             scan_started: scan_started.clone(),
             owner_loss_forced: owner_loss_forced.clone(),
@@ -5727,7 +5788,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn rotation_releases_the_local_advertisement_and_ends_the_epoch() {
+    async fn rotation_replaces_advertisement_without_restarting_epoch() {
+        let config = Arc::new(config());
         let events = Arc::new(Mutex::new(Vec::new()));
         let advertisements = Arc::new(Mutex::new(Vec::new()));
         let scan_started = Arc::new(Notify::new());
@@ -5742,47 +5804,200 @@ mod tests {
         });
         let cancellation = LifecycleCancellation::new();
         let task_cancellation = cancellation.clone();
+        let task_config = config.clone();
+        let (availability_updates, mut availability) = tokio::sync::watch::channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
+        );
         let task = tokio::spawn(async move {
             run_available_epoch(
-                Arc::new(config()),
+                task_config,
                 sockets,
                 discovery,
                 Arc::new(SequenceNonce(AtomicU8::new(0x33))),
                 recording_admission(),
-                EpochSignals::default(),
+                EpochSignals {
+                    availability: Some(availability_updates),
+                    ..EpochSignals::default()
+                },
                 task_cancellation,
             )
             .await
         });
 
         scan_started.notified().await;
+        availability.changed().await.unwrap();
+        assert_eq!(
+            *availability.borrow_and_update(),
+            crate::BtleAvailability::Available
+        );
         tokio::time::advance(Duration::from_secs(25)).await;
         tokio::task::yield_now().await;
 
-        assert!(
-            task.is_finished(),
-            "rotation must leave replacement registration to a fresh epoch"
-        );
+        assert!(!task.is_finished(), "rotation must keep the epoch active");
+        assert!(!availability.has_changed().unwrap());
         assert_eq!(
-            *events.lock().unwrap(),
-            [
-                "bind",
-                "advertise",
-                "scan",
-                "scan-stop",
-                "advertisement-release"
-            ]
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "bind")
+                .count(),
+            1
         );
         {
             let records = advertisements.lock().unwrap();
-            assert_eq!(records.len(), 1);
+            assert_eq!(records.len(), 2);
+            let first = AsterRosterBeaconV1::decode_and_verify(
+                records[0].record(),
+                config.discovery_credentials(),
+                Instant::now(),
+            )
+            .unwrap();
+            let second = AsterRosterBeaconV1::decode_and_verify(
+                records[1].record(),
+                config.discovery_credentials(),
+                Instant::now(),
+            )
+            .unwrap();
+            assert_eq!(first.listener_psm(), second.listener_psm());
+            assert_ne!(first.nonce(), second.nonce());
         }
+
+        cancellation.cancel();
+        task.await.unwrap().unwrap();
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "advertisement-release")
+                .count(),
+            2,
+            "cancellation must release the replacement"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rotation_nonce_failure_forces_owner_loss_without_replacement() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let release_completed = Arc::new(Notify::new());
+        let scan_started = Arc::new(Notify::new());
+        let owner_loss_forced = Arc::new(AtomicU8::new(0));
+        let discovery = Arc::new(BarrierDiscovery {
+            events: events.clone(),
+            advertisement_release_completed: Some(release_completed.clone()),
+            replacement_started: None,
+            advertisement_terminated: Arc::new(Notify::new()),
+            scan_started: scan_started.clone(),
+            owner_loss_forced: owner_loss_forced.clone(),
+            observation_sender: Mutex::new(None),
+        });
+        let task = tokio::spawn(run_available_epoch(
+            Arc::new(config()),
+            Arc::new(FakeSockets {
+                events: events.clone(),
+            }),
+            discovery,
+            Arc::new(UniqueNonceSource::new(FakeRandom(Mutex::new(
+                [Ok([0x33; 16]), Err(())].into_iter().collect(),
+            )))),
+            recording_admission(),
+            EpochSignals::default(),
+            LifecycleCancellation::new(),
+        ));
+
+        scan_started.notified().await;
+        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::task::yield_now().await;
+        release_completed.notify_one();
+        tokio::task::yield_now().await;
 
         assert_eq!(
             task.await.unwrap().unwrap_err(),
-            SupervisorError::Controller(DriverErrorKind::Transport)
+            SupervisorError::Controller(DriverErrorKind::Unavailable)
         );
-        cancellation.cancel();
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "advertise")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_rotation_replacement_registration_forces_owner_loss() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let release_completed = Arc::new(Notify::new());
+        let replacement_started = Arc::new(Notify::new());
+        let scan_started = Arc::new(Notify::new());
+        let owner_loss_forced = Arc::new(AtomicU8::new(0));
+        let discovery = Arc::new(BarrierDiscovery {
+            events: events.clone(),
+            advertisement_release_completed: Some(release_completed.clone()),
+            replacement_started: Some(replacement_started.clone()),
+            advertisement_terminated: Arc::new(Notify::new()),
+            scan_started: scan_started.clone(),
+            owner_loss_forced: owner_loss_forced.clone(),
+            observation_sender: Mutex::new(None),
+        });
+        let (availability_updates, mut availability) = tokio::sync::watch::channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable),
+        );
+        let task = tokio::spawn(run_available_epoch(
+            Arc::new(config()),
+            Arc::new(FakeSockets {
+                events: events.clone(),
+            }),
+            discovery,
+            Arc::new(SequenceNonce(AtomicU8::new(0x33))),
+            recording_admission(),
+            EpochSignals {
+                availability: Some(availability_updates),
+                ..EpochSignals::default()
+            },
+            LifecycleCancellation::new(),
+        ));
+
+        scan_started.notified().await;
+        availability.changed().await.unwrap();
+        assert_eq!(
+            *availability.borrow_and_update(),
+            crate::BtleAvailability::Available
+        );
+        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::task::yield_now().await;
+        release_completed.notify_one();
+        replacement_started.notified().await;
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert!(owner_loss_forced.load(Ordering::Acquire) > 0);
+        assert!(!task.is_finished());
+
+        tokio::time::advance(OWNED_STOP_DEADLINE).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            task.await.unwrap().unwrap_err(),
+            SupervisorError::PlatformCleanupUnconfirmed
+        );
+        availability.changed().await.unwrap();
+        assert_eq!(
+            *availability.borrow_and_update(),
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
+        );
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| **event == "advertise")
+                .count(),
+            2
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -5793,6 +6008,7 @@ mod tests {
         let discovery = Arc::new(BarrierDiscovery {
             events: events.clone(),
             advertisement_release_completed: None,
+            replacement_started: None,
             advertisement_terminated: Arc::new(Notify::new()),
             scan_started: scan_started.clone(),
             owner_loss_forced: owner_loss_forced.clone(),
@@ -5849,7 +6065,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn local_release_before_deadline_ends_epoch_without_forced_owner_loss() {
+    async fn delayed_rotation_release_registers_replacement_without_owner_loss() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let release_completed = Arc::new(Notify::new());
         let owner_loss_forced = Arc::new(AtomicU8::new(0));
@@ -5857,6 +6073,7 @@ mod tests {
         let discovery = Arc::new(BarrierDiscovery {
             events: events.clone(),
             advertisement_release_completed: Some(release_completed.clone()),
+            replacement_started: None,
             advertisement_terminated: Arc::new(Notify::new()),
             scan_started: scan_started.clone(),
             owner_loss_forced: owner_loss_forced.clone(),
@@ -5865,6 +6082,8 @@ mod tests {
         let sockets = Arc::new(FakeSockets {
             events: events.clone(),
         });
+        let cancellation = LifecycleCancellation::new();
+        let task_cancellation = cancellation.clone();
         let task = tokio::spawn(async move {
             run_available_epoch(
                 Arc::new(config()),
@@ -5873,7 +6092,7 @@ mod tests {
                 Arc::new(SequenceNonce(AtomicU8::new(0x33))),
                 recording_admission(),
                 EpochSignals::default(),
-                LifecycleCancellation::new(),
+                task_cancellation,
             )
             .await
         });
@@ -5893,15 +6112,17 @@ mod tests {
                 .iter()
                 .filter(|event| **event == "advertise")
                 .count(),
-            1
+            2
         );
         assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
-        assert!(task.is_finished(), "local release must end the epoch");
-
-        assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            SupervisorError::Controller(DriverErrorKind::Transport)
+        assert!(
+            !task.is_finished(),
+            "replacement must keep the epoch active"
         );
+
+        cancellation.cancel();
+        release_completed.notify_one();
+        task.await.unwrap().unwrap();
     }
 
     async fn send_automatic_observation(
