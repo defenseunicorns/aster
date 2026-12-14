@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Removed pre-v9 hybrid sessions, Event fallback and Blob profile-4 transfer,
+  opaque storage and `put`, and historical Event publication ledgers and migration.
+  Incompatible stores fail without mutation.
+
 - Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
 
 - Replaced Iroh 1.4.1 with 1.5.0 and removed the vendored netlink patch.

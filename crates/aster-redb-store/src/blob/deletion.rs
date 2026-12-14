@@ -9,6 +9,9 @@ use super::{BlobStoreError, BlobVariantId, MAX_SELECTED_BLOB_CHUNKS, Maintenance
 use crate::StoreError;
 use crate::custody::{LowerBoundAgeCheckpoint, LowerBoundContinuity, project_lower_bound_age};
 
+#[cfg(test)]
+mod continuity_retirement_tests;
+
 pub(crate) const BLOB_DELETION_METADATA: TableDefinition<&str, u64> =
     TableDefinition::new("aster.blob-deletion-metadata.v1");
 pub(crate) const BLOB_DELETION_MANIFESTS: TableDefinition<&[u8], &[u8]> =
@@ -49,9 +52,6 @@ const DELETION_METADATA_FIELDS: [&str; 12] = [
 
 const MANIFEST_VERSION: u8 = 1;
 const CHUNK_VERSION: u8 = 1;
-const CONTINUITY_VERSION: u8 = 1;
-const PREVIOUS_CONTINUITY_STATE_VERSION: u8 = 2;
-const PENDING_CONTINUITY_STATE_VERSION: u8 = 3;
 const CONTINUITY_STATE_VERSION: u8 = 4;
 const CONTINUITY_KEY: u8 = 0;
 const MAX_LINEAGE_FENCE_EVIDENCE_BYTES: usize = 256;
@@ -970,28 +970,6 @@ fn deletion_schema_state_read(
     )
 }
 
-pub(crate) fn require_blob_deletion_absent_write(
-    write: &redb::WriteTransaction,
-) -> Result<(), StoreError> {
-    if deletion_schema_state_write(write)? == DeletionSchemaState::Current {
-        return Err(invariant(
-            "Blob deletion authority exists without its base schema",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn require_blob_deletion_absent_read(
-    read: &redb::ReadTransaction,
-) -> Result<(), StoreError> {
-    if deletion_schema_state_read(read)? == DeletionSchemaState::Current {
-        return Err(invariant(
-            "Blob deletion authority exists without its base schema",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn require_variant_available_read(
     read: &redb::ReadTransaction,
     variant: BlobVariantId,
@@ -1783,6 +1761,7 @@ pub(crate) fn admit_variant_write(
 }
 
 fn initialize_blob_deletion_schema(write: &redb::WriteTransaction) -> Result<(), StoreError> {
+    crate::require_new_store_write(write)?;
     let _ = write.open_table(BLOB_DELETION_MANIFESTS)?;
     let _ = write.open_table(BLOB_DELETION_CHUNKS)?;
     let _ = write.open_table(BLOB_DELETION_CONTINUITY)?;
@@ -3560,7 +3539,12 @@ pub(crate) fn set_blob_deletion_age_for_test(
     let mut continuity_table = write.open_table(BLOB_DELETION_CONTINUITY)?;
     match continuity {
         Some(continuity) => {
-            let encoded = encode_continuity(continuity);
+            let encoded = encode_continuity_state(BlobDeletionContinuityState {
+                current: continuity,
+                transition: None,
+                pending: None,
+                deferred: 0,
+            })?;
             continuity_table.insert(CONTINUITY_KEY, encoded.as_slice())?;
         }
         None => {
@@ -3620,50 +3604,6 @@ pub(crate) fn set_blob_deletion_continuity_transition_for_test(
             deferred: 0,
         },
     )
-}
-
-#[allow(dead_code)]
-fn encode_continuity(continuity: BlobDeletionContinuity) -> [u8; 33] {
-    let mut encoded = [0u8; 33];
-    encoded[0] = CONTINUITY_VERSION;
-    encoded[1..9].copy_from_slice(&continuity.generation.to_be_bytes());
-    encoded[9..25].copy_from_slice(&continuity.last_sample.clock_id);
-    encoded[25..].copy_from_slice(&continuity.last_sample.tick_ms.to_be_bytes());
-    encoded
-}
-
-fn decode_legacy_continuity(bytes: &[u8]) -> Result<BlobDeletionContinuity, StoreError> {
-    let bytes: [u8; 33] = bytes
-        .try_into()
-        .map_err(|_| invariant("Blob deletion continuity record has invalid length"))?;
-    if bytes[0] != CONTINUITY_VERSION {
-        return Err(invariant(
-            "Blob deletion continuity record has unknown version",
-        ));
-    }
-    let generation = u64::from_be_bytes(
-        bytes[1..9]
-            .try_into()
-            .map_err(|_| invariant("Blob deletion continuity generation is malformed"))?,
-    );
-    if generation == 0 {
-        return Err(invariant(
-            "Blob deletion continuity generation must be nonzero",
-        ));
-    }
-    Ok(BlobDeletionContinuity {
-        generation,
-        last_sample: CustodySample {
-            clock_id: bytes[9..25]
-                .try_into()
-                .map_err(|_| invariant("Blob deletion continuity clock is malformed"))?,
-            tick_ms: u64::from_be_bytes(
-                bytes[25..]
-                    .try_into()
-                    .map_err(|_| invariant("Blob deletion continuity tick is malformed"))?,
-            ),
-        },
-    })
 }
 
 fn validate_continuity_state(state: BlobDeletionContinuityState) -> Result<(), StoreError> {
@@ -3755,22 +3695,8 @@ fn encode_continuity_state(state: BlobDeletionContinuityState) -> Result<Vec<u8>
 }
 
 fn decode_continuity_state(bytes: &[u8]) -> Result<BlobDeletionContinuityState, StoreError> {
-    if bytes.first() == Some(&CONTINUITY_VERSION) {
-        return Ok(BlobDeletionContinuityState {
-            current: decode_legacy_continuity(bytes)?,
-            transition: None,
-            pending: None,
-            deferred: 0,
-        });
-    }
     let mut cursor = SliceCursor::new(bytes);
-    let version = cursor.u8()?;
-    if !matches!(
-        version,
-        PREVIOUS_CONTINUITY_STATE_VERSION
-            | PENDING_CONTINUITY_STATE_VERSION
-            | CONTINUITY_STATE_VERSION
-    ) {
+    if cursor.u8()? != CONTINUITY_STATE_VERSION {
         return Err(invariant(
             "Blob deletion continuity record has unknown version",
         ));
@@ -3830,37 +3756,29 @@ fn decode_continuity_state(bytes: &[u8]) -> Result<BlobDeletionContinuityState, 
             ));
         }
     };
-    let pending = if version == PREVIOUS_CONTINUITY_STATE_VERSION {
-        None
-    } else {
-        match cursor.u8()? {
-            0 => None,
-            1 => Some(BlobDeletionPendingContinuity {
-                current: BlobDeletionContinuity {
-                    generation: cursor.u64()?,
-                    last_sample: CustodySample {
-                        clock_id: cursor.array()?,
-                        tick_ms: cursor.u64()?,
-                    },
-                },
-                anchor: CustodySample {
+    let pending = match cursor.u8()? {
+        0 => None,
+        1 => Some(BlobDeletionPendingContinuity {
+            current: BlobDeletionContinuity {
+                generation: cursor.u64()?,
+                last_sample: CustodySample {
                     clock_id: cursor.array()?,
                     tick_ms: cursor.u64()?,
                 },
-                remaining: cursor.u64()?,
-            }),
-            _ => {
-                return Err(invariant(
-                    "Blob deletion pending continuity flag is invalid",
-                ));
-            }
+            },
+            anchor: CustodySample {
+                clock_id: cursor.array()?,
+                tick_ms: cursor.u64()?,
+            },
+            remaining: cursor.u64()?,
+        }),
+        _ => {
+            return Err(invariant(
+                "Blob deletion pending continuity flag is invalid",
+            ));
         }
     };
-    let deferred = if version == CONTINUITY_STATE_VERSION {
-        cursor.u64()?
-    } else {
-        0
-    };
+    let deferred = cursor.u64()?;
     cursor.finish()?;
     let state = BlobDeletionContinuityState {
         current,
@@ -4532,37 +4450,16 @@ mod tests {
     }
 
     #[test]
-    fn blob_deletion_schema_migrates_empty_without_inventing_work() {
-        let file = DeletionTestFile::new("empty-migration");
+    fn blob_deletion_schema_initializes_empty_without_inventing_work() {
+        let file = DeletionTestFile::new("empty-current-schema");
         drop(Store::open(&file.0).expect("create current store"));
-
-        {
-            let database = Database::open(&file.0).expect("open deletion predecessor");
-            let write = database.begin_write().expect("begin deletion predecessor");
-            write
-                .delete_table(BLOB_DELETION_METADATA)
-                .expect("delete deletion metadata");
-            write
-                .delete_table(BLOB_DELETION_MANIFESTS)
-                .expect("delete deletion manifests");
-            write
-                .delete_table(BLOB_DELETION_CHUNKS)
-                .expect("delete deletion chunks");
-            write
-                .delete_table(BLOB_DELETION_CONTINUITY)
-                .expect("delete deletion continuity");
-            write.commit().expect("commit whole-absent predecessor");
-        }
-
-        Store::inspect_existing(&file.0).expect("whole-absent deletion schema is inspectable");
-        drop(Store::open(&file.0).expect("migrate empty deletion schema"));
+        Store::inspect_existing(&file.0).expect("inspect current deletion schema");
+        drop(Store::open(&file.0).expect("reopen current deletion schema"));
 
         let database = redb::Builder::new()
             .open_read_only(&file.0)
-            .expect("inspect migrated deletion schema");
-        let read = database
-            .begin_read()
-            .expect("read migrated deletion schema");
+            .expect("inspect current deletion schema");
+        let read = database.begin_read().expect("read current deletion schema");
         let metadata = read
             .open_table(BLOB_DELETION_METADATA)
             .expect("deletion metadata");
@@ -4931,140 +4828,34 @@ mod tests {
             generation: u64::MAX,
             last_sample: new_domain.last_sample,
         };
-        let exhausted_encoded = encode_continuity(exhausted);
+        let exhausted_encoded = encode_continuity_state(BlobDeletionContinuityState {
+            current: exhausted,
+            transition: None,
+            pending: None,
+            deferred: 0,
+        })
+        .expect("encode exhausted current continuity");
         write
             .open_table(BLOB_DELETION_CONTINUITY)
             .expect("exhausted continuity table")
             .insert(CONTINUITY_KEY, exhausted_encoded.as_slice())
             .expect("install exhausted continuity generation");
-        assert!(
+        assert!(matches!(
             observe_blob_deletion_continuity_write(
                 &write,
                 CustodySample {
                     clock_id: [0xc3; 16],
                     tick_ms: 0,
                 },
-            )
-            .is_err(),
-            "continuity generation overflow must fail closed",
-        );
+            ),
+            Err(StoreError::Blob(BlobStoreError::SchemaInvariant(_)))
+        ));
         assert_eq!(
             advance_blob_deletion_maintenance_turn(&write)
                 .expect("advance durable deletion maintenance turn"),
             1
         );
         write.commit().expect("commit new deletion clock domain");
-    }
-
-    #[test]
-    fn blob_deletion_continuity_v2_v3_decode_and_upgrade_canonically_to_v4() {
-        let previous = BlobDeletionContinuity {
-            generation: 1,
-            last_sample: CustodySample {
-                clock_id: [0x81; 16],
-                tick_ms: 40,
-            },
-        };
-        let current = BlobDeletionContinuity {
-            generation: 2,
-            last_sample: CustodySample {
-                clock_id: [0x82; 16],
-                tick_ms: 9,
-            },
-        };
-        let transition = BlobDeletionContinuityTransition {
-            previous,
-            anchor: CustodySample {
-                clock_id: current.last_sample.clock_id,
-                tick_ms: 3,
-            },
-            after: Some(BlobVariantId::from_bytes([0x55; 32])),
-            remaining: 2,
-        };
-        let expected = BlobDeletionContinuityState {
-            current,
-            transition: Some(transition),
-            pending: None,
-            deferred: 0,
-        };
-        let mut encoded = Vec::new();
-        encoded.push(PREVIOUS_CONTINUITY_STATE_VERSION);
-        encoded.extend_from_slice(&current.generation.to_be_bytes());
-        encoded.extend_from_slice(&current.last_sample.clock_id);
-        encoded.extend_from_slice(&current.last_sample.tick_ms.to_be_bytes());
-        encoded.push(1);
-        encoded.extend_from_slice(&previous.generation.to_be_bytes());
-        encoded.extend_from_slice(&previous.last_sample.clock_id);
-        encoded.extend_from_slice(&previous.last_sample.tick_ms.to_be_bytes());
-        encoded.extend_from_slice(&transition.anchor.clock_id);
-        encoded.extend_from_slice(&transition.anchor.tick_ms.to_be_bytes());
-        encoded.extend_from_slice(&transition.remaining.to_be_bytes());
-        encoded.push(1);
-        encoded.extend_from_slice(transition.after.expect("v2 cursor").as_bytes().as_slice());
-
-        assert_eq!(
-            decode_continuity_state(&encoded).expect("decode v2 continuity"),
-            expected
-        );
-        let upgraded = encode_continuity_state(expected).expect("encode v4 continuity");
-        assert_eq!(upgraded[0], CONTINUITY_STATE_VERSION);
-        assert_eq!(
-            decode_continuity_state(&upgraded).expect("decode upgraded continuity"),
-            expected
-        );
-
-        let pending = BlobDeletionPendingContinuity {
-            current: BlobDeletionContinuity {
-                generation: 3,
-                last_sample: CustodySample {
-                    clock_id: [0x83; 16],
-                    tick_ms: 17,
-                },
-            },
-            anchor: CustodySample {
-                clock_id: [0x83; 16],
-                tick_ms: 11,
-            },
-            remaining: 4,
-        };
-        let expected_v3 = BlobDeletionContinuityState {
-            current,
-            transition: Some(transition),
-            pending: Some(pending),
-            deferred: 0,
-        };
-        let mut encoded_v3 = encoded;
-        encoded_v3[0] = PENDING_CONTINUITY_STATE_VERSION;
-        encoded_v3.push(1);
-        encoded_v3.extend_from_slice(&pending.current.generation.to_be_bytes());
-        encoded_v3.extend_from_slice(&pending.current.last_sample.clock_id);
-        encoded_v3.extend_from_slice(&pending.current.last_sample.tick_ms.to_be_bytes());
-        encoded_v3.extend_from_slice(&pending.anchor.clock_id);
-        encoded_v3.extend_from_slice(&pending.anchor.tick_ms.to_be_bytes());
-        encoded_v3.extend_from_slice(&pending.remaining.to_be_bytes());
-        let decoded_v3 = decode_continuity_state(&encoded_v3).expect("decode v3 continuity");
-        assert_eq!(decoded_v3, expected_v3);
-        let upgraded_v3 = encode_continuity_state(decoded_v3).expect("upgrade v3 continuity to v4");
-        assert_eq!(upgraded_v3[0], CONTINUITY_STATE_VERSION);
-        assert_eq!(
-            decode_continuity_state(&upgraded_v3).expect("decode upgraded v3 continuity"),
-            expected_v3
-        );
-
-        let expected_v4 = BlobDeletionContinuityState {
-            deferred: 5,
-            ..expected_v3
-        };
-        let encoded_v4 = encode_continuity_state(expected_v4).expect("encode v4 continuity");
-        assert_eq!(encoded_v4[0], CONTINUITY_STATE_VERSION);
-        assert_eq!(
-            decode_continuity_state(&encoded_v4).expect("decode v4 continuity"),
-            expected_v4
-        );
-        assert!(decode_continuity_state(&encoded_v4[..encoded_v4.len() - 1]).is_err());
-        let mut trailing_v4 = encoded_v4;
-        trailing_v4.push(0);
-        assert!(decode_continuity_state(&trailing_v4).is_err());
     }
 
     #[test]

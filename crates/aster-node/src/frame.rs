@@ -760,6 +760,9 @@ pub(crate) enum Frame {
     Stream(StreamFrame),
 }
 
+#[cfg(test)]
+mod retirement_tests;
+
 impl Frame {
     pub(crate) const fn serves_application_or_control_object(&self) -> bool {
         matches!(
@@ -1134,6 +1137,7 @@ impl Frame {
                 id,
                 bytes,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_OBJECT);
                 encode_mutable_id(&mut output, *direction, *id);
                 encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "mutable object")?;
@@ -1143,6 +1147,7 @@ impl Frame {
                 id,
                 bytes,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_OFFER);
                 encode_mutable_id(&mut output, *direction, *id);
                 encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "mutable offer")?;
@@ -1152,6 +1157,7 @@ impl Frame {
                 id,
                 disposition,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_APPLY_RESULT);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
@@ -1161,6 +1167,7 @@ impl Frame {
                 id,
                 disposition,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_FETCH_RESULT);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
@@ -1170,6 +1177,7 @@ impl Frame {
                 id,
                 disposition,
             } => {
+                require_mutable_source_class(*id)?;
                 output.push(MUTABLE_FETCH_RESULT_ACK);
                 encode_mutable_id(&mut output, *direction, *id);
                 output.push(disposition.encode());
@@ -1728,6 +1736,7 @@ impl Frame {
             }
             MUTABLE_OBJECT | MUTABLE_OFFER => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 let bytes = decode_bytes(body, MAX_OBJECT_BYTES, "mutable object")?.to_vec();
                 if tag == MUTABLE_OBJECT {
                     Ok(Self::MutableObject {
@@ -1745,6 +1754,7 @@ impl Frame {
             }
             MUTABLE_APPLY_RESULT => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 if body.len() != 1 {
                     return Err(NodeError::Protocol(
                         "mutable apply result frame differs".into(),
@@ -1758,6 +1768,7 @@ impl Frame {
             }
             MUTABLE_FETCH_RESULT | MUTABLE_FETCH_RESULT_ACK => {
                 let (direction, id, body) = decode_mutable_id(body)?;
+                require_mutable_source_class(id)?;
                 if body.len() != 1 {
                     return Err(NodeError::Protocol(
                         "mutable fetch result frame differs".into(),
@@ -2427,6 +2438,15 @@ fn take_exact<'a>(input: &mut &'a [u8], length: usize, label: &str) -> Result<&'
     Ok(head)
 }
 
+fn require_mutable_source_class(id: MutableTransferId) -> Result<(), NodeError> {
+    if id.class() == MutableClass::Blob {
+        return Err(NodeError::Protocol(
+            "Blob requires the native stream lane".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn encode_mutable_lane(output: &mut Vec<u8>, class: MutableClass, direction: EventDirection) {
     output.push(class.encode());
     output.push(direction.encode());
@@ -3029,6 +3049,58 @@ mod tests {
     }
 
     #[test]
+    fn blob_source_class_and_inventory_are_exactly_typed() {
+        let source = BlobTransferId::new([0x5b; 32]);
+        let frame = Frame::MutableFetch {
+            direction: EventDirection::ToSessionInitiator,
+            id: MutableTransferId::Blob(source),
+        };
+        let encoded = frame.encode().expect("encode Blob source fetch");
+        assert_eq!(encoded[5], 3);
+        assert_eq!(
+            Frame::decode(&encoded).expect("decode Blob source fetch"),
+            frame
+        );
+
+        let blob_interest = BlobInterest::new(vec![BlobInterestSelector::new(
+            Topic::new("blob").expect("Blob topic"),
+            Scope::new("mission/blob").expect("Blob scope"),
+            7,
+            [0x5c; BLOB_CONTENT_PROOF_BYTES],
+        )])
+        .expect("Blob interest");
+        for source_frame in [
+            Frame::BlobInterest(blob_interest.clone()),
+            Frame::BlobInterestReply(blob_interest),
+            Frame::MutableInventoryQuery {
+                class: MutableClass::Blob,
+                direction: EventDirection::ToSessionInitiator,
+                bytes: vec![1, 2, 3],
+            },
+            Frame::MutableFinish {
+                class: MutableClass::Blob,
+                direction: EventDirection::ToSessionInitiator,
+                remaining: 1,
+            },
+        ] {
+            let encoded = source_frame.encode().expect("encode Blob source phase");
+            assert_eq!(
+                Frame::decode(&encoded).expect("decode Blob source phase"),
+                source_frame
+            );
+        }
+
+        assert!(
+            Frame::MutableInterest {
+                class: MutableClass::Blob,
+                interest: EventInterest::empty(),
+            }
+            .encode()
+            .is_err()
+        );
+    }
+
+    #[test]
     fn blob_interest_is_exact_canonical_and_proof_bound() {
         assert_eq!(MAX_BLOB_INTEREST_BYTES, 76_802);
         let alpha = BlobInterestSelector::new(
@@ -3617,7 +3689,7 @@ mod tests {
         let digest = [2; 32];
         let schedule = schedule_digest(&scheduled);
         let frames = [
-            Frame::TransferProfileOffer(TransferProfileOfferV1::current()),
+            Frame::TransferProfileOffer(TransferProfileOfferV1::stream_v9()),
             Frame::EventTurnPlan(EventTurnPlanV1::Empty {
                 direction,
                 transfer_profile_digest: digest,

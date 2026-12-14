@@ -175,7 +175,6 @@ pub(super) fn pack_has_pending_upload_write(
 }
 
 const UPLOAD_MAGIC: &[u8; 8] = b"ASTRUP01";
-const LEGACY_UPLOAD_VERSION: u8 = 1;
 const UPLOAD_VERSION: u8 = 2;
 const PROFILE5_UPLOAD_VERSION: u8 = 5;
 const UPLOAD_ID_DOMAIN: &[u8] = b"aster/blob-upload-id/v1\0";
@@ -710,10 +709,7 @@ impl DurableBlobUpload {
             return Err(schema_error());
         }
         let format_version = cursor.u8()?;
-        if format_version != LEGACY_UPLOAD_VERSION
-            && format_version != UPLOAD_VERSION
-            && format_version != PROFILE5_UPLOAD_VERSION
-        {
+        if format_version != UPLOAD_VERSION && format_version != PROFILE5_UPLOAD_VERSION {
             return Err(schema_error());
         }
         let owner_key = cursor.short()?.to_vec();
@@ -894,13 +890,7 @@ impl DurableBlobUpload {
             }
         }
         let (expected_capacity, expected_staging, expected_conversion) =
-            if format_version == LEGACY_UPLOAD_VERSION {
-                (
-                    super::depot::legacy_blob_upload_capacity(total_len)?,
-                    super::depot::legacy_blob_upload_staging_charge(total_len)?,
-                    super::depot::blob_upload_conversion_overhead(total_len)?,
-                )
-            } else if format_version == PROFILE5_UPLOAD_VERSION {
+            if format_version == PROFILE5_UPLOAD_VERSION {
                 let capacity = profile5_upload_capacity(total_len)?;
                 (capacity, capacity.bytes, 0)
             } else {
@@ -1971,7 +1961,7 @@ impl Store {
                 .map(|value| value.value().to_vec())
         };
         if let Some(encoded) = existing_encoded {
-            let mut existing =
+            let existing =
                 DurableBlobUpload::decode(Arc::clone(&self.blob_completion_authority), &encoded)?;
             require_upload_not_cleaning(&pack_root, &existing.reservation.pack_identity())?;
             if existing.reservation.request != *request
@@ -1981,34 +1971,6 @@ impl Store {
             }
             if existing.reservation.control_policy != *policy {
                 return Err(blob_error(BlobStoreError::ReservationChanged));
-            }
-            if existing.format_version == LEGACY_UPLOAD_VERSION {
-                let upgraded_capacity = super::depot::blob_upload_capacity(request.total_len)?;
-                let upgraded_staging = super::depot::blob_upload_staging_charge(request.total_len)?;
-                let additional = upgraded_capacity
-                    .bytes
-                    .checked_sub(existing.reservation.total_capacity.bytes)
-                    .ok_or_else(schema_error)?;
-                let current = super::depot::depot_admission_usage_write(&write)?;
-                if current
-                    .reserved_bytes
-                    .checked_add(additional)
-                    .ok_or(StoreError::PayloadByteAccountingOverflow)?
-                    > self.blob_depot_limits.max_bytes()
-                {
-                    return Err(blob_error(BlobStoreError::DepotByteLimitExceeded {
-                        current: current.reserved_bytes,
-                        incoming: additional,
-                        limit: self.blob_depot_limits.max_bytes(),
-                    }));
-                }
-                existing.format_version = UPLOAD_VERSION;
-                existing.reservation.staging_charge_bytes = upgraded_staging;
-                existing.reservation.total_capacity = upgraded_capacity;
-                write
-                    .open_table(super::BLOB_UPLOADS)?
-                    .insert(owner_key.as_slice(), existing.encode()?.as_slice())?;
-                write.commit()?;
             }
             let verified = if let Some((_, _, build)) = profile5.as_mut() {
                 if existing.format_version != PROFILE5_UPLOAD_VERSION {
@@ -6054,98 +6016,6 @@ mod tests {
             reservation.staging_charge_bytes(),
             pack_bytes + digest_bytes,
             "every durable sidecar byte must be reserved before creation"
-        );
-    }
-
-    #[test]
-    fn legacy_upload_capacity_upgrade_is_atomic_under_pressure_and_reopen() {
-        let mut fixture = fixture("legacy-digest-capacity", 0x2f, BlobDepotLimits::DEFAULT);
-        let total_len = u64::from(aster_mesh::SELECTED_BLOB_CHUNK_SIZE) * 2 + 1;
-        let request = request(&fixture, b"legacy-digest-capacity", total_len);
-        let policy = fixture.store.control_policy_snapshot().expect("policy");
-        fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect("seed current upload");
-        let owner_key = blob_operation_owner_key(&request.owner).expect("owner key");
-        let write = fixture.store.database.begin_write().expect("write");
-        let encoded = {
-            let uploads = write
-                .open_table(super::super::BLOB_UPLOADS)
-                .expect("uploads");
-            uploads
-                .get(owner_key.as_slice())
-                .expect("read upload")
-                .expect("upload row")
-                .value()
-                .to_vec()
-        };
-        let mut upload = DurableBlobUpload::decode(
-            Arc::clone(&fixture.store.blob_completion_authority),
-            &encoded,
-        )
-        .expect("decode upload");
-        upload.format_version = LEGACY_UPLOAD_VERSION;
-        upload.reservation.staging_charge_bytes =
-            super::super::depot::legacy_blob_upload_staging_charge(total_len)
-                .expect("legacy staging");
-        upload.reservation.total_capacity =
-            super::super::depot::legacy_blob_upload_capacity(total_len).expect("legacy capacity");
-        write
-            .open_table(super::super::BLOB_UPLOADS)
-            .expect("uploads")
-            .insert(
-                owner_key.as_slice(),
-                upload.encode().expect("encode legacy").as_slice(),
-            )
-            .expect("downgrade upload");
-        write.commit().expect("commit legacy row");
-
-        let authority = fixture.publisher.mission_authority_id();
-        let legacy_bytes = upload.reservation.total_capacity.bytes;
-        let current_bytes = super::super::depot::blob_upload_capacity(total_len)
-            .expect("current capacity")
-            .bytes;
-        drop(fixture.store);
-        fixture.store = Store::open_with_limits_and_blob_depot_limits_for_mission(
-            fixture.root.database(),
-            StoreLimits::default(),
-            BlobDepotLimits::new(legacy_bytes, 16, 2).expect("legacy exact limit"),
-            authority,
-        )
-        .expect("reopen legacy upload");
-        let database_before = fs::read(fixture.root.database()).expect("database snapshot");
-        let artifacts_before = upload_pack_tree_snapshot(&fixture.root);
-        let error = fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect_err("upgrade must fail under exact legacy pressure");
-        assert!(matches!(
-            error,
-            StoreError::Blob(BlobStoreError::DepotByteLimitExceeded { .. })
-        ));
-        assert_eq!(
-            fs::read(fixture.root.database()).expect("database after pressure"),
-            database_before
-        );
-        assert_eq!(upload_pack_tree_snapshot(&fixture.root), artifacts_before);
-
-        drop(fixture.store);
-        fixture.store = Store::open_with_limits_and_blob_depot_limits_for_mission(
-            fixture.root.database(),
-            StoreLimits::default(),
-            BlobDepotLimits::new(current_bytes, 16, 2).expect("upgraded exact limit"),
-            authority,
-        )
-        .expect("reopen for upgrade");
-        let (upgraded, _) = fixture
-            .store
-            .reserve_blob_upload_with_policy(&policy, &request)
-            .expect("atomically upgrade legacy row");
-        assert_eq!(upgraded.reserved_bytes(), current_bytes);
-        assert_eq!(
-            upgraded.staging_charge_bytes(),
-            super::super::depot::blob_upload_staging_charge(total_len).expect("current staging")
         );
     }
 

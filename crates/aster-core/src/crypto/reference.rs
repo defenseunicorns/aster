@@ -93,16 +93,10 @@ const SEMANTIC_PROTOCOL_V1: u16 = super::SEMANTIC_PROTOCOL_V1;
 #[cfg(test)]
 const SEMANTIC_PROTOCOL_V2: u16 = super::SEMANTIC_PROTOCOL_V2;
 #[cfg(test)]
-const SEMANTIC_PROTOCOL_V3: u16 = super::SEMANTIC_PROTOCOL_V3;
-#[cfg(test)]
 const SEMANTIC_PROTOCOL_V4: u16 = super::SEMANTIC_PROTOCOL_V4;
 #[cfg(test)]
 const SEMANTIC_PROTOCOL_V5: u16 = super::SEMANTIC_PROTOCOL_V5;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V6: u16 = super::SEMANTIC_PROTOCOL_V6;
 const SEMANTIC_PROTOCOL_V7: u16 = super::SEMANTIC_PROTOCOL_V7;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V8: u16 = super::SEMANTIC_PROTOCOL_V8;
 const SEMANTIC_PROTOCOL_V9: u16 = super::SEMANTIC_PROTOCOL_V9;
 const TRANSFER_PROFILE_OFFER_FRAME_PREFIX: &[u8; 5] = b"ASM\x01\xd1";
 const SUITE_ID: u16 = super::HYBRID_SUITE_ID;
@@ -4581,10 +4575,13 @@ impl ReferenceSessionInitiator {
         bundle: ProvisioningBundle,
         semantic_ceiling: u16,
     ) -> Result<(Self, Vec<u8>), EnvelopeError> {
-        if semantic_ceiling == 0 || semantic_ceiling > super::SEMANTIC_PROTOCOL_V9 {
+        if semantic_ceiling != super::SEMANTIC_PROTOCOL_V9 {
             return Err(invalid_envelope());
         }
-        Self::start_with_semantic_versions(bundle, (1..=semantic_ceiling).rev().collect())
+        Self::start_with_semantic_versions(
+            bundle,
+            super::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS.to_vec(),
+        )
     }
 
     /// Compatibility-only constructor for downstream authenticated transport
@@ -4787,10 +4784,13 @@ impl ReferenceSessionResponder {
         bundle: ProvisioningBundle,
         semantic_ceiling: u16,
     ) -> Result<Self, EnvelopeError> {
-        if semantic_ceiling == 0 || semantic_ceiling > super::SEMANTIC_PROTOCOL_V9 {
+        if semantic_ceiling != super::SEMANTIC_PROTOCOL_V9 {
             return Err(invalid_envelope());
         }
-        Self::open_with_semantic_versions(bundle, (1..=semantic_ceiling).rev().collect())
+        Self::open_with_semantic_versions(
+            bundle,
+            super::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS.to_vec(),
+        )
     }
 
     pub(crate) fn open_with_semantic_versions(
@@ -9576,7 +9576,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_flights_keep_stable_profile_and_negotiate_semantic_v2() {
+    fn handshake_flights_keep_stable_profile_and_negotiate_semantic_v9() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x31; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
@@ -9590,7 +9590,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator endpoint failed: {error}"));
         let (_handshake, hello) = InitiatorHandshake::start(
             &mut endpoint.provider,
-            vec![PROTOCOL_VERSION + 1, PROTOCOL_VERSION],
+            vec![SEMANTIC_PROTOCOL_V9 + 1, SEMANTIC_PROTOCOL_V9],
             vec![0x0202, SUITE_ID],
         )
         .unwrap_or_else(|error| panic!("client start failed: {error}"));
@@ -9620,7 +9620,7 @@ mod tests {
         assert_eq!(&flight_one[14..16], &2u16.to_be_bytes());
         assert_eq!(
             &flight_one[16..20],
-            &[PROTOCOL_VERSION + 1, PROTOCOL_VERSION]
+            &[SEMANTIC_PROTOCOL_V9 + 1, SEMANTIC_PROTOCOL_V9]
                 .into_iter()
                 .flat_map(u16::to_be_bytes)
                 .collect::<Vec<_>>()
@@ -9638,8 +9638,8 @@ mod tests {
         assert_eq!(decoded, hello);
         assert_eq!(decoded_proof, mission_proof);
         let mut reordered_versions = flight_one.clone();
-        reordered_versions[16..18].copy_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-        reordered_versions[18..20].copy_from_slice(&(PROTOCOL_VERSION + 1).to_be_bytes());
+        reordered_versions[16..18].copy_from_slice(&SEMANTIC_PROTOCOL_V9.to_be_bytes());
+        reordered_versions[18..20].copy_from_slice(&(SEMANTIC_PROTOCOL_V9 + 1).to_be_bytes());
         assert!(decode_client_flight(&reordered_versions).is_err());
 
         let responder = ReferenceSessionResponder::open(responder_bundle)
@@ -9648,11 +9648,11 @@ mod tests {
             .receive_client(&flight_one)
             .unwrap_or_else(|error| panic!("future-compatible client flight failed: {error}"));
         assert_eq!(&flight_two[..14], &handshake_prefix(2));
-        assert_eq!(&flight_two[14..16], &SEMANTIC_PROTOCOL_V2.to_be_bytes());
+        assert_eq!(&flight_two[14..16], &SEMANTIC_PROTOCOL_V9.to_be_bytes());
         assert_eq!(&flight_two[16..18], &SUITE_ID.to_be_bytes());
         let selected = decode_server_flight(&flight_two)
             .unwrap_or_else(|error| panic!("server flight decoding failed: {error}"));
-        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V2);
+        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V9);
         assert_eq!(selected.selected_suite, SUITE_ID);
         assert_eq!(
             encode_server_flight(&selected)
@@ -9662,71 +9662,70 @@ mod tests {
     }
 
     #[test]
-    fn reference_handshake_falls_back_for_a_v1_only_peer() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x39; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-        let (_initiator, first_flight) = ReferenceSessionInitiator::start_with_semantic_versions(
-            initiator_bundle,
-            vec![SEMANTIC_PROTOCOL_V1],
-        )
-        .unwrap_or_else(|error| panic!("v1 initiator start failed: {error}"));
-        let (hello, _) = decode_client_flight(&first_flight)
-            .unwrap_or_else(|error| panic!("v1 client flight failed: {error}"));
-        assert_eq!(hello.supported_versions, vec![SEMANTIC_PROTOCOL_V1]);
+    fn reference_handshake_rejects_pre_v9_peers_in_both_roles() {
+        for version in 1..9 {
+            let mut provisioner = ReferenceProvisioner::from_seed([0x39; 32]).expect("authority");
+            let initiator_bundle = provisioner
+                .issue_node(1, &[member_access(vec![0])])
+                .expect("initiator");
+            let responder_bundle = provisioner
+                .issue_node(2, &[member_access(vec![0])])
+                .expect("responder");
+            let responder_bytes = responder_bundle.to_bytes().expect("responder bytes");
+            let mut endpoint = SessionEndpoint::open(initiator_bundle).expect("endpoint");
+            let (_, mut hello) =
+                InitiatorHandshake::start(&mut endpoint.provider, vec![9], vec![SUITE_ID])
+                    .expect("hello");
+            hello.supported_versions = vec![version];
+            let proof = create_mission_proof(&endpoint, &hello).expect("proof");
+            let first = encode_client_flight(&hello, &proof).expect("flight");
+            let responder = ReferenceSessionResponder::open(responder_bundle).expect("responder");
+            assert!(
+                responder.receive_client(&first).is_err(),
+                "accepted v{version} initiator"
+            );
 
-        let responder = ReferenceSessionResponder::open(responder_bundle)
-            .unwrap_or_else(|error| panic!("responder open failed: {error}"));
-        let (_pending, second_flight) = responder
-            .receive_client(&first_flight)
-            .unwrap_or_else(|error| panic!("v1 client flight rejected: {error}"));
-        let selected = decode_server_flight(&second_flight)
-            .unwrap_or_else(|error| panic!("v1 server flight failed: {error}"));
-        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V1);
-    }
-
-    #[test]
-    fn reference_handshake_selects_v4_for_a_v4_only_offer() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x3a; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-        let (initiator, responder) = complete_sessions_with_versions(
-            initiator_bundle,
-            responder_bundle,
-            vec![
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ],
-        );
-        assert_eq!(initiator.semantic_version(), SEMANTIC_PROTOCOL_V4);
-        assert_eq!(responder.semantic_version(), SEMANTIC_PROTOCOL_V4);
+            let initiator_bundle = provisioner
+                .issue_node(3, &[member_access(vec![0])])
+                .expect("initiator");
+            let (initiator, first) = ReferenceSessionInitiator::start_with_semantic_versions(
+                initiator_bundle,
+                vec![9, version],
+            )
+            .expect("test offer");
+            let responder = ReferenceSessionResponder::open_with_semantic_versions(
+                ProvisioningBundle::from_bytes(&responder_bytes).expect("bundle"),
+                vec![version],
+            )
+            .expect("old responder fixture");
+            let (_, second) = responder.receive_client(&first).expect("old selection");
+            assert!(
+                initiator.receive_server(&second).is_err(),
+                "accepted v{version} responder"
+            );
+            assert!(
+                ReferenceSessionInitiator::start_with_semantic_ceiling(
+                    provisioner
+                        .issue_node(4, &[member_access(vec![0])])
+                        .expect("bundle"),
+                    version,
+                )
+                .is_err()
+            );
+            assert!(
+                ReferenceSessionResponder::open_with_semantic_ceiling(
+                    ProvisioningBundle::from_bytes(&responder_bytes).expect("bundle"),
+                    version,
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
     fn semantic_registry_negotiates_each_supported_version_and_rejects_neighbors() {
-        for version in [
-            SEMANTIC_PROTOCOL_V1,
-            SEMANTIC_PROTOCOL_V2,
-            SEMANTIC_PROTOCOL_V3,
-            SEMANTIC_PROTOCOL_V4,
-            SEMANTIC_PROTOCOL_V5,
-            SEMANTIC_PROTOCOL_V6,
-            SEMANTIC_PROTOCOL_V7,
-            SEMANTIC_PROTOCOL_V8,
-            SEMANTIC_PROTOCOL_V9,
-        ] {
+        {
+            let version = SEMANTIC_PROTOCOL_V9;
             let mut provisioner = ReferenceProvisioner::from_seed([0x40 + version as u8; 32])
                 .unwrap_or_else(|error| panic!("v{version} provisioner failed: {error}"));
             let initiator_bundle = provisioner
@@ -9741,7 +9740,7 @@ mod tests {
             assert_eq!(responder.semantic_version(), version);
         }
 
-        for unsupported in [0, SEMANTIC_PROTOCOL_V9 + 1] {
+        for unsupported in [0, 1, 2, 3, 4, 5, 6, 7, 8, SEMANTIC_PROTOCOL_V9 + 1] {
             let mut provisioner = ReferenceProvisioner::from_seed([0x50 + unsupported as u8; 32])
                 .unwrap_or_else(|error| panic!("v{unsupported} provisioner failed: {error}"));
             let initiator_bundle = provisioner
@@ -9770,12 +9769,9 @@ mod tests {
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
         let mut endpoint = SessionEndpoint::open(initiator_bundle)
             .unwrap_or_else(|error| panic!("initiator endpoint failed: {error}"));
-        let (_handshake, hello) = InitiatorHandshake::start(
-            &mut endpoint.provider,
-            vec![PROTOCOL_VERSION + 1, PROTOCOL_VERSION],
-            vec![0x0202, SUITE_ID],
-        )
-        .unwrap_or_else(|error| panic!("client start failed: {error}"));
+        let (_handshake, hello) =
+            InitiatorHandshake::start(&mut endpoint.provider, vec![10, 9], vec![0x0202, SUITE_ID])
+                .unwrap_or_else(|error| panic!("client start failed: {error}"));
         let mission_proof = create_mission_proof(&endpoint, &hello)
             .unwrap_or_else(|error| panic!("mission proof failed: {error}"));
 
@@ -9816,34 +9812,8 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
         let (mut hello, mission_proof) = decode_client_flight(&first_flight)
             .unwrap_or_else(|error| panic!("client flight decode failed: {error}"));
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
-        hello.supported_versions.remove(0);
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
+        assert_eq!(hello.supported_versions, vec![SEMANTIC_PROTOCOL_V9]);
+        hello.supported_versions = vec![8];
         let stripped = encode_client_flight(&hello, &mission_proof)
             .unwrap_or_else(|error| panic!("stripped flight encoding failed: {error}"));
         let responder = ReferenceSessionResponder::open(responder_bundle)
@@ -9866,20 +9836,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
         let (default_hello, _) = decode_client_flight(&flight_one)
             .unwrap_or_else(|error| panic!("default client flight failed: {error}"));
-        assert_eq!(
-            default_hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
+        assert_eq!(default_hello.supported_versions, vec![SEMANTIC_PROTOCOL_V9]);
         let initiator_id = initiator.endpoint.credential.identity;
         let responder = ReferenceSessionResponder::open(responder_bundle)
             .unwrap_or_else(|error| panic!("responder open failed: {error}"));
@@ -9935,7 +9892,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_custody_wrapper_is_nested_replay_safe_and_context_bound() {
+    fn v9_custody_wrapper_is_nested_replay_safe_and_context_bound() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x73; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bytes = provisioner
@@ -9952,11 +9909,7 @@ mod tests {
                     .unwrap_or_else(|error| panic!("initiator parse failed: {error}")),
                 ProvisioningBundle::from_bytes(&responder_bytes)
                     .unwrap_or_else(|error| panic!("responder parse failed: {error}")),
-                vec![
-                    SEMANTIC_PROTOCOL_V3,
-                    SEMANTIC_PROTOCOL_V2,
-                    SEMANTIC_PROTOCOL_V1,
-                ],
+                vec![SEMANTIC_PROTOCOL_V9],
             )
         };
         let (mut sender, mut receiver) = pair();
@@ -10150,56 +10103,6 @@ mod tests {
             *byte = u8::from_str_radix(&HEX[index * 2..index * 2 + 2], 16).unwrap();
         }
         output
-    }
-
-    #[test]
-    fn v1_v2_keep_durable_frames_and_refuse_finite_custody_wrappers() {
-        for version in [SEMANTIC_PROTOCOL_V1, SEMANTIC_PROTOCOL_V2] {
-            let mut provisioner = ReferenceProvisioner::from_seed([version as u8; 32])
-                .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-            let initiator_bundle = provisioner
-                .issue_node(1, &[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-            let responder_bundle = provisioner
-                .issue_node(2, &[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-            let (mut sender, mut receiver) =
-                complete_sessions_with_versions(initiator_bundle, responder_bundle, vec![version]);
-            assert_eq!(sender.semantic_version(), version);
-            assert_eq!(receiver.semantic_version(), version);
-            let durable = sender
-                .seal_frame(b"durable source bytes")
-                .unwrap_or_else(|error| panic!("v{version} durable seal failed: {error}"));
-            assert_eq!(
-                receiver
-                    .open_frame(&durable)
-                    .unwrap_or_else(|error| panic!("v{version} durable open failed: {error}")),
-                b"durable source bytes"
-            );
-            let transfer = crate::custody::CustodyTransferClaims::new(
-                crate::custody::CustodyTransferId::from_exact_hash([version as u8; 32]),
-                128,
-                Some(1_000),
-                Priority::Flash,
-            )
-            .unwrap_or_else(|error| panic!("transfer fixture failed: {error}"));
-            let finite = CustodyClaims::new(
-                transfer,
-                1,
-                1,
-                crate::custody::CustodyHop::new(
-                    0,
-                    crate::custody::CustodySample {
-                        clock_id: [version as u8; 16],
-                        tick_ms: 1,
-                    },
-                    0,
-                )
-                .unwrap_or_else(|error| panic!("finite hop failed: {error}")),
-            )
-            .unwrap_or_else(|error| panic!("finite claims failed: {error}"));
-            assert!(sender.seal_custody_wrapper(&finite).is_err());
-        }
     }
 
     #[test]
@@ -12510,20 +12413,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
         let (hello, _) = decode_client_flight(&first_flight)
             .unwrap_or_else(|error| panic!("client flight decode failed: {error}"));
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
+        assert_eq!(hello.supported_versions, vec![SEMANTIC_PROTOCOL_V9]);
         let responder = ReferenceSessionResponder::open(responder_bundle)
             .unwrap_or_else(|error| panic!("responder open failed: {error}"));
         let (_pending, second_flight) = responder

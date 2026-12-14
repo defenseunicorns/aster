@@ -60,7 +60,7 @@ const MAX_SOFTWARE_ERASURE_PATH_BYTES: usize =
     MAX_SOFTWARE_ERASURE_DESCRIPTOR_BYTES - SOFTWARE_ERASURE_DESCRIPTOR_HEADER_BYTES;
 const ERASE_BUFFER_BYTES: usize = 8 * 1024;
 const CLASSICAL_CHANNEL_BINDING_CONTEXT_MAGIC: &[u8; 8] = b"ASTRCB01";
-// The selected contact runtime supports semantic-v9 Blob streaming.
+// The selected contact runtime dispatches profile-5 Blob DAG transfers.
 const SELECTED_CONTACT_SEMANTIC_CEILING: u16 = 9;
 const MISSION_HANDSHAKE_EXCHANGE_LIMIT: usize = 2 * 1024 * 1024;
 /// Exact bytes in a canonical carrier-bound classical mission context.
@@ -4286,7 +4286,7 @@ mod tests {
         let responder = issue(&mut provisioner, 2);
         let (mut initiator_session, mut responder_session) =
             establish(&initiator, &responder).expect("establish session");
-        let offer = crate::event_pages::TransferProfileOfferV1::current();
+        let offer = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
             .expect("negotiate profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
@@ -4370,7 +4370,7 @@ mod tests {
         let responder = issue(&mut provisioner, 2);
         let (mut sender, mut receiver) =
             establish(&initiator, &responder).expect("establish session");
-        let offer = crate::event_pages::TransferProfileOfferV1::current();
+        let offer = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
             .expect("negotiate profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
@@ -4439,44 +4439,44 @@ mod tests {
     }
 
     #[test]
-    fn semantic_v8_lane_records_bind_the_v8_domain_and_reject_v7_substitution() {
+    fn semantic_v9_lane_records_bind_the_v9_domain_and_reject_v7_substitution() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x44; 32]).expect("provisioner");
         let initiator = issue(&mut provisioner, 1);
         let responder = issue(&mut provisioner, 2);
         let (mut sender, mut receiver) = establish_with_semantic_version(
             &initiator,
             &responder,
-            crate::event_pages::SEMANTIC_PROTOCOL_V8,
+            crate::event_pages::SEMANTIC_PROTOCOL_V9,
         )
-        .expect("establish semantic-v8 session");
+        .expect("establish semantic-v9 session");
         assert_eq!(
             sender.semantic_version(),
-            crate::event_pages::SEMANTIC_PROTOCOL_V8
+            crate::event_pages::SEMANTIC_PROTOCOL_V9
         );
 
         let offer = crate::event_pages::TransferProfileOfferV1::for_semantic_version(
-            crate::event_pages::SEMANTIC_PROTOCOL_V8,
+            crate::event_pages::SEMANTIC_PROTOCOL_V9,
         )
-        .expect("v8 transfer profiles");
+        .expect("v9 transfer profiles");
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
-            .expect("negotiate v8 profiles");
+            .expect("negotiate v9 profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
-        let lane = crate::event_pages::LaneId::Event;
-        let profile = crate::event_pages::TransferProfileId::EventPagesV1;
+        let lane = crate::event_pages::LaneId::Blob;
+        let profile = crate::event_pages::TransferProfileId::BlobStreamV1;
         let direction = EventDirection::ToSessionResponder;
 
-        let v8 = sender
-            .seal_profiled_application_frame(digest, lane, profile, direction, b"v8")
-            .expect("seal v8 lane record");
+        let v9 = sender
+            .seal_profiled_application_frame(digest, lane, profile, direction, b"v9")
+            .expect("seal v9 lane record");
         assert_eq!(
             receiver
-                .open_profiled_application_frame(digest, lane, profile, direction, &v8)
-                .expect("open v8 lane record"),
-            b"v8"
+                .open_profiled_application_frame(digest, lane, profile, direction, &v9)
+                .expect("open v9 lane record"),
+            b"v9"
         );
 
         let mut v7_context = b"ASTER/v7-lane-record/v1\0".to_vec();
-        v7_context.extend_from_slice(&crate::event_pages::SEMANTIC_PROTOCOL_V8.to_be_bytes());
+        v7_context.extend_from_slice(&crate::event_pages::SEMANTIC_PROTOCOL_V9.to_be_bytes());
         v7_context.extend_from_slice(&digest);
         v7_context.extend_from_slice(&(lane as u16).to_be_bytes());
         v7_context.extend_from_slice(&(profile as u16).to_be_bytes());
@@ -4490,7 +4490,7 @@ mod tests {
             receiver
                 .open_profiled_application_frame(digest, lane, profile, direction, &substituted)
                 .is_err(),
-            "semantic-v8 lane record protection must reject the v7 AAD domain"
+            "semantic-v9 lane record protection must reject the v7 AAD domain"
         );
     }
 
@@ -4701,7 +4701,7 @@ mod tests {
         finite_entries: usize,
         durable_entries: usize,
     ) -> (Vec<u8>, Vec<(Vec<u8>, CustodyExpectation)>) {
-        let current = crate::event_pages::TransferProfileOfferV1::current();
+        let current = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let profiles = crate::event_pages::negotiate_transfer_profiles(&current, &current)
             .expect("negotiate current profiles");
         let digest = transfer_profile_digest(&current, &current, &profiles);
@@ -4783,7 +4783,7 @@ mod tests {
         protected: &[u8],
         custody: &[(Vec<u8>, CustodyExpectation)],
     ) {
-        let current = crate::event_pages::TransferProfileOfferV1::current();
+        let current = crate::event_pages::TransferProfileOfferV1::stream_v9();
         let profiles = crate::event_pages::negotiate_transfer_profiles(&current, &current)
             .expect("negotiate current profiles");
         let digest = transfer_profile_digest(&current, &current, &profiles);

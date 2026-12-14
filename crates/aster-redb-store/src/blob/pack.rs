@@ -1709,7 +1709,6 @@ pub struct BlobUploadDigestWriter {
     pending_len: usize,
     commitment: Sha256,
     whole_plaintext: Sha256,
-    legacy_rebuild_allowed: bool,
 }
 
 impl BlobUploadDigestWriter {
@@ -1732,22 +1731,29 @@ impl BlobUploadDigestWriter {
         identity: BlobPackIdentity,
         projected: Option<&BlobPackCheckpoint>,
     ) -> Result<Self, BlobPackError> {
-        let legacy_rebuild_allowed = projected.is_none()
-            || projected.is_some_and(|checkpoint| {
-                checkpoint.format_version == PACK_VERSION && checkpoint.upload_digests.is_none()
-            });
+        if projected.is_some_and(|checkpoint| checkpoint.upload_digests.is_none()) {
+            return Err(BlobPackError::Invalid(
+                "projected upload lacks its digest artifact",
+            ));
+        }
         let header = upload_digest_header(identity);
         let mut data = match pack_root.open_existing_upload_digests()? {
             Some(mut data) => match validate_upload_digest_header(&mut data, identity) {
                 Ok(()) => data,
-                Err(_) if legacy_rebuild_allowed => {
+                Err(_) if projected.is_none() => {
+                    // No committed checkpoint depends on this artifact yet.
                     drop(data);
                     pack_root.remove_upload_digests()?;
                     pack_root.install_upload_digests_atomic(&header)?
                 }
                 Err(error) => return Err(error),
             },
-            None => pack_root.install_upload_digests_atomic(&header)?,
+            None if projected.is_none() => pack_root.install_upload_digests_atomic(&header)?,
+            None => {
+                return Err(BlobPackError::Invalid(
+                    "projected upload digest artifact is missing",
+                ));
+            }
         };
         let (plaintext_offset, count, commitment, whole_plaintext, file_len) = match projected
             .and_then(|checkpoint| {
@@ -1787,30 +1793,11 @@ impl BlobUploadDigestWriter {
             pending_len: 0,
             commitment,
             whole_plaintext,
-            legacy_rebuild_allowed,
         })
     }
 
     pub const fn plaintext_offset(&self) -> u64 {
         self.plaintext_offset
-    }
-
-    /// Exact one-time plaintext bytes which a pre-artifact checkpoint must
-    /// replay to establish the v1 digest sidecar. A v3 projected frontier
-    /// always returns zero; a partial/misaligned artifact fails closed.
-    pub fn migration_rebuild_bytes(
-        &self,
-        durable_plaintext_offset: u64,
-    ) -> Result<u64, BlobPackError> {
-        if self.plaintext_offset == durable_plaintext_offset {
-            Ok(0)
-        } else if self.plaintext_offset == 0 && self.legacy_rebuild_allowed {
-            Ok(durable_plaintext_offset)
-        } else {
-            Err(BlobPackError::Invalid(
-                "Blob upload digest artifact differs from durable frontier",
-            ))
-        }
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), BlobPackError> {
@@ -3016,7 +3003,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_digest_resume_separates_normal_v3_from_one_time_legacy_rebuild() {
+    fn upload_digest_resume_restores_current_checkpoint_and_rejects_corruption() {
         let root = TempRoot::new();
         let total_len = 2 * BLOB_STREAM_SEGMENT_BYTES as u64;
         let open = open(total_len);
@@ -3040,84 +3027,67 @@ mod tests {
         assert_eq!(projected.format_version, CHECKPOINT_VERSION);
         drop(digests);
 
-        let normal = BlobUploadDigestWriter::open_pack_root(
+        let mut normal = BlobUploadDigestWriter::open_pack_root(
             BlobPackRoot::Path(root.0.clone()),
             identity,
             Some(&projected),
         )
-        .expect("resume v3 artifact");
+        .expect("resume current artifact");
+        assert_eq!(normal.plaintext_offset(), projected.plaintext_offset());
         assert_eq!(
             normal
-                .migration_rebuild_bytes(projected.plaintext_offset())
-                .expect("normal resume count"),
-            0,
-            "normal v3 resume must never replay staged plaintext"
+                .checkpoint(projected.plaintext_offset())
+                .expect("checkpoint without replay"),
+            projected.upload_digests.clone().expect("projected digests")
         );
         drop(normal);
-
-        let legacy = writer
-            .checkpoint()
-            .expect("legacy checkpoint without sidecar");
-        assert_eq!(legacy.format_version, PACK_VERSION);
-        let mut migrated = BlobUploadDigestWriter::open_pack_root(
-            BlobPackRoot::Path(root.0.clone()),
-            identity,
-            Some(&legacy),
-        )
-        .expect("open pre-sidecar checkpoint");
-        assert_eq!(
-            migrated
-                .migration_rebuild_bytes(legacy.plaintext_offset())
-                .expect("legacy rebuild count"),
-            BLOB_STREAM_SEGMENT_BYTES as u64,
-            "legacy migration replays exactly the durable prefix once"
-        );
-        migrated.append(&plaintext).expect("rebuild legacy digests");
-        let migrated_digest = migrated
-            .checkpoint(legacy.plaintext_offset())
-            .expect("checkpoint migrated artifact");
-        drop(migrated);
-        let mut migrated_projection = legacy.clone();
-        migrated_projection.upload_digests = Some(migrated_digest);
-        let normal_after_migration = BlobUploadDigestWriter::open_pack_root(
-            BlobPackRoot::Path(root.0.clone()),
-            identity,
-            Some(&migrated_projection),
-        )
-        .expect("resume migrated artifact");
-        assert_eq!(
-            normal_after_migration
-                .migration_rebuild_bytes(migrated_projection.plaintext_offset())
-                .expect("post-migration resume count"),
-            0
-        );
-        drop(normal_after_migration);
 
         let digest_path = root.0.join(UPLOAD_DIGEST_FILE);
         let mut bytes = fs::read(&digest_path).expect("read digest artifact");
         *bytes.last_mut().expect("nonempty artifact") ^= 0x40;
-        fs::write(&digest_path, &bytes).expect("corrupt digest artifact");
-        let len_before = fs::metadata(&digest_path).expect("artifact metadata").len();
-        let error = match BlobUploadDigestWriter::open_pack_root(
-            BlobPackRoot::Path(root.0.clone()),
-            identity,
-            Some(&migrated_projection),
-        ) {
-            Ok(_) => panic!("corrupt artifact resumed"),
-            Err(error) => error,
-        };
-        assert!(matches!(error, BlobPackError::Invalid(_)));
-        assert_eq!(
-            fs::metadata(&digest_path)
-                .expect("artifact after failure")
-                .len(),
-            len_before,
-            "validation failure must precede truncation"
-        );
+        for (corrupt, truncated) in [
+            (bytes, false),
+            (vec![0; UPLOAD_DIGEST_HEADER_LEN as usize], false),
+            (b"ASTR".to_vec(), true),
+        ] {
+            fs::write(&digest_path, &corrupt).expect("corrupt digest artifact");
+            let error = match BlobUploadDigestWriter::open_pack_root(
+                BlobPackRoot::Path(root.0.clone()),
+                identity,
+                Some(&projected),
+            ) {
+                Ok(_) => panic!("corrupt artifact resumed"),
+                Err(error) => error,
+            };
+            if truncated {
+                assert!(matches!(error, BlobPackError::Io(error)
+                    if error.kind() == std::io::ErrorKind::UnexpectedEof));
+            } else {
+                assert!(matches!(error, BlobPackError::Invalid(_)));
+            }
+            assert_eq!(
+                fs::read(&digest_path).expect("artifact after failure"),
+                corrupt,
+                "projected artifacts must never be recreated or truncated"
+            );
+        }
+
+        fs::remove_file(&digest_path).expect("remove projected artifact");
+        assert!(matches!(
+            BlobUploadDigestWriter::open_pack_root(
+                BlobPackRoot::Path(root.0.clone()),
+                identity,
+                Some(&projected),
+            ),
+            Err(BlobPackError::Invalid(
+                "projected upload digest artifact is missing"
+            ))
+        ));
+        assert!(!digest_path.exists());
     }
 
     #[test]
-    fn upload_digest_v2_resume_recreates_a_torn_unprojected_sidecar() {
+    fn upload_digest_rejects_checkpoint_without_digest_projection() {
         let root = TempRoot::new();
         let total_len = BLOB_STREAM_SEGMENT_BYTES as u64;
         let open = open(total_len);
@@ -3130,24 +3100,20 @@ mod tests {
 
         fs::write(root.0.join(UPLOAD_DIGEST_FILE), b"ASTR")
             .expect("leave a torn pre-projection sidecar");
-        let digests = BlobUploadDigestWriter::open_pack_root(
+        let digest_path = root.0.join(UPLOAD_DIGEST_FILE);
+        let before = fs::read(&digest_path).expect("sidecar snapshot");
+        let result = BlobUploadDigestWriter::open_pack_root(
             BlobPackRoot::Path(root.0.clone()),
             identity,
             Some(&legacy),
-        )
-        .expect("genuine v2 state recovers a torn unprojected sidecar");
-        assert_eq!(
-            digests
-                .migration_rebuild_bytes(legacy.plaintext_offset())
-                .expect("legacy rebuild size"),
-            total_len
         );
-        assert_eq!(
-            fs::metadata(root.0.join(UPLOAD_DIGEST_FILE))
-                .expect("recreated sidecar")
-                .len(),
-            UPLOAD_DIGEST_HEADER_LEN
-        );
+        assert!(matches!(
+            result,
+            Err(BlobPackError::Invalid(
+                "projected upload lacks its digest artifact"
+            ))
+        ));
+        assert_eq!(fs::read(&digest_path).expect("unchanged sidecar"), before);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Test-only observation of committed Blob prefixes; never a transport policy.
-use super::{BlobCarrierObjectId, BlobTransferId, NodeId};
+use super::{BlobTransferId, NodeId};
+use aster_redb_store::BlobCarrierObjectId;
 use std::{
     collections::BTreeMap,
     future::Future,
