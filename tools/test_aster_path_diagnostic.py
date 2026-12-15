@@ -10,6 +10,11 @@ from unittest.mock import patch
 import aster_path_diagnostic as diagnostic
 
 
+HOST_NAMESPACE_INODE = 101
+WAN_NAMESPACE_INODE = 202
+NODE_NAMESPACE_INODES = {'node-a-setup': 303, 'node-b-setup': 404}
+
+
 class NumberedPublicationTests(unittest.TestCase):
     def test_lost_response_recovers_original_intent_without_new_publication(self):
         calls = []
@@ -166,7 +171,6 @@ class OutageRestorationTests(unittest.TestCase):
         self.assertEqual(record['restored_monotonic'], 100)
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'requires Linux network namespaces')
 class OutageProfileTests(unittest.TestCase):
     """Real controller/restorer; deterministic clock and bounded fake Docker/IPC."""
     def run_outage(self, failure=None):
@@ -267,9 +271,9 @@ class OutageProfileTests(unittest.TestCase):
         def command(argv, timeout):
             if 'inspect' in argv:
                 return b'123'
-            if any("os.stat('/target')" in arg for arg in argv):
-                inode = os.stat('/proc/self/ns/net').st_ino
-                return json.dumps([inode + 1, inode + 2]).encode()
+            if argv[1] == 'exec' and "os.stat('/target')" in argv[-1]:
+                container = argv[2]
+                return json.dumps([WAN_NAMESPACE_INODE, NODE_NAMESPACE_INODES[container]]).encode()
             if 'sha256sum' in argv:
                 return b'test-hash'
             if 'tc' in argv:
@@ -307,6 +311,7 @@ class OutageProfileTests(unittest.TestCase):
                 outage_seconds=10, restore_deadline_seconds=120, sample_seconds=5)
             with patch.object(diagnostic, 'OwnedDocker', Owned), patch.object(diagnostic, 'Worker', Worker), \
                     patch.object(diagnostic, '_pinned_docker', return_value=command), \
+                    patch.object(diagnostic, '_host_network_namespace_inode', return_value=HOST_NAMESPACE_INODE), \
                     patch.object(diagnostic, 'OutageRestoration', side_effect=restorer), \
                     patch.object(diagnostic.time, 'monotonic', side_effect=clock), \
                     patch.object(diagnostic.time, 'sleep', side_effect=advance):
@@ -559,14 +564,15 @@ class OracleTests(unittest.TestCase):
             diagnostic.netem_args('invalid', 40, 5, 1, 100, 10)
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'requires Linux network namespaces')
 class FinalizationTests(unittest.TestCase):
-    """Real workload threads, with only Docker/IPC and the RPC peer replaced."""
+    """Real workload threads with simulated namespaces, Docker/IPC, and RPC."""
 
-    def run_profile(self, *, fail_ack=False, extra_event=False, shutdown_timeout=False):
+    def run_profile(self, *, fail_ack=False, extra_event=False, shutdown_timeout=False,
+                    wan_inode=WAN_NAMESPACE_INODE, node_a_inode=NODE_NAMESPACE_INODES['node-a-setup']):
         import json
-        import os
         import threading
+
+        node_inodes = NODE_NAMESPACE_INODES | {'node-a-setup': node_a_inode}
 
         events = {role: {'id': role,
                         'logicalKey': diagnostic.base64.b64encode((role + '-000000').encode()).decode(),
@@ -665,9 +671,9 @@ class FinalizationTests(unittest.TestCase):
                 return ('sha256:' + 'a' * 64).encode()
             if 'inspect' in argv:
                 return b'123'
-            if any("os.stat('/target')" in arg for arg in argv):
-                inode = os.stat('/proc/self/ns/net').st_ino
-                return json.dumps([inode + 1, inode + 2]).encode()
+            if argv[1] == 'exec' and "os.stat('/target')" in argv[-1]:
+                container = argv[2]
+                return json.dumps([wan_inode, node_inodes[container]]).encode()
             if 'sha256sum' in argv:
                 return b'test-hash'
             if 'tc' in argv:
@@ -683,7 +689,8 @@ class FinalizationTests(unittest.TestCase):
                 restore_deadline_seconds=5, sample_seconds=5)
             with patch.object(diagnostic, 'OwnedDocker', Owned), \
                     patch.object(diagnostic, 'Worker', Worker), \
-                    patch.object(diagnostic, '_pinned_docker', return_value=command):
+                    patch.object(diagnostic, '_pinned_docker', return_value=command), \
+                    patch.object(diagnostic, '_host_network_namespace_inode', return_value=HOST_NAMESPACE_INODE):
                 result = diagnostic.run_profile(config, 'baseline', {})
             self.assertEqual(json.loads((Path(directory) / 'baseline.json').read_text()), result)
         self.assertEqual(cleaned, [True])
@@ -693,6 +700,19 @@ class FinalizationTests(unittest.TestCase):
             self.assertFalse(worker.workload.publisher.is_alive())
             self.assertFalse(worker.workload.consumer.is_alive())
         return result, actions
+
+    def test_namespace_collision_prevents_workload_start(self):
+        for wan_inode, node_a_inode in (
+            (HOST_NAMESPACE_INODE, NODE_NAMESPACE_INODES['node-a-setup']),
+            (WAN_NAMESPACE_INODE, HOST_NAMESPACE_INODE),
+            (WAN_NAMESPACE_INODE, WAN_NAMESPACE_INODE),
+        ):
+            with self.subTest(wan_inode=wan_inode, node_a_inode=node_a_inode):
+                result, actions = self.run_profile(wan_inode=wan_inode, node_a_inode=node_a_inode)
+                self.assertEqual(result['status'], 'fail')
+                self.assertEqual(result['error'], 'network namespaces are not isolated')
+                self.assertEqual(result['qdiscs'], [])
+                self.assertEqual(actions, [])
 
     def test_final_ack_failure_after_drain_prevents_peerless_success(self):
         result, actions = self.run_profile(fail_ack=True)

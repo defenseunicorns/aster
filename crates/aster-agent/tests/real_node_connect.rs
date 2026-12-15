@@ -673,17 +673,19 @@ fn real_node_blob_publish_read_preserves_ttl_and_status_distinctions() {
                     .expect("deadline client URI"),
             )
             .with_protocol(Protocol::Grpc)
-            .with_default_timeout(Duration::from_millis(500))
+            // The deadline includes opening the RPC and staging the upload.
+            .with_default_timeout(Duration::from_secs(2))
             .with_default_header(
                 "authorization",
                 format!("Bearer {}", String::from_utf8_lossy(TEST_TOKEN)),
             ),
         );
-        let deadline_ready = Arc::new(tokio::sync::Notify::new());
-        let deadline_started = Arc::clone(&deadline_ready);
-        let mut deadline_task = tokio::spawn(async move {
-            let mut call = deadline_client.publish_blob().await?;
-            call.send(api::PublishBlobRequest {
+        let mut deadline_call = deadline_client
+            .publish_blob()
+            .await
+            .expect("open deadline upload");
+        deadline_call
+            .send(api::PublishBlobRequest {
                 frame: Some(api::publish_blob_request::Frame::Metadata(Box::new(
                     api::PublishBlobMetadata {
                         operation_key: b"real-node-blob-deadline".to_vec(),
@@ -696,26 +698,24 @@ fn real_node_blob_publish_read_preserves_ttl_and_status_distinctions() {
                 ))),
                 ..Default::default()
             })
-            .await?;
-            let _ = call
-                .message::<api::PublishBlobResponse>()
-                .await?
-                .ok_or_else(|| ConnectError::data_loss("missing Blob acceptance"))?;
-            deadline_started.notify_one();
-            let _ = call.message::<api::PublishBlobResponse>().await?;
-            Ok::<(), ConnectError>(())
-        });
-        tokio::select! {
-            () = deadline_ready.notified() => {}
-            result = &mut deadline_task => {
-                panic!("deadline request ended before Blob acceptance: {result:?}");
-            }
-        }
-        let deadline = deadline_task
             .await
-            .expect("deadline request task")
+            .expect("send deadline upload metadata");
+        let deadline_accepted = deadline_call
+            .message::<api::PublishBlobResponse>()
+            .await
+            .expect("read deadline upload acceptance")
+            .expect("deadline upload acceptance")
+            .to_owned_message();
+        assert!(matches!(
+            deadline_accepted.frame,
+            Some(api::publish_blob_response::Frame::Accepted(_))
+        ));
+        let deadline = deadline_call
+            .message::<api::PublishBlobResponse>()
+            .await
             .expect_err("an incomplete upload must obey the client deadline");
         assert_eq!(deadline.code, ErrorCode::DeadlineExceeded);
+        drop(deadline_call);
 
         // The client deadline can finish before server-side staging cleanup.
         // Recover the exact key through the ordinary client before testing
@@ -2271,7 +2271,8 @@ async fn claim_rpc_fixture<T>(client: &api::AsterApplicationServiceClient<T>)
 where
     T: connectrpc::client::ClientTransport,
     T::ResponseBody: Unpin,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: std::fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let mut claim = [0; 32];
     getrandom::fill(&mut claim).unwrap();

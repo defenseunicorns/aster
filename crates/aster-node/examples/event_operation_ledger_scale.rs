@@ -88,7 +88,7 @@ struct Options {
 fn options(args: &[String]) -> Result<Options> {
     require(args.len().is_multiple_of(2), "invalid arguments")?;
     let mut fields = BTreeMap::new();
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         require(
             !pair[1].is_empty() && fields.insert(pair[0].as_str(), pair[1].as_str()).is_none(),
             "invalid arguments",

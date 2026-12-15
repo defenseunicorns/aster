@@ -51,7 +51,9 @@ fn admin_event_client_id(
                 return Err("--client-id-hex requires 1–64 hex-encoded bytes".into());
             }
             hex.as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|part| {
                     u8::from_str_radix(std::str::from_utf8(part).expect("validated ASCII"), 16)
                         .expect("validated hex")

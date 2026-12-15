@@ -426,6 +426,10 @@ class OutageRestoration:
             raise ValueError('outage witness not verified before scheduled restore')
 
 
+def _host_network_namespace_inode():
+    return os.stat('/proc/self/ns/net').st_ino
+
+
 def run_profile(config, profile, report):
     """Own all containers; never issue a host networking command."""
     run = _pinned_docker(_run_command)
@@ -571,7 +575,7 @@ def run_profile(config, profile, report):
         wan_pid = int(command('inspect', '--format', '{{.State.Pid}}', wan))
         if wan_pid <= 1:
             raise ValueError('WAN namespace holder is not running')
-        host_netns = os.stat('/proc/self/ns/net').st_ino
+        host_netns = _host_network_namespace_inode()
         # Daemon resolves the owned running container's namespace bind. No host
         # namespace entry, SYS_ADMIN, privileged container, or host qdisc.
         for segment, (role, cid) in enumerate(nodes.items(), 1):

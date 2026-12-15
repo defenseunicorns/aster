@@ -2073,10 +2073,8 @@ serialized frames across separate physical trips without a live call stack.
 
 Carrier revision, stable replication-wire/profile version, negotiated semantic
 version, cryptographic suite ID, and object/data-class registries are separate.
-A transport addition changes none of them. `PROTOCOL_VERSION` and the legacy C
-`aster_protocol_version()` report stable replication-wire/profile version `1`;
-the unambiguous replication-wire surfaces also report `1`, while the default and
-highest-supported semantic-version surfaces report `9`.
+A transport addition changes none of them. The default and highest-supported
+semantic-version surfaces report `9`.
 The default semantic offer is `[9, 8, 7, 6, 5, 4, 3, 2, 1]`.
 
 The current handshake negotiates semantic versions `9`, `8`, `7`, `6`, `5`,

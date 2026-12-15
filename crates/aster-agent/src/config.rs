@@ -539,7 +539,22 @@ pub fn validate_compose_config_bytes(
 ) -> Result<ValidatedComposeAgentConfig, ConfigError> {
     let raw: RawAgentConfig<RawComposeCredentials> =
         serde_json::from_slice(bytes).map_err(classify_json_error)?;
-    validate_compose(raw)
+    validate_compose(raw, false)
+}
+
+pub fn load_and_validate_compose_btle_config(
+    path: &Path,
+) -> Result<ValidatedComposeAgentConfig, ConfigError> {
+    let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    validate_compose_btle_config_bytes(&bytes)
+}
+
+pub fn validate_compose_btle_config_bytes(
+    bytes: &[u8],
+) -> Result<ValidatedComposeAgentConfig, ConfigError> {
+    let raw: RawAgentConfig<RawComposeCredentials> =
+        serde_json::from_slice(bytes).map_err(classify_json_error)?;
+    validate_compose(raw, true)
 }
 
 pub fn check_config(path: &Path) -> Result<(), ConfigError> {
@@ -583,6 +598,7 @@ fn validate_systemd(
 
 fn validate_compose(
     raw: RawAgentConfig<RawComposeCredentials>,
+    allow_btle: bool,
 ) -> Result<ValidatedComposeAgentConfig, ConfigError> {
     if raw.schema_version != COMPOSE_SCHEMA_VERSION {
         return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
@@ -595,12 +611,17 @@ fn validate_compose(
     if raw.state.directory != Path::new(COMPOSE_STATE_PATH) {
         return Err(ConfigError::new(ConfigReason::StateBoundary));
     }
-    if raw.btle.is_some() {
+    if raw.btle.is_some() && !allow_btle {
         return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
     }
-    Ok(ValidatedComposeAgentConfig {
-        runtime: validate_runtime(raw)?,
-    })
+    if allow_btle && raw.mesh.relay.is_some() {
+        return Err(ConfigError::new(ConfigReason::InvalidRelay));
+    }
+    let runtime = validate_runtime(raw)?;
+    if allow_btle && runtime.btle_policy().is_none() {
+        return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
+    }
+    Ok(ValidatedComposeAgentConfig { runtime })
 }
 
 fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig, ConfigError> {
@@ -706,7 +727,7 @@ fn parse_hex_32(value: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut bytes = [0_u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
     }
     Some(bytes)
@@ -941,7 +962,7 @@ fn parse_mission_load_id(value: &str) -> Result<ProvisioningLoadId, ConfigError>
         return Err(ConfigError::new(ConfigReason::InvalidMissionLoadId));
     }
     let mut bytes = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_digit(pair[0])
             .ok_or_else(|| ConfigError::new(ConfigReason::InvalidMissionLoadId))?;
         let low = hex_digit(pair[1])
@@ -1355,6 +1376,60 @@ mod tests {
             );
             assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
         }
+    }
+
+    #[test]
+    fn compose_btle_validator_accepts_the_existing_rostered_policy() {
+        // Break caught: the BTLE image uses the normal Compose validator and
+        // rejects the only supported BTLE policy before startup.
+        let mut config: serde_json::Value =
+            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+        config["btle"] = valid_btle_policy();
+
+        let encoded = config.to_string();
+        let validated = super::validate_compose_btle_config_bytes(encoded.as_bytes())
+            .expect("BTLE Compose validator accepts the rostered policy");
+
+        assert!(validated.runtime().btle_policy().is_some());
+    }
+
+    #[test]
+    fn compose_btle_validator_requires_an_enabled_policy() {
+        for btle in [None, Some(serde_json::json!({"enabled": false}))] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+            if let Some(btle) = btle {
+                config["btle"] = btle;
+            }
+
+            let encoded = config.to_string();
+            let error = rejected(
+                super::validate_compose_btle_config_bytes(encoded.as_bytes()),
+                "BTLE Compose requires one enabled policy",
+            );
+
+            assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
+        }
+    }
+
+    #[test]
+    fn compose_btle_validator_rejects_a_relay() {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+        config["btle"] = valid_btle_policy();
+        config["mesh"]["relay"] = serde_json::json!({
+            "url": "https://relay.example.test",
+            "trust": "webpki",
+            "route_policy": "direct_preferred",
+        });
+
+        let encoded = config.to_string();
+        let error = rejected(
+            super::validate_compose_btle_config_bytes(encoded.as_bytes()),
+            "BTLE Compose must reject a relay",
+        );
+
+        assert_eq!(error.reason(), ConfigReason::InvalidRelay);
     }
 
     #[test]

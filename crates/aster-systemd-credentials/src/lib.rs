@@ -810,6 +810,7 @@ pub fn encode_credential_envelope(
     Ok(encoded)
 }
 
+#[cfg(any(target_os = "linux", feature = "fuzzing"))]
 fn decode_credential_envelope(
     encoded: Zeroizing<Vec<u8>>,
     expected_operation: ProvisioningLoadId,
@@ -918,6 +919,7 @@ fn read_u16(bytes: &[u8]) -> Result<u16, ProvisioningSecretStoreError> {
         .map_err(|_| ProvisioningSecretStoreError::Rejected)
 }
 
+#[cfg(any(target_os = "linux", feature = "fuzzing"))]
 fn read_u32(bytes: &[u8]) -> Result<u32, ProvisioningSecretStoreError> {
     bytes
         .try_into()
