@@ -309,6 +309,40 @@ impl api::AsterApplicationService for AsterConnectService {
         )
     }
 
+    async fn get_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, api::GetBlobInterestsRequest>,
+    ) -> ServiceResult<api::GetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::GetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.get_interests().await
+    }
+
+    async fn set_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::SetBlobInterestsRequest>,
+    ) -> ServiceResult<api::SetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::SetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.set_interests(request.to_owned_message()).await
+    }
+
     async fn inspect_blob_publication(
         &self,
         _ctx: RequestContext,

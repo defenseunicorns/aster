@@ -6,7 +6,7 @@ use crate::{
 use bluer::{Address, AddressType, Uuid, adv};
 use futures::{Stream, StreamExt, stream, stream::SelectAll};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt,
     future::Future,
     pin::Pin,
@@ -548,7 +548,7 @@ struct WatchedDevice {
 
 enum AddDeviceError {
     Capacity,
-    Platform,
+    Platform(DriverError),
 }
 
 enum DeviceSnapshotError {
@@ -602,6 +602,7 @@ struct BluezScanBackend<D = BluezDeviceWatchBackend> {
     watched: BTreeMap<Address, WatchedDevice>,
     retained_watch_generations: BTreeSet<u64>,
     next_watch_generation: u64,
+    initial_devices: VecDeque<Address>,
     initial_capacity_exceeded: bool,
     owner_loss: watch::Receiver<bool>,
 }
@@ -637,53 +638,42 @@ impl BluezScanBackend<BluezDeviceWatchBackend> {
         )
         .await?;
         addresses.sort_unstable();
-        let mut initial_capacity_exceeded =
+        let initial_capacity_exceeded =
             addresses.len() > DISCOVERY_INITIAL_DEVICE_INSPECTION_CAPACITY;
         addresses.truncate(DISCOVERY_INITIAL_DEVICE_INSPECTION_CAPACITY);
-        let mut device_events = SelectAll::new();
-        let mut watched = BTreeMap::new();
-        let mut retained_watch_generations = BTreeSet::new();
-        let mut next_watch_generation = 1_u64;
+        let mut backend = Self {
+            devices: BluezDeviceWatchBackend {
+                guard: guard.clone(),
+            },
+            raw_adapter_events: Some(raw_adapter_events),
+            discovery_owner_events: None,
+            device_events: SelectAll::new(),
+            watched: BTreeMap::new(),
+            retained_watch_generations: BTreeSet::new(),
+            next_watch_generation: 1,
+            initial_devices: VecDeque::new(),
+            initial_capacity_exceeded,
+            owner_loss,
+        };
         for address in addresses {
-            let generation =
-                take_watch_generation(&mut next_watch_generation).ok_or_else(|| {
-                    DriverError::new(DriverErrorKind::Transport, "BlueZ device watcher exhausted")
-                })?;
-            if let Some((locator, events)) = subscribe_device(&guard, address, generation).await? {
-                if retained_watch_generations.len() >= DISCOVERY_DEVICE_WATCHER_CAPACITY {
-                    initial_capacity_exceeded = true;
+            match backend.add_initial_device(address).await {
+                Ok(()) => {}
+                Err(AddDeviceError::Capacity) => {
+                    backend.initial_capacity_exceeded = true;
                     break;
                 }
-                watched.insert(
-                    address,
-                    WatchedDevice {
-                        generation,
-                        locator,
-                    },
-                );
-                retained_watch_generations.insert(generation);
-                device_events.push(events);
+                Err(AddDeviceError::Platform(error)) => return Err(error),
             }
         }
-        let discovery_owner_events = Box::pin(
+        backend.discovery_owner_events = Some(Box::pin(
             final_discovery_io(
                 &guard.controller,
                 || guard.adapter(),
                 |adapter| async move { adapter.discover_devices().await.map_err(map_bluer_error) },
             )
             .await?,
-        );
-        Ok(Self {
-            devices: BluezDeviceWatchBackend { guard },
-            raw_adapter_events: Some(raw_adapter_events),
-            discovery_owner_events: Some(discovery_owner_events),
-            device_events,
-            watched,
-            retained_watch_generations,
-            next_watch_generation,
-            initial_capacity_exceeded,
-            owner_loss,
-        })
+        ));
+        Ok(backend)
     }
 }
 
@@ -691,42 +681,63 @@ impl<D> BluezScanBackend<D>
 where
     D: DeviceWatchBackend,
 {
+    async fn add_initial_device(&mut self, address: Address) -> Result<(), AddDeviceError> {
+        if self.watch_device(address).await?.is_some() {
+            self.initial_devices.push_back(address);
+        }
+        Ok(())
+    }
+
+    async fn watch_device(
+        &mut self,
+        address: Address,
+    ) -> Result<Option<WatchedDevice>, AddDeviceError> {
+        if let Some(watched) = self.watched.get(&address).copied() {
+            return Ok(Some(watched));
+        }
+        let generation =
+            take_watch_generation(&mut self.next_watch_generation).ok_or_else(|| {
+                AddDeviceError::Platform(DriverError::new(
+                    DriverErrorKind::Transport,
+                    "BlueZ device watcher exhausted",
+                ))
+            })?;
+        let Some((locator, events)) = self
+            .devices
+            .subscribe(address, generation)
+            .await
+            .map_err(AddDeviceError::Platform)?
+        else {
+            return Ok(None);
+        };
+        if self.retained_watch_generations.len() >= DISCOVERY_DEVICE_WATCHER_CAPACITY {
+            return Err(AddDeviceError::Capacity);
+        }
+        let watched = WatchedDevice {
+            generation,
+            locator,
+        };
+        self.watched.insert(address, watched);
+        self.retained_watch_generations.insert(generation);
+        self.device_events.push(events);
+        Ok(Some(watched))
+    }
+
     async fn add_live_device(
         &mut self,
         address: Address,
     ) -> Result<Option<DiscoveryObservation>, AddDeviceError> {
-        let watched = if let Some(watched) = self.watched.get(&address).copied() {
-            watched
-        } else {
-            let generation = take_watch_generation(&mut self.next_watch_generation)
-                .ok_or(AddDeviceError::Platform)?;
-            let Some((locator, events)) = self
-                .devices
-                .subscribe(address, generation)
-                .await
-                .map_err(|_| AddDeviceError::Platform)?
-            else {
-                return Ok(None);
-            };
-            if self.retained_watch_generations.len() >= DISCOVERY_DEVICE_WATCHER_CAPACITY {
-                return Err(AddDeviceError::Capacity);
-            }
-            let watched = WatchedDevice {
-                generation,
-                locator,
-            };
-            self.watched.insert(address, watched);
-            self.retained_watch_generations.insert(generation);
-            self.device_events.push(events);
-            watched
+        let Some(watched) = self.watch_device(address).await? else {
+            return Ok(None);
         };
 
         match self.devices.snapshot(watched.locator).await {
             Ok(Some(observation)) if observation.locator() == watched.locator => {
                 Ok(Some(observation))
             }
-            Ok(Some(_)) => Err(AddDeviceError::Platform),
-            Err(DeviceSnapshotError::Driver) => Err(AddDeviceError::Platform),
+            Ok(Some(_)) | Err(DeviceSnapshotError::Driver) => Err(AddDeviceError::Platform(
+                DriverError::new(DriverErrorKind::Transport, "BlueZ device snapshot failed"),
+            )),
             Ok(None) | Err(DeviceSnapshotError::Disappeared) => Ok(None),
         }
     }
@@ -744,6 +755,14 @@ where
     async fn next_bluez_event(&mut self) -> ScanBackendEvent {
         if std::mem::take(&mut self.initial_capacity_exceeded) {
             return ScanBackendEvent::CapacityExceeded;
+        }
+        while let Some(address) = self.initial_devices.pop_front() {
+            match self.add_live_device(address).await {
+                Ok(Some(observation)) => return ScanBackendEvent::Observation(observation),
+                Ok(None) => {}
+                Err(AddDeviceError::Capacity) => return ScanBackendEvent::CapacityExceeded,
+                Err(AddDeviceError::Platform(_)) => return ScanBackendEvent::NeedsDrain,
+            }
         }
         loop {
             enum SourceEvent {
@@ -779,7 +798,7 @@ where
                         Err(AddDeviceError::Capacity) => {
                             return ScanBackendEvent::CapacityExceeded;
                         }
-                        Err(AddDeviceError::Platform) => return ScanBackendEvent::NeedsDrain,
+                        Err(AddDeviceError::Platform(_)) => return ScanBackendEvent::NeedsDrain,
                     }
                 }
                 SourceEvent::LiveAdapter(Some(bluer::AdapterEvent::DeviceRemoved(address))) => {
@@ -1504,6 +1523,53 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct FailingSubscribeDeviceWatchBackend;
+
+    impl DeviceWatchBackend for FailingSubscribeDeviceWatchBackend {
+        fn subscribe(
+            &self,
+            _address: Address,
+            _generation: u64,
+        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
+            Box::pin(async {
+                Err(DriverError::new(
+                    DriverErrorKind::Cancelled,
+                    "scripted subscription failure",
+                ))
+            })
+        }
+
+        fn snapshot(&self, _locator: CanonicalLocator) -> DeviceSnapshotFuture {
+            Box::pin(async { panic!("a failed subscription must not read a snapshot") })
+        }
+    }
+
+    #[derive(Clone)]
+    struct PendingSnapshotDeviceWatchBackend {
+        locator: CanonicalLocator,
+    }
+
+    impl DeviceWatchBackend for PendingSnapshotDeviceWatchBackend {
+        fn subscribe(
+            &self,
+            _address: Address,
+            _generation: u64,
+        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
+            let locator = self.locator;
+            Box::pin(async move {
+                Ok(Some((
+                    locator,
+                    Box::pin(stream::pending::<WatchedDeviceEvent>()) as DeviceEventStream,
+                )))
+            })
+        }
+
+        fn snapshot(&self, _locator: CanonicalLocator) -> DeviceSnapshotFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
     fn test_scan<D>(devices: D, raw_adapter_events: AdapterEventStream) -> BluezScanBackend<D>
     where
         D: DeviceWatchBackend,
@@ -1517,9 +1583,65 @@ mod tests {
             watched: BTreeMap::new(),
             retained_watch_generations: BTreeSet::new(),
             next_watch_generation: 1,
+            initial_devices: std::collections::VecDeque::new(),
             initial_capacity_exceeded: false,
             owner_loss,
         }
+    }
+
+    #[tokio::test]
+    async fn existing_device_snapshot_is_emitted_without_a_property_event() {
+        let address = Address::new([0, 0, 0, 0, 0, 1]);
+        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
+        let record = [0_u8; ASTER_ROSTER_BEACON_V1_BYTES];
+        let mut backend = test_scan(
+            ScriptedDeviceWatchBackend {
+                locator,
+                snapshot_locator: locator,
+                record,
+                snapshot_disappeared: false,
+            },
+            Box::pin(stream::pending()),
+        );
+
+        assert!(backend.add_initial_device(address).await.is_ok());
+
+        let ScanBackendEvent::Observation(observation) = backend.next_bluez_event().await else {
+            panic!("an existing device snapshot must produce one observation");
+        };
+        assert_eq!(observation.locator(), locator);
+        assert_eq!(observation.record(), &record);
+    }
+
+    #[tokio::test]
+    async fn initial_device_preserves_subscription_error_kind() {
+        let address = Address::new([0, 0, 0, 0, 0, 1]);
+        let mut backend = test_scan(
+            FailingSubscribeDeviceWatchBackend,
+            Box::pin(stream::pending()),
+        );
+
+        let Err(AddDeviceError::Platform(error)) = backend.add_initial_device(address).await else {
+            panic!("the subscription error must be returned");
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn initial_device_defers_snapshot_work() {
+        let address = Address::new([0, 0, 0, 0, 0, 1]);
+        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
+        let mut backend = test_scan(
+            PendingSnapshotDeviceWatchBackend { locator },
+            Box::pin(stream::pending()),
+        );
+
+        let result = tokio::time::timeout(
+            Duration::from_millis(50),
+            backend.add_initial_device(address),
+        )
+        .await;
+        assert!(matches!(result, Ok(Ok(()))));
     }
 
     #[tokio::test]

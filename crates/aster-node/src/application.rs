@@ -78,21 +78,21 @@ pub mod blob_stream;
 mod operation_capacity_test;
 mod record;
 mod state;
-pub(crate) use blob::SelectedBlobCommand;
 pub use blob::{
     BLOB_DELIVERY_TOKEN_BYTES, BlobAcknowledgement, BlobCapacityStatus, BlobDelivery,
     BlobDeliveryItem, BlobDeliveryPage, BlobDeliveryStatus, BlobDeliveryToken, BlobDepotLimits,
     BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobId, BlobPollRequest,
     BlobPublicationId, BlobPublicationInspection, BlobPublicationInspectionRequest,
     BlobPublicationPhase, BlobPublishOptions, BlobPublishRequest, BlobPublishResult, BlobReadPage,
-    BlobReadPageRequest, BlobReadRequest, BlobReadResult, BlobRetirementDelivery,
-    BlobRetirementReason, BlobStreamPublicationId, BlobSubscription, BlobSubscriptionId,
-    BlobSubscriptionRequest, BlobTransferPhase, BlobTransferStatus, BlobUnsubscribe,
-    MAX_SELECTED_BLOB_DELIVERIES, MAX_SELECTED_BLOB_PAGE_BYTES, MAX_SELECTED_BLOB_STREAM_BYTES,
-    MAX_SELECTED_BLOB_SUBSCRIPTION_SCAN, MAX_SELECTED_LIVE_BLOB_BYTES,
-    MAX_SELECTED_LIVE_BLOB_CHUNKS, PendingBlobTransferStatus, SelectedBlobHandle, SelectedBlobNode,
-    SelectedBlobOptions,
+    BlobReadPageRequest, BlobReadRequest, BlobReadResult, BlobReceiveInterest,
+    BlobRetirementDelivery, BlobRetirementReason, BlobStreamPublicationId, BlobSubscription,
+    BlobSubscriptionId, BlobSubscriptionRequest, BlobTransferPhase, BlobTransferStatus,
+    BlobUnsubscribe, MAX_SELECTED_BLOB_DELIVERIES, MAX_SELECTED_BLOB_PAGE_BYTES,
+    MAX_SELECTED_BLOB_STREAM_BYTES, MAX_SELECTED_BLOB_SUBSCRIPTION_SCAN,
+    MAX_SELECTED_LIVE_BLOB_BYTES, MAX_SELECTED_LIVE_BLOB_CHUNKS, PendingBlobTransferStatus,
+    SelectedBlobHandle, SelectedBlobNode, SelectedBlobOptions,
 };
+pub(crate) use blob::{BlobReceivePolicyCommand, SelectedBlobCommand};
 pub use blob_stream::{BlobPublishProgress, BlobPublishStreamRequest, SelectedBlobPublishStream};
 pub(crate) use record::SelectedRecordCommand;
 pub use record::{
@@ -193,7 +193,7 @@ impl ApplicationError {
         self.operation
     }
 
-    const fn new(kind: ApplicationErrorKind, operation: &'static str) -> Self {
+    pub(crate) const fn new(kind: ApplicationErrorKind, operation: &'static str) -> Self {
         Self { kind, operation }
     }
 }
@@ -2867,6 +2867,7 @@ pub(crate) fn runtime_application_error(
 
 fn store_error_kind(error: &StoreError) -> ApplicationErrorKind {
     match error {
+        StoreError::BlobReceiveInterests(_) => ApplicationErrorKind::InvalidRequest,
         StoreError::NumberedEventOperation(error) => match error {
             NumberedEventOperationError::InvalidClientId
             | NumberedEventOperationError::InvalidClaimNonce

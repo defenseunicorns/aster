@@ -91,6 +91,9 @@ pub(crate) const BLOB_NETWORK_METADATA: TableDefinition<&str, u64> =
 // both ordinary semantic quotas and the network byte/row staging partition.
 pub(crate) const BLOB_CARRIER_FETCH_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-carrier-fetch-cursors.v1");
+// Stored semantic-v8 custody provenance remains readable after profile retirement.
+const RETAINED_BLOB_CUSTODY_PROFILE_ID: u16 = 4;
+
 const OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME: &str = "aster.blob-profile5-receipts.v1";
 pub(crate) const BLOB_STREAM_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-reservations.v2");
@@ -1840,7 +1843,7 @@ impl BlobContactEligibility {
                         },
                     ..
                 },
-            ) => profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+            ) => profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID,
             (
                 Self::CustodyV1,
                 BlobLifetime::Finite {
@@ -2148,7 +2151,7 @@ impl VerifiedFiniteBlobAdmission {
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         }
     }
@@ -2241,7 +2244,7 @@ impl VerifiedFiniteBlobAdmission {
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         }
     }
@@ -2305,7 +2308,7 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
     };
     // Preserve well-formed v8+ network provenance as opaque historical data.
     // Contact authority is deliberately stricter and admits only exact
-    // semantic-v8/BlobRangesStreamV1 custody; future provenance must remain retainable but
+    // semantic-v8/profile-4 custody; future provenance must remain retainable but
     // non-forwardable by this runtime.
     if ttl_ms == 0
         || age
@@ -4563,7 +4566,7 @@ impl Store {
     ///
     /// This cannot mint runtime/contact authority. It derives every immutable
     /// claim field and the positive TTL from an already content-verified exact
-    /// source, fixes provenance to semantic-v8 `BlobRangesStreamV1`, and delegates
+    /// source, fixes provenance to semantic-v8 `profile-4`, and delegates
     /// immediately to the production staging transaction.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
@@ -5698,7 +5701,7 @@ impl Store {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
         if !((context.semantic_version == 8
-            && context.profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16)
+            && context.profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID)
             || (context.semantic_version == 9 && context.profile_id == 5))
             || context.finalization_charge_ms == 0
         {
@@ -5789,7 +5792,7 @@ impl Store {
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
                 profile_id,
-            } if profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16 => {}
+            } if profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID => {}
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
                 profile_id: 5,
@@ -6043,7 +6046,7 @@ impl Store {
             sealed,
             BlobCustodySendContextFields {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 session_transcript,
                 exchange_id,
                 direction,
@@ -12070,7 +12073,7 @@ impl Store {
 
     /// Custody-v1 contact pressure recovery. Durable and locally originated
     /// finite rows are eligible, while received finite rows must retain the
-    /// exact semantic-v8 BlobRangesStreamV1 provenance.
+    /// exact semantic-v8 profile-4 provenance.
     #[doc(hidden)]
     pub fn run_custody_blob_pressure_recovery_after_cleanup(
         &self,
@@ -18277,16 +18280,9 @@ fn initialize_blob_schema(write: &redb::WriteTransaction) -> Result<(), StoreErr
         depot.insert(DEPOT_RESERVED_FILE_BYTES, 0)?;
         for (field, chunk) in depot_owner_token_fields()
             .into_iter()
-            .zip(owner_token.chunks_exact(8))
+            .zip(owner_token.as_chunks::<8>().0)
         {
-            depot.insert(
-                field,
-                u64::from_be_bytes(chunk.try_into().map_err(|_| {
-                    blob_error(BlobStoreError::SchemaInvariant(
-                        "Blob depot owner token chunk has invalid length",
-                    ))
-                })?),
-            )?;
+            depot.insert(field, u64::from_be_bytes(*chunk))?;
         }
     }
     let mut metadata = write.open_table(METADATA)?;
@@ -21766,7 +21762,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
 
@@ -22087,7 +22083,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         let metadata = BlobMetadata {
@@ -22543,7 +22539,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         let policy = target
@@ -22642,7 +22638,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         assert_eq!(pending_lifetime(&target), pending_merged);
@@ -23110,7 +23106,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         // Mutation caught: returning Duplicate before committing the accepted
@@ -41999,7 +41995,7 @@ mod tests {
                 "v8-custody",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 8,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 true,
@@ -42017,7 +42013,7 @@ mod tests {
                 "v7-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 7,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 false,
@@ -42026,7 +42022,7 @@ mod tests {
                 "future-version-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 9,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 false,
@@ -42081,7 +42077,7 @@ mod tests {
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         );
 
@@ -42134,7 +42130,7 @@ mod tests {
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         );
         let eligible_recovery = eligible_store

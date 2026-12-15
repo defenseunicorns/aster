@@ -15,13 +15,13 @@ compose_target="$target_root/compose-package"
 
 run_systemd_workspace_tests() {
     CARGO_TARGET_DIR="$systemd_target" sh tools/with-test-resources.sh \
-        cargo +1.97.1 test --locked --offline --workspace --all-features \
+        cargo test --locked --offline --workspace --all-features \
         --exclude aster-compose-credentials "$@"
 }
 
 run_compose_tests() {
     CARGO_TARGET_DIR="$compose_target" sh tools/with-test-resources.sh \
-        cargo +1.97.1 test --locked --offline \
+        cargo test --locked --offline \
         -p aster-compose-credentials --all-features "$@"
 }
 

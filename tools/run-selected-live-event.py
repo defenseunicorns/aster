@@ -60,8 +60,6 @@ ADMITTED_PATHS = tuple(
             "crates/aster-core/src/source_event.rs",
             "crates/aster-node/Cargo.toml",
             "crates/aster-node/src/publication_journal.rs",
-            "tools/historical/check-selected-live-event-receipt.py",
-            "tools/historical/check-selected-linux-event-custody-receipt.py",
 
             "crates/aster-node/src/application.rs",
             "crates/aster-node/src/frame.rs",
@@ -74,16 +72,12 @@ ADMITTED_PATHS = tuple(
             "crates/aster-redb-store/src/custody.rs",
             "crates/aster-redb-store/src/lib.rs",
             "tools/run-selected-live-event.py",
-            "tools/check-selected-live-event-receipt.py",
-            "tools/test-selected-live-event-receipt.py",
         )
     )
 )
 TOOL_PATHS = {
     "producer": "crates/aster-node/examples/live_event_acceptance.rs",
     "runner": "tools/run-selected-live-event.py",
-    "checker": "tools/check-selected-live-event-receipt.py",
-    "test": "tools/test-selected-live-event-receipt.py",
 }
 EXPECTED_DIRECTORIES = {
     "",

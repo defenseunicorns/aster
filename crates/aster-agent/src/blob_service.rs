@@ -27,6 +27,48 @@ pub(crate) struct BlobConnectService {
 }
 
 impl BlobConnectService {
+    pub(crate) async fn get_interests(&self) -> ServiceResult<api::GetBlobInterestsResponse> {
+        let interests = self.blobs.blob_receive_interests().await.map_err(|error| {
+            connect_blob_application_error(error, PublicOperation::GetBlobInterests)
+        })?;
+        Response::ok(api::GetBlobInterestsResponse {
+            interests: interests
+                .into_iter()
+                .map(|interest| api::BlobReceiveInterest {
+                    topic: interest.topic().as_str().to_owned(),
+                    scope: interest.scope().as_str().to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    pub(crate) async fn set_interests(
+        &self,
+        request: api::SetBlobInterestsRequest,
+    ) -> ServiceResult<api::SetBlobInterestsResponse> {
+        let operation = PublicOperation::SetBlobInterests;
+        if request.interests.len() > aster_redb_store::MAX_BLOB_RECEIVE_INTERESTS {
+            return Err(malformed(operation));
+        }
+        let interests = request
+            .interests
+            .into_iter()
+            .map(|interest| {
+                Ok(aster_node::application::BlobReceiveInterest::new(
+                    Topic::new(interest.topic).map_err(|_| malformed(operation))?,
+                    Scope::new(interest.scope).map_err(|_| malformed(operation))?,
+                ))
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()?;
+        self.blobs
+            .replace_blob_receive_interests(interests)
+            .await
+            .map_err(|error| connect_blob_application_error(error, operation))?;
+        Response::ok(api::SetBlobInterestsResponse::default())
+    }
+
     pub(crate) fn new(blobs: SelectedBlobHandle, _state_root: &Path) -> std::io::Result<Self> {
         Ok(Self {
             blobs,
@@ -1028,6 +1070,8 @@ mod tests {
             ErrorCode::DataLoss
         );
     }
+
+    include!("blob_interests_tests.rs");
 
     #[test]
     fn rpc_blob_frame_size_is_a_stable_agent_contract() {

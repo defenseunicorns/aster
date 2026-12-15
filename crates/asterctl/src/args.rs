@@ -29,9 +29,7 @@ COMMANDS:
   publication-abandon  Explicitly consume an unadmitted sequence; --sequence N
   publication-ack   Compact an applied committed result; --sequence N
                     Recovery/retry/abandon/ack reuse the journal and client ID
-  blob-publish      Publish a file as a Blob
-  blob-read         Read a Blob to a new file
-  blob-status       Inspect or wait for a local Blob publication
+  blob              Publish, read, or inspect Blobs; see blob --help
   query             Query stored Events
   subscribe         Create an Event subscription
   subscriptions     List Event subscriptions
@@ -55,6 +53,17 @@ Event client defaults:
   --client-id ID and --journal PATH override these defaults on Event commands.
 ";
 
+pub const BLOB_HELP: &str = "Usage: asterctl [OPTIONS] blob COMMAND [ARGS...]
+
+COMMANDS:
+  publish  Publish a file as a Blob
+  read     Read a Blob to a new file
+  status   Inspect or wait for a local Blob publication
+
+Use blob COMMAND --help for command options.
+Global options: see asterctl --help.
+";
+
 #[derive(Debug, PartialEq)]
 pub enum TokenSource {
     Plain(Token),
@@ -74,9 +83,11 @@ pub struct Options {
 pub enum Command {
     Help,
     PublishHelp,
+    BlobHelp,
     BlobPublishHelp,
     BlobReadHelp,
     BlobStatusHelp,
+    BlobInterestsHelp,
     QueryHelp,
     SubscribeHelp,
     SubscriptionsHelp,
@@ -94,6 +105,7 @@ pub enum Command {
     BlobPublish(Options, Box<BlobPublication>),
     BlobRead(Options, BlobRead),
     BlobStatus(Options, BlobStatus),
+    BlobInterests(Options, crate::blob_interests::Action),
     Query(Options, Query),
     Subscribe(Options, Subscription),
 }
@@ -116,6 +128,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut blob_publication: Option<BlobPublication> = None;
     let mut blob_read: Option<BlobRead> = None;
     let mut blob_status: Option<BlobStatus> = None;
+    let mut blob_interests: Option<Vec<String>> = None;
     let mut query: Option<Query> = None;
     let mut subscription: Option<Subscription> = None;
     let mut positional = false;
@@ -125,6 +138,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let arg = arg.to_str().ok_or("invalid argument; see --help")?;
         if journal_action.is_some() && !arg.starts_with('-') {
             return Err("publication journal commands accept options only; see --help".into());
+        }
+        if (positional || !arg.starts_with('-'))
+            && let Some(words) = blob_interests.as_mut()
+        {
+            words.push(arg.to_owned());
+            continue;
         }
         if unsubscribe && !arg.starts_with('-') {
             if subscription_id.is_some() {
@@ -156,7 +175,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if publication.is_some() {
+                return Ok(if blob_interests.is_some() {
+                    Command::BlobInterestsHelp
+                } else if publication.is_some() {
                     Command::PublishHelp
                 } else if blob_publication.is_some() {
                     Command::BlobPublishHelp
@@ -291,35 +312,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             {
                 publication = Some(Publication::default())
             }
-            "blob-publish"
-                if inline.is_none()
-                    && !status
-                    && publication.is_none()
-                    && blob_publication.is_none()
-                    && query.is_none()
-                    && subscription.is_none()
-                    && !subscriptions
-                    && !unsubscribe
-                    && blob_read.is_none()
-                    && blob_status.is_none() =>
-            {
-                blob_publication = Some(BlobPublication::default())
-            }
-            "blob-read"
-                if inline.is_none()
-                    && !status
-                    && publication.is_none()
-                    && blob_read.is_none()
-                    && query.is_none()
-                    && subscription.is_none()
-                    && !subscriptions
-                    && !unsubscribe
-                    && blob_publication.is_none()
-                    && blob_status.is_none() =>
-            {
-                blob_read = Some(BlobRead::default())
-            }
-            "blob-status"
+            "blob"
                 if inline.is_none()
                     && !status
                     && publication.is_none()
@@ -331,7 +324,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && !subscriptions
                     && !unsubscribe =>
             {
-                blob_status = Some(BlobStatus::default())
+                match args.next().as_deref().and_then(|arg| arg.to_str()) {
+                    Some("publish") => blob_publication = Some(BlobPublication::default()),
+                    Some("read") => blob_read = Some(BlobRead::default()),
+                    Some("status") => blob_status = Some(BlobStatus::default()),
+                    Some("interests") => blob_interests = Some(vec!["interests".into()]),
+                    Some("--help") => return Ok(Command::BlobHelp),
+                    _ => return Err("expected a Blob command; see blob --help".into()),
+                }
             }
             "query"
                 if inline.is_none()
@@ -573,6 +573,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             return Err("--sequence is required".into());
         }
     }
+    let blob_interests = blob_interests
+        .map(crate::blob_interests::parse)
+        .transpose()?;
     let options = Options {
         host,
         port,
@@ -580,7 +583,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         json,
         token: token.ok_or("specify --token or --token-file; see --help")?,
     };
-    Ok(if let Some(action) = journal_action {
+    Ok(if let Some(action) = blob_interests {
+        Command::BlobInterests(options, action)
+    } else if let Some(action) = journal_action {
         Command::PublicationAction(options, journal_identity, action, sequence)
     } else if let Some(publication) = publication {
         Command::Publish(options, Box::new(publication))
@@ -679,7 +684,8 @@ mod tests {
     fn blob_transfer_gets_a_long_bounded_default_but_honors_explicit_timeout() {
         let parse_publish = |timeout: Option<&str>| {
             let mut args = vec![
-                "blob-publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -709,7 +715,8 @@ mod tests {
             (Some("never"), crate::progress::ProgressMode::Never),
         ] {
             let mut args = vec![
-                "blob-publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -727,7 +734,8 @@ mod tests {
         for value in ["", "sometimes", "ALWAYS"] {
             assert!(
                 arguments(&[
-                    "blob-read",
+                    "blob",
+                    "read",
                     "--id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     "--topic=x",
                     "--scope=x",
@@ -910,9 +918,10 @@ mod tests {
 
     #[test]
     fn rejects_blob_command_followed_by_publication_journal_command() {
-        for command in ["blob-publish", "blob-read"] {
+        for command in ["publish", "read"] {
             assert!(
                 arguments(&[
+                    "blob",
                     command,
                     "publication-recover",
                     "--journal=/tmp/asterctl-unit-journal",
@@ -928,8 +937,10 @@ mod tests {
     fn rejects_repeated_blob_commands() {
         assert!(
             arguments(&[
-                "blob-publish",
-                "blob-publish",
+                "blob",
+                "publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=x",
                 "--scope=x",
@@ -939,8 +950,10 @@ mod tests {
         );
         assert!(
             arguments(&[
-                "blob-read",
-                "blob-read",
+                "blob",
+                "read",
+                "blob",
+                "read",
                 "--id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "--topic=x",
                 "--scope=x",
@@ -953,7 +966,8 @@ mod tests {
     #[test]
     fn blob_status_requires_exact_selector() {
         let valid = [
-            "blob-status",
+            "blob",
+            "status",
             "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "--topic=imagery.maps",
             "--scope=mission/team/alpha",
@@ -970,7 +984,8 @@ mod tests {
         }
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AA==",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -979,7 +994,8 @@ mod tests {
         );
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -993,7 +1009,8 @@ mod tests {
         for poll_ms in ["100", "60000"] {
             assert!(
                 arguments(&[
-                    "blob-status",
+                    "blob",
+                    "status",
                     "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "--topic=imagery.maps",
                     "--scope=mission/team/alpha",
@@ -1007,7 +1024,8 @@ mod tests {
         for poll_ms in ["0", "99", "60001", "invalid"] {
             assert!(
                 arguments(&[
-                    "blob-status",
+                    "blob",
+                    "status",
                     "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "--topic=imagery.maps",
                     "--scope=mission/team/alpha",
@@ -1021,7 +1039,8 @@ mod tests {
         }
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -1034,7 +1053,8 @@ mod tests {
     #[test]
     fn blob_status_poll_defaults_to_1000() {
         let Command::BlobStatus(_, status) = arguments(&[
-            "blob-status",
+            "blob",
+            "status",
             "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "--topic=imagery.maps",
             "--scope=mission/team/alpha",

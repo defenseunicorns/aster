@@ -23,8 +23,7 @@ authorization.
 | Relay | `mise run tour-relay` | Adds a payload-blind middle node. The relay stores exact protected bytes but gets no content grant and creates no semantic Event row. |
 | Control | `mise run tour-control` | Adds ordered Flash revocation, recipient-filtered epoch rekey, authority-absent forwarding, and captured-node exclusion. |
 
-The repository pins Rust 1.97.1 and supports Rust 1.91 as its MSRV. Install the
-pinned tools first:
+Install the repository tools first.
 
 ```sh
 mise install

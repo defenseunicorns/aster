@@ -94,10 +94,6 @@ class ControlReceipt(Structure):
 def configure(lib):
     lib.aster_abi_version.argtypes = []
     lib.aster_abi_version.restype = c_uint32
-    lib.aster_protocol_version.argtypes = []
-    lib.aster_protocol_version.restype = c_uint16
-    lib.aster_replication_wire_version.argtypes = []
-    lib.aster_replication_wire_version.restype = c_uint16
     lib.aster_default_semantic_version.argtypes = []
     lib.aster_default_semantic_version.restype = c_uint16
     lib.aster_highest_supported_semantic_version.argtypes = []

@@ -1,7 +1,7 @@
 use crate::{api, auth::Token, client, validation};
 use std::{future::Future, net::SocketAddr, time::Duration};
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob-status
+pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob status
                 --publication-id ID --topic TOPIC --scope SCOPE [--wait] [--poll-ms N]
 
 Inspect receiver-local durable Blob publication state.
@@ -81,13 +81,13 @@ impl Status {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.publication_id.is_empty() {
-            return Err("--publication-id is required; see blob-status --help");
+            return Err("--publication-id is required; see blob status --help");
         }
         if self.topic.is_empty() {
-            return Err("--topic is required; see blob-status --help");
+            return Err("--topic is required; see blob status --help");
         }
         if self.scope.is_empty() {
-            return Err("--scope is required; see blob-status --help");
+            return Err("--scope is required; see blob status --help");
         }
         if self.poll_explicit && !self.wait {
             return Err("--poll-ms requires --wait");
@@ -111,7 +111,7 @@ impl Status {
 
 pub struct Error {
     message: String,
-    last: Option<api::InspectBlobPublicationResponse>,
+    last: Option<Box<api::InspectBlobPublicationResponse>>,
 }
 
 impl Error {
@@ -120,7 +120,7 @@ impl Error {
     }
 
     pub fn last(&self) -> Option<&api::InspectBlobPublicationResponse> {
-        self.last.as_ref()
+        self.last.as_deref()
     }
 }
 
@@ -168,7 +168,7 @@ where
             .map_err(|_| deadline_error(last.clone()))?
             .map_err(|message| Error {
                 message,
-                last: last.clone(),
+                last: last.clone().map(Box::new),
             })?;
         if last
             .as_ref()
@@ -177,7 +177,7 @@ where
             return Err(Error {
                 message: "InspectBlobPublication failed: status regressed or totals changed"
                     .to_owned(),
-                last,
+                last: last.map(Box::new),
             });
         }
         let phase = response.phase.as_known().expect("validated phase");
@@ -188,7 +188,7 @@ where
         if phase == api::BlobPublicationPhase::ExpiredOrRetired {
             return Err(Error {
                 message: "Blob publication expired or was retired".to_owned(),
-                last,
+                last: last.map(Box::new),
             });
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -244,7 +244,7 @@ fn deadline_error(last: Option<api::InspectBlobPublicationResponse>) -> Error {
         message: format!(
             "InspectBlobPublication deadline exceeded; final observed state: {final_state}"
         ),
-        last,
+        last: last.map(Box::new),
     }
 }
 

@@ -69,7 +69,7 @@ pub use blob::{
 pub use blob_custody::{
     AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,
     BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError,
-    BlobCustodyTransferId, OpenedBlobSourceFrameV1, VerifiedBlobCustodyClaimV1,
+    BlobCustodyTransferId, VerifiedBlobCustodyClaimV1,
 };
 pub use blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
@@ -159,16 +159,6 @@ pub use transfer_profile::{
     negotiate_transfer_profiles_for_semantic_version, transfer_profile_digest,
 };
 
-/// Stable replication-wire, credential, and cryptographic-profile version.
-pub const REPLICATION_WIRE_VERSION: u16 = 1;
-
-/// Legacy alias for [`REPLICATION_WIRE_VERSION`].
-///
-/// This value does not report the semantic version selected by an authenticated
-/// session. It remains available so existing callers keep their source and
-/// binary expectations while migrating to the unambiguous version surfaces.
-pub const PROTOCOL_VERSION: u16 = REPLICATION_WIRE_VERSION;
-
 /// Semantic replication version offered first by a default initiator.
 pub const DEFAULT_SEMANTIC_VERSION: u16 = 9;
 
@@ -183,7 +173,6 @@ mod version_surface_tests {
 
     #[test]
     fn public_versions_match_the_authenticated_session_defaults() {
-        assert_eq!(PROTOCOL_VERSION, REPLICATION_WIRE_VERSION);
         assert_eq!(
             crypto::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS,
             &[9, 8, 7, 6, 5, 4, 3, 2, 1]

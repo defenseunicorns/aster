@@ -1513,7 +1513,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blob_stream_profile_is_version_neutral_and_fails_closed() {
+    fn older_semantics_omit_blob_and_profile5_stays_lane_scoped() {
         let v7 = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V7)
             .expect("v7 transfer-profile offer");
         let v8 =
@@ -1524,33 +1524,32 @@ mod tests {
         assert_eq!(
             v7.encode().expect("v7 canonical offer"),
             vec![
-                1, 5, // codec version and lane count
+                1, 4, // codec version and lane count
                 0, 5, 1, 0, 1, // EventBridge: LegacyV6
-                0, 4, 1, 0, 4, // Blob: BlobRangesStreamV1
                 0, 3, 1, 0, 1, // Record: LegacyV6
                 0, 2, 1, 0, 1, // State: LegacyV6
                 0, 1, 2, 0, 2, 0, 1, // Event: EventPagesV1, LegacyV6
             ],
-            "semantic-v7/v8 stream offer encoding is an immutable compatibility vector"
+            "semantic-v7/v8 offers retain the other four lanes"
         );
         for semantic_version in [SEMANTIC_PROTOCOL_V7, 8] {
             assert_eq!(
                 negotiate_transfer_profiles_for_semantic_version(semantic_version, &v7, &v8)
                     .expect("version-scoped stream negotiation")
                     .profile(LaneId::Blob),
-                Some(TransferProfileId::BlobRangesStreamV1)
+                None
             );
         }
 
         let stream_on_event = TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
+            (LaneId::Blob, vec![TransferProfileId::BlobStreamV1]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (
                 LaneId::Event,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
                     TransferProfileId::EventPagesV1,
                     TransferProfileId::LegacyV6,
                 ],
@@ -1559,15 +1558,15 @@ mod tests {
         assert!(stream_on_event.encode().is_err());
 
         let legacy = TransferProfileOfferV1::legacy_only();
-        assert!(negotiate_transfer_profiles(&v8, &legacy).is_err());
+        assert!(negotiate_transfer_profiles(&v8, &legacy).is_ok());
 
         let duplicate_stream = TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
             (
                 LaneId::Blob,
                 vec![
-                    TransferProfileId::BlobRangesStreamV1,
-                    TransferProfileId::BlobRangesStreamV1,
+                    TransferProfileId::BlobStreamV1,
+                    TransferProfileId::BlobStreamV1,
                 ],
             ),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
@@ -1584,7 +1583,6 @@ mod tests {
             offer.known_lanes(),
             vec![
                 (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-                (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
                 (LaneId::Record, vec![TransferProfileId::LegacyV6]),
                 (LaneId::State, vec![TransferProfileId::LegacyV6]),
                 (
@@ -1928,49 +1926,6 @@ mod tests {
         assert!(oversized.encode().is_err());
     }
 
-    #[test]
-    fn blob_stream_only_offer_matches_versioned_vector() {
-        let encoded = TransferProfileOfferV1::current().encode().unwrap();
-        assert_eq!(
-            format!(
-                "# aster-blob-ranges-stream-vectors/v1\tsemantic=7,8\toracle=python-stdlib\nACCEPT\toffer-blob-stream-only-v1\t{}\n",
-                vector_hex(&encoded)
-            ),
-            include_str!("../../../conformance/vectors/blob-ranges-stream-v1.tsv")
-        );
-        for semantic_version in [SEMANTIC_PROTOCOL_V7, SEMANTIC_PROTOCOL_V8] {
-            assert_eq!(
-                TransferProfileOfferV1::decode(&encoded).unwrap(),
-                TransferProfileOfferV1::for_semantic_version(semantic_version)
-                    .expect("versioned Blob stream offer")
-            );
-        }
-    }
-
-    #[test]
-    fn blob_ranges_stream_rejects_unsupported_peer_without_fallback() {
-        let current = TransferProfileOfferV1::current();
-        let legacy = legacy_only_offer();
-        let selected = negotiate_transfer_profiles(&current, &current).unwrap();
-        assert_eq!(selected.profile(LaneId::Blob).unwrap() as u16, 4);
-        assert_eq!(TransferProfileId::decode(3), None);
-        let mut reserved = current.encode().unwrap();
-        reserved[9] = 2;
-        reserved[10..12].copy_from_slice(&3u16.to_be_bytes());
-        reserved.splice(12..12, 1u16.to_be_bytes());
-        let reserved = TransferProfileOfferV1::decode(&reserved).unwrap();
-        assert!(negotiate_transfer_profiles(&current, &reserved).is_err());
-        assert!(negotiate_transfer_profiles(&reserved, &current).is_err());
-        for (left, right) in [(&current, &legacy), (&legacy, &current)] {
-            let error = negotiate_transfer_profiles(left, right).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("no common transfer profile for lane 4")
-            );
-        }
-    }
-
     fn legacy_only_offer() -> TransferProfileOfferV1 {
         TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
@@ -1984,7 +1939,6 @@ mod tests {
     fn legacy_event_offer() -> TransferProfileOfferV1 {
         TransferProfileOfferV1::from_lanes(vec![
             (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Blob, vec![TransferProfileId::BlobRangesStreamV1]),
             (LaneId::Record, vec![TransferProfileId::LegacyV6]),
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (LaneId::Event, vec![TransferProfileId::LegacyV6]),

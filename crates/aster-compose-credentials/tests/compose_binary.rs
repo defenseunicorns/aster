@@ -265,7 +265,23 @@ impl BinaryFixture {
     }
 
     fn v2_config(&self) -> String {
-        r#"{"schema_version":2,"state":{"directory":"/var/lib/aster"},"application":{"listen":"127.0.0.1:41831"},"health":{"listen":"127.0.0.1:41832"},"mesh":{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]},"credentials":{"client_token_file":"/run/secrets/aster-client-token","mission_activation_file":"/run/secrets/aster-mission-activation"},"storage":{"max_items":10000,"max_payload_bytes":67108864,"operations":{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}"#.to_owned()
+        let config = r#"{"schema_version":2,"state":{"directory":"/var/lib/aster"},"application":{"listen":"127.0.0.1:41831"},"health":{"listen":"127.0.0.1:41832"},"mesh":{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]},"credentials":{"client_token_file":"/run/secrets/aster-client-token","mission_activation_file":"/run/secrets/aster-mission-activation"},"storage":{"max_items":10000,"max_payload_bytes":67108864,"operations":{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}"#;
+        #[cfg(not(feature = "compose-btle"))]
+        return config.to_owned();
+        #[cfg(feature = "compose-btle")]
+        {
+            let mut config: serde_json::Value = serde_json::from_str(config).unwrap();
+            config["btle"] = serde_json::json!({
+                "enabled": true,
+                "peer": "aa".repeat(32),
+                "deployment_scope_id": "42".repeat(32),
+                "policy": "rostered",
+                "emission_policy": "normal",
+                "priority": 100,
+                "credential": "aster-btle-roster"
+            });
+            config.to_string()
+        }
     }
 
     fn v1_config(&self) -> String {

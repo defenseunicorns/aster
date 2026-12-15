@@ -2,20 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+See the [release versioning policy](docs/release/versioning.md) for the
+compatibility matrix format.
 
 ## [Unreleased]
 
-### Changed
+### Security
 
-- `asterctl` uses a saved UUID v4 and selects a journal for each client ID and agent address by default.
-- `asterctl` reports local lock waits, retries once per second, and allows cancellation with Ctrl+C.
-
-### Fixed
-
-- `asterctl` syncs the default directory paths before contacting the agent, so newly created paths survive power loss.
-- `asterctl publication-reconstruct` creates missing default directories without initializing an empty journal.
+- Updated `p521` to 0.14.1 to fix RUSTSEC-2026-0662.
 
 ### Removed
 
@@ -23,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
+
+- Manage Blob receive interests through the Rust API, agent RPC, or
+  `asterctl blob interests`. The node saves interests in the mission database.
+  Changes apply to new transfers. Transfers that the node already accepted continue.
 
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh
@@ -65,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `asterctl` uses a saved UUID v4 and selects a journal for each client ID and agent address by default.
+- `asterctl` reports local lock waits, retries once per second, and allows cancellation with Ctrl+C.
+- Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
+
 - Replaced Iroh 1.4.1 with 1.5.0 and removed the vendored netlink patch.
 - Replaced the SQLite-backed application runtime and C, Go, and Python bindings
   with the `aster-node` runtime and redb; removed atomic publication batches,
@@ -100,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `asterctl` syncs the default directory paths before contacting the agent, so newly created paths survive power loss.
+- `asterctl publication-reconstruct` creates missing default directories without initializing an empty journal.
 - Fixed unintended database file changes when opening with provisioning for a
   different mission was rejected.
 - Fixed Store inspection, Event-operation audits, and compatibility checks to
