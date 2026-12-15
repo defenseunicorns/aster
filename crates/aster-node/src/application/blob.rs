@@ -49,7 +49,8 @@ use aster_redb_store::{
     StoreLimits, StoredBlob,
 };
 pub use aster_redb_store::{
-    BlobDepotLimits, BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobRetirementReason,
+    BlobDepotLimits, BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobReceiveInterest,
+    BlobRetirementReason,
 };
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -267,7 +268,7 @@ impl fmt::Display for BlobSubscriptionId {
 /// The selector covers exact signed publications in the selected topic and
 /// scope. When descendants are enabled, each descendant scope remains visible
 /// in its delivery metadata. The request changes only the local application
-/// ledger; configured Blob/network interests remain the receive policy.
+/// ledger; Blob receive interests govern network receipt separately.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlobSubscriptionRequest {
     pub operation_key: Vec<u8>,
@@ -882,20 +883,56 @@ pub struct SelectedBlobOptions {
 #[derive(Clone)]
 pub struct SelectedBlobHandle {
     commands: mpsc::Sender<SelectedApplicationCommand>,
+    receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
     admission: Arc<AtomicBool>,
     identity: NodeId,
     mission_authority: NodeId,
 }
 
 impl SelectedBlobHandle {
+    /// Reads the complete Blob receive policy.
+    pub async fn blob_receive_interests(
+        &self,
+    ) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
+        let (response, received) = oneshot::channel();
+        self.send_policy(
+            BlobReceivePolicyCommand::GetInterests { response },
+            received,
+            "blob receive interests",
+        )
+        .await
+    }
+
+    /// Replaces the complete policy. Empty means receive none. Success follows
+    /// a mission database commit and live policy update. Already admitted
+    /// transfers finish normally; only new admissions use the replacement.
+    /// Once admitted, dropping the waiter does not cancel the replacement.
+    pub async fn replace_blob_receive_interests(
+        &self,
+        interests: Vec<BlobReceiveInterest>,
+    ) -> Result<(), ApplicationError> {
+        let (response, received) = oneshot::channel();
+        self.send_policy(
+            BlobReceivePolicyCommand::SetInterests {
+                interests,
+                response,
+            },
+            received,
+            "blob receive interests",
+        )
+        .await
+    }
+
     pub(crate) fn new(
         commands: mpsc::Sender<SelectedApplicationCommand>,
+        receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
         admission: Arc<AtomicBool>,
         identity: NodeId,
         mission_authority: NodeId,
     ) -> Self {
         Self {
             commands,
+            receive_policy_commands,
             admission,
             identity,
             mission_authority,
@@ -1178,6 +1215,27 @@ impl SelectedBlobHandle {
         .await
     }
 
+    async fn send_policy<T>(
+        &self,
+        command: BlobReceivePolicyCommand,
+        received: oneshot::Receiver<Result<T, ApplicationError>>,
+        operation: &'static str,
+    ) -> Result<T, ApplicationError> {
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        let permit = self
+            .receive_policy_commands
+            .reserve()
+            .await
+            .map_err(|_| actor_unavailable(operation))?;
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        permit.send(command);
+        received.await.map_err(|_| actor_unavailable(operation))?
+    }
+
     async fn send<T>(
         &self,
         command: SelectedBlobCommand,
@@ -1193,6 +1251,16 @@ impl SelectedBlobHandle {
             .map_err(|_| actor_unavailable(operation))?;
         received.await.map_err(|_| actor_unavailable(operation))?
     }
+}
+
+pub(crate) enum BlobReceivePolicyCommand {
+    GetInterests {
+        response: oneshot::Sender<Result<Vec<BlobReceiveInterest>, ApplicationError>>,
+    },
+    SetInterests {
+        interests: Vec<BlobReceiveInterest>,
+        response: oneshot::Sender<Result<(), ApplicationError>>,
+    },
 }
 
 pub(crate) enum SelectedBlobCommand {
@@ -1255,6 +1323,19 @@ pub(crate) enum SelectedBlobCommand {
     CapacityStatus {
         response: oneshot::Sender<Result<BlobCapacityStatus, ApplicationError>>,
     },
+}
+
+impl BlobReceivePolicyCommand {
+    pub(crate) fn reject(self) {
+        match self {
+            Self::GetInterests { response } => {
+                let _ = response.send(Err(actor_unavailable("blob receive interests")));
+            }
+            Self::SetInterests { response, .. } => {
+                let _ = response.send(Err(actor_unavailable("blob receive interests")));
+            }
+        }
+    }
 }
 
 impl SelectedBlobCommand {
@@ -2412,6 +2493,23 @@ impl<R: Seek> Seek for TestReadCounter<'_, R> {
 }
 
 impl SelectedBlobNode {
+    /// Reads the complete mission-local receive policy while stopped.
+    pub fn blob_receive_interests(&self) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
+        self.store
+            .blob_receive_interests()
+            .map_err(|error| application_error("blob receive interests", error.into()))
+    }
+
+    /// Replaces the complete receive policy in the mission database while stopped.
+    pub fn replace_blob_receive_interests(
+        &self,
+        interests: &[BlobReceiveInterest],
+    ) -> Result<(), ApplicationError> {
+        self.store
+            .replace_blob_receive_interests(interests)
+            .map_err(|error| application_error("blob receive interests", error.into()))
+    }
+
     /// Opens the explicitly unprotected reference provisioning path with
     /// conservative default depot limits.
     pub fn open_unprotected_reference(
@@ -6368,6 +6466,7 @@ pub(crate) mod tests {
         let (commands, mut received) = mpsc::channel(1);
         let handle = SelectedBlobHandle::new(
             commands,
+            mpsc::channel(1).0,
             Arc::clone(&admission),
             node.identity(),
             node.mission_authority(),
@@ -8011,7 +8110,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8404,7 +8509,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(16);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8535,7 +8646,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8642,7 +8759,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -9719,7 +9842,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(2);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -9799,7 +9928,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(2);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -10148,6 +10283,7 @@ pub(crate) mod tests {
         let (commands, mut received) = mpsc::channel(1);
         let handle = SelectedBlobHandle::new(
             commands,
+            mpsc::channel(1).0,
             Arc::new(AtomicBool::new(true)),
             identity,
             mission_authority,

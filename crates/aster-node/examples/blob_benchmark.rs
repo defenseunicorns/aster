@@ -3,8 +3,7 @@
 use aster_iroh::{EndpointId, ExpectedPeer};
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
 use aster_node::{
-    BlobDepotLimits, MissionExpectedPeer, MutableSourceInterests, NodeConfig, NodeIdentity,
-    SelectedForwardingConfig, SourceInterestSelector,
+    BlobDepotLimits, MissionExpectedPeer, NodeConfig, NodeIdentity, SelectedForwardingConfig,
     application::{
         ApplicationErrorKind, BlobPublishOptions, BlobPublishRequest, BlobPublishStreamRequest,
         BlobReadPageRequest, BlobReadRequest, MAX_SELECTED_BLOB_PAGE_BYTES,
@@ -61,8 +60,8 @@ fn config(
     p: &Participant,
     bind: SocketAddr,
     peer: Option<(&Participant, SocketAddr)>,
-    topic: &Topic,
-    scope: &Scope,
+    _topic: &Topic,
+    _scope: &Scope,
 ) -> NodeConfig {
     let mut c = NodeConfig::new(p.state.clone(), bind, p.mission.clone());
     if let Some((r, address)) = peer {
@@ -73,12 +72,6 @@ fn config(
             },
             mission: r.mission.identity(),
         }];
-        c.mutable_interests =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
     }
     assert_eq!(c.sync_interval, Duration::from_millis(500));
     c
@@ -307,6 +300,11 @@ async fn main() -> Result<(), E> {
         scope: scope.clone(),
     };
     let h = r.selected_blobs();
+    h.replace_blob_receive_interests(vec![aster_node::application::BlobReceiveInterest::new(
+        topic.clone(),
+        scope.clone(),
+    )])
+    .await?;
     let publisher_events = p.selected_events();
     let receiver_events = r.selected_events();
     let mut last = Instant::now();

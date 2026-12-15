@@ -112,6 +112,9 @@ use zeroize::Zeroize as _;
 #[path = "runtime/blob_progress_test.rs"]
 mod blob_progress_test;
 
+mod blob_receive_policy;
+#[cfg(test)]
+mod blob_receive_policy_test_hooks;
 pub(crate) mod blob_stream;
 #[cfg(test)]
 #[path = "runtime/convergence_test.rs"]
@@ -126,13 +129,13 @@ use crate::mission::{initiate_discovered_over_iroh_metered, respond_discovered_o
 use crate::{
     NodeIdentity,
     application::{
-        AuthenticatedPeerStatus, ContactSyncStatus, EventOperationCapacity,
-        EventPublicationGroupDiagnostic, EventPublishOptions, EventSyncStatus,
-        NumberedEventPublishRequest, PeerAuthorization, SelectedApplicationCommand,
-        SelectedBlobCommand, SelectedBlobHandle, SelectedBlobNode, SelectedEventCommand,
-        SelectedEventHandle, SelectedEventNode, SelectedEventStatus, SelectedRecordCommand,
-        SelectedRecordHandle, SelectedRecordNode, SelectedStateCommand, SelectedStateHandle,
-        SelectedStateNode, runtime_application_error,
+        AuthenticatedPeerStatus, BlobReceivePolicyCommand, ContactSyncStatus,
+        EventOperationCapacity, EventPublicationGroupDiagnostic, EventPublishOptions,
+        EventSyncStatus, NumberedEventPublishRequest, PeerAuthorization,
+        SelectedApplicationCommand, SelectedBlobCommand, SelectedBlobHandle, SelectedBlobNode,
+        SelectedEventCommand, SelectedEventHandle, SelectedEventNode, SelectedEventStatus,
+        SelectedRecordCommand, SelectedRecordHandle, SelectedRecordNode, SelectedStateCommand,
+        SelectedStateHandle, SelectedStateNode, runtime_application_error,
     },
     bridge_runtime::{
         SelectedEventBridgeApplyDisposition, SelectedEventBridgeConfig,
@@ -1138,40 +1141,20 @@ impl SourceInterestSelector {
 pub struct MutableSourceInterests {
     state: Vec<SourceInterestSelector>,
     record: Vec<SourceInterestSelector>,
-    blob: Vec<SourceInterestSelector>,
 }
 
 impl MutableSourceInterests {
-    /// Creates explicit State and Record selector sets; Blob remains opt-in via
-    /// [`Self::with_blob`]. Empty means receive none.
+    /// Creates explicit State and Record selector sets. Blob receive policy is
+    /// stored in the mission database through the selected Blob API.
     pub fn new(state: Vec<SourceInterestSelector>, record: Vec<SourceInterestSelector>) -> Self {
-        Self {
-            state,
-            record,
-            blob: Vec::new(),
-        }
-    }
-
-    /// Adds the explicit Blob source/content selector set.
-    ///
-    /// Selected carrier transfer uses semantic-v9 profile 5 with bounded,
-    /// receiver-checkpointed canonical streaming. Keeping this additive
-    /// preserves the semantic-v4 constructor contract; callers which
-    /// do not opt in disclose and receive no Blob identifiers.
-    pub fn with_blob(mut self, blob: Vec<SourceInterestSelector>) -> Self {
-        self.blob = blob;
-        self
-    }
-
-    fn blob_selectors(&self) -> &[SourceInterestSelector] {
-        &self.blob
+        Self { state, record }
     }
 
     fn for_class(&self, class: MutableClass) -> Result<EventInterest, NodeError> {
-        let selectors = match class {
+        let selectors: &[SourceInterestSelector] = match class {
             MutableClass::State => &self.state,
             MutableClass::Record => &self.record,
-            MutableClass::Blob => &self.blob,
+            MutableClass::Blob => &[],
         };
         EventInterest::new(
             selectors
@@ -1191,19 +1174,13 @@ impl MutableSourceInterests {
 fn protected_blob_interest(
     store: &Store,
     verifier: &ReferenceEnvelopeSealer,
-    interests: &MutableSourceInterests,
     enabled: bool,
 ) -> Result<BlobInterest, NodeError> {
     if !enabled {
         return Ok(BlobInterest::empty());
     }
     let mut selectors = Vec::new();
-    for configured in interests.blob_selectors() {
-        if configured.include_descendant_scopes() {
-            return Err(NodeError::Configuration(
-                "Blob interests must use exact scopes".into(),
-            ));
-        }
+    for configured in store.blob_receive_interests()? {
         // Static initial provisioning is epoch one even before a durable rekey
         // establishes an explicit scope high-water.
         let epoch = store
@@ -9902,6 +9879,7 @@ struct AuthenticatedEventRouteCacheInner {
 }
 
 pub(crate) struct AuthenticatedEventRouteCache {
+    blob_receive_policy: blob_receive_policy::BlobReceivePolicy,
     // Serializes every live durable Blob source transition with the matching
     // authenticated-cache update. Lock order is policy/EventLaneGuard, this
     // lifecycle lock, Store/depot/redb, then `inner`; callers must never hold
@@ -9925,6 +9903,7 @@ pub(crate) struct AuthenticatedEventRouteCache {
 impl AuthenticatedEventRouteCache {
     fn empty(verifier: &ReferenceEnvelopeSealer) -> Self {
         Self {
+            blob_receive_policy: blob_receive_policy::BlobReceivePolicy::default(),
             blob_lifecycle: StdMutex::new(()),
             inner: StdRwLock::new(AuthenticatedEventRouteCacheInner {
                 verifier_identity: verifier.identity(),
@@ -9955,6 +9934,7 @@ impl AuthenticatedEventRouteCache {
         store: &Store,
     ) -> Result<Self, NodeError> {
         let mut cache = Self::empty(verifier);
+        cache.blob_receive_policy = blob_receive_policy::BlobReceivePolicy::load(store)?;
         cache.blob_capacity = usize::try_from(store.limits().max_items())
             .map_err(|_| NodeError::Configuration("store item limit exceeds usize".into()))?
             .checked_add(
@@ -14999,16 +14979,6 @@ fn validate_node_config_fields(
     for class in MUTABLE_V5_CLASSES {
         mutable_interests.for_class(class)?;
     }
-    if mutable_interests
-        .blob_selectors()
-        .iter()
-        .any(SourceInterestSelector::include_descendant_scopes)
-    {
-        return Err(NodeError::Configuration(
-            "Blob interests must name exact scopes; descendant scope selectors cannot bind one current content epoch"
-                .into(),
-        ));
-    }
     let allowed = peers
         .iter()
         .map(|peer| (peer.carrier.id, peer.mission))
@@ -16473,6 +16443,7 @@ fn spawn_node_with_shutdown_ownership(
             }
         });
     let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
+    let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
     let application_admission = Arc::new(AtomicBool::new(true));
     let transport_admission = Arc::new(match initial_transport_admission {
         InitialTransportAdmission::Open | InitialTransportAdmission::Embedded => {
@@ -16504,6 +16475,7 @@ fn spawn_node_with_shutdown_ownership(
     );
     let selected_blobs = SelectedBlobHandle::new(
         application_sender,
+        blob_policy_sender,
         application_admission.clone(),
         identity,
         mission_authority,
@@ -16544,6 +16516,7 @@ fn spawn_node_with_shutdown_ownership(
         shutdown_receiver,
         ready_sender,
     );
+    channels.blob_policy_receiver = blob_policy_receiver;
     #[cfg(unix)]
     let embedded_zeroization = if matches!(
         initial_transport_admission,
@@ -16959,6 +16932,7 @@ struct NodeActorChannels {
     automatic_iroh_event_peer: Option<NodeId>,
     automatic_iroh_event_registration: Option<mpsc::Receiver<EventAdapterRegistration>>,
     application_receiver: mpsc::Receiver<SelectedApplicationCommand>,
+    blob_policy_receiver: mpsc::Receiver<BlobReceivePolicyCommand>,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
     control_receiver: mpsc::Receiver<SelectedControlCommand>,
@@ -17271,6 +17245,7 @@ impl NodeActorChannels {
     ) -> Self {
         Self {
             application_receiver,
+            blob_policy_receiver: mpsc::channel(1).1,
             handle_sigint: true,
             iroh_transport_enabled: true,
             prepared_iroh_port: None,
@@ -17375,6 +17350,7 @@ async fn run_node_actor_inner(
         automatic_iroh_event_peer,
         mut automatic_iroh_event_registration,
         mut application_receiver,
+        mut blob_policy_receiver,
         application_admission,
         transport_admission,
         mut control_receiver,
@@ -18113,6 +18089,19 @@ async fn run_node_actor_inner(
         gate.observe_worker_constructed();
     }
     let (blob_worker_channel, blob_worker_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
+    if !owner_ready {
+        blob_policy_receiver.close();
+        while let Some(command) = blob_policy_receiver.recv().await {
+            command.reject();
+        }
+    }
+    let (blob_policy_shutdown, blob_policy_stopping) = oneshot::channel();
+    let blob_policy_task = tokio::spawn(blob_receive_policy::run(
+        event_route_cache.blob_receive_policy.clone(),
+        Arc::clone(&store),
+        blob_policy_receiver,
+        blob_policy_stopping,
+    ));
     let blob_worker_sender = BlobWorkerSender {
         sender: blob_worker_channel,
         priority: blob_operational_priority.clone(),
@@ -20162,6 +20151,7 @@ async fn run_node_actor_inner(
     // page checkpoint. Join before zeroization or releasing the store owner.
     audit_progress_receiver.close();
     application_receiver.close();
+    let _ = blob_policy_shutdown.send(());
     control_receiver.close();
     ordered_event_contact_receiver.close();
     pending_control_lease.take();
@@ -20226,6 +20216,13 @@ async fn run_node_actor_inner(
     drop(application);
     drop(state_application);
     drop(record_application);
+    if let Err(error) = blob_policy_task.await
+        && fatal_error.is_none()
+    {
+        fatal_error = Some(NodeError::Protocol(format!(
+            "Blob receive policy worker stopped: {error}"
+        )));
+    }
     if let Err(error) = blob_worker_task.await
         && fatal_error.is_none()
     {
@@ -27130,7 +27127,11 @@ async fn receive_profile5_blob_direction(
             let acknowledged_nonce = match (attempt_nonce, source) {
                 (None, None) => None,
                 (Some(nonce), Some(source)) => {
-                    if profile5_plan_matches_local_interest(local_interest, &source) {
+                    if profile5_plan_matches_local_interest(local_interest, &source)
+                        && contact_mutable_route_cache(verifier)?
+                            .blob_receive_policy
+                            .admits(&source.topic, &source.scope)
+                    {
                         accepted = Some((nonce, source));
                         Some(nonce)
                     } else {
@@ -27222,7 +27223,6 @@ async fn sync_profile5_blob_lane_if_selected(
     mode: BlobTransferMode,
     guard: &EventLaneGuard,
     mut verifier: ReferenceEnvelopeSealer,
-    interests: &MutableSourceInterests,
     send_enabled: bool,
     receive_enabled: bool,
     receipt: &mut PeerReceipt,
@@ -27233,7 +27233,7 @@ async fn sync_profile5_blob_lane_if_selected(
     let profiles = profiles.ok_or_else(|| {
         NodeError::Protocol("profile-5 Blob lane has no authenticated profiles".into())
     })?;
-    let local_interest = protected_blob_interest(store, &verifier, interests, true)?;
+    let local_interest = protected_blob_interest(store, &verifier, true)?;
     let peer_interest = sync_blob_interests(connection, mission, &local_interest, receipt).await?;
     if send_enabled {
         send_profile5_blob_direction(
@@ -27278,7 +27278,6 @@ async fn serve_profile5_blob_lane_if_selected(
     mode: BlobTransferMode,
     guard: &EventLaneGuard,
     mut verifier: ReferenceEnvelopeSealer,
-    interests: &MutableSourceInterests,
     receive_enabled: bool,
     send_enabled: bool,
     receipt: &mut PeerReceipt,
@@ -27289,7 +27288,7 @@ async fn serve_profile5_blob_lane_if_selected(
     let profiles = profiles.ok_or_else(|| {
         NodeError::Protocol("profile-5 Blob lane has no authenticated profiles".into())
     })?;
-    let local_interest = protected_blob_interest(&store, &verifier, interests, true)?;
+    let local_interest = protected_blob_interest(&store, &verifier, true)?;
     let peer_interest = serve_blob_interests(connection, mission, &local_interest, receipt).await?;
     if receive_enabled {
         receive_profile5_blob_direction(
@@ -27553,7 +27552,6 @@ fn sync_iroh_post_event(
             blob_transfer_mode,
             &event_guard,
             event_verifier,
-            &mutable_interests,
             local_emission_enabled,
             remote_emission_enabled,
             &mut receipt,
@@ -27619,7 +27617,6 @@ fn serve_iroh_post_event(
             blob_transfer_mode,
             &event_guard,
             event_verifier,
-            &mutable_interests,
             remote_emission_enabled,
             local_emission_enabled,
             &mut receipt,
@@ -33433,6 +33430,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -33688,6 +33686,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -33752,6 +33751,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let selected = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -33793,6 +33793,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -37343,6 +37344,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -37596,6 +37598,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -43611,59 +43614,6 @@ mod tests {
     }
 
     #[test]
-    fn blob_interest_uses_static_epoch_one_exact_proof_and_receive_only_discloses_none() {
-        let mut issued = issue_missions(1);
-        let mission = issued.pop().expect("issued Blob-interest mission");
-        let state = root("blob-interest-proof");
-        fs::create_dir_all(&state).expect("Blob-interest state");
-        let store = Store::open_for_mission(
-            state.join(STORE_FILE),
-            mission.credentials.mission_authority_id(),
-        )
-        .expect("Blob-interest store");
-        let sealer = open_test_sealer(&mission.credentials);
-        let scope = Scope::new("test/runtime-contact").expect("Blob scope");
-        let topic = Topic::new("opaque").expect("Blob topic");
-        assert_eq!(store.active_scope_epoch(&scope).expect("scope epoch"), None);
-        let configured =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
-        let interest = protected_blob_interest(&store, &sealer, &configured, true)
-            .expect("protected Blob interest");
-        assert_eq!(interest.len(), 1);
-        let selector = interest.selector(&topic, &scope).expect("exact selector");
-        assert_eq!(selector.epoch(), 1);
-        assert_eq!(
-            selector.content_proof(),
-            sealer
-                .mint_blob_peer_content_proof(&scope, &topic, 1)
-                .expect("epoch-one proof")
-                .as_wire_bytes()
-        );
-        assert!(
-            protected_blob_interest(&store, &sealer, &configured, false)
-                .expect("ReceiveOnly Blob interest")
-                .is_empty()
-        );
-        let unauthorized =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                Topic::new("not-granted").expect("unauthorized topic"),
-                scope,
-                false,
-            )]);
-        assert!(
-            protected_blob_interest(&store, &sealer, &unauthorized, true)
-                .expect("unauthorized selector is omitted")
-                .is_empty()
-        );
-        drop(store);
-        fs::remove_dir_all(state).expect("Blob-interest cleanup");
-    }
-
-    #[test]
     fn blob_node_lease_limits_match_every_bounded_runtime_source() {
         let limits = node_blob_lease_limits().expect("checked node Blob lease bounds");
         assert_eq!(limits.application_pages(), APPLICATION_COMMAND_CAPACITY);
@@ -46236,6 +46186,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -46354,6 +46305,7 @@ mod tests {
         let application_admission = Arc::new(AtomicBool::new(true));
         let blobs = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -46392,6 +46344,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -46967,6 +46920,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47138,6 +47092,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47311,6 +47266,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -47847,6 +47803,7 @@ mod tests {
         );
         let selected_blob = SelectedBlobHandle::new(
             application_sender.clone(),
+            mpsc::channel(1).0,
             application_admission.clone(),
             identity,
             mission_authority,
@@ -48792,6 +48749,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver: receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver: controls,
@@ -50492,8 +50450,13 @@ mod tests {
         let scope = Scope::new("test/runtime-contact").expect("scope");
         let selector = SourceInterestSelector::new(topic.clone(), scope.clone(), false);
         let receiver_interests =
-            MutableSourceInterests::new(vec![selector.clone()], vec![selector.clone()])
-                .with_blob(vec![selector]);
+            MutableSourceInterests::new(vec![selector.clone()], vec![selector]);
+        store_blob_receive_fixture_at(
+            &receiver_state,
+            &receiver_mission.credentials,
+            &topic,
+            &scope,
+        );
         let source_config = NodeConfig {
             state: source_state,
             bind: source_address,
@@ -51588,12 +51551,14 @@ mod tests {
 
         let source_address = SocketAddr::from(([127, 0, 0, 1], 0));
         let receiver_address = source_address;
-        let interests =
-            MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                topic.clone(),
-                scope.clone(),
-                false,
-            )]);
+        let interests = MutableSourceInterests::default();
+        store_blob_receive_fixture_at(&source_state, &source_mission.credentials, &topic, &scope);
+        store_blob_receive_fixture_at(
+            &receiver_state,
+            &receiver_mission.credentials,
+            &topic,
+            &scope,
+        );
         let source_config = NodeConfig {
             state: source_state.clone(),
             bind: source_address,
@@ -53687,7 +53652,9 @@ mod tests {
             .expect("owner-only policy-lease state");
         let services = control_test_services(if write { [0xd1; 32] } else { [0xd2; 32] });
         let policy_lock = Arc::new(RwLock::new(()));
-        let blocking_lease = policy_lock.clone().write_owned().await;
+        let blocking_lease = ApplicationPolicyLease::Write {
+            _guard: policy_lock.clone().write_owned().await,
+        };
         let (application_sender, application_receiver) =
             mpsc::channel(APPLICATION_COMMAND_CAPACITY);
         let application_admission = Arc::new(AtomicBool::new(true));
@@ -53725,6 +53692,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -54191,6 +54159,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
                 control_receiver,
@@ -55966,6 +55935,8 @@ mod tests {
         fs::remove_dir_all(state).expect("startup distinct-variant cleanup");
     }
 
+    include!("runtime/blob_receive_policy_tests.rs");
+
     const BLOB_CONTACT_TEST_CLIENT_CLOCK_ID: [u8; 16] = [0xb2; 16];
 
     #[allow(clippy::too_many_arguments)]
@@ -56314,8 +56285,9 @@ mod tests {
             let selector =
                 || SourceInterestSelector::new(topic.clone(), source_scope.clone(), false);
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
         };
+        store_blob_receive_fixture(&source_store, &topic, &source_scope);
+        store_blob_receive_fixture(&receiver_store, &topic, &source_scope);
         let source_cache = test_event_route_cache(&source_store, &source_mission);
         let receiver_cache = test_event_route_cache(&receiver_store, &receiver_mission);
         let (receiver_receipt, source_receipt) = with_test_semantic_version(
@@ -56494,8 +56466,9 @@ mod tests {
                 SourceInterestSelector::new(services.topic.clone(), services.scope.clone(), false)
             };
             MutableSourceInterests::new(vec![selector()], vec![selector()])
-                .with_blob(vec![selector()])
         };
+        store_blob_receive_fixture(&source_store, &services.topic, &services.scope);
+        store_blob_receive_fixture(&receiver_store, &services.topic, &services.scope);
         let source_cache = test_event_route_cache(&source_store, &services.member);
         let receiver_cache = test_event_route_cache(&receiver_store, &services.other);
 
@@ -56648,18 +56621,10 @@ mod tests {
         assert!(blob_projection_fits_profile5_bound(&retained[0].source));
         assert_eq!(retained[0].source.blob_id.as_bytes(), result.id.as_bytes());
         let publication = retained[0].source.transfer_id;
+        store_blob_receive_fixture(&store, &services.topic, &services.scope);
         let peer_verifier = open_test_sealer(&services.other);
-        let peer_interest = protected_blob_interest(
-            store.as_ref(),
-            &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
-            true,
-        )
-        .expect("canonical peer interest");
+        let peer_interest = protected_blob_interest(store.as_ref(), &peer_verifier, true)
+            .expect("canonical peer interest");
         let commitments = authenticated_peer_route_commitments(&services.member, &services.other);
 
         let selected = next_canonical_blob_publication(
@@ -56753,18 +56718,9 @@ mod tests {
         .unwrap();
         assert!(uninterested.is_none());
 
+        store_blob_receive_fixture(&store, &services.topic, &services.scope);
         let peer_verifier = open_test_sealer(&services.other);
-        let interested = protected_blob_interest(
-            &store,
-            &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
-            true,
-        )
-        .unwrap();
+        let interested = protected_blob_interest(&store, &peer_verifier, true).unwrap();
         let unauthorized = next_canonical_blob_publication(
             &store,
             &policy,
@@ -56909,18 +56865,10 @@ mod tests {
         );
         assert!(store.get_blob(publication).unwrap().is_some());
         let policy = store.control_policy_snapshot().expect("finite policy");
+        store_blob_receive_fixture(&store, &services.topic, &services.scope);
         let peer_verifier = open_test_sealer(&services.other);
-        let peer_interest = protected_blob_interest(
-            &store,
-            &peer_verifier,
-            &MutableSourceInterests::default().with_blob(vec![SourceInterestSelector::new(
-                services.topic.clone(),
-                services.scope.clone(),
-                false,
-            )]),
-            true,
-        )
-        .expect("finite peer interest");
+        let peer_interest =
+            protected_blob_interest(&store, &peer_verifier, true).expect("finite peer interest");
         let commitments = authenticated_peer_route_commitments(&services.member, &services.other);
 
         let selected = next_canonical_blob_publication(

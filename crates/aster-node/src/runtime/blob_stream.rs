@@ -1363,6 +1363,8 @@ async fn send_native_profile5_pack(
     let StreamFrame::Accept(accept) = codec.decode(&accept)? else {
         return Err("first native Profile-5 control frame was not ACCEPT".into());
     };
+    #[cfg(test)]
+    super::blob_receive_policy_test_hooks::after_accept(&store).await;
     let resumed_from = accept.durable_offset;
     let first_segment =
         profile5_segment_for_wire_offset(open_value.total_len(), source.wire_len, resumed_from)?;

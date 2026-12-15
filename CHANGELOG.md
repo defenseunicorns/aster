@@ -17,6 +17,10 @@ compatibility matrix format.
 
 ### Added
 
+- Manage Blob receive interests through the Rust API, agent RPC, or
+  `asterctl blob interests`. The node saves interests in the mission database.
+  Changes apply to new transfers. Transfers that the node already accepted continue.
+
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh
   parity implementation, selected-runtime integration, and an implemented-

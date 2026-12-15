@@ -83,6 +83,7 @@ pub enum Command {
     BlobPublishHelp,
     BlobReadHelp,
     BlobStatusHelp,
+    BlobInterestsHelp,
     QueryHelp,
     SubscribeHelp,
     SubscriptionsHelp,
@@ -101,6 +102,7 @@ pub enum Command {
     BlobPublish(Options, Box<BlobPublication>),
     BlobRead(Options, BlobRead),
     BlobStatus(Options, BlobStatus),
+    BlobInterests(Options, crate::blob_interests::Action),
     Query(Options, Query),
     Subscribe(Options, Subscription),
 }
@@ -123,6 +125,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut blob_publication: Option<BlobPublication> = None;
     let mut blob_read: Option<BlobRead> = None;
     let mut blob_status: Option<BlobStatus> = None;
+    let mut blob_interests: Option<Vec<String>> = None;
     let mut query: Option<Query> = None;
     let mut subscription: Option<Subscription> = None;
     let mut positional = false;
@@ -132,6 +135,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let arg = arg.to_str().ok_or("invalid argument; see --help")?;
         if journal_action.is_some() && !arg.starts_with('-') {
             return Err("publication journal commands accept options only; see --help".into());
+        }
+        if (positional || !arg.starts_with('-'))
+            && let Some(words) = blob_interests.as_mut()
+        {
+            words.push(arg.to_owned());
+            continue;
         }
         if unsubscribe && !arg.starts_with('-') {
             if subscription_id.is_some() {
@@ -163,7 +172,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if publication.is_some() {
+                return Ok(if blob_interests.is_some() {
+                    Command::BlobInterestsHelp
+                } else if publication.is_some() {
                     Command::PublishHelp
                 } else if blob_publication.is_some() {
                     Command::BlobPublishHelp
@@ -316,6 +327,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     Some("publish") => blob_publication = Some(BlobPublication::default()),
                     Some("read") => blob_read = Some(BlobRead::default()),
                     Some("status") => blob_status = Some(BlobStatus::default()),
+                    Some("interests") => blob_interests = Some(vec!["interests".into()]),
                     Some("--help") => return Ok(Command::BlobHelp),
                     _ => return Err("expected a Blob command; see blob --help".into()),
                 }
@@ -564,6 +576,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             return Ok(Command::PublicationInitialize(journal_identity));
         }
     }
+    let blob_interests = blob_interests
+        .map(crate::blob_interests::parse)
+        .transpose()?;
     let options = Options {
         host,
         port,
@@ -571,7 +586,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         json,
         token: token.ok_or("specify --token or --token-file; see --help")?,
     };
-    Ok(if let Some(action) = journal_action {
+    Ok(if let Some(action) = blob_interests {
+        Command::BlobInterests(options, action)
+    } else if let Some(action) = journal_action {
         Command::PublicationAction(options, journal_identity, action, sequence)
     } else if let Some(publication) = publication {
         Command::Publish(options, Box::new(publication))

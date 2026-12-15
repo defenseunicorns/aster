@@ -33,13 +33,19 @@ fn cli(args: &[&str]) -> Output {
     child.wait_with_output().unwrap()
 }
 
+type CapturedRequest = (String, Vec<u8>);
+
 fn serve(
     address: IpAddr,
     status: &str,
     content_type: &str,
     body: &[u8],
     delay: Duration,
-) -> (SocketAddr, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+) -> (
+    SocketAddr,
+    mpsc::Receiver<CapturedRequest>,
+    thread::JoinHandle<()>,
+) {
     let listener = TcpListener::bind((address, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
@@ -88,7 +94,7 @@ fn serve(
             .unwrap_or(0);
         let mut request_body = vec![0; content_length];
         connection.read_exact(&mut request_body).unwrap();
-        sender.send(request).unwrap();
+        sender.send((request, request_body)).unwrap();
         thread::sleep(delay);
         // The client may close early after its deadline or a response limit.
         let _ = connection.write_all(reply.as_bytes());
@@ -131,6 +137,78 @@ fn help_needs_neither_token_nor_agent() {
 }
 
 #[test]
+fn blob_interests_commands_use_authenticated_public_rpc() {
+    for (words, procedure, response, expected) in [
+        (
+            vec!["list"],
+            "GetBlobInterests",
+            vec![
+                0x0a, 17, 0x0a, 6, b'i', b'm', b'a', b'g', b'e', b's', 0x12, 7, b'm', b'i', b's',
+                b's', b'i', b'o', b'n',
+            ],
+            vec![("images", "mission")],
+        ),
+        (
+            vec!["set", "images@mission"],
+            "SetBlobInterests",
+            vec![],
+            vec![("images", "mission")],
+        ),
+        (vec!["clear"], "SetBlobInterests", vec![], vec![]),
+    ] {
+        let (address, requests, server) = serve(
+            Ipv4Addr::LOCALHOST.into(),
+            "200 OK",
+            "application/proto",
+            &response,
+            Duration::ZERO,
+        );
+        let port = address.port().to_string();
+        let mut args = vec![
+            "--json",
+            "--token",
+            TOKEN,
+            "--port",
+            &port,
+            "blob",
+            "interests",
+        ];
+        args.extend(words);
+        let output = cli(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (request, body) = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        use buffa::Message;
+        if procedure == "GetBlobInterests" {
+            aster_agent::proto::aster::application::v1alpha1::GetBlobInterestsRequest::decode_from_slice(&body).unwrap();
+        } else {
+            let request = aster_agent::proto::aster::application::v1alpha1::SetBlobInterestsRequest::decode_from_slice(&body).unwrap();
+            let actual: Vec<_> = request
+                .interests
+                .iter()
+                .map(|i| (i.topic.as_str(), i.scope.as_str()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            actual,
+            serde_json::json!({"interests": expected.iter().map(|(topic, scope)| serde_json::json!({"topic": topic, "scope": scope})).collect::<Vec<_>>()})
+        );
+        assert!(request.contains(&format!("AsterApplicationService/{procedure}")));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {TOKEN}"))
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn blob_status_missing_snapshot_succeeds_over_public_rpc() {
     let mut body = vec![0x0a, 32];
     body.extend([1_u8; 32]);
@@ -164,7 +242,7 @@ fn blob_status_missing_snapshot_succeeds_over_public_rpc() {
         text.contains("State:") && text.contains("Missing"),
         "{text}"
     );
-    let request = requests.recv_timeout(Duration::from_secs(1)).unwrap();
+    let (request, _) = requests.recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(request.starts_with(
         "POST /aster.application.v1alpha1.AsterApplicationService/InspectBlobPublication HTTP/1.1\r\n"
     ));
@@ -232,6 +310,7 @@ fn explicit_and_default_status_use_get_status_with_both_token_sources_and_ip_ver
         let request = requests
             .recv_timeout(Duration::from_secs(1))
             .unwrap()
+            .0
             .to_ascii_lowercase();
         assert!(request.starts_with(
             "post /aster.application.v1alpha1.asterapplicationservice/getstatus http/1.1\r\n"
@@ -376,6 +455,7 @@ fn timeout_before_command_sets_the_rpc_deadline_without_changing_output() {
     let request = requests
         .recv_timeout(Duration::from_secs(1))
         .unwrap()
+        .0
         .to_ascii_lowercase();
     let milliseconds: u64 = request
         .lines()
