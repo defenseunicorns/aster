@@ -14,7 +14,8 @@ Follow the product requirements in [DESIGN.md](DESIGN.md) and read the
 On Linux, install `pkg-config` and the D-Bus development headers used by the
 evaluation-only BlueZ adapter (`libdbus-1-dev` on Ubuntu/Debian).
 
-Install the tools listed in `mise.toml`:
+Install the repository tools with mise. The stable Rust pin is in
+[`rust-toolchain.toml`](rust-toolchain.toml).
 
 ```sh
 mise install

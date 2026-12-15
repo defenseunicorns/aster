@@ -164,7 +164,7 @@ fn parse_hex_32(value: &str, label: &str) -> Result<[u8; 32], NodeError> {
         )));
     }
     let mut bytes = [0u8; 32];
-    for (pair, output) in encoded.chunks_exact(2).zip(&mut bytes) {
+    for (pair, output) in encoded.as_chunks::<2>().0.iter().zip(&mut bytes) {
         let high = hex_nibble(pair[0]).ok_or_else(|| {
             NodeError::Configuration(format!("{label} identifier is not hexadecimal"))
         })?;

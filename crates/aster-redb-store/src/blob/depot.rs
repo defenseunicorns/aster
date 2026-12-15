@@ -2951,15 +2951,8 @@ pub(crate) fn prepare_depot_owner_token_write(
     }
 
     let token = generate_depot_owner_token()?;
-    for (field, chunk) in fields.into_iter().zip(token.chunks_exact(8)) {
-        depot.insert(
-            field,
-            u64::from_be_bytes(chunk.try_into().map_err(|_| {
-                blob_error(BlobStoreError::SchemaInvariant(
-                    "Blob depot owner token chunk has invalid length",
-                ))
-            })?),
-        )?;
+    for (field, chunk) in fields.into_iter().zip(token.as_chunks::<8>().0) {
+        depot.insert(field, u64::from_be_bytes(*chunk))?;
     }
     Ok(())
 }
@@ -3021,15 +3014,8 @@ pub(crate) fn bind_depot_owner_write(
                 "logical Blob state or a fixed Blob depot root cannot acquire a new owner binding",
             )));
         }
-        for (field, chunk) in fields.into_iter().zip(expected.chunks_exact(8)) {
-            depot.insert(
-                field,
-                u64::from_be_bytes(chunk.try_into().map_err(|_| {
-                    blob_error(BlobStoreError::SchemaInvariant(
-                        "Blob depot owner binding chunk has invalid length",
-                    ))
-                })?),
-            )?;
+        for (field, chunk) in fields.into_iter().zip(expected.as_chunks::<8>().0) {
+            depot.insert(field, u64::from_be_bytes(*chunk))?;
         }
         return Ok(expected);
     }
@@ -5827,7 +5813,7 @@ fn decode_hex32(value: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut output = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_nibble(pair[0])?;
         let low = hex_nibble(pair[1])?;
         output[index] = (high << 4) | low;

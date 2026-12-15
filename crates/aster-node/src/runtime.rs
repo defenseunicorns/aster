@@ -12583,7 +12583,7 @@ fn cache_contact_verified_event(
 ) -> Result<(), NodeError> {
     CONTACT_EVENT_ROUTE_CACHE
         .try_with(|cache| cache.insert(verifier, claim))
-        .map_or(Ok(()), |result| result)
+        .unwrap_or(Ok(()))
 }
 
 #[derive(Clone, Debug)]
@@ -49554,7 +49554,9 @@ mod tests {
                         .try_into()
                         .expect("publisher bytes");
                     let mut entries = encoded[context_start..]
-                        .chunks_exact(40)
+                        .as_chunks::<40>()
+                        .0
+                        .iter()
                         .map(|entry| {
                             (
                                 <[u8; 32]>::try_from(&entry[..32])
