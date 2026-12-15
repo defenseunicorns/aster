@@ -94,7 +94,7 @@ Default: 10 seconds, or 15 minutes for Blob publish/read. Blob status wait uses
 one global client deadline. Each query page gets its own deadline.
 The agent may enforce a shorter deadline; the current aster-agent caps each
 RPC at 15 minutes, even when the client requests more.
-This does not limit time spent reading a publication payload from stdin.
+This does not limit time spent reading a publication payload from stdin or waiting for a local lock.
 .TP
 .B \-\-help
 Display usage information and exit.
@@ -125,6 +125,15 @@ The publish, subscribe, unsubscribe, and client-status commands create missing
 journals on first use, including paths set with \-\-journal.
 Recovery commands require the existing journal.
 Use publication-reconstruct to recover available results into a new journal after journal loss.
+Without \-\-journal, publication-reconstruct creates missing default directories.
+It uses the saved client ID unless \-\-client\-id is set.
+The CLI syncs directories created for the default identity or journal before it contacts the agent.
+.PP
+While the client identity lock is busy, the CLI reports the wait on stderr and retries once per second.
+The publish, subscribe, unsubscribe, and client-status commands also wait for journal.lock when they use the default journal path.
+Recovery commands and explicit journal paths do not wait for journal.lock.
+They can fail if another process has the journal open.
+Press Ctrl+C to cancel a lock wait. The \-\-timeout option does not limit this wait.
 .PP
 Use \-\-client\-id ID to override the saved UUID without changing its file.
 An explicit ID can contain 1\(en64 UTF-8 bytes.

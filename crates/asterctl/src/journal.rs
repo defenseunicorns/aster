@@ -1,6 +1,13 @@
 use aster_agent::sdk::{NumberedEventSdkError, PublicationJournal};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Preparation {
+    Existing,
+    Initialize,
+    Reconstruct,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Identity {
     pub path: PathBuf,
@@ -35,9 +42,9 @@ impl Identity {
     }
 
     /// Resolve defaults only after argument validation, never during parsing.
-    pub fn resolve(&mut self, address: std::net::SocketAddr, create: bool) -> Result<(), String> {
+    fn resolve(&mut self, address: std::net::SocketAddr, mode: Preparation) -> Result<(), String> {
         if self.client_id.is_empty() {
-            self.client_id = default_client_id(create)?;
+            self.client_id = default_client_id(mode == Preparation::Initialize)?;
         }
         if self.path.as_os_str().is_empty() {
             let root = xdg_root("XDG_STATE_HOME", ".local/state")?;
@@ -45,7 +52,7 @@ impl Identity {
                 .join("aster/asterctl")
                 .join(path_component(&self.client_id))
                 .join(format!("{}_{}", address.ip(), address.port()));
-            if create {
+            if mode != Preparation::Existing {
                 private_directory(&directory).map_err(local_error)?;
             }
             // Resolve aliases only for the automatically selected directory.
@@ -63,11 +70,11 @@ impl Identity {
     pub fn prepare(
         &mut self,
         address: std::net::SocketAddr,
-        create: bool,
+        mode: Preparation,
     ) -> Result<Option<std::fs::File>, String> {
         let automatic = self.path.as_os_str().is_empty();
-        self.resolve(address, create)?;
-        if !create {
+        self.resolve(address, mode)?;
+        if mode != Preparation::Initialize {
             return Ok(None);
         }
         let lock = if automatic {
@@ -76,7 +83,7 @@ impl Identity {
                 .truncate(false)
                 .open(self.path.with_file_name("journal.lock"))
                 .map_err(local_error)?;
-            lock.lock().map_err(local_error)?;
+            wait_for_lock(&lock, "Publication journal").map_err(local_error)?;
             Some(lock)
         } else {
             None
@@ -112,6 +119,18 @@ fn xdg_root(variable: &str, fallback: &str) -> Result<PathBuf, String> {
 }
 
 fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    // Open the existing anchor before creating entries that require its sync.
+    let absolute = std::path::absolute(path)?;
+    let mut ancestor = absolute.as_path();
+    let (anchor, anchor_file) = loop {
+        match std::fs::File::open(ancestor) {
+            Ok(file) => break (ancestor.canonicalize()?, file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -119,7 +138,46 @@ fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder.create(path)?;
+    // Sync every directory entry in the resolved chain, including existing
+    // ancestors: a concurrent creator or a failed attempt may not have synced
+    // them yet. Syncing only the leaf cannot preserve the path after power loss.
+    for directory in path.canonicalize()?.ancestors() {
+        if directory == anchor {
+            anchor_file.sync_all()?;
+            continue;
+        }
+        match std::fs::File::open(directory) {
+            Ok(file) => file.sync_all()?,
+            // An older ancestor may permit traversal without directory reads.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && anchor.starts_with(directory) =>
+            {
+                break;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn wait_for_lock(file: &std::fs::File, name: &str) -> std::io::Result<()> {
+    use std::fs::TryLockError;
+    use std::io::Write;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) => {
+                writeln!(
+                    std::io::stderr().lock(),
+                    "asterctl: {name} is in use. Retrying in 1 s. Press Ctrl+C to cancel."
+                )?;
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
 }
 
 fn private_options() -> std::fs::OpenOptions {
@@ -171,7 +229,7 @@ fn default_client_id(create: bool) -> Result<Vec<u8>, String> {
         .truncate(false)
         .open(directory.join("client-id.lock"))
         .map_err(local_error)?;
-    lock.lock().map_err(local_error)?;
+    wait_for_lock(&lock, "Client identity").map_err(local_error)?;
     let path = directory.join("client-id");
     let mut file = match private_options().open(&path) {
         Ok(file) => file,

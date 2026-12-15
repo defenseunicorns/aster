@@ -75,7 +75,9 @@ fn run() -> Result<(), (u8, String)> {
         }
         args::Command::Unsubscribe(options, subscription_id, mut identity) => {
             let rpc = RpcContext::new(options)?;
-            let _lock = identity.prepare(rpc.address, true).map_err(|e| (1, e))?;
+            let _lock = identity
+                .prepare(rpc.address, journal::Preparation::Initialize)
+                .map_err(|e| (1, e))?;
             let response = rpc
                 .runtime
                 .block_on(client::unsubscribe(
@@ -97,7 +99,7 @@ fn run() -> Result<(), (u8, String)> {
             let rpc = RpcContext::new(options)?;
             let _lock = publication
                 .identity
-                .prepare(rpc.address, true)
+                .prepare(rpc.address, journal::Preparation::Initialize)
                 .map_err(|e| (1, e))?;
             let sdk = client::publication_sdk(
                 rpc.address,
@@ -136,9 +138,12 @@ fn run() -> Result<(), (u8, String)> {
         }
         args::Command::PublicationAction(options, mut identity, action, sequence) => {
             let rpc = RpcContext::new(options)?;
-            let _lock = identity
-                .prepare(rpc.address, action == journal::Action::ClientStatus)
-                .map_err(|e| (1, e))?;
+            let mode = match action {
+                journal::Action::ClientStatus => journal::Preparation::Initialize,
+                journal::Action::Reconstruct => journal::Preparation::Reconstruct,
+                _ => journal::Preparation::Existing,
+            };
+            let _lock = identity.prepare(rpc.address, mode).map_err(|e| (1, e))?;
             if action == journal::Action::Reconstruct {
                 let output = rpc
                     .runtime
@@ -298,7 +303,7 @@ fn run() -> Result<(), (u8, String)> {
             let rpc = RpcContext::new(options)?;
             let _lock = subscription
                 .identity
-                .prepare(rpc.address, true)
+                .prepare(rpc.address, journal::Preparation::Initialize)
                 .map_err(|e| (1, e))?;
             let identity = subscription.identity.clone();
             let (request, key) = subscription.into_request().map_err(|e| (1, e.to_owned()))?;

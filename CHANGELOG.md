@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `asterctl` uses a saved UUID v4 and selects a journal for each client ID and agent address by default.
+- `asterctl` reports local lock waits, retries once per second, and allows cancellation with Ctrl+C.
+
+### Fixed
+
+- `asterctl` syncs the default directory paths before contacting the agent, so newly created paths survive power loss.
+- `asterctl publication-reconstruct` creates missing default directories without initializing an empty journal.
 
 ### Removed
 

@@ -52,7 +52,7 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn default_identity_reaches_rpc_and_retains_published_intent() {
+fn default_identity_publishes_and_reconstructs_lost_state() {
     use aster_agent::proto::aster::application::v1alpha1 as api;
     use buffa::Message;
     use std::io::{Read, Write};
@@ -61,10 +61,11 @@ fn default_identity_reaches_rpc_and_retains_published_intent() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
+    let state_root = f.0.join("state");
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut ids = Vec::new();
-        for phase in 0..4 {
+        for phase in 0..8 {
             let mut socket = loop {
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
@@ -141,13 +142,61 @@ fn default_identity_reaches_rpc_and_retains_published_intent() {
                     }
                     .encode_to_vec()
                 }
-                _ => {
+                3 | 7 => {
                     let request =
                         api::GetEventClientStatusRequest::decode_from_slice(&body).unwrap();
-                    assert_eq!(request.observed_session, Some(1));
+                    assert_eq!(
+                        request.observed_session,
+                        Some(if phase == 3 { 1 } else { 2 })
+                    );
                     ids.push(request.client_id);
                     api::GetEventClientStatusResponse::default().encode_to_vec()
                 }
+                4 => {
+                    let request =
+                        api::GetEventClientStatusRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.observed_session, None);
+                    let id = String::from_utf8(request.client_id.clone()).unwrap();
+                    let directory = state_root.join("aster/asterctl").join(id).join(format!(
+                        "127.0.0.1_{}",
+                        listener.local_addr().unwrap().port()
+                    ));
+                    assert!(!directory.join("journal.redb").exists());
+                    ids.push(request.client_id);
+                    api::GetEventClientStatusResponse {
+                        disposition: api::EventClientDisposition::Current.into(),
+                        current_session: Some(1),
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                }
+                5 => {
+                    let request =
+                        api::BeginEventPublicationSessionRequest::decode_from_slice(&body).unwrap();
+                    assert_eq!(request.expected_session, 1);
+                    ids.push(request.client_id);
+                    api::BeginEventPublicationSessionResponse {
+                        session: 2,
+                        snapshot_revision: 2,
+                        allocated_through: 1,
+                        outstanding: vec![api::CommittedPublicationResult {
+                            operation_sequence: 1,
+                            receipt: api::CommittedEventReceipt {
+                                event_id: vec![1; 32],
+                                transfer_id: vec![2; 32],
+                                acceptance_marker: 1,
+                                ..Default::default()
+                            }
+                            .into(),
+                            content: api::CommittedContentStatus::Available.into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                    .encode_to_vec()
+                }
+                6 => api::CompleteEventPublicationRecoveryResponse::default().encode_to_vec(),
+                _ => unreachable!(),
             };
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len()).unwrap();
             socket.write_all(&reply).unwrap();
@@ -188,6 +237,22 @@ fn default_identity_reaches_rpc_and_retains_published_intent() {
     );
     assert!(run(&["client-status"]).status.success());
     let id = fs::read_to_string(f.id_path()).unwrap();
+    fs::remove_dir_all(f.0.join("state")).unwrap();
+    let reconstructed = run(&["publication-reconstruct"]);
+    assert!(
+        reconstructed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reconstructed.stderr)
+    );
+    assert_eq!(fs::read_to_string(f.id_path()).unwrap(), id);
+    assert!(run(&["client-status"]).status.success());
+    drop(
+        PublicationJournal::open(
+            f.journal(id.trim(), &format!("127.0.0.1_{port}")),
+            id.trim().as_bytes(),
+        )
+        .unwrap(),
+    );
     for observed in server.join().unwrap() {
         assert_eq!(observed, id.trim().as_bytes());
     }
@@ -289,9 +354,7 @@ fn refuses_existing_empty_or_corrupt_identity_and_journal() {
 
 #[test]
 fn recovery_does_not_initialize_missing_state() {
-    let f = Fixture::new();
     let id = "00000000-0000-4000-8000-000000000000";
-    let explicit = f.0.join("missing.redb");
     for action in [
         "publication-recover",
         "publication-reconstruct",
@@ -301,10 +364,14 @@ fn recovery_does_not_initialize_missing_state() {
         "publication-ack",
     ] {
         for override_path in [false, true] {
+            let f = Fixture::new();
+            let explicit = f.0.join("missing-parent/missing.redb");
             let mut command = f.command();
             command.args([
                 "--token",
                 "automatic-identity-test-token-00000",
+                "--port",
+                &f.1.local_addr().unwrap().port().to_string(),
                 "--timeout",
                 "1",
                 action,
@@ -319,7 +386,16 @@ fn recovery_does_not_initialize_missing_state() {
             }
             assert!(!command.output().unwrap().status.success());
             assert!(!explicit.exists());
-            assert!(!f.0.join("state").exists());
+            assert!(!explicit.parent().unwrap().exists());
+            let journal = f.journal(
+                id,
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            );
+            assert!(!journal.exists());
+            assert_eq!(
+                journal.parent().unwrap().exists(),
+                action == "publication-reconstruct" && !override_path
+            );
             assert!(!f.id_path().exists());
         }
     }
@@ -340,6 +416,40 @@ fn automatic_state_root_can_be_a_directory_alias() {
                 "127.0.0.1_{}/journal.redb",
                 f.1.local_addr().unwrap().port()
             )),
+            id.trim().as_bytes(),
+        )
+        .unwrap(),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn default_identity_allows_an_existing_traversal_only_ancestor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    let ancestor = f.0.join("traverse-only");
+    let data = ancestor.join("data");
+    fs::create_dir_all(&data).unwrap();
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o111)).unwrap();
+    if fs::File::open(&ancestor).is_ok() {
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("permission scenario unavailable: process can read execute-only directories");
+        return;
+    }
+    let output = f.ordinary().env("XDG_DATA_HOME", &data).output();
+    // Restore traversal permissions before assertions or fixture cleanup.
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = output.unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let id = fs::read_to_string(data.join("aster/asterctl/client-id"))
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    drop(
+        PublicationJournal::open(
+            f.journal(
+                id.trim(),
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            ),
             id.trim().as_bytes(),
         )
         .unwrap(),
@@ -391,6 +501,102 @@ fn simultaneous_initialization_uses_one_identity_without_replacing_journal() {
         )
         .unwrap(),
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_wait_reports_progress_then_continues_or_cancels() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::{fs::OpenOptionsExt, process::ExitStatusExt};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    for identity_lock in [false, true] {
+        for cancel in [false, true] {
+            let f = Fixture::new();
+            let id = "00000000-0000-4000-8000-000000000000";
+            let journal = f.journal(
+                id,
+                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
+            );
+            let lock_path = if identity_lock {
+                fs::create_dir_all(f.id_path().parent().unwrap()).unwrap();
+                fs::write(f.id_path(), format!("{id}\n")).unwrap();
+                f.id_path().with_file_name("client-id.lock")
+            } else {
+                fs::create_dir_all(journal.parent().unwrap()).unwrap();
+                journal.with_file_name("journal.lock")
+            };
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&lock_path)
+                .unwrap();
+            lock.lock().unwrap();
+            let mut command = f.ordinary();
+            if !identity_lock {
+                command.args(["--client-id", id]);
+            }
+            let mut child = command
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    if sender.send(line.unwrap()).is_err() {
+                        break;
+                    }
+                }
+            });
+            // Observe progress without fixing the diagnostic's wording.
+            let first = receiver.recv_timeout(Duration::from_secs(4));
+            let second = receiver.recv_timeout(Duration::from_secs(3));
+            let waiting = child.try_wait().unwrap().is_none() && !journal.exists();
+            if cancel {
+                assert!(
+                    Command::new("kill")
+                        .args(["-INT", "--", &child.id().to_string()])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            } else {
+                drop(lock);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    reader.join().unwrap();
+                    panic!("lock waiter did not finish");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            reader.join().unwrap();
+            assert!(first.is_ok_and(|line| !line.is_empty()));
+            assert!(second.is_ok_and(|line| !line.is_empty()));
+            assert!(waiting);
+            assert!(lock_path.exists());
+            if cancel {
+                assert_eq!(status.signal(), Some(libc::SIGINT));
+                assert!(!journal.exists());
+            } else {
+                // The fixture times out at RPC only after opening the journal.
+                assert_eq!(status.code(), Some(1));
+                drop(PublicationJournal::open(&journal, id.as_bytes()).unwrap());
+            }
+        }
+    }
 }
 
 #[test]

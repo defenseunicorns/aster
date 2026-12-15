@@ -207,6 +207,16 @@ journal on first use, including a path set with `--journal`. Recovery commands
 require the existing journal. Use `publication-reconstruct` to recover available
 results into a new journal after journal loss.
 
+Without `--journal`, `publication-reconstruct` creates missing default directories.
+It uses the saved client ID unless `--client-id` is set.
+The CLI syncs directories created for the default identity or journal before it contacts the agent.
+
+While the client identity lock is busy, the CLI reports the wait on stderr and retries once per second.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` also wait for `journal.lock` when they use the default journal path.
+Recovery commands and explicit journal paths do not wait for `journal.lock`.
+They can fail if another process has the journal open.
+Press `Ctrl+C` to cancel a lock wait. `--timeout` does not limit this wait.
+
 ```sh
 asterctl --token-file ./client.token publish \
     --topic chat.events --scope mission/team/alpha "Hello, Aster!"
