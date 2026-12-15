@@ -43,15 +43,15 @@ Publish, read, or inspect Blobs. See
 .BR asterctl-blob (1).
 .RE
 .PP
-.BI publication-reconstruct " --journal NEW_PATH --client-id ID"
+.BI publication-reconstruct " [--journal NEW_PATH] [--client-id ID]"
 .RS 4
-Explicit partial journal-loss recovery. Preserves retained receipts without
-inventing unsent intents or recovering application effects. Existing paths are refused.
+Restore publication results that the agent still retains into a new journal.
+The journal path must not exist. See RECOVERY.
 .RE
 .PP
 .BI client-status " [--journal PATH] [--client-id ID]"
 .RS 4
-Observe current Event ownership without recovery or takeover.
+Show the client status without recovery or session takeover.
 .RE
 .PP
 .B query
@@ -104,7 +104,7 @@ Default: 10 seconds, or 15 minutes for Blob publish/read. Blob status wait uses
 one global client deadline. Each query page gets its own deadline.
 The agent may enforce a shorter deadline; the current aster-agent caps each
 RPC at 15 minutes, even when the client requests more.
-This does not limit time spent reading a publication payload from stdin or waiting for a local lock.
+This timeout does not limit payload input from stdin or local lock waits.
 .TP
 .B \-\-help
 Display usage information and exit.
@@ -125,37 +125,58 @@ Read the API token from PATH.
 Either this option or
 .B \-\-token
 is required to run a command; they cannot be used together.
-.SH NUMBERED PUBLICATION
-The CLI saves a UUID v4 in $XDG_DATA_HOME/aster/asterctl/client-id.
-The default journal is
-$XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
-If an XDG variable is unset, empty, or relative, the CLI uses its HOME-based default:
-$HOME/.local/share for data and $HOME/.local/state for journals.
-The publish, subscribe, unsubscribe, and client-status commands create missing
-journals on first use, including paths set with \-\-journal.
-Recovery commands require the existing journal.
-Use publication-reconstruct to recover available results into a new journal after journal loss.
-Without \-\-journal, publication-reconstruct creates missing default directories.
-It uses the saved client ID unless \-\-client\-id is set.
-The CLI syncs directories created for the default identity or journal before it contacts the agent.
+.SH CLIENT ID AND JOURNAL
+By default, publish, subscribe, unsubscribe, and client-status create a client ID
+and a journal on first use. Later runs reuse them.
+.SS Default paths
+The CLI saves the client ID as a UUID v4 in
+.BR $XDG_DATA_HOME/aster/asterctl/client-id .
+It selects a separate journal for each client ID and agent address:
 .PP
-While the client identity lock is busy, the CLI reports the wait on stderr and retries once per second.
-The publish, subscribe, unsubscribe, and client-status commands also wait for journal.lock when they use the default journal path.
-Recovery commands and explicit journal paths do not wait for journal.lock.
-They can fail if another process has the journal open.
-Press Ctrl+C to cancel a lock wait. The \-\-timeout option does not limit this wait.
+.nf
+$XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb
+.fi
 .PP
-Use \-\-client\-id ID to override the saved UUID without changing its file.
-An explicit ID can contain 1\(en64 UTF-8 bytes.
-For a lowercase UUID v4, the directory name is the UUID.
-For other IDs, the directory name is id- followed by the hexadecimal encoding of the ID bytes.
-Use \-\-journal PATH to select an explicit journal. Its parent directory
-must already exist. Reuse the same identity for an existing journal.
+If XDG_DATA_HOME is unset, empty, or relative, the CLI uses $HOME/.local/share.
+If XDG_STATE_HOME is unset, empty, or relative, it uses $HOME/.local/state.
+The first-use commands create missing default directories.
 .PP
-Recover uncertain work
-with publication-recover and publication-retry. Acknowledge applied results
-with publication-ack. Retry, acknowledgement, and explicit publication-abandon
-take \-\-sequence N.
+For a lowercase UUID v4, <client_id> is the UUID.
+For other IDs, it is id- followed by the hexadecimal encoding of the ID bytes.
+.SS Overrides
+.B \-\-client\-id ID
+selects a client ID of 1\(en64 UTF-8 bytes without changing the saved UUID.
+.PP
+.B \-\-journal PATH
+selects a journal path. Its parent directory must exist.
+If the journal is missing, publish, subscribe, unsubscribe, and client-status create it.
+An existing journal requires the same client ID.
+.SS Lock waits
+If another process holds the client ID lock, the CLI waits for access.
+With a default journal, publish, subscribe, unsubscribe, and client-status also
+wait for journal access.
+The CLI reports the wait on stderr and retries once per second.
+Press Ctrl+C to cancel.
+.PP
+If another process has the journal open, recovery commands and commands with
+\-\-journal can fail.
+.SH RECOVERY
+Keep the client ID and journal across restarts.
+Use publication-recover to check publication results after an interrupted request.
+Use publication-retry with \-\-sequence N to retry the saved request.
+After your application handles a result, use publication-ack with \-\-sequence N
+to remove it from the journal.
+These commands require the existing journal.
+.PP
+Use publication-abandon with \-\-sequence N to discard a pending request that
+the agent has not accepted. This cannot undo a published Event.
+.PP
+If the journal is lost, use publication-reconstruct with the original client ID.
+The command uses the saved client ID unless you supply \-\-client\-id.
+It restores only publication results that the agent still retains.
+It does not resend requests or restore application data.
+The new journal path must not exist.
+Use \-\-journal to choose a different path, or omit it to use the default path.
 .SH OPERATION KEYS
 Blob publish and subscribe require
 .BR "\-\-operation\-key KEY|auto" .

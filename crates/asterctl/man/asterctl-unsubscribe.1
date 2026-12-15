@@ -16,12 +16,21 @@ asterctl-unsubscribe \- remove an Event subscription
 Remove an Event subscription. Use the subscription ID returned by subscribe
 or listed by subscriptions.
 .PP
-The command uses the saved UUID and default journal.
-Use \-\-client\-id to select a different subscription owner
-and \-\-journal to select a journal path.
-See asterctl(1) for default paths.
-The command recovers the client session before it changes subscriptions.
-The server rejects changes from a session that another session has replaced.
+The command uses the saved client ID and default journal.
+It recovers the client session before it removes the subscription.
+If another session replaces this session, the server rejects its changes.
+.SH OPTIONS
+.TP
+.BI \-\-journal " PATH"
+Select a journal path. If the journal is missing, the command creates it.
+The parent directory must exist.
+An existing journal requires the same client ID.
+For default paths and lock waits, see
+.BR asterctl (1).
+.TP
+.BI \-\-client\-id " ID"
+Use the client ID that owns the subscription.
+The ID must contain 1\(en64 UTF-8 bytes. This option does not change the saved ID.
 .SH OUTPUT
 Prints "Subscription removed" or "Subscription already absent" to stdout.
 Both outcomes succeed.
@@ -42,7 +51,8 @@ Remove a subscription:
 .PP
 .nf
 .RS
-asterctl \-\-token\-file ./client.token unsubscribe "$SUBSCRIPTION_ID" \-\-journal ./publisher.redb \-\-client\-id chat-controller
+asterctl \-\-token\-file ./client.token unsubscribe \e
+    "$SUBSCRIPTION_ID"
 .RE
 .fi
 .PP
@@ -50,7 +60,8 @@ Print the result as JSON:
 .PP
 .nf
 .RS
-asterctl \-\-token\-file ./client.token unsubscribe "$SUBSCRIPTION_ID" \-\-journal ./publisher.redb \-\-client\-id chat-controller \-\-json
+asterctl \-\-token\-file ./client.token \-\-json unsubscribe \e
+    "$SUBSCRIPTION_ID"
 .RE
 .fi
 .SH SEE ALSO
