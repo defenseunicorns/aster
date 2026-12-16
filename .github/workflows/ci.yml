@@ -106,9 +106,9 @@ jobs:
 
       - &setup-toolchain
         name: Install repository toolchain
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        uses: &mise-action jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
-          version: 2026.4.28
+          version: &mise-version 2026.4.28
           cache: false
 
       - &setup-sccache
@@ -246,7 +246,7 @@ jobs:
     name: macOS compatibility
     runs-on: macos-15
     timeout-minutes: 15
-    env:
+    env: &macos-rust-build-profiles
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTC_WRAPPER: "sccache"
@@ -273,6 +273,26 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
         run: sh tools/test-macos-compatibility.sh
+
+  macos-go-ffi:
+    name: macOS Go FFI
+    runs-on: macos-15
+    timeout-minutes: 15
+    env: *macos-rust-build-profiles
+    steps:
+      - *checkout-source
+
+      - *setup-sccache
+
+      - name: Install pinned Rust and Go
+        uses: *mise-action
+        with:
+          version: *mise-version
+          cache: false
+          install_args: rust go
+
+      - name: Build the Rust library and run the Go binding tests
+        run: mise run --skip-tools check-go-ffi-macos
 
   rust-clippy:
     needs: cargo-lockfiles

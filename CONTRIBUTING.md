@@ -29,6 +29,11 @@ After changing code, run:
 mise run check
 ```
 
+On Apple Silicon, use `mise run --skip-tools check-go-ffi-macos` to run the
+same focused Go FFI check as the macOS PR job. See the
+[Go binding test instructions](bindings/go/README.md#testing-on-macos) for the
+toolchain and required Apple tools.
+
 Also run fuzz tests after changing parsers, framing, envelopes, fragmentation,
 or their input limits:
 

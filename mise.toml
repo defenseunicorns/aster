@@ -115,6 +115,10 @@ description = "Run both complete ignored Ping/Pong mesh qualifications serially"
 tools = { "cargo:cargo-nextest" = "0.9.145" }
 run = "sh tools/with-test-resources.sh cargo nextest run --locked -p aster-node --all-features --test mesh_cli --run-ignored ignored-only --test-threads 1 -E 'test(=two_real_processes_use_the_same_stopped_state_ping_pong_plan) | test(=four_real_processes_default_to_ping_pong_and_restart_cleanly)'"
 
+[tasks.check-go-ffi-macos]
+description = "Build the Rust FFI library and run the Go binding tests on macOS"
+run = "sh tools/with-test-resources.sh sh tools/test-go-ffi-macos.sh"
+
 [tasks.check-integration]
 description = "Run real-process, binding, and conformance checks"
 run = [
