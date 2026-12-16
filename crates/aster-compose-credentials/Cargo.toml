@@ -9,6 +9,7 @@ publish = false
 
 [features]
 compose-btle = ["aster-agent/systemd-provider", "dep:aster-host"]
+pod-secret-mounts = []
 
 [[bin]]
 name = "aster-compose-agent"
