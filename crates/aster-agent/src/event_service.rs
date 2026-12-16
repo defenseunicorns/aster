@@ -26,6 +26,7 @@ use futures::StreamExt as _;
 
 use crate::{
     MAX_AGENT_RESPONSE_PROTO_BYTES, MAX_STREAM_BACKOFF_MS, MIN_STREAM_BACKOFF_MS, api,
+    blob_progress::BlobProgressHandle,
     blob_service::BlobConnectService,
     credentials::CredentialGeneration,
     error::{
@@ -74,8 +75,9 @@ impl AsterConnectService {
         mut self,
         blobs: SelectedBlobHandle,
         state_root: &Path,
+        progress: Option<BlobProgressHandle>,
     ) -> std::io::Result<Self> {
-        self.blobs = Some(BlobConnectService::new(blobs, state_root)?);
+        self.blobs = Some(BlobConnectService::new(blobs, state_root)?.with_progress(progress));
         Ok(self)
     }
 
@@ -85,13 +87,14 @@ impl AsterConnectService {
     }
 }
 
-pub(crate) fn application_service_with_blobs(
+pub(crate) fn application_service_with_blobs_and_progress(
     events: SelectedEventHandle,
     blobs: SelectedBlobHandle,
     state_root: PathBuf,
     configured_emission_policy: EventEmissionPolicy,
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
+    progress: Option<BlobProgressHandle>,
 ) -> std::io::Result<connectrpc::ConnectRpcService<connectrpc::Router>> {
     Ok(configured_service(
         AsterConnectService::new(
@@ -100,7 +103,7 @@ pub(crate) fn application_service_with_blobs(
             credential_generation,
             shutdown,
         )
-        .with_blobs(blobs, &state_root)?
+        .with_blobs(blobs, &state_root, progress)?
         .router(),
     ))
 }
@@ -618,6 +621,7 @@ impl api::AsterApplicationService for AsterConnectService {
                 events: page.items.into_iter().map(event_message).collect(),
                 scanned_through: page.scanned_through,
                 has_more: page.has_more,
+                acceptance_frontier: page.acceptance_frontier,
                 ..Default::default()
             },
             PublicOperation::QueryEvents,
@@ -1114,6 +1118,7 @@ fn event_message(event: EventItem) -> api::Event {
         tombstone: event.tombstone,
         acceptance_marker: event.acceptance_marker,
         ttl_ms: event.ttl_ms,
+        remaining_life_ms: event.remaining_life_ms,
         ..Default::default()
     }
 }

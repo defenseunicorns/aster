@@ -4146,6 +4146,36 @@ impl Store {
         load_blob_from_read(&read, transfer_id)
     }
 
+    /// Returns the current finite life of one exact live Blob publication.
+    /// `None` means that the publication is durable.
+    #[doc(hidden)]
+    pub fn blob_remaining_life(
+        &self,
+        transfer_id: BlobTransferId,
+        sample: aster_mesh::CustodySample,
+    ) -> Result<Option<u64>, StoreError> {
+        self.require_live()?;
+        self.require_bound_mission()?;
+        let read = self.database.begin_read()?;
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        let publication = publications
+            .get(transfer_id.as_bytes().as_slice())?
+            .ok_or_else(|| blob_error(BlobStoreError::NotFound))?;
+        if decode_retired_blob_metadata(publication.value())?.is_some() {
+            return Err(blob_error(BlobStoreError::ExpiredOrRetired));
+        }
+        let metadata = decode_blob_metadata(publication.value())?;
+        let continuity = custody::lower_bound_continuity_read(&read)?;
+        match evaluate_blob_lifetime(metadata.lifetime, continuity, Some(sample))? {
+            BlobLifetimeEvaluation::Durable => Ok(None),
+            BlobLifetimeEvaluation::FiniteLive { remaining_ms, .. } => Ok(Some(remaining_ms)),
+            BlobLifetimeEvaluation::FiniteIndeterminate { .. }
+            | BlobLifetimeEvaluation::FiniteExpired { .. } => {
+                Err(blob_error(BlobStoreError::ExpiredOrRetired))
+            }
+        }
+    }
+
     /// Resolves one exact transfer only when its authenticated selector matches.
     pub fn blob_for_transfer_selector(
         &self,

@@ -2738,6 +2738,8 @@ impl EventQueryFilter {
 pub struct EventCandidatePage {
     /// Matching accepted Events in durable acceptance order.
     pub events: Vec<StoredEvent>,
+    /// Exclusive upper bound for the accepted Event set in this read.
+    pub acceptance_frontier: u64,
     /// Last acceptance marker examined, or the input marker when no row was examined.
     pub scanned_through: u64,
     /// Whether an accepted row exists after `scanned_through`, independent of matches.
@@ -11323,8 +11325,8 @@ impl Store {
     /// Returns one bounded acceptance-ordered page of matching Event candidates.
     ///
     /// At most `scan_limit` accepted rows after `after_acceptance_marker` are
-    /// examined, even when the filter matches none of them. `scanned_through`
-    /// therefore advances by examined rows rather than returned rows, and
+    /// examined. `scanned_through` advances by examined rows rather than
+    /// returned rows, and
     /// `has_more` reports continuation independently of match count, within the
     /// exclusive `before_acceptance_marker` bound when present. Empty intervals
     /// leave `scanned_through` at the lower bound and have no continuation.
@@ -11357,6 +11359,9 @@ impl Store {
             .get(LAST_SEMANTIC_ACCEPTANCE_MARKER)?
             .map_or(0, |value| value.value());
         let mut page = EventCandidatePage {
+            acceptance_frontier: last_acceptance_marker
+                .checked_add(1)
+                .ok_or(StoreError::AcceptanceMarkerExhausted)?,
             scanned_through: after_acceptance_marker,
             ..EventCandidatePage::default()
         };

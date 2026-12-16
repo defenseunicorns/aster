@@ -9,6 +9,7 @@ license = "Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
+aster-agent = { path = "../crates/aster-agent", default-features = false, features = ["fuzzing"] }
 aster-ble-l2cap = { path = "../crates/aster-ble-l2cap", features = ["fuzzing"] }
 aster-ble-linux = { path = "../crates/aster-ble-linux" }
 aster-core = { path = "../crates/aster-core", features = ["adapter-sdk"] }
@@ -101,6 +102,13 @@ bench = false
 [[bin]]
 name = "stream_transfer_decode"
 path = "fuzz_targets/stream_transfer_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blob_progress_decode"
+path = "fuzz_targets/blob_progress_decode.rs"
 test = false
 doc = false
 bench = false

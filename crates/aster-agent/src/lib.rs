@@ -10,10 +10,17 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+#[cfg_attr(
+    not(any(test, feature = "server", feature = "fuzzing")),
+    allow(dead_code)
+)]
+mod blob_progress;
+#[cfg(any(test, feature = "server"))]
 mod blob_service;
 pub mod config;
 pub mod credentials;
 pub mod error;
+#[cfg(any(test, feature = "server"))]
 mod event_service;
 pub mod health;
 pub mod lifecycle;
@@ -26,9 +33,16 @@ pub mod server;
 #[cfg(feature = "server")]
 mod wire_error;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn fuzz_decode_blob_progress(payload: &[u8]) {
+    let _ = blob_progress::decode_progress_message(payload);
+}
+
 pub use credentials::ClientToken;
 pub use error::{PublicOperation, connect_application_error, public_error};
 
+#[cfg(feature = "server")]
 use aster_node::application::{SelectedBlobHandle, SelectedEventHandle};
 
 /// Generated, repository-owned application protocol.
@@ -109,15 +123,25 @@ impl BoundAgent {
         impl std::future::Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
         std::io::Error,
     > {
-        let service = event_service::application_service_with_blobs(
-            events,
-            blobs,
-            state_root,
-            aster_node::EventEmissionPolicy::Normal,
-            None,
-            shutdown.clone(),
-        )?;
-        Ok(async move { self.serve_service(service, token, shutdown).await })
+        Ok(async move {
+            let progress = blob_progress::spawn_progress(
+                events.clone(),
+                blobs.clone(),
+                config::BlobProgressConfig::default(),
+            );
+            let service = event_service::application_service_with_blobs_and_progress(
+                events,
+                blobs,
+                state_root,
+                aster_node::EventEmissionPolicy::Normal,
+                None,
+                shutdown.clone(),
+                Some(progress.handle()),
+            )?;
+            let result = self.serve_service(service, token, shutdown).await;
+            progress.shutdown().await;
+            result
+        })
     }
 
     async fn serve_service(

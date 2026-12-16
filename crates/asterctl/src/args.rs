@@ -448,8 +448,41 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     .expect("Blob publish command")
                     .set_file(value.into())?;
             }
-            "--topic" | "--scope" | "--priority" | "--media-type" | "--schema-id" | "--ttl-ms"
-            | "--operation-key" | "--progress"
+            "--wait" if blob_publication.is_some() => {
+                if inline.is_some() {
+                    return Err("--wait does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--wait must not be repeated".into());
+                }
+                blob_publication
+                    .as_mut()
+                    .expect("Blob publish command")
+                    .set_wait();
+            }
+            "--remote-progress" if blob_publication.is_some() => {
+                if inline.is_some() {
+                    return Err("--remote-progress does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--remote-progress must not be repeated".into());
+                }
+                blob_publication
+                    .as_mut()
+                    .expect("Blob publish command")
+                    .set_remote_progress();
+            }
+            "--topic"
+            | "--scope"
+            | "--priority"
+            | "--media-type"
+            | "--schema-id"
+            | "--ttl-ms"
+            | "--operation-key"
+            | "--progress"
+            | "--remote-progress-interval"
+            | "--remote-progress-ttl-ms"
+            | "--remote-progress-timeout"
                 if blob_publication.is_some() =>
             {
                 if !command_options.insert(name.to_owned()) {
@@ -493,7 +526,27 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     .expect("Blob status command")
                     .set_wait();
             }
-            "--publication-id" | "--topic" | "--scope" | "--poll-ms" if blob_status.is_some() => {
+            "--remote-progress" if blob_status.is_some() => {
+                if inline.is_some() {
+                    return Err("--remote-progress does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--remote-progress must not be repeated".into());
+                }
+                blob_status
+                    .as_mut()
+                    .expect("Blob status command")
+                    .set_remote_progress();
+            }
+            "--publication-id"
+            | "--topic"
+            | "--scope"
+            | "--poll-ms"
+            | "--remote-progress-interval"
+            | "--remote-progress-ttl-ms"
+            | "--remote-progress-timeout"
+                if blob_status.is_some() =>
+            {
                 if !command_options.insert(name.to_owned()) {
                     return Err(format!("{name} must not be repeated"));
                 }
@@ -1063,8 +1116,74 @@ mod tests {
         .unwrap() else {
             panic!("Blob status command")
         };
-        let (_, wait, poll) = status.into_parts();
+        let (_, wait, poll, remote_timeout) = status.into_parts();
         assert!(wait);
         assert_eq!(poll, Duration::from_millis(1_000));
+        assert_eq!(remote_timeout, None);
+    }
+
+    #[test]
+    fn blob_status_accepts_the_remote_progress_controls() {
+        let Command::BlobStatus(_, status) = arguments(&[
+            "blob",
+            "status",
+            "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "--topic=imagery.maps",
+            "--scope=mission/team/alpha",
+            "--remote-progress",
+            "--remote-progress-interval=1",
+            "--remote-progress-ttl-ms=5000",
+            "--remote-progress-timeout=2",
+        ])
+        .unwrap() else {
+            panic!("Blob status command")
+        };
+        let (request, wait, poll, remote_timeout) = status.into_parts();
+        let remote = request
+            .remote_progress_request
+            .as_option()
+            .expect("remote request");
+        assert_eq!(remote.interval_ms, 1_000);
+        assert_eq!(remote.ttl_ms, Some(5_000));
+        assert!(!wait);
+        assert_eq!(poll, Duration::from_secs(1));
+        assert_eq!(remote_timeout, Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn blob_publish_accepts_only_valid_remote_progress_controls() {
+        let base = [
+            "blob",
+            "publish",
+            "--file=/tmp/blob",
+            "--topic=imagery.maps",
+            "--scope=mission/team/alpha",
+            "--operation-key=test",
+        ];
+        let mut valid = base.to_vec();
+        valid.extend([
+            "--remote-progress",
+            "--remote-progress-interval=1",
+            "--remote-progress-ttl-ms=5000",
+            "--remote-progress-timeout=2",
+            "--progress=never",
+        ]);
+        assert!(matches!(arguments(&valid), Ok(Command::BlobPublish(_, _))));
+
+        for invalid in [
+            vec!["--remote-progress-interval=1"],
+            vec!["--remote-progress"],
+            vec!["--wait"],
+            vec![
+                "--remote-progress",
+                "--remote-progress-ttl-ms=5000",
+                "--wait",
+                "--remote-progress-timeout=2",
+            ],
+        ] {
+            let mut args = base.to_vec();
+            args.extend(invalid);
+            assert!(arguments(&args).is_err(), "invalid arguments were accepted");
+        }
     }
 }

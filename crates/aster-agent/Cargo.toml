@@ -14,6 +14,7 @@ server = ["connectrpc/server"]
 client = ["connectrpc/client"]
 systemd-provider = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "dep:aster-systemd-credentials", "aster-transport-startup/linux-btle"]
 acceptance-test-provider = []
+fuzzing = []
 # Internal integration-test controls; absent from default/customer builds.
 sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/test-support"]
 

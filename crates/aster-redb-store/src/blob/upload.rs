@@ -1167,6 +1167,29 @@ fn reservation_for_store(store: &Store, upload: &DurableBlobUpload) -> BlobUploa
     reservation
 }
 
+fn blob_upload_by_publication_id_read(
+    read: &redb::ReadTransaction,
+    authority: Arc<()>,
+    publication_id: BlobPublicationStreamId,
+) -> Result<Option<DurableBlobUpload>, StoreError> {
+    let mut matched = None;
+    for row in read.open_table(super::BLOB_UPLOADS)?.iter()? {
+        let (_, value) = row?;
+        let upload = DurableBlobUpload::decode(Arc::clone(&authority), value.value())?;
+        let owner = &upload.reservation.request.owner;
+        if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
+            != publication_id
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return Err(schema_error());
+        }
+        matched = Some(upload);
+    }
+    Ok(matched)
+}
+
 fn validate_reservation_capability(
     store: &Store,
     reservation: &BlobUploadReservation,
@@ -2587,25 +2610,79 @@ impl Store {
         self.require_live()?;
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
-        let mut matched = None;
-        for row in read.open_table(super::BLOB_UPLOADS)?.iter()? {
-            let (_, value) = row?;
-            let upload = DurableBlobUpload::decode(
-                Arc::clone(&self.blob_completion_authority),
-                value.value(),
-            )?;
-            let owner = &upload.reservation.request.owner;
-            if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
-                != publication_id
-            {
-                continue;
+        blob_upload_by_publication_id_read(
+            &read,
+            Arc::clone(&self.blob_completion_authority),
+            publication_id,
+        )?
+        .map(|upload| Ok((reservation_for_store(self, &upload), upload.projection()?)))
+        .transpose()
+    }
+
+    /// Resolves active progress and finite local life from one upload snapshot.
+    #[doc(hidden)]
+    pub fn resume_blob_upload_progress_by_publication_id(
+        &self,
+        publication_id: BlobPublicationStreamId,
+        sample: aster_mesh::CustodySample,
+    ) -> Result<Option<(BlobUploadReservation, BlobUploadCheckpoint, Option<u64>)>, StoreError>
+    {
+        self.require_live()?;
+        self.require_bound_mission()?;
+        let read = self.database.begin_read()?;
+        let Some(upload) = blob_upload_by_publication_id_read(
+            &read,
+            Arc::clone(&self.blob_completion_authority),
+            publication_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        let continuity = crate::custody::lower_bound_continuity_read(&read)?;
+        let remaining_life_ms = match upload.profile5_open.as_ref() {
+            Some(profile5) if !profile5.authenticated_is_publication => {
+                let Some(ttl_ms) = profile5.open.ttl_ms() else {
+                    return Ok(Some((
+                        reservation_for_store(self, &upload),
+                        upload.projection()?,
+                        None,
+                    )));
+                };
+                let Some(initial) = profile5.open.initial_custody() else {
+                    return Err(schema_error());
+                };
+                let Profile5UploadExpiryAuthority::Local {
+                    continuity_generation,
+                } = profile5.expiry_authority
+                else {
+                    return Err(schema_error());
+                };
+                let Some(continuity) = continuity else {
+                    return Err(blob_error(BlobStoreError::ExpiredOrRetired));
+                };
+                if continuity.generation != continuity_generation
+                    || continuity.sample.clock_id != initial.clock_id
+                    || sample.clock_id != initial.clock_id
+                {
+                    return Err(blob_error(BlobStoreError::ExpiredOrRetired));
+                }
+                let current_tick = continuity.sample.tick_ms.max(sample.tick_ms);
+                let age_ms = current_tick
+                    .checked_sub(initial.tick_ms)
+                    .ok_or_else(schema_error)?;
+                ttl_ms
+                    .checked_sub(age_ms)
+                    .filter(|remaining| *remaining > 0)
+                    .map(Some)
+                    .ok_or_else(|| blob_error(BlobStoreError::ExpiredOrRetired))?
             }
-            if matched.is_some() {
-                return Err(schema_error());
-            }
-            matched = Some((reservation_for_store(self, &upload), upload.projection()?));
-        }
-        Ok(matched)
+            _ => None,
+        };
+        Ok(Some((
+            reservation_for_store(self, &upload),
+            upload.projection()?,
+            remaining_life_ms,
+        )))
     }
 
     pub fn commit_profile5_publication_once_with_policy(

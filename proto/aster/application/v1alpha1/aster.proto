@@ -481,6 +481,8 @@ message QueryEventsResponse {
   repeated Event events = 1;
   uint64 scanned_through = 2;
   bool has_more = 3;
+  // Exclusive upper bound for the accepted Event set in this read.
+  uint64 acceptance_frontier = 4;
 }
 
 message Event {
@@ -497,6 +499,8 @@ message Event {
   uint64 acceptance_marker = 11;
   // Original lifetime, not remaining lifetime or a deletion timestamp.
   optional uint64 ttl_ms = 12;
+  // Authenticated finite life remaining at this read. Durable Events omit it.
+  optional uint64 remaining_life_ms = 13;
 }
 
 message CreateEventSubscriptionRequest {
@@ -598,6 +602,58 @@ message InspectBlobPublicationRequest {
   bytes publication_id = 1;
   string topic = 2;
   string scope = 3;
+  optional BlobRemoteProgressRequest remote_progress_request = 4;
+  bool include_remote_progress = 5;
+}
+
+message BlobRemoteProgressRequest {
+  uint32 interval_ms = 1;
+  optional uint64 ttl_ms = 2;
+}
+
+enum BlobRemoteProgressState {
+  BLOB_REMOTE_PROGRESS_STATE_UNSPECIFIED = 0;
+  BLOB_REMOTE_PROGRESS_STATE_ACTIVE = 1;
+  BLOB_REMOTE_PROGRESS_STATE_COMPLETE = 2;
+  BLOB_REMOTE_PROGRESS_STATE_EXPIRED = 3;
+  BLOB_REMOTE_PROGRESS_STATE_UNAVAILABLE = 4;
+}
+
+enum BlobRemoteProgressReporterState {
+  BLOB_REMOTE_PROGRESS_REPORTER_STATE_UNSPECIFIED = 0;
+  BLOB_REMOTE_PROGRESS_REPORTER_STATE_ACTIVE = 1;
+  BLOB_REMOTE_PROGRESS_REPORTER_STATE_COMPLETE = 2;
+  BLOB_REMOTE_PROGRESS_REPORTER_STATE_ATTEMPT_ENDED = 3;
+}
+
+enum BlobRemoteProgressReason {
+  BLOB_REMOTE_PROGRESS_REASON_UNSPECIFIED = 0;
+  BLOB_REMOTE_PROGRESS_REASON_WRONG_SOURCE_AGENT = 1;
+  BLOB_REMOTE_PROGRESS_REASON_REQUEST_UNAVAILABLE = 2;
+  BLOB_REMOTE_PROGRESS_REASON_PROGRESS_UNAVAILABLE = 3;
+  BLOB_REMOTE_PROGRESS_REASON_FRAMING = 4;
+  BLOB_REMOTE_PROGRESS_REASON_AUTHENTICATION = 5;
+  BLOB_REMOTE_PROGRESS_REASON_TRANSPORT = 6;
+  BLOB_REMOTE_PROGRESS_REASON_PROTOCOL = 7;
+  BLOB_REMOTE_PROGRESS_REASON_VERIFICATION = 8;
+  BLOB_REMOTE_PROGRESS_REASON_DURABILITY = 9;
+  BLOB_REMOTE_PROGRESS_REASON_LIFECYCLE = 10;
+  BLOB_REMOTE_PROGRESS_REASON_SETTLEMENT = 11;
+}
+
+message BlobRemoteProgressReporter {
+  uint32 percent = 1;
+  BlobRemoteProgressReporterState state = 2;
+  optional BlobRemoteProgressReason reason = 3;
+  bytes receiver_id = 4;
+}
+
+message BlobRemoteProgressView {
+  bool request_accepted = 1;
+  uint64 effective_request_ttl_ms = 2;
+  BlobRemoteProgressState state = 3;
+  optional BlobRemoteProgressReason reason = 4;
+  repeated BlobRemoteProgressReporter reporters = 5;
 }
 
 message InspectBlobPublicationResponse {
@@ -610,6 +666,7 @@ message InspectBlobPublicationResponse {
   uint64 total_units = 7;
   uint64 durable_units = 8;
   optional bytes blob_id = 9;
+  optional BlobRemoteProgressView remote_progress = 10;
 }
 
 message BlobCapacityStatus {

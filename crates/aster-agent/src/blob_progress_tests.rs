@@ -1,0 +1,169 @@
+use aster_node::application::{BlobStreamPublicationId, EventId, Scope, Topic};
+use tokio::time::{Duration, Instant};
+
+use super::{
+    PROGRESS_TOPIC, ProgressMessage, ProgressReason, ProgressReport, ProgressRequest,
+    ProgressState, ReporterCollection, decode_progress_message, encode_progress_report,
+    encode_progress_request, report_logical_key, request_logical_key,
+};
+
+fn publication_id(byte: u8) -> BlobStreamPublicationId {
+    BlobStreamPublicationId::from_bytes([byte; 32]).expect("publication ID")
+}
+
+#[test]
+fn normal_event_payload_and_keys_are_small_and_fixed() {
+    let publication = publication_id(0x31);
+    let topic = Topic::new("blob.data").expect("topic");
+    let payload = encode_progress_request(1_000, publication, &topic).expect("request");
+    assert_eq!(PROGRESS_TOPIC, "aster.blob-progress.v1");
+    assert_eq!(request_logical_key(publication), publication.as_bytes());
+    assert_eq!(
+        decode_progress_message(&payload).expect("decode request"),
+        ProgressMessage::Request(ProgressRequest {
+            interval_ms: 1_000,
+            publication_id: publication,
+            topic,
+        })
+    );
+
+    let request_id = EventId::from_bytes([0x72; 32]);
+    assert_eq!(report_logical_key(request_id), request_id.as_bytes());
+    let report = ProgressReport {
+        percent: 42,
+        state: ProgressState::AttemptEnded,
+        reason: Some(ProgressReason::Transport),
+    };
+    let payload = encode_progress_report(report).expect("report");
+    assert_eq!(
+        decode_progress_message(&payload).expect("decode report"),
+        ProgressMessage::Report(report)
+    );
+}
+
+#[test]
+fn report_fold_keeps_each_receivers_latest_monotonic_value() {
+    let mut reporters = ReporterCollection::new(2);
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    let active = ProgressReport {
+        percent: 20,
+        state: ProgressState::Active,
+        reason: None,
+    };
+    let later = ProgressReport {
+        percent: 60,
+        state: ProgressState::Active,
+        reason: None,
+    };
+    assert!(reporters.apply([1; 32], 1, active, deadline));
+    assert!(reporters.apply([2; 32], 1, active, deadline));
+    assert!(!reporters.apply([1; 32], 1, later, deadline));
+    assert!(reporters.apply([1; 32], 2, later, deadline));
+    assert!(!reporters.apply([1; 32], 3, active, deadline));
+    assert_eq!(
+        reporters.view(now),
+        vec![
+            super::ReporterView {
+                identity: [1; 32],
+                percent: 60,
+                state: ProgressState::Active,
+                reason: None,
+            },
+            super::ReporterView {
+                identity: [2; 32],
+                percent: 20,
+                state: ProgressState::Active,
+                reason: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn report_fold_removes_expired_rows() {
+    let mut reporters = ReporterCollection::new(1);
+    let now = Instant::now();
+    assert!(reporters.apply(
+        [1; 32],
+        1,
+        ProgressReport {
+            percent: 100,
+            state: ProgressState::Complete,
+            reason: None,
+        },
+        now + Duration::from_millis(1),
+    ));
+    assert!(reporters.view(now + Duration::from_millis(1)).is_empty());
+
+    assert!(reporters.apply(
+        [2; 32],
+        1,
+        ProgressReport {
+            percent: 10,
+            state: ProgressState::Active,
+            reason: None,
+        },
+        now + Duration::from_secs(1),
+    ));
+}
+
+#[test]
+fn delayed_old_request_does_not_replace_new_request() {
+    let now = Instant::now();
+    let selector = super::PublicationSelector {
+        publication_id: publication_id(0x31),
+        topic: Topic::new("blob.data").unwrap(),
+        scope: Scope::new("mission/data").unwrap(),
+    };
+    let request = |sequence, id| super::ReceiverRequest {
+        source: [1; 32],
+        selector: selector.clone(),
+        request_id: EventId::from_bytes([id; 32]),
+        sequence,
+        deadline: now + Duration::from_secs(1),
+        interval: Duration::from_millis(100),
+        next_due: now,
+        last_report: None,
+    };
+    let mut state = super::RuntimeState::default();
+    state.accept_receiver_request(request(2, 2), 1, now);
+    state.accept_receiver_request(request(1, 1), 1, now);
+
+    assert_eq!(state.receiver_requests[0].sequence, 2);
+    assert_eq!(
+        state.receiver_requests[0].request_id,
+        EventId::from_bytes([2; 32])
+    );
+}
+
+#[test]
+fn only_available_state_can_report_one_hundred_percent() {
+    for report in [
+        ProgressReport {
+            percent: 100,
+            state: ProgressState::Active,
+            reason: None,
+        },
+        ProgressReport {
+            percent: 100,
+            state: ProgressState::AttemptEnded,
+            reason: Some(ProgressReason::Transport),
+        },
+        ProgressReport {
+            percent: 99,
+            state: ProgressState::Complete,
+            reason: None,
+        },
+    ] {
+        assert!(encode_progress_report(report).is_err());
+    }
+    assert!(
+        encode_progress_report(ProgressReport {
+            percent: 100,
+            state: ProgressState::Complete,
+            reason: None,
+        })
+        .is_ok()
+    );
+}

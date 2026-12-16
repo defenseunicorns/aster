@@ -9,11 +9,12 @@
   "rust_agent_asterctl_publish_read": "implemented",
   "blob_status_scope": "receiver_local_durable_state",
   "blob_status_reports_remote_delivery_peer_or_convergence": false,
+  "blob_remote_progress": "opt_in",
   "cli_download_resume": "post_merge"
 }
 ```
 <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
+Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. Blob status is local by default. Remote progress is optional and reports saved receiver data. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
 Clean Room — Privileged
@@ -69,7 +70,7 @@ asterctl --help
 | `-h, --host IP` | Agent IPv4 or IPv6 address; default `127.0.0.1` |
 | `-p, --port PORT` | RPC port, 1–65535; default `8181` |
 | `--timeout SECONDS` | Client timeout for each RPC, 1–86400 whole seconds; default `10`, Blob publish/read default `900`; agent-side limits also apply |
-| `-j, --json` | Pretty-printed JSON; RPC fields use ProtoJSON, with CLI operation metadata described below |
+| `-j, --json` | Pretty JSON, except remote progress, which uses compact NDJSON records; RPC fields use ProtoJSON |
 | `-t, --token TOKEN` | Plain-text API token, without the `Bearer ` prefix |
 | `--token-file PATH` | Read that same token from a regular file |
 | `--help` | Show help without connecting or reading a token file |
@@ -127,6 +128,11 @@ asterctl --token-file ./client.token blob status \
     --publication-id "$PUBLICATION_ID" \
     --topic imagery.maps --scope mission/team/alpha --wait
 
+asterctl --token-file ./client.token blob publish \
+    --file ./map.bin --topic imagery.maps --scope mission/team/alpha \
+    --operation-key map-remote --remote-progress \
+    --remote-progress-ttl-ms 60000 --remote-progress-timeout 30
+
 asterctl --token-file ./client.token blob read \
     --id "$BLOB_ID" --topic imagery.maps --scope mission/team/alpha \
     --output ./downloaded-map.bin
@@ -169,10 +175,22 @@ contains metadata and never Blob plaintext.
 `--progress auto|always|never` is available only on Blob publish/read and
 defaults to `auto`, which writes progress to stderr only on a terminal.
 `always` produces newline-delimited stderr records suitable for retained logs;
-stdout remains one text or JSON result. Publish progress distinguishes bytes
-sent, accepted, and durably staged. A failed read reports discarded staged
-bytes and leaves the requested destination absent. Downloads currently restart
-at byte zero; local-upload and peer-transfer resumes remain receiver-checkpointed.
+Without `--remote-progress`, stdout has one text or JSON result. Publish
+progress shows bytes sent, accepted, and saved. A failed read reports discarded
+staged bytes and leaves the requested destination absent. Downloads restart at
+byte zero. Local upload and peer transfer can resume from a receiver checkpoint.
+
+`--remote-progress` asks receivers to report saved Blob progress. Without this
+flag, no progress request or report Event is sent. A durable Blob needs an
+explicit request life. A receiver reports 100% only after the Blob is saved,
+verified, and available.
+
+The command exits when all reported receivers reach 100% or the timeout ends.
+Use `--wait` to renew the request and retry temporary errors until you stop the
+command. Progress failure does not change a successful local publish result.
+With `--json`, stdout gets the local record and the final remote record. With
+`--wait`, live remote records go to stderr until you stop the command. Each
+record is one compact NDJSON line.
 
 Both text formats use exactly `TTL: durable` or `TTL: MILLISECONDS ms`. Finite
 JSON includes `"ttlMs": "MILLISECONDS"`; durable JSON omits `ttlMs`.

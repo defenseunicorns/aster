@@ -26,8 +26,9 @@ use aster_mesh::{
 pub use aster_mesh::{NodeId, Priority, Scope, Topic};
 use aster_redb_store::{
     AggregateStoreUsage, BlobStoreError, ControlPolicySnapshot, ControlTransferId,
-    CustodyObjectKey, CustodyQuota, CustodyStoreError, EventDeliveryAck as StoreEventDeliveryAck,
-    EventGapScanPlan, EventQueryFilter, EventReplicationPolicySnapshot, EventSemanticId,
+    CustodyAgeStatus, CustodyObjectKey, CustodyQuota, CustodySenderStatus, CustodyStoreError,
+    EventDeliveryAck as StoreEventDeliveryAck, EventGapScanPlan, EventQueryFilter,
+    EventReplicationPolicySnapshot, EventSemanticId,
     EventSubscriptionId as StoreEventSubscriptionId, EventSubscriptionKey, EventSubscriptionMode,
     EventSubscriptionPollSelection, EventSubscriptionRemoveOutcome, EventSubscriptionSpec,
     MAX_EVENT_PAGE, MAX_EVENT_POLL_DELIVERIES, MAX_EVENT_SUBSCRIPTION_SCAN, Store, StoreError,
@@ -81,16 +82,17 @@ mod state;
 pub use blob::{
     BLOB_DELIVERY_TOKEN_BYTES, BlobAcknowledgement, BlobCapacityStatus, BlobDelivery,
     BlobDeliveryItem, BlobDeliveryPage, BlobDeliveryStatus, BlobDeliveryToken, BlobDepotLimits,
-    BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobId, BlobPollRequest,
-    BlobPublicationId, BlobPublicationInspection, BlobPublicationInspectionRequest,
-    BlobPublicationPhase, BlobPublishOptions, BlobPublishRequest, BlobPublishResult, BlobReadPage,
-    BlobReadPageRequest, BlobReadRequest, BlobReadResult, BlobReceiveInterest,
-    BlobRetirementDelivery, BlobRetirementReason, BlobStreamPublicationId, BlobSubscription,
-    BlobSubscriptionId, BlobSubscriptionRequest, BlobTransferPhase, BlobTransferStatus,
-    BlobUnsubscribe, MAX_SELECTED_BLOB_DELIVERIES, MAX_SELECTED_BLOB_PAGE_BYTES,
-    MAX_SELECTED_BLOB_STREAM_BYTES, MAX_SELECTED_BLOB_SUBSCRIPTION_SCAN,
-    MAX_SELECTED_LIVE_BLOB_BYTES, MAX_SELECTED_LIVE_BLOB_CHUNKS, PendingBlobTransferStatus,
-    SelectedBlobHandle, SelectedBlobNode, SelectedBlobOptions,
+    BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobId, BlobNetworkProgressInspection,
+    BlobPollRequest, BlobPublicationId, BlobPublicationInspection,
+    BlobPublicationInspectionRequest, BlobPublicationPhase, BlobPublishOptions, BlobPublishRequest,
+    BlobPublishResult, BlobReadPage, BlobReadPageRequest, BlobReadRequest, BlobReadResult,
+    BlobReceiveInterest, BlobRetirementDelivery, BlobRetirementReason, BlobStreamPublicationId,
+    BlobSubscription, BlobSubscriptionId, BlobSubscriptionRequest, BlobTransferAttemptEndReason,
+    BlobTransferPhase, BlobTransferStatus, BlobUnsubscribe, MAX_SELECTED_BLOB_DELIVERIES,
+    MAX_SELECTED_BLOB_PAGE_BYTES, MAX_SELECTED_BLOB_STREAM_BYTES,
+    MAX_SELECTED_BLOB_SUBSCRIPTION_SCAN, MAX_SELECTED_LIVE_BLOB_BYTES,
+    MAX_SELECTED_LIVE_BLOB_CHUNKS, PendingBlobTransferStatus, SelectedBlobHandle, SelectedBlobNode,
+    SelectedBlobOptions,
 };
 pub(crate) use blob::{BlobReceivePolicyCommand, SelectedBlobCommand};
 pub use blob_stream::{BlobPublishProgress, BlobPublishStreamRequest, SelectedBlobPublishStream};
@@ -466,6 +468,9 @@ pub struct EventItem {
     pub priority: Priority,
     /// Exact source-authenticated lifetime, or `None` for a durable Event.
     pub ttl_ms: Option<u64>,
+    /// Authenticated finite life remaining at this read, or `None` for a
+    /// durable Event.
+    pub remaining_life_ms: Option<u64>,
     pub logical_key: Vec<u8>,
     pub payload: Vec<u8>,
     pub tombstone: bool,
@@ -476,6 +481,8 @@ pub struct EventItem {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventQueryPage {
     pub items: Vec<EventItem>,
+    /// Exclusive upper bound for the accepted Event set in this read.
+    pub acceptance_frontier: u64,
     pub scanned_through: u64,
     pub has_more: bool,
 }
@@ -1763,7 +1770,7 @@ impl SelectedEventNode {
                 ));
             }
             let mut deliveries = Vec::with_capacity(committed.deliveries.len());
-            for (committed, (verified_id, transfer_id, finite, event)) in
+            for (committed, (verified_id, transfer_id, finite, mut event)) in
                 committed.deliveries.into_iter().zip(opened)
             {
                 if committed.event.semantic_id != verified_id {
@@ -1772,9 +1779,12 @@ impl SelectedEventNode {
                         "poll",
                     ));
                 }
-                if !self.transfer_is_custody_visible(transfer_id, finite, "poll")? {
+                let Some(remaining_life_ms) =
+                    self.transfer_custody_life(transfer_id, finite, "poll")?
+                else {
                     continue;
-                }
+                };
+                event.remaining_life_ms = remaining_life_ms;
                 deliveries.push(EventDelivery {
                     event: *event,
                     attempt: committed.attempt,
@@ -2438,6 +2448,10 @@ impl SelectedEventNode {
 
     /// Returns one bounded marker-ordered page of active, content-verified Events.
     pub fn query(&mut self, query: EventQuery) -> Result<EventQueryPage, ApplicationError> {
+        self.query_observed(query)
+    }
+
+    fn query_observed(&mut self, query: EventQuery) -> Result<EventQueryPage, ApplicationError> {
         self.maintain_custody_for("query")?;
         query.validate()?;
         let policy = self.current_policy("query")?;
@@ -2468,6 +2482,7 @@ impl SelectedEventNode {
         }
         Ok(EventQueryPage {
             items,
+            acceptance_frontier: candidates.acceptance_frontier,
             scanned_through: candidates.scanned_through,
             has_more: candidates.has_more,
         })
@@ -2671,6 +2686,7 @@ impl SelectedEventNode {
                 scope: stored.header.scope,
                 priority: stored.header.priority,
                 ttl_ms: stored.header.ttl_ms,
+                remaining_life_ms: None,
                 logical_key: stored.header.logical_key,
                 payload,
                 tombstone: stored.header.tombstone,
@@ -2743,9 +2759,11 @@ impl SelectedEventNode {
                 ));
             }
         };
-        if !self.transfer_is_custody_visible(stored.transfer_id, finite, "query")? {
+        let Some(remaining_life_ms) =
+            self.transfer_custody_life(stored.transfer_id, finite, "query")?
+        else {
             return Ok(None);
-        }
+        };
         Ok(Some(EventItem {
             id: EventId::from_store(stored.semantic_id),
             publisher: stored.header.stamp.dot.publisher,
@@ -2755,6 +2773,7 @@ impl SelectedEventNode {
             scope: stored.header.scope,
             priority: stored.header.priority,
             ttl_ms: stored.header.ttl_ms,
+            remaining_life_ms,
             logical_key: stored.header.logical_key,
             payload,
             tombstone: stored.header.tombstone,
@@ -2781,9 +2800,19 @@ impl SelectedEventNode {
         finite: bool,
         operation: &'static str,
     ) -> Result<bool, ApplicationError> {
+        self.transfer_custody_life(transfer_id, finite, operation)
+            .map(|life| life.is_some())
+    }
+
+    fn transfer_custody_life(
+        &self,
+        transfer_id: aster_redb_store::EventTransferId,
+        finite: bool,
+        operation: &'static str,
+    ) -> Result<Option<Option<u64>>, ApplicationError> {
         let sample = if finite {
             if !self.custody_clock.supports_finite_ttl() {
-                return Ok(false);
+                return Ok(None);
             }
             Some(
                 self.custody_clock
@@ -2797,7 +2826,20 @@ impl SelectedEventNode {
             .store
             .custody_sender_status(CustodyObjectKey::event(transfer_id), sample)
             .map_err(|error| application_error(operation, error.into()))?;
-        Ok(status.is_some_and(|status| status.is_sendable()))
+        Ok(match status {
+            Some(CustodySenderStatus::Age(CustodyAgeStatus::Durable)) => Some(None),
+            Some(CustodySenderStatus::Age(CustodyAgeStatus::Forwardable {
+                remaining_ms, ..
+            })) => Some(Some(remaining_ms)),
+            Some(
+                CustodySenderStatus::Age(
+                    CustodyAgeStatus::Expired { .. } | CustodyAgeStatus::WithheldUnknownAge,
+                )
+                | CustodySenderStatus::Retiring
+                | CustodySenderStatus::Retired { .. },
+            )
+            | None => None,
+        })
     }
 }
 
@@ -3604,8 +3646,9 @@ mod tests {
         let scope = Scope::new("mission/apps").expect("scope");
         let alpha = Topic::new("ops.alpha").expect("topic");
         let beta = Topic::new("ops.beta").expect("topic");
-        let access =
-            ProvisioningAccess::member(scope, vec![1], vec![alpha, beta]).expect("member access");
+        let progress = Topic::new("aster.blob-progress.v1").expect("topic");
+        let access = ProvisioningAccess::member(scope, vec![1], vec![alpha, beta, progress])
+            .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
         provisioner
             .issue_node(1, &[access])
@@ -4485,6 +4528,42 @@ mod tests {
         assert_eq!(all.items.len(), 2);
         assert_eq!(all.scanned_through, 2);
         assert!(!all.has_more);
+    }
+
+    #[test]
+    fn normal_progress_event_query_returns_remaining_life_and_frontier() {
+        let root = TestRoot::new("normal-progress-event-query");
+        let mut node = selected_node(&root);
+        let published = publish_owned_fixture(
+            &mut node,
+            1,
+            request(
+                b"progress/publish",
+                "aster.blob-progress.v1",
+                b"publication-id",
+                b"request",
+            ),
+            EventPublishOptions::finite_ttl_ms(60_000).unwrap(),
+        )
+        .expect("publish normal progress Event");
+
+        let page = node
+            .query(EventQuery {
+                topic: Some(Topic::new("aster.blob-progress.v1").unwrap()),
+                ..EventQuery::default()
+            })
+            .expect("query normal progress Event");
+        assert_eq!(page.acceptance_frontier, published.acceptance_marker + 1);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, published.id);
+        assert!(
+            page.items[0]
+                .remaining_life_ms
+                .is_some_and(|remaining| remaining > 0 && remaining <= 60_000)
+        );
+        assert_eq!(page.items[0].topic.as_str(), "aster.blob-progress.v1");
+        assert_eq!(page.items[0].logical_key, b"publication-id");
+        assert_eq!(page.items[0].payload, b"request");
     }
 
     #[test]
