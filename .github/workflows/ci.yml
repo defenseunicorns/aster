@@ -196,7 +196,7 @@ jobs:
 
       - name: Build the pinned path-lab node image
         run: |
-          docker pull rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
+          docker pull registry.defenseunicorns.com/aster/rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
           docker build --pull=false --network=none \
             --file docker/path-lab/Dockerfile \
             --tag aster-path-lab:local .
@@ -229,7 +229,7 @@ jobs:
 
       - name: Build the real-Event delivery image
         run: |
-          docker pull rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
+          docker pull registry.defenseunicorns.com/aster/rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
           docker build --pull=false \
             --file docker/path-lab/Dockerfile.delivery \
             --tag aster-path-delivery:local .
