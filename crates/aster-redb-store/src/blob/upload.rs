@@ -1168,26 +1168,83 @@ fn reservation_for_store(store: &Store, upload: &DurableBlobUpload) -> BlobUploa
 }
 
 fn blob_upload_by_publication_id_read(
+    store: &Store,
     read: &redb::ReadTransaction,
     authority: Arc<()>,
     publication_id: BlobPublicationStreamId,
 ) -> Result<Option<DurableBlobUpload>, StoreError> {
-    let mut matched = None;
-    for row in read.open_table(super::BLOB_UPLOADS)?.iter()? {
-        let (_, value) = row?;
-        let upload = DurableBlobUpload::decode(Arc::clone(&authority), value.value())?;
+    let publication_key = *publication_id.as_bytes();
+    let mut cache = store
+        .blob_upload_publication_keys
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(keys) = cache.as_mut() {
+        let Some(owner_key) = keys.get(&publication_key).cloned() else {
+            return Ok(None);
+        };
+        let encoded = read
+            .open_table(super::BLOB_UPLOADS)?
+            .get(owner_key.as_slice())?
+            .map(|value| value.value().to_vec());
+        let Some(encoded) = encoded else {
+            keys.remove(&publication_key);
+            return Ok(None);
+        };
+        let upload = DurableBlobUpload::decode(authority, &encoded)?;
         let owner = &upload.reservation.request.owner;
         if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
             != publication_id
         {
-            continue;
-        }
-        if matched.is_some() {
             return Err(schema_error());
         }
-        matched = Some(upload);
+        return Ok(Some(upload));
     }
+
+    #[cfg(test)]
+    store
+        .blob_upload_publication_scans
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut keys = std::collections::BTreeMap::new();
+    let mut matched = None;
+    for row in read.open_table(super::BLOB_UPLOADS)?.iter()? {
+        let (owner_key, value) = row?;
+        let upload = DurableBlobUpload::decode(Arc::clone(&authority), value.value())?;
+        let owner = &upload.reservation.request.owner;
+        let row_publication_id =
+            local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+        if keys
+            .insert(*row_publication_id.as_bytes(), owner_key.value().to_vec())
+            .is_some()
+        {
+            return Err(schema_error());
+        }
+        if row_publication_id == publication_id {
+            matched = Some(upload);
+        }
+    }
+    *cache = Some(keys);
     Ok(matched)
+}
+
+fn cache_blob_upload_publication_key(store: &Store, owner_key: &[u8], owner: &BlobOperationOwner) {
+    let publication_id =
+        local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+    let mut cache = store
+        .blob_upload_publication_keys
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(keys) = cache.as_mut() else {
+        return;
+    };
+    if keys
+        .get(publication_id.as_bytes())
+        .is_some_and(|existing| existing != owner_key)
+        || (keys.len() >= MAX_UPLOADS as usize && !keys.contains_key(publication_id.as_bytes()))
+    {
+        *cache = None;
+        return;
+    }
+    keys.insert(*publication_id.as_bytes(), owner_key.to_vec());
 }
 
 fn validate_reservation_capability(
@@ -2252,6 +2309,7 @@ impl Store {
             .open_table(super::BLOB_UPLOADS)?
             .insert(owner_key.as_slice(), upload.encode()?.as_slice())?;
         write.commit()?;
+        cache_blob_upload_publication_key(self, &owner_key, &request.owner);
         super::pack::finish_upload_pack_reservation(&pack_root, &reservation.pack_identity())
             .map_err(upload_pack_store_error)?;
         Ok((reservation, upload.projection()?, verified))
@@ -2611,6 +2669,7 @@ impl Store {
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
         blob_upload_by_publication_id_read(
+            self,
             &read,
             Arc::clone(&self.blob_completion_authority),
             publication_id,
@@ -2631,6 +2690,7 @@ impl Store {
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
         let Some(upload) = blob_upload_by_publication_id_read(
+            self,
             &read,
             Arc::clone(&self.blob_completion_authority),
             publication_id,
@@ -3789,6 +3849,83 @@ mod tests {
             schema_id: b"geo-v4".to_vec(),
             total_len,
         }
+    }
+
+    fn publication_lookup_is_present(
+        store: &Store,
+        publication_id: BlobPublicationStreamId,
+    ) -> bool {
+        store
+            .resume_blob_upload_by_publication_id(publication_id)
+            .unwrap()
+            .is_some()
+    }
+
+    fn publication_lookup_scans(store: &Store) -> u64 {
+        store.blob_upload_publication_scans.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn publication_lookup_scans_once_then_uses_direct_reads() {
+        let fixture = fixture("publication-lookup-cache", 0x18, BlobDepotLimits::DEFAULT);
+        let request = request(&fixture, b"lookup-cache", 4096);
+        let (_, _, open) = reserve_profile5(&fixture, &request);
+        let publication_id = open.open().stream_id();
+
+        assert!(publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        assert!(publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        assert_eq!(publication_lookup_scans(&fixture.store), 1);
+    }
+
+    #[test]
+    fn missing_publication_lookup_does_not_repeat_the_scan() {
+        let fixture = fixture(
+            "missing-publication-lookup-cache",
+            0x19,
+            BlobDepotLimits::DEFAULT,
+        );
+        let publication_id = BlobPublicationStreamId::from_bytes([0x91; 32]).unwrap();
+
+        assert!(!publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        assert!(!publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        assert_eq!(publication_lookup_scans(&fixture.store), 1);
+    }
+
+    #[test]
+    fn new_upload_updates_an_initialized_publication_lookup() {
+        let fixture = fixture(
+            "new-upload-publication-lookup",
+            0x1a,
+            BlobDepotLimits::DEFAULT,
+        );
+        let request = request(&fixture, b"late-upload", 4096);
+        let publication_id = local_blob_publication_stream_id(
+            request.owner.publisher,
+            request.owner.operation.as_bytes(),
+        );
+
+        assert!(!publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        reserve_profile5(&fixture, &request);
+        assert!(publication_lookup_is_present(
+            &fixture.store,
+            publication_id
+        ));
+        assert_eq!(publication_lookup_scans(&fixture.store), 1);
     }
 
     fn reserve_profile5(

@@ -87,6 +87,12 @@ after the request is accepted. The remote timeout defaults to the global timeout
 .B \-\-wait
 Renew remote progress and retry temporary errors until the user stops the command.
 .PP
+Remote progress uses the normal Event topic
+.BR aster.blob-progress.v1 .
+The mission must grant this topic for the Blob scope. Each agent must also have
+a normal Event subscription for this topic and scope. A missing grant rejects
+the request. A missing subscription can cause a timeout with no receiver report.
+.PP
 .B Output
 .PP
 Prints Blob and publication IDs, publisher, publisher counter, priority, and length.
