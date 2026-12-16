@@ -42,6 +42,61 @@ and an available system credential service.
 The encryption key depends on the host secret, machine ID, user ID, and user name.
 Recovery requires these values. A backup of this directory alone is insufficient.
 .RE
+.PP
+.B issue \-\-node LABEL \-\-grant GRANT... \-\-out PATH
+.RS 4
+Issue a node bundle from the mission authority. The authority must already exist.
+Use
+.B \-\-authority PATH
+to override the same default directory as
+.BR init .
+.PP
+Repeat
+.B \-\-grant
+for each access grant. The format is
+.BR type:scope:epochs[:topics] .
+Epochs and topics are comma-separated lists.
+.TP 4
+.B member:scope:epochs:topics
+Permit routing and content reads for the specified topics.
+.TP 4
+.B relay:scope:epochs
+Permit routing without content reads.
+.TP 4
+.B content-only:scope:epochs:topics
+Permit content reads without routing access.
+.PP
+Scope and topic names use letters, digits, periods, underscores, and hyphens.
+Scopes also use slashes between path segments. Wildcards are not accepted.
+.PP
+Use
+.B \-\-control-authority
+to permit the node to issue control notices.
+.PP
+The node label identifies an issuance request.
+Grant order, list order, and duplicate entries do not change the request.
+The same label and request return the exact saved bundle.
+Different grants or a different control-authority setting conflict with that label.
+.PP
+The command saves issuance records, the signed registry, and an encrypted bundle in
+.B state.json
+before it creates the plaintext output file.
+Concurrent commands use distinct serial numbers for distinct node labels.
+The output file must not exist and receives mode 0600.
+If an output write fails, retry with the same request and a new output path.
+.PP
+The encrypted saved bundle uses the same host and user binding as the root secret.
+Keep the authority directory on a local filesystem with file-lock and atomic-rename support.
+Restoring an older copy of the entire directory can reuse serial numbers.
+.PP
+.nf
+asteradm mission issue \e
+  \-\-node node-1 \e
+  \-\-grant 'member:team/alpha:1:telemetry,messages' \e
+  \-\-grant 'relay:team/bravo:1' \e
+  \-\-out ./node-1.bundle
+.fi
+.RE
 .SH SEE ALSO
 .BR asteradm (1),
 .BR systemd-creds (1)

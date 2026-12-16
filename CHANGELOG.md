@@ -18,6 +18,7 @@ compatibility matrix format.
 
 ### Added
 
+- Add `asteradm mission issue` to issue node bundles with explicit grants and recover the same bundle on retry.
 - Add `asteradm mission init` to generate and encrypt the root secret for a mission.
 - Manage Blob receive interests through the Rust API, agent RPC, or
   `asterctl blob interests`. The node saves interests in the mission database.

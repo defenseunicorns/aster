@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+aster-core = { path = "../aster-core" }
+serde.workspace = true
 clap = { version = "=4.6.6", features = ["derive"] }
 ed25519-dalek = "=3.0.0"
 getrandom.workspace = true
@@ -16,7 +18,6 @@ serde_json.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-aster-core = { path = "../aster-core" }
 aster-agent = { path = "../aster-agent", default-features = false }
 aster-node = { path = "../aster-node" }
 

@@ -13,19 +13,47 @@ use zeroize::Zeroizing;
 #[path = "../tests/unit/mission.rs"]
 mod tests;
 
+mod issue;
+
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
-    let MissionCommand::Init { authority } = command;
+    let authority = match &command {
+        MissionCommand::Init { authority } | MissionCommand::Issue { authority, .. } => authority,
+    };
     let path = match authority {
-        Some(path) => path,
+        Some(path) => path.clone(),
         None => default_authority()?,
     };
     let path = std::path::absolute(path)?;
-    let display = path.to_string_lossy();
-    init(&path)?;
-    if json {
-        Ok(format!("{}\n", serde_json::json!({"authority": display})))
-    } else {
-        Ok(format!("Created mission authority at {display}\n"))
+    match command {
+        MissionCommand::Init { .. } => {
+            init(&path)?;
+            let display = path.to_string_lossy();
+            if json {
+                Ok(format!("{}\n", serde_json::json!({"authority": display})))
+            } else {
+                Ok(format!("Created mission authority at {display}\n"))
+            }
+        }
+        MissionCommand::Issue {
+            node,
+            grants,
+            control_authority,
+            out,
+            ..
+        } => {
+            let serial = issue::issue(&path, &node, &grants, control_authority, &out)?;
+            let display = out.to_string_lossy();
+            if json {
+                Ok(format!(
+                    "{}\n",
+                    serde_json::json!({"node": node, "serial": serial, "out": display})
+                ))
+            } else {
+                Ok(format!(
+                    "Issued bundle for {node} at {display} (serial {serial})\n"
+                ))
+            }
+        }
     }
 }
 

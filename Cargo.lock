@@ -499,6 +499,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "rustix",
+ "serde",
  "serde_json",
  "zeroize",
 ]
