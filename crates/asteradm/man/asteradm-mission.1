@@ -3,57 +3,44 @@
 .\" Clean Room - Privileged
 .TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
 .SH NAME
-asteradm-mission \- manage the local mission authority
+asteradm-mission \- manage a mission authority
 .SH SYNOPSIS
 .SY "asteradm mission"
 .I COMMAND
 .YS
 .SH DESCRIPTION
-Manage the local seed and issuance state for one mission authority.
+Manage the root secret and bundle issuance records for a mission.
 .SH COMMANDS
 .PP
 .B init [\-\-authority PATH]
 .RS 4
-Create a cryptographically random 32-byte seed for
-.BR ReferenceProvisioner::from_seed .
-Encrypt the seed with
-.BR "systemd-creds --user --with-key=host" .
-No plaintext seed file is created.
+Generate and encrypt the root secret for a mission.
 .PP
 The default directory is
 .BR $XDG_DATA_HOME/aster/authority .
-When XDG_DATA_HOME is unset or empty, use
+If XDG_DATA_HOME is unset or empty, the default is
 .BR $HOME/.local/share/aster/authority .
-The
-.B \-\-authority
-option selects another directory.
-Missing directories are created.
-The authority directory has mode 0700. Generated files have mode 0600.
+Use
+.B \-\-authority PATH
+to select another directory.
+.PP
+The command creates missing directories and rejects existing output files.
+Directory permissions are 0700. File permissions are 0600.
 .PP
 .TS
 allbox tab(|);
 lb lb
 l l.
 File|Description
-root-secret.cred|Encrypted mission seed
-state.json|Version 1, next serial 1, empty issued list
+root-secret.cred|Encrypted root secret
+state.json|Issuance records and next serial number
 .TE
 .PP
-Existing target names cause an error. Unrelated files remain unchanged.
-The command does not issue node bundles.
-Success output shows the authority path, never the seed.
+Requires systemd 256 or later with user-scoped credential encryption
+and an available system credential service.
 .PP
-This command requires Linux and systemd-creds with user-scoped encryption
-(systemd 256 or later), plus a working system credential service.
-It does not request privilege elevation or use an unencrypted fallback.
-.PP
-Encryption uses the system host secret and binds the credential to the
-machine ID, user ID, and user name. It does not use the TPM.
-Copying the authority directory alone to another host or account is insufficient for recovery.
-Loss of the host secret or account binding can make the seed inaccessible.
-.PP
-On a write error, the command removes files it created.
-An abrupt interruption can leave partial files. Initialization refuses to overwrite them.
+The encryption key depends on the host secret, machine ID, user ID, and user name.
+Recovery requires these values. A backup of this directory alone is insufficient.
 .RE
 .SH SEE ALSO
 .BR asteradm (1),
