@@ -64,13 +64,10 @@ class FakeDocker:
         client = "/usr/local/libexec/aster/aster_lan_mvp.py"
         if client in argv:
             args = LAN.build_parser().parse_args(argv[argv.index(client) + 1:])
-            if args.command in ("publication-init", "subscribe", "publish"):
+            if args.command in ("subscribe", "publish"):
                 key = (argv[4], str(args.journal))
-                if args.command == "publication-init":
-                    assert key not in self.journals, "journal already initialized"
-                    self.journals[key] = args.client_id
-                else:
-                    assert self.journals.get(key) == args.client_id, "client journal must be initialized on this node"
+                owner = self.journals.setdefault(key, args.client_id)
+                assert owner == args.client_id, "client journal owner must match"
         if argv[1:3] == ["network", "create"]:
             return ("d" if "10.77.1.0/29" in argv else "e").encode() * 64
         if argv[1] == "create":

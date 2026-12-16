@@ -13,6 +13,7 @@ compatibility matrix format.
 
 ### Removed
 
+- Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
@@ -62,6 +63,7 @@ compatibility matrix format.
 
 ### Changed
 
+- `asterctl` saves a client ID and selects a journal path by default. Use `--client-id` and `--journal` to override them.
 - Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
 
 - Replaced Iroh 1.4.1 with 1.5.0 and removed the vendored netlink patch.

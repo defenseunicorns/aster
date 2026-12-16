@@ -196,11 +196,38 @@ See [asterctl-blob(1)](man/asterctl-blob.1).
 
 ## Publish
 
-Initialize one journal for a stable application identity, then reuse it across
-CLI invocations:
+On first use, `asterctl` saves a UUID v4 in
+`${XDG_DATA_HOME:-$HOME/.local/share}/aster/asterctl/client-id`.
+Later runs use the same UUID. The default journal path is
+`${XDG_STATE_HOME:-$HOME/.local/state}/aster/asterctl/<client_id>/<host>_<port>/journal.redb`.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` create a missing
+journal on first use, including a path set with `--journal`. Recovery commands
+require the existing journal. Use `publication-reconstruct` to recover available
+results into a new journal after journal loss.
+
+Without `--journal`, `publication-reconstruct` creates missing default directories.
+It uses the saved client ID unless `--client-id` is set.
+The CLI syncs directories created for the default identity or journal before it contacts the agent.
+
+While the client identity lock is busy, the CLI reports the wait on stderr and retries once per second.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` also wait for `journal.lock` when they use the default journal path.
+Recovery commands and explicit journal paths do not wait for `journal.lock`.
+They can fail if another process has the journal open.
+Press `Ctrl+C` to cancel a lock wait. `--timeout` does not limit this wait.
 
 ```sh
-asterctl publication-init --journal ./publisher.redb --client-id chat-controller
+asterctl --token-file ./client.token publish \
+    --topic chat.events --scope mission/team/alpha "Hello, Aster!"
+```
+
+`--client-id` overrides the saved UUID without changing its file. An explicit ID
+can contain 1–64 UTF-8 bytes. For a lowercase UUID v4, the directory name is
+the UUID. For other IDs, the directory name is `id-` followed by the hexadecimal
+encoding of the ID bytes.
+`--journal` overrides the journal location. Its parent directory must already exist.
+For example:
+
+```sh
 asterctl --token-file ./client.token publish \
     --journal ./publisher.redb --client-id chat-controller \
     --topic chat.events --scope mission/team/alpha "Hello, Aster!"
@@ -210,10 +237,10 @@ cat image.png | asterctl --token-file ./client.token publish \
     --topic chat.events --scope mission/team/alpha
 ```
 
-Journal initialization is local and requires no token. It refuses an existing
-file. Keep the journal in a protected directory: it contains complete plaintext
-intents and payloads. Opening a missing, corrupt, already-open, or differently
-configured journal fails before reading stdin or contacting the agent. Do not
+Keep the journal in a protected directory. It contains publication requests
+and payloads in plaintext. The CLI opens an existing journal with the selected
+client ID and does not replace it.
+Do not
 delete and recreate an established journal or choose a new client ID to retry
 an uncertain operation. If the journal is lost, explicit partial reconstruction into a new path is
 available:
@@ -320,11 +347,12 @@ asterctl --token-file ./client.token --json subscribe \
     --scope 'mission/team/*' --operation-key chat-reader chat.events
 ```
 
-`subscribe` and `unsubscribe` require `--journal` and `--client-id` for the
-subscription owner. Initialize once as shown under Publish, then retain that
-journal across restarts. These CLI commands explicitly recover before mutation.
-`client-status --journal PATH --client-id ID` observes the journal caller
-without recovery or takeover, including immediately after `publication-init`.
+`subscribe` and `unsubscribe` use the same identity and journal defaults as
+`publish`. Use `--client-id` to select a different subscription owner and
+`--journal` to select a journal path. Keep the journal across restarts.
+These commands recover the client session before they change subscriptions.
+`client-status --journal PATH --client-id ID` reports the client status without
+recovery or session takeover. If the journal is absent, the command creates it.
 A client absent from the server returns unregistered status, no current session,
 and zero ownership counts. The journal retains session zero until recovery;
 the status request omits that unissued session. A registered client with no
