@@ -53,18 +53,12 @@ mise exec -- sh tools/with-test-resources.sh sh tools/test-ffi-bindings.sh
 
 ## Testing on macOS
 
-The macOS PR job checks Apple Silicon (`arm64`) on GitHub's `macos-15`
-runner. Install Xcode or the Xcode Command Line Tools for the C compiler,
-linker, and macOS SDK. From the repository root, run:
+Install Xcode or the Xcode Command Line Tools for the C compiler, linker, and
+macOS SDK. From the repository root, run `mise install` and then the binding
+suite command above. This uses the Rust pin in
+[rust-toolchain.toml](../../rust-toolchain.toml) and the Go pin in
+[mise.toml](../../mise.toml).
 
-```sh
-mise install rust go
-mise run --skip-tools check-go-ffi-macos
-```
-
-This uses the Rust pin in [rust-toolchain.toml](../../rust-toolchain.toml)
-and the Go pin in [mise.toml](../../mise.toml). Rust 1.98.0 fixes the
+Rust 1.98.0 fixes the
 [Mach-O string-pool alignment issue](https://github.com/rust-lang/rust/issues/157750)
-seen with Rust 1.97.1 and the newer Apple linker. The check builds the Rust
-library and fixture, relinks the Go tests, and verifies that they load the
-workspace library. You can run it independently of the path diagnostic tests.
+that caused the Go linker error with Rust 1.97.1 on Apple Silicon.
