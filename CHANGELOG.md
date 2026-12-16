@@ -19,6 +19,8 @@ compatibility matrix format.
 
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
+- Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
+  retain the published image digest for packaging.
 - Manage Blob receive interests through the Rust API, agent RPC, or
   `asterctl blob interests`. The node saves interests in the mission database.
   Changes apply to new transfers. Transfers that the node already accepted continue.

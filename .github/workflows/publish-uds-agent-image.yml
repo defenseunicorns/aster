@@ -1,0 +1,150 @@
+name: "Publish: UDS agent image"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-uds-agent-image
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REGISTRY: registry.defenseunicorns.com
+  IMAGE: registry.defenseunicorns.com/aster/aster-agent-uds
+
+jobs:
+  build:
+    name: Build and verify (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pinned Buildx builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker-container
+          driver-opts: |
+            image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Sign in to the image registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.UDS_REGISTRY_USERNAME_PUBLISH }}
+          REGISTRY_PASSWORD: ${{ secrets.UDS_REGISTRY_PASSWORD_PUBLISH }}
+        run: |
+          test -n "$REGISTRY_USERNAME"
+          test -n "$REGISTRY_PASSWORD"
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Build and push without a version tag
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker buildx build --pull=false --platform "linux/$ARCH" --provenance=mode=max \
+            --build-arg SOURCE_DATE_EPOCH=946684800 \
+            --build-arg ASTER_AGENT_FEATURES=pod-secret-mounts \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+            --file docker/compose-agent/Dockerfile.agent \
+            --metadata-file image-metadata.json \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+
+      - name: Verify the uploaded image by digest
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' image-metadata.json)
+          ref="$IMAGE@$digest"
+          docker pull --platform "linux/$ARCH" "$ref"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$ref")" = "linux/$ARCH 10001:10001"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$GITHUB_SHA"
+          if output=$(docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges "$ref" --check-config /etc/aster/agent.json 2>&1); then
+            echo 'Preflight unexpectedly accepted missing configuration' >&2
+            exit 1
+          fi
+          if [[ "$output" != 'ERROR configuration digest is required' ]]; then
+            printf 'Unexpected preflight result: %s\n' "$output" >&2
+            exit 1
+          fi
+          printf '%s\n' "$digest" > "$ARCH.digest"
+
+      - name: Retain the verified digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uds-agent-digest-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.digest
+          if-no-files-found: error
+
+  publish:
+    name: Publish the version tag and record the digest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Retrieve verified digests from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: uds-agent-digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Sign in to the image registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.UDS_REGISTRY_USERNAME_PUBLISH }}
+          REGISTRY_PASSWORD: ${{ secrets.UDS_REGISTRY_PASSWORD_PUBLISH }}
+        run: |
+          test -n "$REGISTRY_USERNAME"
+          test -n "$REGISTRY_PASSWORD"
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Publish and verify the multi-platform image
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          amd64=$(<digests/amd64.digest)
+          arm64=$(<digests/arm64.digest)
+          [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+          ref="$IMAGE:$version"
+          docker buildx imagetools create --tag "$ref" "$IMAGE@$amd64" "$IMAGE@$arm64"
+
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' \
+            | jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          docker buildx imagetools inspect "$IMAGE@$digest" --raw \
+            | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+
+          jq -n --arg image "$ref" --arg version "$version" --arg digest "$digest" \
+            --arg source_revision "$GITHUB_SHA" --arg reference "$ref@$digest" \
+            --arg amd64 "$amd64" --arg arm64 "$arm64" \
+            '{image: $image, version: $version, digest: $digest, source_revision: $source_revision,
+              reference: $reference, build_digests: {amd64: $amd64, arm64: $arm64}}' > uds-agent-image.json
+          printf 'Published image: %s\n' "$ref@$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the published image record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: uds-agent-image
+          path: uds-agent-image.json
+          if-no-files-found: error

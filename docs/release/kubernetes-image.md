@@ -6,7 +6,23 @@ supplies the files. Aster still checks that the token, activation and
 provisioning bundle match the authorized generation. The default Compose
 build and Debian package do not change.
 
-## Build and publish
+## Publish from GitHub Actions
+
+GitHub Actions will publish the UDS-compatible aster container image to `registry.defenseunicorns.com/aster/aster-agent-uds`.
+
+For awareness, this depends on:
+
+- `UDS_REGISTRY_USERNAME_PUBLISH`: the registry account name.
+- `UDS_REGISTRY_PASSWORD_PUBLISH`: token or password that can push and pull
+
+Run **Publish: UDS agent image** from the Actions tab on the approved release
+ref. The Ubuntu runners supply the CA bundle. The workflow builds and checks
+Linux AMD64 and ARM64 images by digest before it publishes the version tag from
+`Cargo.toml`.
+
+The digest that identifies the multi-platform index will exist in the job summary or in `uds-agent-image.json` inside the `uds-agent-image` artifact.
+
+## Build locally
 
 From the repository root, set `ASTER_BUILD_CA` to the build host's CA bundle.
 Build for the architecture of the target cluster. This example builds for
@@ -20,9 +36,8 @@ docker buildx build --load --platform linux/arm64 \
   --tag aster-agent-uds:0.1.0-alpha.1 .
 ```
 
-Tag and push the tested image to the approved registry. Record the repository,
-tag, digest, source revision and target architecture for packaging. Do not add
-configuration, state or credential files to the image.
+Use the GitHub workflow for release publication. Do not add configuration,
+state or credential files to the image.
 
 ## Pod inputs
 
