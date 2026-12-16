@@ -270,7 +270,8 @@ where
 {
     let renewal_request = request.remote_progress_request.as_option().cloned();
     tokio::pin!(stop);
-    let mut response = loop {
+    let (mut response, initial_request_started_at) = loop {
+        let request_started_at = tokio::time::Instant::now();
         let call = tokio::time::timeout(options.per_rpc_timeout, inspect(request.clone()));
         tokio::pin!(call);
         let result = if options.wait {
@@ -282,7 +283,7 @@ where
             call.await
         };
         match result {
-            Ok(Ok(response)) => break response,
+            Ok(Ok(response)) => break (response, request_started_at),
             Ok(Err(message)) if !options.wait => {
                 return Err(Error {
                     message,
@@ -335,7 +336,7 @@ where
             .as_option()
             .map_or_else(tokio::time::Instant::now, |progress| {
                 if progress.request_accepted {
-                    tokio::time::Instant::now()
+                    initial_request_started_at
                         + Duration::from_millis(progress.effective_request_ttl_ms.max(1))
                 } else {
                     tokio::time::Instant::now()
@@ -386,6 +387,7 @@ where
                 .per_rpc_timeout
                 .min(deadline.saturating_duration_since(tokio::time::Instant::now()))
         });
+        let request_started_at = tokio::time::Instant::now();
         let call = tokio::time::timeout(call_timeout, inspect(request.clone()));
         tokio::pin!(call);
         let call_result = if options.wait {
@@ -422,7 +424,7 @@ where
                 }
             } else if let Some(progress) = progress {
                 renewal_at = Some(
-                    tokio::time::Instant::now()
+                    request_started_at
                         + Duration::from_millis(progress.effective_request_ttl_ms.max(1)),
                 );
             }
@@ -731,6 +733,46 @@ mod tests {
         assert_eq!(result.outcome, RemoteOutcome::Stopped);
         let requests = requests.lock().unwrap();
         assert!(requests.len() >= 3);
+        assert!(requests[0]);
+        assert!(requests[1..].iter().any(|renewal| *renewal));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn remote_wait_renewal_includes_request_delay() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(true, None),
+            {
+                let calls = Arc::clone(&calls);
+                let requests = Arc::clone(&requests);
+                move |request| {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(request.remote_progress_request.is_set());
+                    async move {
+                        if call == 0 {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
+                        Ok(remote_response(
+                            api::BlobRemoteProgressState::Active,
+                            request.remote_progress_request.is_set(),
+                            400,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            tokio::time::sleep(Duration::from_millis(650)),
+        )
+        .await
+        .expect("stopped result");
+
+        assert_eq!(result.outcome, RemoteOutcome::Stopped);
+        let requests = requests.lock().unwrap();
         assert!(requests[0]);
         assert!(requests[1..].iter().any(|renewal| *renewal));
     }

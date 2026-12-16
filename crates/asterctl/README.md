@@ -173,8 +173,8 @@ exact complete length. Blob bytes go only to the output filesystem; stdout
 contains metadata and never Blob plaintext.
 
 `--progress auto|always|never` is available only on Blob publish/read and
-defaults to `auto`, which writes progress to stderr only on a terminal.
-`always` produces newline-delimited stderr records suitable for retained logs;
+defaults to `auto`. It writes progress to stderr only on a terminal. `always`
+writes newline-delimited stderr records. `never` writes no progress records.
 Without `--remote-progress`, stdout has one text or JSON result. Publish
 progress shows bytes sent, accepted, and saved. A failed read reports discarded
 staged bytes and leaves the requested destination absent. Downloads restart at
@@ -188,9 +188,9 @@ verified, and available.
 The command exits when all reported receivers reach 100% or the timeout ends.
 Use `--wait` to renew the request and retry temporary errors until you stop the
 command. Progress failure does not change a successful local publish result.
-With `--json`, stdout gets the local record and the final remote record. With
-`--wait`, live remote records go to stderr until you stop the command. Each
-record is one compact NDJSON line.
+Human live remote progress goes to stderr. With `--json`, stdout gets the local
+record and the final remote record. JSON live remote records go to stderr only
+with `--wait`. Each record is one compact NDJSON line.
 
 Both text formats use exactly `TTL: durable` or `TTL: MILLISECONDS ms`. Finite
 JSON includes `"ttlMs": "MILLISECONDS"`; durable JSON omits `ttlMs`.

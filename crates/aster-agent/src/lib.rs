@@ -10,10 +10,7 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
-#[cfg_attr(
-    not(any(test, feature = "server", feature = "fuzzing")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(test, feature = "server")), allow(dead_code))]
 mod blob_progress;
 #[cfg(any(test, feature = "server"))]
 mod blob_service;
@@ -32,12 +29,6 @@ pub mod sdk;
 pub mod server;
 #[cfg(feature = "server")]
 mod wire_error;
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_decode_blob_progress(payload: &[u8]) {
-    let _ = blob_progress::decode_progress_message(payload);
-}
 
 pub use credentials::ClientToken;
 pub use error::{PublicOperation, connect_application_error, public_error};
