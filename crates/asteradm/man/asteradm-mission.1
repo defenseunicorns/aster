@@ -1,0 +1,60 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm-mission \- manage the local mission authority
+.SH SYNOPSIS
+.SY "asteradm mission"
+.I COMMAND
+.YS
+.SH DESCRIPTION
+Manage the local seed and issuance state for one mission authority.
+.SH COMMANDS
+.PP
+.B init [\-\-authority PATH]
+.RS 4
+Create a cryptographically random 32-byte seed for
+.BR ReferenceProvisioner::from_seed .
+Encrypt the seed with
+.BR "systemd-creds --user --with-key=host" .
+No plaintext seed file is created.
+.PP
+The default directory is
+.BR $XDG_DATA_HOME/aster/authority .
+When XDG_DATA_HOME is unset or empty, use
+.BR $HOME/.local/share/aster/authority .
+The
+.B \-\-authority
+option selects another directory.
+Missing directories are created.
+The authority directory has mode 0700. Generated files have mode 0600.
+.PP
+.TS
+allbox tab(|);
+lb lb
+l l.
+File|Description
+root-secret.cred|Encrypted mission seed
+state.json|Version 1, next serial 1, empty issued list
+.TE
+.PP
+Existing target names cause an error. Unrelated files remain unchanged.
+The command does not issue node bundles.
+Success output shows the authority path, never the seed.
+.PP
+This command requires Linux and systemd-creds with user-scoped encryption
+(systemd 256 or later), plus a working system credential service.
+It does not request privilege elevation or use an unencrypted fallback.
+.PP
+Encryption uses the system host secret and binds the credential to the
+machine ID, user ID, and user name. It does not use the TPM.
+Copying the authority directory alone to another host or account is insufficient for recovery.
+Loss of the host secret or account binding can make the seed inaccessible.
+.PP
+On a write error, the command removes files it created.
+An abrupt interruption can leave partial files. Initialization refuses to overwrite them.
+.RE
+.SH SEE ALSO
+.BR asteradm (1),
+.BR systemd-creds (1)

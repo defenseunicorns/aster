@@ -18,6 +18,8 @@ compatibility matrix format.
 
 ### Added
 
+- `asteradm mission init` creates a mission seed encrypted with systemd-creds and initial issuance state.
+
 - Manage Blob receive interests through the Rust API, agent RPC, or
   `asterctl blob interests`. The node saves interests in the mission database.
   Changes apply to new transfers. Transfers that the node already accepted continue.
