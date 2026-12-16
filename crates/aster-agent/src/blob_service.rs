@@ -739,6 +739,7 @@ fn remote_progress_message(
     summary: crate::blob_progress::ReporterSummary,
 ) -> api::BlobRemoteProgressView {
     let complete = !summary.saturated
+        && !summary.has_more
         && !summary.reporters.is_empty()
         && summary
             .reporters
@@ -1056,6 +1057,7 @@ mod tests {
                     reason: Some(crate::blob_progress::ProgressReason::Transport),
                 }],
                 saturated: false,
+                has_more: false,
             },
         );
 
@@ -1087,6 +1089,26 @@ mod tests {
                     reason: None,
                 }],
                 saturated: true,
+                has_more: false,
+            },
+        );
+
+        assert_eq!(view.state, api::BlobRemoteProgressState::Active);
+    }
+
+    #[test]
+    fn pending_remote_progress_page_cannot_complete() {
+        let view = remote_progress_message(
+            None,
+            crate::blob_progress::ReporterSummary {
+                reporters: vec![crate::blob_progress::ReporterView {
+                    identity: [0x42; 32],
+                    percent: 100,
+                    state: crate::blob_progress::ProgressState::Complete,
+                    reason: None,
+                }],
+                saturated: false,
+                has_more: true,
             },
         );
 

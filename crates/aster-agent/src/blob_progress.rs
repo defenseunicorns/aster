@@ -289,6 +289,7 @@ pub(crate) struct ReporterCollection {
 pub(crate) struct ReporterSummary {
     pub(crate) reporters: Vec<ReporterView>,
     pub(crate) saturated: bool,
+    pub(crate) has_more: bool,
 }
 
 impl ReporterCollection {
@@ -369,6 +370,7 @@ impl ReporterCollection {
         ReporterSummary {
             reporters,
             saturated: self.saturated_until.is_some(),
+            has_more: false,
         }
     }
 
@@ -665,6 +667,7 @@ impl BlobProgressHandle {
                 return Ok(ReporterSummary {
                     reporters: Vec::new(),
                     saturated: false,
+                    has_more: false,
                 });
             };
             (fold.request_id, fold.cursor)
@@ -693,6 +696,7 @@ impl BlobProgressHandle {
             return Ok(ReporterSummary {
                 reporters: Vec::new(),
                 saturated: false,
+                has_more: false,
             });
         };
         fold.cursor = fold.cursor.max(page.scanned_through);
@@ -728,7 +732,9 @@ impl BlobProgressHandle {
                 report_deadline,
             );
         }
-        Ok(fold.reporters.summary(now))
+        let mut summary = fold.reporters.summary(now);
+        summary.has_more = page.has_more;
+        Ok(summary)
     }
 }
 

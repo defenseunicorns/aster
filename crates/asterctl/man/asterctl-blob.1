@@ -274,10 +274,13 @@ The counters describe data saved on this node, not a remote node.
 If waiting reaches expired-or-retired or the deadline, the command fails
 and prints the final complete snapshot.
 .PP
-Remote progress shows one row for each reporter. One hundred percent means
+Remote progress shows one row for each retained reporter. One hundred percent means
 saved, verified, and available. Reporter average is not network completion.
 Early completion needs at least one reporter, and all reported receivers must
 be complete. With no reports, the command waits for the full remote timeout.
+The receiver view is bounded. Extra receiver reports can keep it active until
+the timeout. A timed-out view with complete shown rows reports
+.B collection-incomplete.
 The local result goes to stdout first. Live remote records go to stderr.
 The final remote record goes to stdout. Remote JSON is one record per line.
 .PP

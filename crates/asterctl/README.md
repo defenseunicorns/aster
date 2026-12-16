@@ -186,6 +186,7 @@ explicit request life. A receiver reports 100% only after the Blob is saved,
 verified, and available.
 
 The command exits when all reported receivers reach 100% or the timeout ends.
+The receiver view is bounded. Extra receiver reports can keep it active until the timeout.
 Use `--wait` to renew the request and retry temporary errors until you stop the
 command. Progress failure does not change a successful local publish result.
 Human live remote progress goes to stderr. With `--json`, stdout gets the local

@@ -575,6 +575,18 @@ fn remote_collection_reason(
     state: output::RemoteCollectionState,
     request_failed: bool,
 ) -> Option<output::RemoteCollectionReason> {
+    if state == output::RemoteCollectionState::TimedOut
+        && progress.is_some_and(|progress| {
+            !progress.reporters.is_empty()
+                && progress.reporters.iter().all(|reporter| {
+                    reporter.percent == 100
+                        && reporter.state.as_known()
+                            == Some(api::BlobRemoteProgressReporterState::Complete)
+                })
+        })
+    {
+        return Some(output::RemoteCollectionReason::CollectionIncomplete);
+    }
     if state != output::RemoteCollectionState::Unavailable {
         return None;
     }
@@ -620,6 +632,28 @@ mod tests {
                 false,
             ),
             Some(output::RemoteCollectionReason::ProgressUnavailable)
+        );
+    }
+
+    #[test]
+    fn timed_out_complete_rows_report_an_incomplete_collection() {
+        let progress = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Active.into(),
+            reporters: vec![api::BlobRemoteProgressReporter {
+                receiver_id: vec![1; 32],
+                percent: 100,
+                state: api::BlobRemoteProgressReporterState::Complete.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            remote_collection_reason(
+                Some(&progress),
+                output::RemoteCollectionState::TimedOut,
+                false,
+            ),
+            Some(output::RemoteCollectionReason::CollectionIncomplete)
         );
     }
 }

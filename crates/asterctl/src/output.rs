@@ -184,6 +184,7 @@ pub enum RemoteCollectionState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemoteCollectionReason {
+    CollectionIncomplete,
     UnsupportedAgent,
     ProgressUnavailable,
 }
@@ -199,6 +200,7 @@ impl RemoteCollectionReason {
 
     const fn name(self) -> &'static str {
         match self {
+            Self::CollectionIncomplete => "collection-incomplete",
             Self::UnsupportedAgent => "unsupported-agent",
             Self::ProgressUnavailable => "progress-unavailable",
         }

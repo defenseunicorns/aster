@@ -24,6 +24,7 @@ A durable Blob needs --remote-progress-ttl-ms for remote progress.
 Remote progress stops on receiver completion or timeout. --wait retries and stops only on Ctrl-C.
 If no receiver reports, the command waits for the full timeout.
 Early completion needs at least one reporter and all reporters at 100%.
+The receiver view is bounded. Extra receiver reports can make the command wait for the timeout.
 The global timeout bounds request acceptance. The remote timeout starts after acceptance.
 The remote timeout defaults to the global timeout. Do not use it with --wait.
 Remote options require --remote-progress. --poll-ms is for local wait only.
@@ -319,7 +320,9 @@ where
             });
         };
         if let Some(outcome) = terminal_remote_outcome(&response, false) {
-            return Ok(RemoteRun { response, outcome });
+            if !initial.request_accepted || outcome == RemoteOutcome::Complete {
+                return Ok(RemoteRun { response, outcome });
+            }
         }
         if !initial.request_accepted {
             return Ok(RemoteRun {
@@ -436,8 +439,13 @@ where
                 ));
             }
         }
-        if let Some(outcome) = terminal_remote_outcome(&response, options.wait) {
-            return Ok(RemoteRun { response, outcome });
+        if !options.wait
+            && remote_outcome(&response).is_some_and(|outcome| outcome == RemoteOutcome::Complete)
+        {
+            return Ok(RemoteRun {
+                response,
+                outcome: RemoteOutcome::Complete,
+            });
         }
         if changed {
             observe(&response).map_err(|message| Error {
@@ -670,6 +678,68 @@ mod tests {
 
         assert_eq!(result.outcome, RemoteOutcome::TimedOut);
         assert!(result.response.remote_progress.is_set());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepted_remote_request_waits_until_timeout_after_progress_expires() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(false, Some(Duration::from_millis(250))),
+            {
+                let calls = Arc::clone(&calls);
+                move |request| {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        Ok(remote_response(
+                            if call == 0 {
+                                api::BlobRemoteProgressState::Active
+                            } else {
+                                api::BlobRemoteProgressState::Expired
+                            },
+                            request.remote_progress_request.is_set(),
+                            1_000,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            std::future::pending(),
+        )
+        .await
+        .expect("timeout result");
+
+        assert_eq!(result.outcome, RemoteOutcome::TimedOut);
+        assert!(calls.load(Ordering::Relaxed) >= 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepted_initial_expired_view_waits_until_timeout() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(false, Some(Duration::from_millis(250))),
+            {
+                let calls = Arc::clone(&calls);
+                move |_| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    async {
+                        Ok(remote_response(
+                            api::BlobRemoteProgressState::Expired,
+                            true,
+                            1_000,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            std::future::pending(),
+        )
+        .await
+        .expect("timeout result");
+
+        assert_eq!(result.outcome, RemoteOutcome::TimedOut);
+        assert!(calls.load(Ordering::Relaxed) >= 3);
     }
 
     #[tokio::test(start_paused = true)]

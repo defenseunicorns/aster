@@ -42,6 +42,7 @@ Remote progress starts after the local receipt. A durable Blob requires a reques
 Without --wait, the command stops on receiver completion or timeout.
 If no receiver reports, the command waits for the full timeout.
 Early completion needs at least one reporter and all reporters at 100%.
+The receiver view is bounded. Extra reports can cause a collection-incomplete timeout.
 The global timeout bounds request acceptance. The remote timeout starts after acceptance.
 The remote timeout defaults to the global timeout. Do not use it with --wait.
 Remote options require --remote-progress.
