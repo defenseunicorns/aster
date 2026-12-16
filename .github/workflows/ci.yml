@@ -246,7 +246,7 @@ jobs:
     name: macOS compatibility
     runs-on: macos-15
     timeout-minutes: 15
-    env: &macos-rust-build-profiles
+    env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTC_WRAPPER: "sccache"
@@ -263,8 +263,21 @@ jobs:
       - name: Install repository Rust toolchain
         run: rustup toolchain install --no-self-update
 
+      - name: Install pinned Go
+        uses: *mise-action
+        with:
+          version: *mise-version
+          cache: false
+          install_args: go
+
       - name: Acquire Rust dependencies
         run: cargo fetch --locked
+
+      - name: Build the Rust library and run the Go binding tests
+        timeout-minutes: 6
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: mise run --skip-tools check-go-ffi-macos
 
       - name: Run path diagnostic tests
         run: python3 tools/test_aster_path_diagnostic.py
@@ -273,26 +286,6 @@ jobs:
         env:
           CARGO_NET_OFFLINE: "true"
         run: sh tools/test-macos-compatibility.sh
-
-  macos-go-ffi:
-    name: macOS Go FFI
-    runs-on: macos-15
-    timeout-minutes: 15
-    env: *macos-rust-build-profiles
-    steps:
-      - *checkout-source
-
-      - *setup-sccache
-
-      - name: Install pinned Rust and Go
-        uses: *mise-action
-        with:
-          version: *mise-version
-          cache: false
-          install_args: rust go
-
-      - name: Build the Rust library and run the Go binding tests
-        run: mise run --skip-tools check-go-ffi-macos
 
   rust-clippy:
     needs: cargo-lockfiles
