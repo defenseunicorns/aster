@@ -349,7 +349,7 @@ where
                         progress.effective_request_ttl_ms,
                     )
                 } else {
-                    tokio::time::Instant::now()
+                    tokio::time::Instant::now() + options.poll
                 }
             })
     });
@@ -919,6 +919,39 @@ mod tests {
 
         assert_eq!(result.outcome, RemoteOutcome::Stopped);
         assert!(calls.load(Ordering::Relaxed) >= 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_initial_wait_request_retries_after_poll_interval() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(true, None),
+            {
+                let calls = Arc::clone(&calls);
+                move |_| {
+                    calls.lock().unwrap().push(tokio::time::Instant::now());
+                    async {
+                        Ok(remote_response(
+                            api::BlobRemoteProgressState::Active,
+                            false,
+                            0,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            tokio::time::sleep(Duration::from_millis(250)),
+        )
+        .await
+        .expect("stopped result");
+
+        assert_eq!(result.outcome, RemoteOutcome::Stopped);
+        let calls = calls.lock().unwrap();
+        assert!(calls.len() >= 3);
+        for pair in calls.windows(2) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_millis(100));
+        }
     }
 
     #[tokio::test(start_paused = true)]
