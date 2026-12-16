@@ -24,6 +24,7 @@ A durable Blob needs --remote-progress-ttl-ms for remote progress.
 Remote progress stops on receiver completion or timeout. --wait retries and stops only on Ctrl-C.
 If no receiver reports, the command waits for the full timeout.
 Early completion needs at least one reporter and all reporters at 100%.
+The global timeout bounds request acceptance. The remote timeout starts after acceptance.
 The remote timeout defaults to the global timeout. Do not use it with --wait.
 Remote options require --remote-progress. --poll-ms is for local wait only.
 Run remote status against the agent that published the Blob.
@@ -229,6 +230,10 @@ pub struct RemoteOptions {
     pub timeout: Option<Duration>,
 }
 
+fn renewal_deadline(started_at: tokio::time::Instant, ttl_ms: u64) -> tokio::time::Instant {
+    started_at + Duration::from_millis(ttl_ms.max(2) / 2)
+}
+
 pub async fn run_remote_with_updates<Observe>(
     address: SocketAddr,
     token: &Token,
@@ -336,8 +341,10 @@ where
             .as_option()
             .map_or_else(tokio::time::Instant::now, |progress| {
                 if progress.request_accepted {
-                    initial_request_started_at
-                        + Duration::from_millis(progress.effective_request_ttl_ms.max(1))
+                    renewal_deadline(
+                        initial_request_started_at,
+                        progress.effective_request_ttl_ms,
+                    )
                 } else {
                     tokio::time::Instant::now()
                 }
@@ -423,10 +430,10 @@ where
                     });
                 }
             } else if let Some(progress) = progress {
-                renewal_at = Some(
-                    request_started_at
-                        + Duration::from_millis(progress.effective_request_ttl_ms.max(1)),
-                );
+                renewal_at = Some(renewal_deadline(
+                    request_started_at,
+                    progress.effective_request_ttl_ms,
+                ));
             }
         }
         if let Some(outcome) = terminal_remote_outcome(&response, options.wait) {
@@ -738,6 +745,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn remote_wait_renews_before_request_expiry() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(true, None),
+            {
+                let requests = Arc::clone(&requests);
+                move |request| {
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(request.remote_progress_request.is_set());
+                    async move {
+                        Ok(remote_response(
+                            api::BlobRemoteProgressState::Active,
+                            request.remote_progress_request.is_set(),
+                            400,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            tokio::time::sleep(Duration::from_millis(250)),
+        )
+        .await
+        .expect("stopped result");
+
+        assert_eq!(result.outcome, RemoteOutcome::Stopped);
+        let requests = requests.lock().unwrap();
+        assert!(requests[0]);
+        assert!(requests[1..].iter().any(|renewal| *renewal));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn remote_wait_renewal_includes_request_delay() {
         let calls = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -812,14 +853,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn failed_renewal_waits_for_the_poll_interval() {
-        let calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(Mutex::new(Vec::new()));
         let result = collect_remote(
             remote_request(),
             remote_options(true, None),
             {
                 let calls = Arc::clone(&calls);
                 move |request| {
-                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    let call = {
+                        let mut calls = calls.lock().unwrap();
+                        let call = calls.len();
+                        calls.push(tokio::time::Instant::now());
+                        call
+                    };
                     async move {
                         if call == 0 {
                             Ok(remote_response(
@@ -840,7 +886,11 @@ mod tests {
         .expect("stopped result");
 
         assert_eq!(result.outcome, RemoteOutcome::Stopped);
-        assert!(calls.load(Ordering::Relaxed) <= 4);
+        let calls = calls.lock().unwrap();
+        assert!(calls.len() >= 3);
+        for pair in calls[1..].windows(2) {
+            assert!(pair[1].duration_since(pair[0]) >= Duration::from_millis(100));
+        }
     }
 
     #[test]

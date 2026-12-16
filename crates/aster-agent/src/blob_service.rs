@@ -17,7 +17,7 @@ use crate::{
     BLOB_RPC_FRAME_BYTES, api,
     blob_progress::{
         BlobProgressHandle, ProgressReason, ProgressRequestAcceptance, ProgressRequestError,
-        ProgressState, ReporterView,
+        ProgressState,
     },
     error::{PublicOperation, connect_blob_application_error, public_error},
 };
@@ -736,10 +736,12 @@ fn publication_status_message(
 
 fn remote_progress_message(
     acceptance: Option<ProgressRequestAcceptance>,
-    reporters: Vec<ReporterView>,
+    summary: crate::blob_progress::ReporterSummary,
 ) -> api::BlobRemoteProgressView {
-    let complete = !reporters.is_empty()
-        && reporters
+    let complete = !summary.saturated
+        && !summary.reporters.is_empty()
+        && summary
+            .reporters
             .iter()
             .all(|reporter| reporter.state == ProgressState::Complete);
     api::BlobRemoteProgressView {
@@ -752,7 +754,8 @@ fn remote_progress_message(
         }
         .into(),
         reason: None,
-        reporters: reporters
+        reporters: summary
+            .reporters
             .into_iter()
             .map(|reporter| api::BlobRemoteProgressReporter {
                 receiver_id: reporter.identity.to_vec(),
@@ -1045,12 +1048,15 @@ mod tests {
             Some(crate::blob_progress::ProgressRequestAcceptance {
                 effective_ttl_ms: 5_000,
             }),
-            vec![crate::blob_progress::ReporterView {
-                identity: [0x42; 32],
-                percent: 40,
-                state: crate::blob_progress::ProgressState::AttemptEnded,
-                reason: Some(crate::blob_progress::ProgressReason::Transport),
-            }],
+            crate::blob_progress::ReporterSummary {
+                reporters: vec![crate::blob_progress::ReporterView {
+                    identity: [0x42; 32],
+                    percent: 40,
+                    state: crate::blob_progress::ProgressState::AttemptEnded,
+                    reason: Some(crate::blob_progress::ProgressReason::Transport),
+                }],
+                saturated: false,
+            },
         );
 
         assert!(view.request_accepted);
@@ -1067,6 +1073,24 @@ mod tests {
             view.reporters[0].reason,
             Some(api::BlobRemoteProgressReason::Transport.into())
         );
+    }
+
+    #[test]
+    fn saturated_remote_progress_view_cannot_complete() {
+        let view = remote_progress_message(
+            None,
+            crate::blob_progress::ReporterSummary {
+                reporters: vec![crate::blob_progress::ReporterView {
+                    identity: [0x42; 32],
+                    percent: 100,
+                    state: crate::blob_progress::ProgressState::Complete,
+                    reason: None,
+                }],
+                saturated: true,
+            },
+        );
+
+        assert_eq!(view.state, api::BlobRemoteProgressState::Active);
     }
 
     #[test]

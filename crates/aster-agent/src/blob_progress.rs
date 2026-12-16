@@ -282,6 +282,13 @@ struct ReporterEntry {
 pub(crate) struct ReporterCollection {
     capacity: usize,
     entries: Vec<ReporterEntry>,
+    saturated_until: Option<Instant>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ReporterSummary {
+    pub(crate) reporters: Vec<ReporterView>,
+    pub(crate) saturated: bool,
 }
 
 impl ReporterCollection {
@@ -289,6 +296,7 @@ impl ReporterCollection {
         Self {
             capacity,
             entries: Vec::new(),
+            saturated_until: None,
         }
     }
 
@@ -320,6 +328,10 @@ impl ReporterCollection {
             return true;
         }
         if self.entries.len() >= self.capacity {
+            self.saturated_until = Some(
+                self.saturated_until
+                    .map_or(deadline, |current| current.max(deadline)),
+            );
             return false;
         }
         self.entries.push(ReporterEntry {
@@ -331,9 +343,21 @@ impl ReporterCollection {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn view(&mut self, now: Instant) -> Vec<ReporterView> {
+        self.summary(now).reporters
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_saturated(&mut self, now: Instant) -> bool {
         self.remove_expired(now);
-        self.entries
+        self.saturated_until.is_some()
+    }
+
+    fn summary(&mut self, now: Instant) -> ReporterSummary {
+        self.remove_expired(now);
+        let reporters = self
+            .entries
             .iter()
             .map(|entry| ReporterView {
                 identity: entry.identity,
@@ -341,11 +365,18 @@ impl ReporterCollection {
                 state: entry.report.state,
                 reason: entry.report.reason,
             })
-            .collect()
+            .collect();
+        ReporterSummary {
+            reporters,
+            saturated: self.saturated_until.is_some(),
+        }
     }
 
     fn remove_expired(&mut self, now: Instant) {
         self.entries.retain(|entry| entry.deadline > now);
+        if self.saturated_until.is_some_and(|deadline| deadline <= now) {
+            self.saturated_until = None;
+        }
     }
 }
 
@@ -616,7 +647,7 @@ impl BlobProgressHandle {
         publication_id: BlobStreamPublicationId,
         topic: Topic,
         scope: Scope,
-    ) -> Result<Vec<ReporterView>, BlobProgressUnavailable> {
+    ) -> Result<ReporterSummary, BlobProgressUnavailable> {
         let selector = PublicationSelector {
             publication_id,
             topic,
@@ -631,7 +662,10 @@ impl BlobProgressHandle {
                 .iter()
                 .find(|fold| fold.selector == selector)
             else {
-                return Ok(Vec::new());
+                return Ok(ReporterSummary {
+                    reporters: Vec::new(),
+                    saturated: false,
+                });
             };
             (fold.request_id, fold.cursor)
         };
@@ -656,7 +690,10 @@ impl BlobProgressHandle {
             .iter_mut()
             .find(|fold| fold.selector == selector && fold.request_id == request_id)
         else {
-            return Ok(Vec::new());
+            return Ok(ReporterSummary {
+                reporters: Vec::new(),
+                saturated: false,
+            });
         };
         fold.cursor = fold.cursor.max(page.scanned_through);
         fold.reporters.remove_expired(now);
@@ -691,7 +728,7 @@ impl BlobProgressHandle {
                 report_deadline,
             );
         }
-        Ok(fold.reporters.view(now))
+        Ok(fold.reporters.summary(now))
     }
 }
 

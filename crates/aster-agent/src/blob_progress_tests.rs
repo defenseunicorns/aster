@@ -109,6 +109,28 @@ fn report_fold_removes_expired_rows() {
 }
 
 #[test]
+fn report_fold_marks_live_overflow() {
+    let mut reporters = ReporterCollection::new(1);
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    let complete = ProgressReport {
+        percent: 100,
+        state: ProgressState::Complete,
+        reason: None,
+    };
+    let active = ProgressReport {
+        percent: 10,
+        state: ProgressState::Active,
+        reason: None,
+    };
+
+    assert!(reporters.apply([1; 32], 1, complete, deadline));
+    assert!(!reporters.apply([2; 32], 1, active, deadline));
+    assert!(reporters.is_saturated(now));
+    assert!(!reporters.is_saturated(deadline));
+}
+
+#[test]
 fn delayed_old_request_does_not_replace_new_request() {
     let now = Instant::now();
     let selector = super::PublicationSelector {

@@ -81,6 +81,8 @@ A durable Blob needs this option for remote progress.
 .TP 4
 .BI \-\-remote\-progress\-timeout " N"
 Stop remote progress after 1 to 86400 seconds.
+The global timeout first bounds request acceptance. The remote timeout starts
+after the request is accepted. The remote timeout defaults to the global timeout.
 .TP 4
 .B \-\-wait
 Renew remote progress and retry temporary errors until the user stops the command.
@@ -238,6 +240,8 @@ A durable Blob needs this option for remote progress.
 .TP 4
 .BI \-\-remote\-progress\-timeout " N"
 Stop after 1 to 86400 seconds. The default is the global command timeout.
+The global timeout first bounds request acceptance. The remote timeout starts
+after the request is accepted.
 .PP
 In remote mode, \-\-wait renews the request and retries temporary errors until
 the user stops the command.
