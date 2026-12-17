@@ -35,7 +35,7 @@ part of the normal reading path.
 | MVP operation | [Human operator guide](operator-guide.md), [evaluation runbook](mvp/linux-event-mvp-runbook.md), [systemd credential-provider operations](mvp/raspberry-pi-provider-v2-operations.md), and [Compose container delivery](release/docker-compose.md) |
 | Customer feedback | [Customer feedback index](customer-feedback/README.md) for advisory input and separate product recommendation reviews; feedback is not requirements or evidence |
 | Dependency licenses | [Third-party notices](../THIRD_PARTY_NOTICES.md) contains package notices and license texts; [deny.toml](../deny.toml) defines automated checks and exceptions |
-| Container delivery | [Compose operator procedure](release/docker-compose.md), [schema v2](reference/aster-agent-config-v2.md), and [provider boundaries](../crates/aster-compose-credentials/README.md) |
+| Container delivery | [Compose operator procedure](release/docker-compose.md), [Kubernetes image](release/kubernetes-image.md), [schema v2](reference/aster-agent-config-v2.md), and [provider boundaries](../crates/aster-compose-credentials/README.md) |
 
 ## Document authority
 
