@@ -29,6 +29,9 @@ After changing code, run:
 mise run check
 ```
 
+For local Go binding tests on macOS, see the
+[Go binding test instructions](bindings/go/README.md#testing-on-macos).
+
 Also run fuzz tests after changing parsers, framing, envelopes, fragmentation,
 or their input limits:
 
