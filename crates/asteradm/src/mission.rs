@@ -104,7 +104,12 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         .write_all(seed);
     let output = child.wait_with_output()?;
     if !output.status.success() {
-        return Err("systemd-creds user-scoped host encryption failed; check systemd-creds and the system credential service".into());
+        return Err(format!(
+            "systemd-creds user-scoped host encryption failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )
+        .into());
     }
     written?;
     if output.stdout.is_empty() {

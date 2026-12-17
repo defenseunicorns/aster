@@ -23,7 +23,12 @@ fn encryption_roundtrip_recovers_same_mission() {
         .unwrap();
     child.stdin.take().unwrap().write_all(&encrypted).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "systemd-creds decrypt failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let decrypted = Zeroizing::new(output.stdout);
     assert!(decrypted.as_slice() == seed.as_slice());
     let recovered =

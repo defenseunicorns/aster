@@ -56,7 +56,12 @@ fn decrypt(path: &std::path::Path) -> Vec<u8> {
         .unwrap();
     child.stdin.take().unwrap().write_all(&encrypted).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
+    assert!(
+        output.status.success(),
+        "systemd-creds decrypt failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     output.stdout
 }
 #[test]
@@ -88,6 +93,35 @@ fn missing_encryptor_leaves_no_output_files() {
 }
 
 #[test]
+fn failed_encryptor_reports_status_and_stderr_without_stdout() {
+    let temp = Temp::new();
+    let bin = temp.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let encryptor = bin.join("systemd-creds");
+    // Consume stdin before failing, echoing it only to the captured stdout.
+    fs::write(
+        &encryptor,
+        b"#!/bin/sh\n/bin/cat\nprintf 'mock-encryptor-stdout'\nprintf 'mock credential service failure\\n' >&2\nexit 42\n",
+    )
+    .unwrap();
+    fs::set_permissions(&encryptor, fs::Permissions::from_mode(0o700)).unwrap();
+    let authority = temp.0.join("authority");
+    let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["mission", "init", "--authority"])
+        .arg(&authority)
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("exit status: 42"));
+    assert!(stderr.contains("mock credential service failure"));
+    assert!(!stderr.contains("mock-encryptor-stdout"));
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read_dir(&authority).unwrap().count(), 0);
+}
+
+#[test]
 fn resolves_default_directory() {
     for data_home in [None, Some(""), Some("data")] {
         let temp = Temp::new();
@@ -108,7 +142,13 @@ fn resolves_default_directory() {
                 path
             }
         };
-        assert!(command.output().unwrap().status.success());
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "asteradm mission init failed ({}): {}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert_eq!(decrypt(&data.join("aster/authority")).len(), 32);
     }
 }
@@ -149,7 +189,8 @@ fn creates_private_random_recoverable_seed() {
         let result = init(path);
         assert!(
             result.status.success(),
-            "{}",
+            "asteradm mission init failed ({}): {}",
+            result.status,
             String::from_utf8_lossy(&result.stderr)
         );
         assert_eq!(
