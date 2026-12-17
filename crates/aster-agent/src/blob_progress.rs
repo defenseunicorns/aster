@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use aster_node::application::{
     BlobNetworkProgressInspection, BlobPublicationInspection, BlobPublicationInspectionRequest,
@@ -432,6 +432,7 @@ struct ProgressCore {
     topic: Topic,
     config: BlobProgressConfig,
     writer: Mutex<Option<EventWriter>>,
+    request_gate: Mutex<()>,
     state: Mutex<RuntimeState>,
 }
 
@@ -577,6 +578,23 @@ impl BlobProgressHandle {
         interval_ms: u32,
         ttl_ms: Option<u64>,
     ) -> Result<ProgressRequestAcceptance, ProgressRequestError> {
+        let handle = self.clone();
+        finish_progress_request(async move {
+            handle
+                .request_inner(publication_id, topic, scope, interval_ms, ttl_ms)
+                .await
+        })
+        .await
+    }
+
+    async fn request_inner(
+        &self,
+        publication_id: BlobStreamPublicationId,
+        topic: Topic,
+        scope: Scope,
+        interval_ms: u32,
+        ttl_ms: Option<u64>,
+    ) -> Result<ProgressRequestAcceptance, ProgressRequestError> {
         let interval_ms = if interval_ms == 0 {
             self.core.config.default_request_interval_ms()
         } else {
@@ -609,41 +627,23 @@ impl BlobProgressHandle {
         .ok_or(ProgressRequestError::Unavailable)?;
         let payload = encode_progress_request(interval_ms, publication_id, &selector.topic)
             .map_err(|_| ProgressRequestError::Unavailable)?;
-        let now = Instant::now();
-        let mut state = self.core.state.lock().await;
-        state.remove_expired(now);
-        let existing = state
-            .source_folds
-            .iter()
-            .position(|fold| fold.selector == selector);
-        if existing.is_none()
-            && state.source_folds.len() >= self.core.config.maximum_active_requests()
-        {
-            return Err(ProgressRequestError::Unavailable);
-        }
-        let published = self
-            .core
-            .publish(
-                selector.scope.clone(),
-                request_logical_key(publication_id),
-                payload,
-                effective_ttl_ms,
-            )
-            .await
-            .map_err(|_| ProgressRequestError::Unavailable)?;
-        let fold = SourceFold {
-            selector,
-            request_id: published.id,
-            cursor: published.acceptance_marker,
-            request_ttl_ms: effective_ttl_ms,
-            deadline: Instant::now() + Duration::from_millis(effective_ttl_ms),
-            reporters: ReporterCollection::new(MAX_EVENT_PAGE),
-        };
-        if let Some(index) = existing {
-            state.source_folds[index] = fold;
-        } else {
-            state.source_folds.push(fold);
-        }
+        publish_source_fold(
+            &self.core.request_gate,
+            &self.core.state,
+            self.core.config.maximum_active_requests(),
+            selector.clone(),
+            effective_ttl_ms,
+            || {
+                self.core.publish(
+                    selector.scope.clone(),
+                    request_logical_key(publication_id),
+                    payload,
+                    effective_ttl_ms,
+                )
+            },
+        )
+        .await
+        .map_err(|_| ProgressRequestError::Unavailable)?;
         Ok(ProgressRequestAcceptance {
             effective_ttl_ms,
             publication: inspection.publication,
@@ -744,6 +744,63 @@ impl BlobProgressHandle {
     }
 }
 
+async fn finish_progress_request<T, F>(work: F) -> Result<T, ProgressRequestError>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, ProgressRequestError>> + Send + 'static,
+{
+    tokio::spawn(work)
+        .await
+        .unwrap_or(Err(ProgressRequestError::Unavailable))
+}
+
+async fn publish_source_fold<F, Fut>(
+    request_gate: &Mutex<()>,
+    state: &Mutex<RuntimeState>,
+    capacity: usize,
+    selector: PublicationSelector,
+    request_ttl_ms: u64,
+    publish: F,
+) -> Result<PublishedEvent, BlobProgressUnavailable>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<PublishedEvent, BlobProgressUnavailable>>,
+{
+    let _request = request_gate.lock().await;
+    {
+        let mut state = state.lock().await;
+        state.remove_expired(Instant::now());
+        let existing = state
+            .source_folds
+            .iter()
+            .any(|fold| fold.selector == selector);
+        if !existing && state.source_folds.len() >= capacity {
+            return Err(BlobProgressUnavailable);
+        }
+    }
+    let published = publish().await?;
+    let fold = SourceFold {
+        selector,
+        request_id: published.id,
+        cursor: published.acceptance_marker,
+        request_ttl_ms,
+        deadline: Instant::now() + Duration::from_millis(request_ttl_ms),
+        reporters: ReporterCollection::new(MAX_EVENT_PAGE),
+    };
+    let mut state = state.lock().await;
+    state.remove_expired(Instant::now());
+    let existing = state
+        .source_folds
+        .iter()
+        .position(|current| current.selector == fold.selector);
+    if let Some(index) = existing {
+        state.source_folds[index] = fold;
+    } else {
+        state.source_folds.push(fold);
+    }
+    Ok(published)
+}
+
 impl RunningBlobProgress {
     pub(crate) fn handle(&self) -> BlobProgressHandle {
         self.handle.clone()
@@ -766,6 +823,7 @@ pub(crate) fn spawn_progress(
         blobs,
         config,
         writer: Mutex::new(None),
+        request_gate: Mutex::new(()),
         state: Mutex::new(RuntimeState::default()),
     });
     let handle = BlobProgressHandle {

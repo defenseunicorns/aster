@@ -2448,10 +2448,6 @@ impl SelectedEventNode {
 
     /// Returns one bounded marker-ordered page of active, content-verified Events.
     pub fn query(&mut self, query: EventQuery) -> Result<EventQueryPage, ApplicationError> {
-        self.query_observed(query)
-    }
-
-    fn query_observed(&mut self, query: EventQuery) -> Result<EventQueryPage, ApplicationError> {
         self.maintain_custody_for("query")?;
         query.validate()?;
         let policy = self.current_policy("query")?;

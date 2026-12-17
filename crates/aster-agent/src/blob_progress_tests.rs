@@ -1,5 +1,8 @@
 use aster_node::application::{BlobStreamPublicationId, EventId, Scope, Topic};
-use tokio::time::{Duration, Instant};
+use tokio::{
+    sync::{Mutex, oneshot},
+    time::{Duration, Instant},
+};
 
 use super::{
     PROGRESS_TOPIC, ProgressMessage, ProgressReason, ProgressReport, ProgressRequest,
@@ -9,6 +12,64 @@ use super::{
 
 fn publication_id(byte: u8) -> BlobStreamPublicationId {
     BlobStreamPublicationId::from_bytes([byte; 32]).expect("publication ID")
+}
+
+#[tokio::test]
+async fn detached_request_work_survives_waiter_cancellation() {
+    let (started_send, started_receive) = oneshot::channel();
+    let (release_send, release_receive) = oneshot::channel();
+    let (finished_send, finished_receive) = oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        super::finish_progress_request(async move {
+            let _ = started_send.send(());
+            let _ = release_receive.await;
+            let _ = finished_send.send(());
+            Ok::<_, super::ProgressRequestError>(())
+        })
+        .await
+    });
+
+    started_receive.await.expect("request work started");
+    waiter.abort();
+    let _ = release_send.send(());
+    tokio::time::timeout(Duration::from_secs(1), finished_receive)
+        .await
+        .expect("request work did not stop with its waiter")
+        .expect("request work finished");
+}
+
+#[tokio::test]
+async fn source_fold_publication_does_not_hold_runtime_state() {
+    let request_gate = Mutex::new(());
+    let state = Mutex::new(super::RuntimeState::default());
+    let selector = super::PublicationSelector {
+        publication_id: publication_id(0x31),
+        topic: Topic::new("blob.data").expect("topic"),
+        scope: Scope::new("mission/data").expect("scope"),
+    };
+    let (started_send, started_receive) = oneshot::channel();
+    let (release_send, release_receive) = oneshot::channel();
+    let publication =
+        super::publish_source_fold(&request_gate, &state, 1, selector, 1_000, || async move {
+            let _ = started_send.send(());
+            let _ = release_receive.await;
+            Ok(super::PublishedEvent {
+                id: EventId::from_bytes([0x51; 32]),
+                acceptance_marker: 1,
+            })
+        });
+    let inspect = async {
+        started_receive.await.expect("publication started");
+        let runtime_state = tokio::time::timeout(Duration::from_secs(1), state.lock())
+            .await
+            .expect("runtime state was held during publication");
+        drop(runtime_state);
+        let _ = release_send.send(());
+    };
+
+    let (published, ()) = tokio::join!(publication, inspect);
+    assert!(published.is_ok());
+    assert_eq!(state.lock().await.source_folds.len(), 1);
 }
 
 #[test]
