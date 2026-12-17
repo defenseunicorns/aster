@@ -456,7 +456,6 @@ def rpc(method, data):
         return json.load(response)
 rpc("GetStatus", {})
 journal = ["--journal", "/var/lib/aster-agent/debian-publication.redb", "--client-id", "debian-install-smoke"]
-subprocess.run(["asterctl", "publication-init", *journal], check=True, capture_output=True)
 sub_response = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/client-token",
     "--host", "127.0.0.1", "--port", "8181", "subscribe", *journal,
     "--operation-key", "debian-subscription", "--scope", "mission/team/alpha", "chat.events"], check=True, capture_output=True)

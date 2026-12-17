@@ -42,7 +42,7 @@ fn run() -> Result<(), (u8, String)> {
         }
         args::Command::UnsubscribeHelp => {
             return write_output(
-                "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] unsubscribe SUBSCRIPTION_ID --journal PATH --client-id CLIENT_ID\n\nRemove an Event subscription using its Base64 32-byte ID.\nGlobal options: see asterctl --help.\n",
+                "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] unsubscribe SUBSCRIPTION_ID [--journal PATH] [--client-id CLIENT_ID]\n\nRemove an Event subscription using its Base64 32-byte ID.\nGlobal options: see asterctl --help.\n",
             );
         }
         args::Command::Help => return write_output(args::HELP),
@@ -76,8 +76,11 @@ fn run() -> Result<(), (u8, String)> {
                 )
             })?
         }
-        args::Command::Unsubscribe(options, subscription_id, identity) => {
+        args::Command::Unsubscribe(options, subscription_id, mut identity) => {
             let rpc = RpcContext::new(options)?;
+            let _lock = identity
+                .prepare(rpc.address, journal::Preparation::Initialize)
+                .map_err(|e| (1, e))?;
             let response = rpc
                 .runtime
                 .block_on(client::unsubscribe(
@@ -95,8 +98,12 @@ fn run() -> Result<(), (u8, String)> {
                 )
             })?
         }
-        args::Command::Publish(options, publication) => {
+        args::Command::Publish(options, mut publication) => {
             let rpc = RpcContext::new(options)?;
+            let _lock = publication
+                .identity
+                .prepare(rpc.address, journal::Preparation::Initialize)
+                .map_err(|e| (1, e))?;
             let sdk = client::publication_sdk(
                 rpc.address,
                 &rpc.token,
@@ -132,12 +139,14 @@ fn run() -> Result<(), (u8, String)> {
             output::numbered_publish_response(&result, rpc.json)
                 .map_err(|_| (1, "cannot format committed publication result".to_owned()))?
         }
-        args::Command::PublicationInitialize(identity) => {
-            identity.initialize().map_err(|e| (1, e))?;
-            "Publication journal initialized.\n".to_owned()
-        }
-        args::Command::PublicationAction(options, identity, action, sequence) => {
+        args::Command::PublicationAction(options, mut identity, action, sequence) => {
             let rpc = RpcContext::new(options)?;
+            let mode = match action {
+                journal::Action::ClientStatus => journal::Preparation::Initialize,
+                journal::Action::Reconstruct => journal::Preparation::Reconstruct,
+                _ => journal::Preparation::Existing,
+            };
+            let _lock = identity.prepare(rpc.address, mode).map_err(|e| (1, e))?;
             if action == journal::Action::Reconstruct {
                 let output = rpc
                     .runtime
@@ -186,7 +195,6 @@ fn run() -> Result<(), (u8, String)> {
                     journal::Action::Show => unreachable!("local inspection already returned"),
                     journal::Action::ClientStatus => unreachable!("read-only status already returned"),
                     journal::Action::Reconstruct => unreachable!("explicit reconstruction already returned"),
-                    journal::Action::Initialize => unreachable!("initialization does not use RPC"),
                 }
             }).map_err(|e| (1, e))?
         }
@@ -308,8 +316,12 @@ fn run() -> Result<(), (u8, String)> {
                 Err(query::Error::Rpc(error)) => Err((1, error)),
             };
         }
-        args::Command::Subscribe(options, subscription) => {
+        args::Command::Subscribe(options, mut subscription) => {
             let rpc = RpcContext::new(options)?;
+            let _lock = subscription
+                .identity
+                .prepare(rpc.address, journal::Preparation::Initialize)
+                .map_err(|e| (1, e))?;
             let identity = subscription.identity.clone();
             let (request, key) = subscription.into_request().map_err(|e| (1, e.to_owned()))?;
             announce_key(&key)?;

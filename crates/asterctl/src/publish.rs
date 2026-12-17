@@ -3,7 +3,7 @@ use buffa::Message;
 use std::io::Read;
 
 pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] publish
-                --topic TOPIC --scope SCOPE --journal PATH --client-id ID [PUBLISH-OPTIONS] [MSG]
+                --topic TOPIC --scope SCOPE [PUBLISH-OPTIONS] [MSG]
 
 Publish an Event through a running Aster agent.
 Use MSG as the payload, or read standard input until EOF.
@@ -18,12 +18,13 @@ PUBLISH OPTIONS:
       --predecessor ID          Predecessor Event ID in Base64
       --ttl-ms MILLISECONDS     Positive Event lifetime (default: no expiry)
       --tombstone               Publish a tombstone; requires an empty payload
-      --journal PATH           Existing publication journal (required)
-      --client-id ID           Stable UTF-8 application identity, 1–64 bytes (required)
+      --journal PATH           Override the default publication journal
+      --client-id ID           Override the saved UUID; UTF-8, 1–64 bytes
       --help                    Show this help
 
 See asterctl --help for global options.
-Initialize once with publication-init. Assigned sequences are printed before sending.
+Missing journals are initialized on first use, including explicit paths.
+Assigned sequences are printed before sending.
 Use publication-recover after an uncertain outcome; acknowledge results explicitly.
 ";
 
@@ -116,6 +117,13 @@ impl Publication {
         }
         if r.scope.is_empty() {
             return Err("--scope is required; see publish --help");
+        }
+        if self
+            .message
+            .as_ref()
+            .is_some_and(|m| m.len() > MAX_PAYLOAD_BYTES)
+        {
+            return Err(PAYLOAD_SIZE_ERROR);
         }
         if r.logical_key.len() > 4096 {
             return Err("logical key must not exceed 4096 UTF-8 bytes");

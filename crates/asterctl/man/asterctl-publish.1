@@ -10,8 +10,8 @@ asterctl-publish \- publish an Event to Aster
 .B publish
 .BI \-\-topic " TOPIC"
 .BI \-\-scope " SCOPE"
-.BI \-\-journal " PATH"
-.BI \-\-client\-id " ID"
+.RI [ \-\-journal " PATH" ]
+.RI [ \-\-client\-id " ID" ]
 .RI [ PUBLISH-OPTIONS ]
 .RI [ MSG ]
 .YS
@@ -27,7 +27,7 @@ When standard input is a terminal, instructions are printed to stderr before
 reading. Press Ctrl-D on an empty line to send, or Ctrl-C to cancel.
 No input instructions are printed for a pipe, an explicit MSG, or a tombstone.
 .PP
-The CLI durably assigns a client operation sequence before sending.
+The CLI saves each request and its operation number in the journal before it sends the request.
 The agent assigns the Event identity and mesh source counters.
 .PP
 The payload may contain text, JSON, or arbitrary binary data.
@@ -109,19 +109,25 @@ Requires an empty payload and cannot be combined with
 Default: false.
 .TP
 .BI \-\-journal " PATH"
-Required. Open an existing durable publication journal.
-Create it once using publication-init with the same journal path and client ID.
-Missing, corrupt, or differently configured journals fail closed.
+Select a journal path. If the journal is missing, the command creates it.
+The parent directory must exist.
+An existing journal requires the same client ID.
+For default paths and lock waits, see
+.BR asterctl (1).
 .TP
 .BI \-\-client\-id " ID"
-Required. Stable UTF-8 application identity of 1\(en64 bytes.
-Reuse the journal and identity across process restarts.
+Use a client ID of 1\(en64 UTF-8 bytes instead of the saved client ID.
+This option does not change the saved ID.
 .SH RECOVERY
-Use publication-recover to reconcile uncertain operations.
-Use publication-retry with \-\-sequence N to resume the original intent.
-After applying a committed result, use publication-ack with \-\-sequence N.
-Publication-abandon permanently consumes the next unadmitted sequence and
-cannot undo a committed Event. Transport failure never triggers abandonment.
+Use publication-recover to check publication results after an interrupted request.
+Use publication-retry with \-\-sequence N to retry the saved request.
+After your application handles a result, use publication-ack with \-\-sequence N
+to free journal space.
+.PP
+Use publication-abandon to discard a pending request that the agent has not accepted.
+This command requires \-\-sequence N and cannot undo a published Event.
+For recovery after journal loss, see
+.BR asterctl (1).
 .SH OUTPUT
 Prints the committed numbered result to stdout.
 With \-\-json, uses ProtoJSON with exact uint64 strings and Base64 identities.
@@ -138,15 +144,13 @@ Command failed or the operation's outcome is unknown.
 .B 2
 Invalid or missing arguments.
 .SH EXAMPLES
-Initialize once with asterctl publication-init \-\-journal ./publisher.redb
-\-\-client\-id chat-controller. Then publish text:
+Publish text:
 .PP
 .nf
 .RS
 asterctl \-\-token\-file ./client.token publish \e
     \-\-topic chat.events \e
     \-\-scope mission/team/alpha \e
-    \-\-journal ./publisher.redb \-\-client\-id chat-controller \e
     "Hello, Aster!"
 .RE
 .fi
@@ -157,8 +161,7 @@ Publish a file:
 .RS
 cat "file.json" | asterctl \-\-token\-file ./client.token publish \e
     \-\-topic chat.events \e
-    \-\-scope mission/team/alpha \e
-    \-\-journal ./publisher.redb \-\-client\-id chat-controller
+    \-\-scope mission/team/alpha
 .RE
 .fi
 .SH SEE ALSO

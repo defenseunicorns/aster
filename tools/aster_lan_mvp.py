@@ -405,13 +405,6 @@ def build_parser() -> argparse.ArgumentParser:
     token = commands.add_parser("token", help="create a new private client token")
     token.add_argument("--file", type=Path, required=True)
 
-    initialize = commands.add_parser("publication-init", help="explicitly create one numbered publication journal")
-    _add_connection_arguments(initialize)
-    _add_route_arguments(initialize)
-    initialize.add_argument("--journal", type=Path, required=True)
-    initialize.add_argument("--client-id", required=True)
-    initialize.add_argument("--cli", default="asterctl")
-
     status = commands.add_parser("status", help="read one local status snapshot")
     _add_connection_arguments(status)
 
@@ -479,16 +472,15 @@ def _print_json(value: Mapping[str, object]) -> None:
     print(json.dumps(value, ensure_ascii=True, indent=2, sort_keys=True))
 
 
-def _numbered_cli(arguments: argparse.Namespace, *, initialize: bool = False) -> Dict[str, object]:
+def _numbered_cli(arguments: argparse.Namespace) -> Dict[str, object]:
     _bounded_utf8(arguments.client_id, "client ID", 64)
     command = [arguments.cli]
-    if not initialize:
-        parsed = urlparse(arguments.url)
-        command.extend(["--host", str(parsed.hostname), "--port", str(parsed.port),
-                        "--token-file", str(arguments.token_file), "--timeout", str(max(1, math.ceil(arguments.timeout))), "--json"])
-    command.extend(["publication-init" if initialize else arguments.command, "--journal", str(arguments.journal), "--client-id", arguments.client_id])
+    parsed = urlparse(arguments.url)
+    command.extend(["--host", str(parsed.hostname), "--port", str(parsed.port),
+                    "--token-file", str(arguments.token_file), "--timeout", str(max(1, math.ceil(arguments.timeout))), "--json"])
+    command.extend([arguments.command, "--journal", str(arguments.journal), "--client-id", arguments.client_id])
     payload = None
-    if not initialize and arguments.command == "publish":
+    if arguments.command == "publish":
         topic, scope = _route_from_args(arguments)
         _bounded_utf8(arguments.logical_key, "logical key", MAX_LOGICAL_KEY_BYTES, allow_empty=True)
         payload = _bounded_utf8(arguments.payload, "payload", MAX_PAYLOAD_BYTES, allow_empty=True)
@@ -502,8 +494,6 @@ def _numbered_cli(arguments: argparse.Namespace, *, initialize: bool = False) ->
         raise OperatorError("numbered publication interrupted; original journal retained") from error
     if completed.returncode != 0:
         raise OperatorError("numbered publication failed; use asterctl publication-recover/retry with the original journal")
-    if initialize:
-        return {"initialized": True}
     if len(completed.stdout) > MAX_RPC_RESPONSE_BYTES:
         raise OperatorError("numbered publication response exceeded its bound")
     try:
@@ -518,10 +508,6 @@ def run(arguments: argparse.Namespace) -> None:
     if arguments.command == "token":
         create_token_file(arguments.file)
         _print_json({"created": True, "tokenFile": str(arguments.file)})
-        return
-
-    if arguments.command == "publication-init":
-        _print_json(_numbered_cli(arguments, initialize=True))
         return
 
     client = _client_from_args(arguments)

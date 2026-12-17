@@ -14,7 +14,6 @@ use std::{
 
 pub const HELP: &str =
     "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] [COMMAND [ARGS...]]
-       asterctl publication-init --journal PATH --client-id ID
        asterctl --help
 
 Introspect and control Aster nodes through a running Aster agent.
@@ -22,7 +21,6 @@ Introspect and control Aster nodes through a running Aster agent.
 COMMANDS:
   status            Display node status (default)
   publish           Publish a journaled numbered Event
-  publication-init  Create a new journal; --journal PATH --client-id ID
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
   publication-recover  Recover journaled operations
@@ -30,7 +28,7 @@ COMMANDS:
   publication-retry Retry a journaled intent; --sequence N
   publication-abandon  Explicitly consume an unadmitted sequence; --sequence N
   publication-ack   Compact an applied committed result; --sequence N
-                    Recovery/retry/abandon/ack require --journal PATH --client-id ID
+                    Recovery/retry/abandon/ack reuse the journal and client ID
   blob              Publish, read, or inspect Blobs; see blob --help
   query             Query stored Events
   subscribe         Create an Event subscription
@@ -47,6 +45,12 @@ OPTIONS:
   -t, --token TOKEN      Aster node API token as plain text
       --token-file PATH  Read the agent API token from a file
       --help             Show this help
+
+Event client defaults:
+  A UUID v4 is saved in $XDG_DATA_HOME/aster/asterctl/client-id.
+  Journals use $XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
+  Unset XDG roots use $HOME/.local/share and $HOME/.local/state.
+  --client-id ID and --journal PATH override these defaults on Event commands.
 ";
 
 pub const BLOB_HELP: &str = "Usage: asterctl [OPTIONS] blob COMMAND [ARGS...]
@@ -92,7 +96,6 @@ pub enum Command {
     Subscriptions(Options),
     Unsubscribe(Options, Vec<u8>, crate::journal::Identity),
     Publish(Options, Box<Publication>),
-    PublicationInitialize(crate::journal::Identity),
     PublicationAction(
         Options,
         crate::journal::Identity,
@@ -194,8 +197,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     Command::Help
                 });
             }
-            "publication-init"
-            | "publication-show"
+            "publication-show"
             | "publication-reconstruct"
             | "publication-recover"
             | "publication-retry"
@@ -214,7 +216,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && journal_action.is_none() =>
             {
                 journal_action = Some(match name {
-                    "publication-init" => crate::journal::Action::Initialize,
                     "client-status" => crate::journal::Action::ClientStatus,
                     "publication-reconstruct" => crate::journal::Action::Reconstruct,
                     "publication-recover" => crate::journal::Action::Recover,
@@ -561,8 +562,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         journal_identity.validate()?;
         if matches!(
             action,
-            crate::journal::Action::Initialize
-                | crate::journal::Action::Reconstruct
+            crate::journal::Action::Reconstruct
                 | crate::journal::Action::Recover
                 | crate::journal::Action::ClientStatus
         ) {
@@ -571,9 +571,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
         } else if sequence.is_none() {
             return Err("--sequence is required".into());
-        }
-        if action == crate::journal::Action::Initialize {
-            return Ok(Command::PublicationInitialize(journal_identity));
         }
     }
     let blob_interests = blob_interests
@@ -926,7 +923,7 @@ mod tests {
                 arguments(&[
                     "blob",
                     command,
-                    "publication-init",
+                    "publication-recover",
                     "--journal=/tmp/asterctl-unit-journal",
                     "--client-id=test",
                 ])
