@@ -209,9 +209,9 @@ With remote progress, run this command against the agent that published the Blob
 .PP
 In local mode, without \-\-wait, the command makes one request and succeeds
 for any valid state, including missing. With \-\-wait, it polls until
-available, expired-or-retired, or the client deadline. Remote mode polls until
-all reporters complete or its timeout ends. Waiting does not control publication
-or storage.
+available, expired-or-retired, or the client deadline. Without --wait, remote
+mode polls until all reporters complete or its timeout ends. Waiting does not
+control publication or storage.
 .PP
 .B Options
 .TP 4

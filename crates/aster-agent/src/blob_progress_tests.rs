@@ -161,7 +161,7 @@ fn delayed_old_request_does_not_replace_new_request() {
 }
 
 #[test]
-fn one_source_cannot_fill_receiver_slots_with_unconfirmed_requests() {
+fn one_source_cannot_block_another_at_receiver_capacity() {
     let now = Instant::now();
     let request = |source, publication, sequence| super::ReceiverRequest {
         source: [source; 32],
@@ -185,14 +185,14 @@ fn one_source_cannot_fill_receiver_slots_with_unconfirmed_requests() {
     state.accept_receiver_request(request(2, 3, 1), 2, now);
 
     assert_eq!(state.receiver_requests.len(), 2);
-    assert_eq!(
-        state.receiver_requests[0].selector.publication_id,
-        publication_id(2)
-    );
-    assert_eq!(
-        state.receiver_requests[1].selector.publication_id,
-        publication_id(3)
-    );
+    for publication in [2, 3] {
+        assert!(
+            state
+                .receiver_requests
+                .iter()
+                .any(|request| request.selector.publication_id == publication_id(publication))
+        );
+    }
 }
 
 #[test]
@@ -220,6 +220,41 @@ fn confirmed_source_can_track_more_than_one_request() {
     state.accept_receiver_request(request(2, 2), 2, now);
 
     assert_eq!(state.receiver_requests.len(), 2);
+}
+
+#[test]
+fn receiver_capacity_is_fair_across_confirmed_sources() {
+    let now = Instant::now();
+    let request = |source, publication, sequence| super::ReceiverRequest {
+        source: [source; 32],
+        source_confirmed: false,
+        selector: super::PublicationSelector {
+            publication_id: publication_id(publication),
+            topic: Topic::new("blob.data").unwrap(),
+            scope: Scope::new("mission/data").unwrap(),
+        },
+        request_id: EventId::from_bytes([publication; 32]),
+        sequence,
+        deadline: now + Duration::from_secs(1),
+        interval: Duration::from_millis(100),
+        next_due: now,
+        last_report: None,
+    };
+    let mut state = super::RuntimeState::default();
+
+    state.accept_receiver_request(request(1, 1, 1), 2, now);
+    state.receiver_requests[0].source_confirmed = true;
+    state.accept_receiver_request(request(1, 2, 2), 2, now);
+    state.receiver_requests[1].source_confirmed = true;
+    state.accept_receiver_request(request(2, 3, 1), 2, now);
+
+    assert_eq!(state.receiver_requests.len(), 2);
+    assert!(
+        state
+            .receiver_requests
+            .iter()
+            .any(|request| request.selector.publication_id == publication_id(3))
+    );
 }
 
 #[test]

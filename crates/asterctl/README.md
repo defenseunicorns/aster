@@ -186,11 +186,21 @@ explicit request life. A receiver reports 100% only after the Blob is saved,
 verified, and available.
 
 Remote progress uses the normal Event topic `aster.blob-progress.v1`. The
-mission must grant this topic for the Blob scope. Each agent must also have a
-normal Event subscription for this topic and scope. A missing grant rejects the
-request. A missing subscription can cause a timeout with no receiver report.
+[mission bundle](../../docs/operator-guide.md#understand-the-two-credentials)
+must grant this topic for the Blob scope. Run this command once on each agent,
+with the Blob scope:
 
-The command exits when all reported receivers reach 100% or the timeout ends.
+```sh
+asterctl --token-file ./client.token subscribe \
+    --scope mission/team/alpha --operation-key blob-progress-reader \
+    aster.blob-progress.v1
+```
+
+A missing grant rejects the request. A missing subscription can cause a timeout
+with no receiver report.
+
+Without `--wait`, the command exits when all reported receivers reach 100% or
+the timeout ends.
 A remote timeout, including no reports, exits successfully.
 The receiver view is bounded. Extra receiver reports can keep it active until the timeout.
 Use `--wait` to renew the request and retry temporary errors until you stop the

@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use aster_node::application::{
     BlobNetworkProgressInspection, BlobPublicationInspection, BlobPublicationInspectionRequest,
@@ -1032,16 +1032,35 @@ impl RuntimeState {
                 request.source_confirmed = self.receiver_requests[index].source_confirmed;
                 self.receiver_requests[index] = request;
             }
-        } else if let Some(index) = self
-            .receiver_requests
-            .iter()
-            .position(|current| current.source == request.source && !current.source_confirmed)
-        {
-            if request.sequence > self.receiver_requests[index].sequence {
-                self.receiver_requests[index] = request;
-            }
         } else if self.receiver_requests.len() < capacity {
             self.receiver_requests.push(request);
+        } else {
+            let mut counts = BTreeMap::new();
+            for current in &self.receiver_requests {
+                *counts.entry(current.source).or_insert(0usize) += 1;
+            }
+            let incoming_count = counts.get(&request.source).copied().unwrap_or(0);
+            let Some(replacement_source) = counts
+                .into_iter()
+                .filter(|(_, count)| *count > incoming_count)
+                .max_by_key(|(source, count)| (*count, *source))
+                .map(|(source, _)| source)
+            else {
+                return;
+            };
+            let index = self
+                .receiver_requests
+                .iter()
+                .position(|current| {
+                    current.source == replacement_source && !current.source_confirmed
+                })
+                .or_else(|| {
+                    self.receiver_requests
+                        .iter()
+                        .position(|current| current.source == replacement_source)
+                })
+                .expect("replacement source has a request");
+            self.receiver_requests[index] = request;
         }
     }
 
