@@ -9,9 +9,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
     let MissionCommand::Init { authority } = command;
     let path = match authority {

@@ -1,12 +1,9 @@
 #![cfg(target_os = "linux")]
 
+use aster_mesh::ReferenceProvisioner;
 use std::os::unix::fs::PermissionsExt;
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+use std::{fs, path::PathBuf, process::Command};
+use zeroize::Zeroizing;
 
 struct Temp(PathBuf);
 impl Temp {
@@ -17,15 +14,61 @@ impl Temp {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
+
+    fn privileged() -> Self {
+        // Fail explicitly if elevation/provider setup is unavailable. Prepare the
+        // host key before the file-size fault test can restrict writes.
+        assert_success(
+            Command::new("sudo")
+                .args(["-n", "systemd-creds", "setup"])
+                .output()
+                .unwrap(),
+        );
+        Self::new()
+    }
+
+    fn reclaim(&self) {
+        // Keep production modes intact while allowing unprivileged inspection and
+        // teardown. Only this test's unique temporary tree changes ownership.
+        assert_success(
+            Command::new("sudo")
+                .args(["-n", "chown", "-R"])
+                .arg(format!(
+                    "{}:{}",
+                    rustix::process::geteuid().as_raw(),
+                    rustix::process::getegid().as_raw()
+                ))
+                .arg("--")
+                .arg(&self.0)
+                .output()
+                .unwrap(),
+        );
+    }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if fs::remove_dir_all(&self.0).is_err() {
+            self.reclaim();
+            fs::remove_dir_all(&self.0).unwrap();
+        }
     }
 }
+
+fn assert_success(output: std::process::Output) -> std::process::Output {
+    assert!(
+        output.status.success(),
+        "command failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
 fn init(path: &std::path::Path) -> std::process::Output {
-    Command::new("sh")
+    Command::new("sudo")
         .args([
+            "-n",
+            "sh",
             "-c",
             "umask 000; exec \"$@\"",
             "sh",
@@ -38,41 +81,37 @@ fn init(path: &std::path::Path) -> std::process::Output {
         .output()
         .unwrap()
 }
-fn decrypt(path: &std::path::Path) -> Vec<u8> {
-    let encrypted = fs::read(path.join("root-secret.cred")).unwrap();
-    let mut child = Command::new("systemd-creds")
-        .args(["--name=root-secret.cred", "decrypt", "-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(&encrypted).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "systemd-creds decrypt failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+
+fn decrypt(path: &std::path::Path) -> Zeroizing<Vec<u8>> {
+    let output = assert_success(
+        Command::new("sudo")
+            .args(["-n", "systemd-creds", "--name=root-secret.cred", "decrypt"])
+            .arg(path.join("root-secret.cred"))
+            .arg("-")
+            .output()
+            .unwrap(),
     );
-    output.stdout
+    Zeroizing::new(output.stdout)
 }
+
 #[test]
 fn non_root_init_leaves_directory_unchanged() {
     assert!(!rustix::process::geteuid().is_root());
     let temp = Temp::new();
     let authority = temp.0.join("authority");
-    let result = init(&authority);
+    let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["mission", "init", "--authority"])
+        .arg(&authority)
+        .output()
+        .unwrap();
     assert!(!result.status.success());
     assert!(!authority.exists());
 }
 
 #[test]
-#[ignore = "requires root"]
 fn preserves_each_existing_target() {
-    assert!(rustix::process::geteuid().is_root());
     for occupied in ["root-secret.cred", "state.json"] {
-        let temp = Temp::new();
+        let temp = Temp::privileged();
         fs::write(temp.0.join(occupied), b"existing").unwrap();
         fs::write(temp.0.join("unrelated"), b"keep").unwrap();
         assert!(!init(&temp.0).status.success());
@@ -83,15 +122,14 @@ fn preserves_each_existing_target() {
 }
 
 #[test]
-#[ignore = "requires root"]
 fn missing_encryptor_leaves_no_output_files() {
-    assert!(rustix::process::geteuid().is_root());
-    let temp = Temp::new();
+    let temp = Temp::privileged();
     fs::write(temp.0.join("unrelated"), b"keep").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+    // Set PATH after sudo applies its environment policy.
+    let result = Command::new("sudo")
+        .args(["-n", "env", "PATH=", env!("CARGO_BIN_EXE_asteradm")])
         .args(["mission", "init", "--authority"])
         .arg(&temp.0)
-        .env("PATH", "")
         .output()
         .unwrap();
     assert!(!result.status.success());
@@ -100,49 +138,43 @@ fn missing_encryptor_leaves_no_output_files() {
 }
 
 #[test]
-#[ignore = "requires root and systemd host credentials"]
 fn resolves_default_directory() {
-    assert!(rustix::process::geteuid().is_root());
     for data_home in [None, Some(""), Some("data")] {
-        let temp = Temp::new();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
-        command.args(["mission", "init"]).env("HOME", &temp.0);
+        let temp = Temp::privileged();
+        let mut command = Command::new("sudo");
+        command.args(["-n", "env", "-u", "XDG_DATA_HOME"]);
+        command.arg(format!("HOME={}", temp.0.display()));
         let data = match data_home {
-            None => {
-                command.env_remove("XDG_DATA_HOME");
-                temp.0.join(".local/share")
-            }
+            None => temp.0.join(".local/share"),
             Some("") => {
-                command.env("XDG_DATA_HOME", "");
+                command.arg("XDG_DATA_HOME=");
                 temp.0.join(".local/share")
             }
             Some(name) => {
                 let path = temp.0.join(name);
-                command.env("XDG_DATA_HOME", &path);
+                command.arg(format!("XDG_DATA_HOME={}", path.display()));
                 path
             }
         };
-        let result = command.output().unwrap();
-        assert!(
-            result.status.success(),
-            "asteradm mission init failed ({}): {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        );
+        command
+            .arg(env!("CARGO_BIN_EXE_asteradm"))
+            .args(["mission", "init"]);
+        assert_success(command.output().unwrap());
         assert_eq!(decrypt(&data.join("aster/authority")).len(), 32);
+        temp.reclaim();
     }
 }
 
 #[test]
-#[ignore = "requires root and systemd host credentials"]
 fn failed_write_removes_partial_outputs() {
-    assert!(rustix::process::geteuid().is_root());
-    let temp = Temp::new();
+    let temp = Temp::privileged();
     let path = temp.0.join("authority");
     fs::create_dir(&path).unwrap();
     fs::write(path.join("unrelated"), b"keep").unwrap();
-    let result = Command::new("sh")
+    let result = Command::new("sudo")
         .args([
+            "-n",
+            "sh",
             "-c",
             "ulimit -f 0; trap '' XFSZ; exec \"$@\"",
             "sh",
@@ -161,22 +193,15 @@ fn failed_write_removes_partial_outputs() {
 }
 
 #[test]
-#[ignore = "requires root and systemd host credentials"]
 fn creates_private_random_recoverable_seed() {
-    assert!(rustix::process::geteuid().is_root());
-    let temp = Temp::new();
+    let temp = Temp::privileged();
     let first = temp.0.join("first");
     let second = temp.0.join("second");
     fs::create_dir(&second).unwrap();
     fs::write(second.join("unrelated"), b"keep").unwrap();
     for path in [&first, &second] {
-        let result = init(path);
-        assert!(
-            result.status.success(),
-            "asteradm mission init failed ({}): {}",
-            result.status,
-            String::from_utf8_lossy(&result.stderr)
-        );
+        let result = assert_success(init(path));
+        temp.reclaim();
         assert_eq!(
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o700
@@ -196,12 +221,37 @@ fn creates_private_random_recoverable_seed() {
         let seed = decrypt(path);
         assert_eq!(seed.len(), 32);
         assert!(seed.iter().any(|byte| *byte != 0));
-        assert!(!result.stdout.windows(32).any(|window| window == seed));
-        assert!(!result.stderr.windows(32).any(|window| window == seed));
+        assert!(
+            !result
+                .stdout
+                .windows(32)
+                .any(|window| window == seed.as_slice())
+        );
+        assert!(
+            !result
+                .stderr
+                .windows(32)
+                .any(|window| window == seed.as_slice())
+        );
         let before = fs::read(path.join("root-secret.cred")).unwrap();
         assert!(!init(path).status.success());
         assert!(fs::read(path.join("root-secret.cred")).unwrap() == before);
     }
     assert!(decrypt(&first) != decrypt(&second));
     assert_eq!(fs::read(second.join("unrelated")).unwrap(), b"keep");
+}
+
+#[test]
+fn encryption_roundtrip_recovers_same_mission() {
+    let temp = Temp::privileged();
+    assert_success(init(&temp.0));
+    let seed = decrypt(&temp.0);
+    let original = ReferenceProvisioner::from_seed(seed.as_slice().try_into().unwrap()).unwrap();
+    let recovered_seed = decrypt(&temp.0);
+    assert!(seed.as_slice() == recovered_seed.as_slice());
+    let recovered =
+        ReferenceProvisioner::from_seed(recovered_seed.as_slice().try_into().unwrap()).unwrap();
+    // Debug contains public mission and authority identifiers, with secrets redacted.
+    assert_eq!(format!("{original:?}"), format!("{recovered:?}"));
+    temp.reclaim();
 }
