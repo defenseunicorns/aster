@@ -15,8 +15,7 @@ defaults:
     shell: bash
 
 env:
-  REGISTRY: registry.defenseunicorns.com
-  IMAGE: registry.defenseunicorns.com/aster/aster-agent-uds
+  ASTER_AGENT_UDS_IMAGE: ${{ vars.ASTER_AGENT_UDS_IMAGE }}
 
 jobs:
   build:
@@ -46,12 +45,13 @@ jobs:
 
       - name: Sign in to the image registry
         env:
-          REGISTRY_USERNAME: ${{ secrets.UDS_REGISTRY_USERNAME_PUBLISH }}
-          REGISTRY_PASSWORD: ${{ secrets.UDS_REGISTRY_PASSWORD_PUBLISH }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
+          : "${ASTER_AGENT_UDS_IMAGE:?Set the ASTER_AGENT_UDS_IMAGE repository variable}"
           test -n "$REGISTRY_USERNAME"
           test -n "$REGISTRY_PASSWORD"
-          printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "${ASTER_AGENT_UDS_IMAGE%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
 
       - name: Build and push without a version tag
         env:
@@ -64,14 +64,14 @@ jobs:
             --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
             --file docker/compose-agent/Dockerfile.agent \
             --metadata-file image-metadata.json \
-            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+            --output "type=image,name=$ASTER_AGENT_UDS_IMAGE,push-by-digest=true,name-canonical=true,push=true" .
 
       - name: Verify the uploaded image by digest
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' image-metadata.json)
-          ref="$IMAGE@$digest"
+          ref="$ASTER_AGENT_UDS_IMAGE@$digest"
           docker pull --platform "linux/$ARCH" "$ref"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$ref")" = "linux/$ARCH 10001:10001"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$GITHUB_SHA"
@@ -113,12 +113,13 @@ jobs:
 
       - name: Sign in to the image registry
         env:
-          REGISTRY_USERNAME: ${{ secrets.UDS_REGISTRY_USERNAME_PUBLISH }}
-          REGISTRY_PASSWORD: ${{ secrets.UDS_REGISTRY_PASSWORD_PUBLISH }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
+          : "${ASTER_AGENT_UDS_IMAGE:?Set the ASTER_AGENT_UDS_IMAGE repository variable}"
           test -n "$REGISTRY_USERNAME"
           test -n "$REGISTRY_PASSWORD"
-          printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "${ASTER_AGENT_UDS_IMAGE%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
 
       - name: Publish and verify the multi-platform image
         run: |
@@ -127,12 +128,12 @@ jobs:
           amd64=$(<digests/amd64.digest)
           arm64=$(<digests/arm64.digest)
           [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
-          ref="$IMAGE:$version"
-          docker buildx imagetools create --tag "$ref" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          ref="$ASTER_AGENT_UDS_IMAGE:$version"
+          docker buildx imagetools create --tag "$ref" "$ASTER_AGENT_UDS_IMAGE@$amd64" "$ASTER_AGENT_UDS_IMAGE@$arm64"
 
           digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' \
             | jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))')
-          docker buildx imagetools inspect "$IMAGE@$digest" --raw \
+          docker buildx imagetools inspect "$ASTER_AGENT_UDS_IMAGE@$digest" --raw \
             | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
 
           jq -n --arg image "$ref" --arg version "$version" --arg digest "$digest" \

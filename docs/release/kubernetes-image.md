@@ -8,12 +8,13 @@ build and Debian package do not change.
 
 ## Publish from GitHub Actions
 
-GitHub Actions will publish the UDS-compatible aster container image to `registry.defenseunicorns.com/aster/aster-agent-uds`.
+The workflow, `publish-uds-agent-image` uses the GitHub Actions variable `ASTER_AGENT_UDS_IMAGE` to determine the registry host and the full path to publish the image to.
+The format is as `registry-host/namespace/image` format, without a URL scheme, tag or digest.
 
-For awareness, this depends on:
+These Actions secrets are used for that registry:
 
-- `UDS_REGISTRY_USERNAME_PUBLISH`: the registry account name.
-- `UDS_REGISTRY_PASSWORD_PUBLISH`: token or password that can push and pull
+- `REGISTRY_USERNAME`: the registry account name.
+- `REGISTRY_PASSWORD`: a token or password that can push and pull.
 
 Run **Publish: UDS agent image** from the Actions tab on the approved release
 ref. The Ubuntu runners supply the CA bundle. The workflow builds and checks
