@@ -13,11 +13,27 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Manage the local mission authority.
+    #[command(disable_help_subcommand = true)]
+    Mission {
+        #[command(subcommand)]
+        command: MissionCommand,
+    },
     /// Manage local node state.
     #[command(disable_help_subcommand = true)]
     Node {
         #[command(subcommand)]
         command: NodeCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MissionCommand {
+    /// Create an encrypted mission seed and initial issuance state.
+    Init {
+        /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.
+        #[arg(long, value_name = "PATH")]
+        authority: Option<PathBuf>,
     },
 }
 

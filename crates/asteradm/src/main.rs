@@ -2,6 +2,7 @@ use clap::Parser;
 use std::process::ExitCode;
 
 mod cli;
+mod mission;
 mod node;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -9,6 +10,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let result = match cli.command {
+        cli::Command::Mission { command } => mission::run(command, cli.json),
         cli::Command::Node { command } => node::run(command, cli.json),
     }
     .and_then(|text| {

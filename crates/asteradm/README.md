@@ -1,6 +1,13 @@
 # asteradm
 
-`asteradm` is a command-line utility for Aster node administration.
+`asteradm` is a command-line utility for Aster administration.
+
+## Subcommands
+
+- `node` — manage local node state.
+  - `init` — create node identity keys and an API token.
+- `mission` — manage a mission authority.
+  - `init` — generate and encrypt the mission root secret and initialize issuance records.
 
 ## Build
 
@@ -17,4 +24,5 @@ See the manual pages for commands and options. View them from the repository roo
 ```sh
 man -l crates/asteradm/man/asteradm.1
 man -l crates/asteradm/man/asteradm-node.1
+man -l crates/asteradm/man/asteradm-mission.1
 ```
