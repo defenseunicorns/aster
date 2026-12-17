@@ -1,4 +1,13 @@
 nextest-version = "0.9.145"
+experimental = ["wrapper-scripts"]
+
+[scripts.wrapper.mission-root]
+command = 'sudo -n --preserve-env=SYSTEMD_CREDENTIAL_SECRET,TMPDIR'
+
+[[profile.ci.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = 'package(=asteradm) & ((binary(=mission_init) & !test(=non_root_init_leaves_directory_unchanged)) | test(=mission::tests::encryption_roundtrip_recovers_same_mission))'
+run-wrapper = 'mission-root'
 
 [profile.ci]
 inherits = "default"

@@ -341,7 +341,13 @@ jobs:
       - name: Run workspace test partition offline
         env:
           CARGO_NET_OFFLINE: "true"
-        run: sh tools/with-test-resources.sh cargo nextest run --profile ci --locked --workspace --all-features --test-threads 2 --partition slice:${{ matrix.partition }}/2
+          TMPDIR: ${{ runner.temp }}
+          SYSTEMD_CREDENTIAL_SECRET: ${{ runner.temp }}/asteradm-test-credential.secret
+        run: |
+          systemd-creds --version
+          # Use a disposable key, not the runner's system credential key.
+          sudo -n --preserve-env=SYSTEMD_CREDENTIAL_SECRET systemd-creds setup
+          sh tools/with-test-resources.sh cargo nextest run --profile ci --locked --workspace --all-features --test-threads 2 --partition slice:${{ matrix.partition }}/2
 
       - name: Publish slow-test summary
         if: ${{ !cancelled() }}

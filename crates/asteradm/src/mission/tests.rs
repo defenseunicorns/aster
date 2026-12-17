@@ -3,13 +3,13 @@ use aster_mesh::ReferenceProvisioner;
 
 #[test]
 fn encryption_roundtrip_recovers_same_mission() {
+    assert!(rustix::process::geteuid().is_root());
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *seed).unwrap();
     let original = ReferenceProvisioner::from_seed(*seed).unwrap();
     let encrypted = encrypt(&seed).unwrap();
     let mut child = Command::new("systemd-creds")
         .args([
-            "--user",
             "--no-ask-password",
             "--name=root-secret.cred",
             "decrypt",

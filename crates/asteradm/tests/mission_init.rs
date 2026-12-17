@@ -42,7 +42,6 @@ fn decrypt(path: &std::path::Path) -> Vec<u8> {
     let encrypted = fs::read(path.join("root-secret.cred")).unwrap();
     let mut child = Command::new("systemd-creds")
         .args([
-            "--user",
             "--no-ask-password",
             "--name=root-secret.cred",
             "decrypt",
@@ -65,7 +64,18 @@ fn decrypt(path: &std::path::Path) -> Vec<u8> {
     output.stdout
 }
 #[test]
+fn non_root_init_leaves_directory_unchanged() {
+    assert!(!rustix::process::geteuid().is_root());
+    let temp = Temp::new();
+    let authority = temp.0.join("authority");
+    let result = init(&authority);
+    assert!(!result.status.success());
+    assert!(!authority.exists());
+}
+
+#[test]
 fn preserves_each_existing_target() {
+    assert!(rustix::process::geteuid().is_root());
     for occupied in ["root-secret.cred", "state.json"] {
         let temp = Temp::new();
         fs::write(temp.0.join(occupied), b"existing").unwrap();
@@ -79,6 +89,7 @@ fn preserves_each_existing_target() {
 
 #[test]
 fn missing_encryptor_leaves_no_output_files() {
+    assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
     fs::write(temp.0.join("unrelated"), b"keep").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
@@ -94,6 +105,7 @@ fn missing_encryptor_leaves_no_output_files() {
 
 #[test]
 fn failed_encryptor_reports_status_and_stderr_without_stdout() {
+    assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
     let bin = temp.0.join("bin");
     fs::create_dir(&bin).unwrap();
@@ -123,6 +135,7 @@ fn failed_encryptor_reports_status_and_stderr_without_stdout() {
 
 #[test]
 fn resolves_default_directory() {
+    assert!(rustix::process::geteuid().is_root());
     for data_home in [None, Some(""), Some("data")] {
         let temp = Temp::new();
         let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
@@ -155,6 +168,7 @@ fn resolves_default_directory() {
 
 #[test]
 fn failed_write_removes_partial_outputs() {
+    assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
     let path = temp.0.join("authority");
     fs::create_dir(&path).unwrap();
@@ -180,6 +194,7 @@ fn failed_write_removes_partial_outputs() {
 
 #[test]
 fn creates_private_random_recoverable_seed() {
+    assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
     let first = temp.0.join("first");
     let second = temp.0.join("second");

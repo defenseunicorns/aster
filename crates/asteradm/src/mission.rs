@@ -43,6 +43,9 @@ fn default_authority() -> Result<PathBuf, Error> {
 }
 
 fn init(path: &Path) -> Result<(), Error> {
+    if !rustix::process::geteuid().is_root() {
+        return Err("mission init requires root".into());
+    }
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let directory = File::from(open(
         path,
@@ -85,7 +88,6 @@ fn init(path: &Path) -> Result<(), Error> {
 fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
     let mut child = Command::new("systemd-creds")
         .args([
-            "--user",
             "--with-key=host",
             "--no-ask-password",
             "--name=root-secret.cred",
@@ -105,7 +107,7 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
     let output = child.wait_with_output()?;
     if !output.status.success() {
         return Err(format!(
-            "systemd-creds user-scoped host encryption failed ({}): {}",
+            "systemd-creds host encryption failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim_end()
         )

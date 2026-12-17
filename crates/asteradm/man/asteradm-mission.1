@@ -36,11 +36,12 @@ root-secret.cred|Encrypted root secret
 state.json|Issuance records and next serial number
 .TE
 .PP
-Requires systemd 256 or later with user-scoped credential encryption
-and an available system credential service.
+Requires root and systemd-creds with host-key credential encryption
+(as provided by systemd 255 on Ubuntu 24.04).
 .PP
-The encryption key depends on the host secret, machine ID, user ID, and user name.
-Recovery requires these values. A backup of this directory alone is insufficient.
+Encryption uses the system host key.
+Recovery requires this key and the original machine ID.
+A backup of this directory alone is insufficient.
 .RE
 .SH SEE ALSO
 .BR asteradm (1),
