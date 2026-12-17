@@ -319,10 +319,10 @@ where
                 outcome: RemoteOutcome::Unavailable,
             });
         };
-        if let Some(outcome) = terminal_remote_outcome(&response, false) {
-            if !initial.request_accepted || outcome == RemoteOutcome::Complete {
-                return Ok(RemoteRun { response, outcome });
-            }
+        if let Some(outcome) = terminal_remote_outcome(&response, false)
+            && (!initial.request_accepted || outcome == RemoteOutcome::Complete)
+        {
+            return Ok(RemoteRun { response, outcome });
         }
         if !initial.request_accepted {
             return Ok(RemoteRun {

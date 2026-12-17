@@ -828,6 +828,7 @@ mod tests {
             scope: Scope::new("demo/playground").unwrap(),
             priority: Priority::Priority,
             ttl_ms: None,
+            remaining_life_ms: None,
             logical_key: b"android-btle-ring1/text/v1".to_vec(),
             payload: payload.to_vec(),
             tombstone: false,
