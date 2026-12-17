@@ -822,14 +822,14 @@ impl ProgressCore {
     }
 
     async fn receiver_tick(&self) {
-        if !self.ensure_receiver_cursor().await {
+        if !self.receiver_cursor_ready().await {
             return;
         }
         self.read_request_page().await;
         self.report_one_due_request().await;
     }
 
-    async fn ensure_receiver_cursor(&self) -> bool {
+    async fn receiver_cursor_ready(&self) -> bool {
         if self.state.lock().await.receiver_cursor.is_some() {
             return true;
         }
@@ -849,7 +849,7 @@ impl ProgressCore {
         state
             .receiver_cursor
             .get_or_insert(page.acceptance_frontier.saturating_sub(1));
-        true
+        false
     }
 
     async fn read_request_page(&self) {
@@ -1040,12 +1040,26 @@ impl RuntimeState {
                 *counts.entry(current.source).or_insert(0usize) += 1;
             }
             let incoming_count = counts.get(&request.source).copied().unwrap_or(0);
-            let Some(replacement_source) = counts
-                .into_iter()
-                .filter(|(_, count)| *count > incoming_count)
+            let replacement_source = self
+                .receiver_requests
+                .iter()
+                .filter(|current| !current.source_confirmed)
+                .filter_map(|current| {
+                    counts
+                        .get(&current.source)
+                        .filter(|count| **count > incoming_count)
+                        .map(|count| (current.source, *count))
+                })
                 .max_by_key(|(source, count)| (*count, *source))
                 .map(|(source, _)| source)
-            else {
+                .or_else(|| {
+                    counts
+                        .into_iter()
+                        .filter(|(_, count)| *count > incoming_count)
+                        .max_by_key(|(source, count)| (*count, *source))
+                        .map(|(source, _)| source)
+                });
+            let Some(replacement_source) = replacement_source else {
                 return;
             };
             let index = self

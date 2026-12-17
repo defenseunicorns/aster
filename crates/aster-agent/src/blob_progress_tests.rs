@@ -258,6 +258,43 @@ fn receiver_capacity_is_fair_across_confirmed_sources() {
 }
 
 #[test]
+fn receiver_capacity_replaces_an_unconfirmed_request_first() {
+    let now = Instant::now();
+    let request = |source, publication, sequence| super::ReceiverRequest {
+        source: [source; 32],
+        source_confirmed: false,
+        selector: super::PublicationSelector {
+            publication_id: publication_id(publication),
+            topic: Topic::new("blob.data").unwrap(),
+            scope: Scope::new("mission/data").unwrap(),
+        },
+        request_id: EventId::from_bytes([publication; 32]),
+        sequence,
+        deadline: now + Duration::from_secs(1),
+        interval: Duration::from_millis(100),
+        next_due: now,
+        last_report: None,
+    };
+    let mut state = super::RuntimeState::default();
+
+    state.accept_receiver_request(request(1, 1, 1), 3, now);
+    state.receiver_requests[0].source_confirmed = true;
+    state.accept_receiver_request(request(1, 2, 2), 3, now);
+    state.receiver_requests[1].source_confirmed = true;
+    state.accept_receiver_request(request(2, 3, 1), 3, now);
+    state.accept_receiver_request(request(3, 4, 1), 3, now);
+
+    for publication in [1, 2, 4] {
+        assert!(
+            state
+                .receiver_requests
+                .iter()
+                .any(|request| request.selector.publication_id == publication_id(publication))
+        );
+    }
+}
+
+#[test]
 fn only_available_state_can_report_one_hundred_percent() {
     for report in [
         ProgressReport {
