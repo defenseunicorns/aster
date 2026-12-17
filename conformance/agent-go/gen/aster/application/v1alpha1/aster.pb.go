@@ -4034,10 +4034,8 @@ type QueryEventsResponse struct {
 	Events         []*Event               `protobuf:"bytes,1,rep,name=events,proto3" json:"events,omitempty"`
 	ScannedThrough uint64                 `protobuf:"varint,2,opt,name=scanned_through,json=scannedThrough,proto3" json:"scanned_through,omitempty"`
 	HasMore        bool                   `protobuf:"varint,3,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
-	// Exclusive upper bound for the accepted Event set in this read.
-	AcceptanceFrontier uint64 `protobuf:"varint,4,opt,name=acceptance_frontier,json=acceptanceFrontier,proto3" json:"acceptance_frontier,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *QueryEventsResponse) Reset() {
@@ -4091,13 +4089,6 @@ func (x *QueryEventsResponse) GetHasMore() bool {
 	return false
 }
 
-func (x *QueryEventsResponse) GetAcceptanceFrontier() uint64 {
-	if x != nil {
-		return x.AcceptanceFrontier
-	}
-	return 0
-}
-
 type Event struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Id               []byte                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -4112,11 +4103,9 @@ type Event struct {
 	Tombstone        bool                   `protobuf:"varint,10,opt,name=tombstone,proto3" json:"tombstone,omitempty"`
 	AcceptanceMarker uint64                 `protobuf:"varint,11,opt,name=acceptance_marker,json=acceptanceMarker,proto3" json:"acceptance_marker,omitempty"`
 	// Original lifetime, not remaining lifetime or a deletion timestamp.
-	TtlMs *uint64 `protobuf:"varint,12,opt,name=ttl_ms,json=ttlMs,proto3,oneof" json:"ttl_ms,omitempty"`
-	// Authenticated finite life remaining at this read. Durable Events omit it.
-	RemainingLifeMs *uint64 `protobuf:"varint,13,opt,name=remaining_life_ms,json=remainingLifeMs,proto3,oneof" json:"remaining_life_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	TtlMs         *uint64 `protobuf:"varint,12,opt,name=ttl_ms,json=ttlMs,proto3,oneof" json:"ttl_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Event) Reset() {
@@ -4229,13 +4218,6 @@ func (x *Event) GetAcceptanceMarker() uint64 {
 func (x *Event) GetTtlMs() uint64 {
 	if x != nil && x.TtlMs != nil {
 		return *x.TtlMs
-	}
-	return 0
-}
-
-func (x *Event) GetRemainingLifeMs() uint64 {
-	if x != nil && x.RemainingLifeMs != nil {
-		return *x.RemainingLifeMs
 	}
 	return 0
 }
@@ -5854,12 +5836,11 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"\x06_topicB\b\n" +
 	"\x06_scopeB\x0e\n" +
 	"\f_logical_keyB\x1b\n" +
-	"\x19_before_acceptance_marker\"\xc5\x01\n" +
+	"\x19_before_acceptance_marker\"\x94\x01\n" +
 	"\x13QueryEventsResponse\x129\n" +
 	"\x06events\x18\x01 \x03(\v2!.aster.application.v1alpha1.EventR\x06events\x12'\n" +
 	"\x0fscanned_through\x18\x02 \x01(\x04R\x0escannedThrough\x12\x19\n" +
-	"\bhas_more\x18\x03 \x01(\bR\ahasMore\x12/\n" +
-	"\x13acceptance_frontier\x18\x04 \x01(\x04R\x12acceptanceFrontier\"\xeb\x03\n" +
+	"\bhas_more\x18\x03 \x01(\bR\ahasMore\"\xa4\x03\n" +
 	"\x05Event\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\fR\x02id\x12\x1c\n" +
 	"\tpublisher\x18\x02 \x01(\fR\tpublisher\x12+\n" +
@@ -5874,10 +5855,8 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"\ttombstone\x18\n" +
 	" \x01(\bR\ttombstone\x12+\n" +
 	"\x11acceptance_marker\x18\v \x01(\x04R\x10acceptanceMarker\x12\x1a\n" +
-	"\x06ttl_ms\x18\f \x01(\x04H\x00R\x05ttlMs\x88\x01\x01\x12/\n" +
-	"\x11remaining_life_ms\x18\r \x01(\x04H\x01R\x0fremainingLifeMs\x88\x01\x01B\t\n" +
-	"\a_ttl_msB\x14\n" +
-	"\x12_remaining_life_ms\"\xf5\x01\n" +
+	"\x06ttl_ms\x18\f \x01(\x04H\x00R\x05ttlMs\x88\x01\x01B\t\n" +
+	"\a_ttl_ms\"\xf5\x01\n" +
 	"\x1eCreateEventSubscriptionRequest\x12F\n" +
 	"\x06client\x18\x05 \x01(\v2..aster.application.v1alpha1.EventClientContextR\x06client\x12#\n" +
 	"\roperation_key\x18\x01 \x01(\fR\foperationKey\x12\x14\n" +

@@ -81,17 +81,15 @@ A durable Blob needs this option for remote progress.
 .TP 4
 .BI \-\-remote\-progress\-timeout " N"
 Stop remote progress after 1 to 86400 seconds.
-The global timeout first bounds request acceptance. The remote timeout starts
-after the request is accepted. The remote timeout defaults to the global timeout.
+Default: the global timeout.
+The global timeout bounds the first request. The remote timeout starts after that request.
 .TP 4
 .B \-\-wait
 Renew remote progress and retry temporary errors until the user stops the command.
 .PP
-Remote progress uses the normal Event topic
-.BR aster.blob-progress.v1 .
-The mission must grant this topic for the Blob scope. Each agent must also have
-a normal Event subscription for this topic and scope. A missing grant rejects
-the request. A missing subscription can cause a timeout with no receiver report.
+The mission must grant Event topic
+.B aster.blob-progress.v1
+for the Blob scope. Each agent must subscribe to that topic and scope.
 .PP
 .B Output
 .PP
@@ -99,8 +97,9 @@ Prints Blob and publication IDs, publisher, publisher counter, priority, and len
 Also reports optional media type and schema ID, acceptance marker, inserted state,
 and original TTL. JSON also includes operation_key.
 No Blob bytes go to stdout.
-With remote progress, stdout has the local result and the final summary.
-Live text records go to stderr. JSON output is newline-delimited JSON.
+With remote progress, stdout has the local result and the final summary. Live
+text records go to stderr. With \-\-wait, live JSON records also go to stderr.
+JSON stdout is newline-delimited JSON.
 .PP
 Text shows TTL as
 .B TTL: durable
@@ -207,11 +206,9 @@ absent and reports discarded bytes. Cleanup can leave the hidden file.
 Report the publication state saved by the local node.
 With remote progress, run this command against the agent that published the Blob.
 .PP
-In local mode, without \-\-wait, the command makes one request and succeeds
-for any valid state, including missing. With \-\-wait, it polls until
-available, expired-or-retired, or the client deadline. Without --wait, remote
-mode polls until all reporters complete or its timeout ends. Waiting does not
-control publication or storage.
+In local mode, the command reads one state. With \-\-wait, it polls until the
+Blob is available, retired, or the client deadline ends. In remote mode, it
+polls until all reported receivers complete or its timeout ends.
 .PP
 .B Options
 .TP 4
@@ -246,12 +243,15 @@ A durable Blob needs this option for remote progress.
 .TP 4
 .BI \-\-remote\-progress\-timeout " N"
 Stop after 1 to 86400 seconds. The default is the global command timeout.
-The global timeout first bounds request acceptance. The remote timeout starts
-after the request is accepted.
+The global timeout bounds the first request. The remote timeout starts after that request.
 .PP
 In remote mode, \-\-wait renews the request and retries temporary errors until
 the user stops the command.
 \-\-poll-ms is not valid. A remote timeout is not valid with \-\-wait.
+.PP
+The mission must grant Event topic
+.B aster.blob-progress.v1
+for the Blob scope. Each agent must subscribe to that topic and scope.
 .PP
 .B States
 .TP 4
@@ -280,15 +280,12 @@ The counters describe data saved on this node, not a remote node.
 If local waiting reaches expired-or-retired or the deadline, the command fails
 and prints the final complete snapshot.
 .PP
-Remote progress shows one row for each retained reporter. One hundred percent means
-saved, verified, and available. Reporter average is not network completion.
-Early completion needs at least one reporter, and all reported receivers must
-be complete. With no reports, the command waits for the full remote timeout.
-The receiver view is bounded. Extra receiver reports can keep it active until
-the timeout. A timed-out view with complete shown rows reports
+Remote progress shows one row for each retained reporter. One hundred percent
+means saved, verified, and available. A timed-out view can report
 .B collection-incomplete.
-The local result goes to stdout first. Live remote records go to stderr.
-The final remote record goes to stdout. Remote JSON is one record per line.
+The local result goes to stdout first. Live text records go to stderr. With
+\-\-wait, live JSON records also go to stderr. The final remote record goes to
+stdout. Remote JSON is one record per line.
 .PP
 .B Exit status
 .PP

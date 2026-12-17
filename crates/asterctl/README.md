@@ -200,11 +200,10 @@ A missing grant rejects the request. A missing subscription can cause a timeout
 with no receiver report.
 
 Without `--wait`, the command exits when all reported receivers reach 100% or
-the timeout ends.
-A remote timeout, including no reports, exits successfully.
-The receiver view is bounded. Extra receiver reports can keep it active until the timeout.
-Use `--wait` to renew the request and retry temporary errors until you stop the
-command. Progress failure does not change a successful local publish result.
+the timeout ends. A timeout, including no reports, exits successfully. The view
+is bounded. Extra reports can keep it active until the timeout. Use `--wait` to
+renew the request and retry temporary errors until you stop the command.
+Progress failure does not change a successful local publish result.
 Human live remote progress goes to stderr. With `--json`, stdout gets the local
 record and the final remote record. JSON live remote records go to stderr only
 with `--wait`. Each record is one compact NDJSON line.

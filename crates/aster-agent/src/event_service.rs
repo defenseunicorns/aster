@@ -621,7 +621,6 @@ impl api::AsterApplicationService for AsterConnectService {
                 events: page.items.into_iter().map(event_message).collect(),
                 scanned_through: page.scanned_through,
                 has_more: page.has_more,
-                acceptance_frontier: page.acceptance_frontier,
                 ..Default::default()
             },
             PublicOperation::QueryEvents,
@@ -1083,6 +1082,7 @@ fn query_request(request: api::QueryEventsRequest) -> Result<EventQuery, Connect
             .transpose()?,
         include_descendant_scopes: request.include_descendant_scopes,
         logical_key: request.logical_key,
+        maximum_payload_bytes: None,
         after_acceptance_marker: request.after_acceptance_marker,
         before_acceptance_marker: request.before_acceptance_marker,
         limit: parse_limit(request.limit, operation)?,
@@ -1118,7 +1118,6 @@ fn event_message(event: EventItem) -> api::Event {
         tombstone: event.tombstone,
         acceptance_marker: event.acceptance_marker,
         ttl_ms: event.ttl_ms,
-        remaining_life_ms: event.remaining_life_ms,
         ..Default::default()
     }
 }

@@ -254,11 +254,11 @@ fn run() -> Result<(), (u8, String)> {
             };
             let json = rpc.json;
             let show_live = remote.wait || !json;
-            let result = rpc.runtime.block_on(blob_status::run_remote_with_updates(
+            let result = rpc.runtime.block_on(remote_progress::run_with_updates(
                 rpc.address,
                 &rpc.token,
                 request,
-                blob_status::RemoteOptions {
+                remote_progress::Options {
                     wait: remote.wait,
                     poll: Duration::from_millis(u64::from(remote.interval_ms)),
                     per_rpc_timeout: rpc.timeout,
@@ -274,7 +274,7 @@ fn run() -> Result<(), (u8, String)> {
             ));
             let (progress, state, stopped, request_failed) = match result {
                 Ok(result) => {
-                    let stopped = result.outcome == blob_status::RemoteOutcome::Stopped;
+                    let stopped = result.outcome == remote_progress::Outcome::Stopped;
                     let state = outcome_state(result.outcome, &result.response);
                     (result.response.remote_progress, state, stopped, false)
                 }
@@ -345,11 +345,11 @@ fn run() -> Result<(), (u8, String)> {
             if request.remote_progress_request.is_set() {
                 let json = rpc.json;
                 let mut wrote_local = false;
-                let result = rpc.runtime.block_on(blob_status::run_remote_with_updates(
+                let result = rpc.runtime.block_on(remote_progress::run_with_updates(
                     rpc.address,
                     &rpc.token,
                     request,
-                    blob_status::RemoteOptions {
+                    remote_progress::Options {
                         wait,
                         poll,
                         per_rpc_timeout: rpc.timeout,
@@ -379,7 +379,7 @@ fn run() -> Result<(), (u8, String)> {
                         .map_err(|_| (1, "cannot format Blob status".to_owned()))?;
                     write_output(&local)?;
                 }
-                let stopped = result.outcome == blob_status::RemoteOutcome::Stopped;
+                let stopped = result.outcome == remote_progress::Outcome::Stopped;
                 let state = outcome_state(result.outcome, &result.response);
                 let reason = remote_collection_reason(
                     result.response.remote_progress.as_option(),
@@ -555,15 +555,15 @@ fn write_live_remote(
 }
 
 fn outcome_state(
-    outcome: blob_status::RemoteOutcome,
+    outcome: remote_progress::Outcome,
     response: &api::InspectBlobPublicationResponse,
 ) -> output::RemoteCollectionState {
     match outcome {
-        blob_status::RemoteOutcome::Complete => output::RemoteCollectionState::Complete,
-        blob_status::RemoteOutcome::TimedOut => output::RemoteCollectionState::TimedOut,
-        blob_status::RemoteOutcome::Expired => output::RemoteCollectionState::Expired,
-        blob_status::RemoteOutcome::Unavailable => output::RemoteCollectionState::Unavailable,
-        blob_status::RemoteOutcome::Stopped => response
+        remote_progress::Outcome::Complete => output::RemoteCollectionState::Complete,
+        remote_progress::Outcome::TimedOut => output::RemoteCollectionState::TimedOut,
+        remote_progress::Outcome::Expired => output::RemoteCollectionState::Expired,
+        remote_progress::Outcome::Unavailable => output::RemoteCollectionState::Unavailable,
+        remote_progress::Outcome::Stopped => response
             .remote_progress
             .as_option()
             .map_or(output::RemoteCollectionState::Unavailable, view_state),

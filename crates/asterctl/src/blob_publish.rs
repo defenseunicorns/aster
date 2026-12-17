@@ -27,32 +27,24 @@ BLOB OPTIONS:
       --ttl-ms MILLISECONDS     Positive Blob lifetime (default: durable)
       --operation-key KEY|auto  Required UTF-8 key, 1–256 bytes; auto generates a key
       --progress MODE           Local upload display: auto, always, or never (default: auto)
-      --remote-progress        Request receiver save progress
+      --remote-progress         Request receiver save progress
       --remote-progress-interval N  Request interval, 1–60 seconds (default: 1)
       --remote-progress-ttl-ms N  Request life, 100–86400000 ms
-      --remote-progress-timeout N Stop after 1–86400 seconds
-      --wait                   Renew and retry until the user stops the command
+      --remote-progress-timeout N  Stop after 1–86400 seconds
+      --wait                    Renew until the user stops the command
       --help                    Show this help
 
 See asterctl --help for global options.
 Generated keys are printed to stderr before sending and included in JSON output.
 The path remains local; file contents stream to the local agent.
 The source file's contents and length must remain unchanged until the command exits.
-Remote progress starts after the local receipt. A durable Blob requires a request life.
-Remote progress uses normal Event topic aster.blob-progress.v1.
-The mission must grant this topic. Each agent needs one normal subscription for it.
-Without --wait, the command stops on receiver completion or timeout.
-If no receiver reports, the command waits for the full timeout.
-Remote timeout, including no reports, exits successfully.
-Early completion needs at least one reporter and all reporters at 100%.
-The receiver view is bounded. Extra reports can cause a collection-incomplete timeout.
-The global timeout bounds request acceptance. The remote timeout starts after acceptance.
-The remote timeout defaults to the global timeout. Do not use it with --wait.
 Remote options require --remote-progress.
-With --wait, stop the command with Ctrl-C. This exits 130.
-Remote progress failure does not change a successful local publish.
-Human live progress uses stderr. Final output uses stdout.
-Remote JSON uses NDJSON.
+A durable Blob also requires --remote-progress-ttl-ms.
+Grant and subscribe to Event topic aster.blob-progress.v1 for the Blob scope.
+The global timeout bounds the first request. The remote timeout starts after it.
+The remote timeout defaults to the global timeout and is not valid with --wait.
+Without --wait, remote progress stops on completion or timeout.
+With --wait, it renews until Ctrl-C.
 ";
 
 /// Stable native gRPC Blob payload frame size owned by the CLI protocol layer.

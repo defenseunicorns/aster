@@ -167,6 +167,64 @@ async fn source_fold_publication_does_not_hold_runtime_state() {
     assert_eq!(state.event_cursor, Some(1));
 }
 
+#[tokio::test]
+async fn source_fold_renewal_keeps_last_known_reporters() {
+    let now = Instant::now();
+    let selector = super::PublicationSelector {
+        publication_id: publication_id(0x31),
+        topic: Topic::new("blob.data").expect("topic"),
+        scope: Scope::new("mission/data").expect("scope"),
+    };
+    let mut reporters = ReporterCollection::new(1);
+    assert!(reporters.apply(
+        [0x41; 32],
+        1,
+        ProgressReport {
+            percent: 40,
+            state: ProgressState::Active,
+            reason: None,
+        },
+        now + Duration::from_secs(10),
+    ));
+    let state = Mutex::new(super::RuntimeState {
+        event_cursor: Some(10),
+        source_folds: vec![super::SourceFold {
+            selector: selector.clone(),
+            request_id: EventId::from_bytes([0x51; 32]),
+            request_ttl_ms: 1_000,
+            deadline: now + Duration::from_secs(10),
+            reporters,
+        }],
+        ..super::RuntimeState::default()
+    });
+
+    super::publish_source_fold(
+        &state,
+        1,
+        selector.clone(),
+        now + Duration::from_secs(20),
+        || async {
+            Ok(super::PublishedEvent {
+                id: EventId::from_bytes([0x52; 32]),
+                acceptance_marker: 11,
+                ttl_ms: 2_000,
+            })
+        },
+    )
+    .await
+    .expect("renew progress request");
+
+    let mut state = state.lock().await;
+    assert_eq!(state.source_folds.len(), 1);
+    assert_eq!(
+        state.source_folds[0].request_id,
+        EventId::from_bytes([0x52; 32])
+    );
+    let summary = state.source_summary(&selector, now);
+    assert_eq!(summary.reporters.len(), 1);
+    assert_eq!(summary.reporters[0].percent, 40);
+}
+
 #[test]
 fn normal_event_payload_and_keys_are_small_and_fixed() {
     let publication = publication_id(0x31);

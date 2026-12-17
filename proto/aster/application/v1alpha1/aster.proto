@@ -481,8 +481,6 @@ message QueryEventsResponse {
   repeated Event events = 1;
   uint64 scanned_through = 2;
   bool has_more = 3;
-  // Exclusive upper bound for the accepted Event set in this read.
-  uint64 acceptance_frontier = 4;
 }
 
 message Event {
@@ -499,8 +497,6 @@ message Event {
   uint64 acceptance_marker = 11;
   // Original lifetime, not remaining lifetime or a deletion timestamp.
   optional uint64 ttl_ms = 12;
-  // Authenticated finite life remaining at this read. Durable Events omit it.
-  optional uint64 remaining_life_ms = 13;
 }
 
 message CreateEventSubscriptionRequest {

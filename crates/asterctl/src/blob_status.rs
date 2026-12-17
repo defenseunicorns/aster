@@ -21,19 +21,12 @@ OPTIONS:
 See asterctl --help for global options.
 Without --remote-progress, status stays local and creates no progress traffic.
 A durable Blob needs --remote-progress-ttl-ms for remote progress.
-Remote progress uses normal Event topic aster.blob-progress.v1.
-The mission must grant this topic. Each agent needs one normal subscription for it.
-Remote progress stops on receiver completion or timeout. --wait retries and stops only on Ctrl-C.
-If no receiver reports, the command waits for the full timeout.
-Remote timeout, including no reports, exits successfully.
-Early completion needs at least one reporter and all reporters at 100%.
-The receiver view is bounded. Extra receiver reports can make the command wait for the timeout.
-The global timeout bounds request acceptance. The remote timeout starts after acceptance.
-The remote timeout defaults to the global timeout. Do not use it with --wait.
 Remote options require --remote-progress. --poll-ms is for local wait only.
-Run remote status against the agent that published the Blob.
-Human live progress uses stderr. Final output uses stdout.
-Remote JSON uses NDJSON.
+Grant and subscribe to Event topic aster.blob-progress.v1 for the Blob scope.
+The global timeout bounds the first request. The remote timeout starts after it.
+The remote timeout defaults to the global timeout and is not valid with --wait.
+Without --wait, remote progress stops on completion or timeout.
+With --wait, it renews until Ctrl-C.
 ";
 
 const DEFAULT_POLL_MS: u64 = 1_000;
@@ -165,7 +158,6 @@ impl Status {
 pub struct Error {
     message: String,
     last: Option<Box<api::InspectBlobPublicationResponse>>,
-    stopped: bool,
 }
 
 impl Error {
@@ -175,18 +167,6 @@ impl Error {
 
     pub fn last(&self) -> Option<&api::InspectBlobPublicationResponse> {
         self.last.as_deref()
-    }
-
-    pub fn is_stopped(&self) -> bool {
-        self.stopped
-    }
-
-    fn stopped() -> Self {
-        Self {
-            message: String::new(),
-            last: None,
-            stopped: true,
-        }
     }
 }
 
@@ -212,269 +192,6 @@ pub async fn run(
     .await
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RemoteOutcome {
-    Complete,
-    TimedOut,
-    Expired,
-    Unavailable,
-    Stopped,
-}
-
-pub struct RemoteRun {
-    pub response: api::InspectBlobPublicationResponse,
-    pub outcome: RemoteOutcome,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RemoteOptions {
-    pub wait: bool,
-    pub poll: Duration,
-    pub per_rpc_timeout: Duration,
-    pub timeout: Option<Duration>,
-}
-
-fn renewal_deadline(started_at: tokio::time::Instant, ttl_ms: u64) -> tokio::time::Instant {
-    started_at + Duration::from_millis(ttl_ms.max(2) / 2)
-}
-
-pub async fn run_remote_with_updates<Observe>(
-    address: SocketAddr,
-    token: &Token,
-    request: api::InspectBlobPublicationRequest,
-    options: RemoteOptions,
-    observe: Observe,
-) -> Result<RemoteRun, Error>
-where
-    Observe: FnMut(&api::InspectBlobPublicationResponse) -> Result<(), String>,
-{
-    let client = client::query_client(address, token, options.per_rpc_timeout);
-    collect_remote(
-        request,
-        options,
-        move |request| {
-            let client = client.clone();
-            async move { client::inspect_blob_publication(&client, request).await }
-        },
-        observe,
-        async {
-            let _ = tokio::signal::ctrl_c().await;
-        },
-    )
-    .await
-}
-
-async fn collect_remote<Inspect, InspectFuture, Observe, Stop>(
-    mut request: api::InspectBlobPublicationRequest,
-    options: RemoteOptions,
-    mut inspect: Inspect,
-    mut observe: Observe,
-    stop: Stop,
-) -> Result<RemoteRun, Error>
-where
-    Inspect: FnMut(api::InspectBlobPublicationRequest) -> InspectFuture,
-    InspectFuture: Future<Output = Result<api::InspectBlobPublicationResponse, String>>,
-    Observe: FnMut(&api::InspectBlobPublicationResponse) -> Result<(), String>,
-    Stop: Future<Output = ()>,
-{
-    let renewal_request = request.remote_progress_request.as_option().cloned();
-    tokio::pin!(stop);
-    let (mut response, initial_request_started_at) = loop {
-        let request_started_at = tokio::time::Instant::now();
-        let call = tokio::time::timeout(options.per_rpc_timeout, inspect(request.clone()));
-        tokio::pin!(call);
-        let result = if options.wait {
-            tokio::select! {
-                result = &mut call => result,
-                () = &mut stop => return Err(Error::stopped()),
-            }
-        } else {
-            call.await
-        };
-        match result {
-            Ok(Ok(response)) => break (response, request_started_at),
-            Ok(Err(message)) if !options.wait => {
-                return Err(Error {
-                    message,
-                    last: None,
-                    stopped: false,
-                });
-            }
-            Err(_) if !options.wait => {
-                return Err(Error {
-                    message: "InspectBlobPublication deadline exceeded".to_owned(),
-                    last: None,
-                    stopped: false,
-                });
-            }
-            Ok(Err(_)) | Err(_) => {
-                tokio::select! {
-                    () = tokio::time::sleep(options.poll) => {}
-                    () = &mut stop => return Err(Error::stopped()),
-                }
-            }
-        }
-    };
-    if !options.wait {
-        let Some(initial) = response.remote_progress.as_option() else {
-            return Ok(RemoteRun {
-                response,
-                outcome: RemoteOutcome::Unavailable,
-            });
-        };
-        if let Some(outcome) = terminal_remote_outcome(&response, false)
-            && (!initial.request_accepted || outcome == RemoteOutcome::Complete)
-        {
-            return Ok(RemoteRun { response, outcome });
-        }
-    }
-    observe(&response).map_err(|message| Error {
-        message,
-        last: Some(Box::new(response.clone())),
-        stopped: false,
-    })?;
-    let deadline = (!options.wait)
-        .then(|| tokio::time::Instant::now() + options.timeout.unwrap_or(options.per_rpc_timeout));
-    let mut renewal_at = options.wait.then(|| {
-        response
-            .remote_progress
-            .as_option()
-            .map_or_else(tokio::time::Instant::now, |progress| {
-                if progress.request_accepted {
-                    renewal_deadline(
-                        initial_request_started_at,
-                        progress.effective_request_ttl_ms,
-                    )
-                } else {
-                    tokio::time::Instant::now() + options.poll
-                }
-            })
-    });
-    request.remote_progress_request = buffa::MessageField::none();
-    request.include_remote_progress = true;
-    loop {
-        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-            return Ok(RemoteRun {
-                response,
-                outcome: RemoteOutcome::TimedOut,
-            });
-        }
-        let now = tokio::time::Instant::now();
-        let mut delay = options.poll;
-        if let Some(deadline) = deadline {
-            delay = delay.min(deadline.saturating_duration_since(now));
-        }
-        if let Some(renewal_at) = renewal_at {
-            delay = delay.min(renewal_at.saturating_duration_since(now));
-        }
-        if options.wait {
-            tokio::select! {
-                () = tokio::time::sleep(delay) => {}
-                () = &mut stop => {
-                    return Ok(RemoteRun { response, outcome: RemoteOutcome::Stopped });
-                }
-            }
-        } else {
-            tokio::time::sleep(delay).await;
-        }
-        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-            return Ok(RemoteRun {
-                response,
-                outcome: RemoteOutcome::TimedOut,
-            });
-        }
-        let renewing = renewal_at.is_some_and(|due| tokio::time::Instant::now() >= due);
-        request.remote_progress_request = if renewing {
-            renewal_request.clone().into()
-        } else {
-            buffa::MessageField::none()
-        };
-        let call_timeout = deadline.map_or(options.per_rpc_timeout, |deadline| {
-            options
-                .per_rpc_timeout
-                .min(deadline.saturating_duration_since(tokio::time::Instant::now()))
-        });
-        let request_started_at = tokio::time::Instant::now();
-        let call = tokio::time::timeout(call_timeout, inspect(request.clone()));
-        tokio::pin!(call);
-        let call_result = if options.wait {
-            tokio::select! {
-                result = &mut call => result,
-                () = &mut stop => {
-                    return Ok(RemoteRun { response, outcome: RemoteOutcome::Stopped });
-                }
-            }
-        } else {
-            call.await
-        };
-        let next = match call_result {
-            Ok(Ok(next)) => next,
-            Ok(Err(_)) | Err(_) => {
-                if options.wait && renewing {
-                    renewal_at = Some(tokio::time::Instant::now() + options.poll);
-                }
-                continue;
-            }
-        };
-        let changed = response.remote_progress != next.remote_progress;
-        response = next;
-        if renewing {
-            let progress = response.remote_progress.as_option();
-            if progress.is_none_or(|progress| !progress.request_accepted) {
-                if options.wait {
-                    renewal_at = Some(tokio::time::Instant::now() + options.poll);
-                } else {
-                    return Ok(RemoteRun {
-                        response,
-                        outcome: RemoteOutcome::Unavailable,
-                    });
-                }
-            } else if let Some(progress) = progress {
-                renewal_at = Some(renewal_deadline(
-                    request_started_at,
-                    progress.effective_request_ttl_ms,
-                ));
-            }
-        }
-        if !options.wait
-            && remote_outcome(&response).is_some_and(|outcome| outcome == RemoteOutcome::Complete)
-        {
-            return Ok(RemoteRun {
-                response,
-                outcome: RemoteOutcome::Complete,
-            });
-        }
-        if changed {
-            observe(&response).map_err(|message| Error {
-                message,
-                last: Some(Box::new(response.clone())),
-                stopped: false,
-            })?;
-        }
-    }
-}
-
-fn terminal_remote_outcome(
-    response: &api::InspectBlobPublicationResponse,
-    wait: bool,
-) -> Option<RemoteOutcome> {
-    (!wait).then(|| remote_outcome(response)).flatten()
-}
-
-fn remote_outcome(response: &api::InspectBlobPublicationResponse) -> Option<RemoteOutcome> {
-    match response
-        .remote_progress
-        .as_option()
-        .and_then(|progress| progress.state.as_known())
-    {
-        Some(api::BlobRemoteProgressState::Active) => None,
-        Some(api::BlobRemoteProgressState::Complete) => Some(RemoteOutcome::Complete),
-        Some(api::BlobRemoteProgressState::Expired) => Some(RemoteOutcome::Expired),
-        Some(api::BlobRemoteProgressState::Unavailable) | None => Some(RemoteOutcome::Unavailable),
-        Some(api::BlobRemoteProgressState::Unspecified) => Some(RemoteOutcome::Unavailable),
-    }
-}
-
 async fn wait_with_deadline<Inspect, InspectFuture>(
     mut inspect: Inspect,
     wait: bool,
@@ -498,7 +215,6 @@ where
             .map_err(|message| Error {
                 message,
                 last: last.clone().map(Box::new),
-                stopped: false,
             })?;
         if last
             .as_ref()
@@ -508,7 +224,6 @@ where
                 message: "InspectBlobPublication failed: status regressed or totals changed"
                     .to_owned(),
                 last: last.map(Box::new),
-                stopped: false,
             });
         }
         let phase = response.phase.as_known().expect("validated phase");
@@ -520,7 +235,6 @@ where
             return Err(Error {
                 message: "Blob publication expired or was retired".to_owned(),
                 last: last.map(Box::new),
-                stopped: false,
             });
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -577,7 +291,6 @@ fn deadline_error(last: Option<api::InspectBlobPublicationResponse>) -> Error {
             "InspectBlobPublication deadline exceeded; final observed state: {final_state}"
         ),
         last: last.map(Box::new),
-        stopped: false,
     }
 }
 
@@ -596,6 +309,7 @@ fn phase_name(phase: api::BlobPublicationPhase) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_progress::{self, Options as RemoteOptions, Outcome as RemoteOutcome};
     use std::{
         collections::VecDeque,
         sync::{
@@ -657,7 +371,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn remote_timeout_keeps_the_last_known_view() {
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(false, Some(Duration::from_millis(250))),
             |request| async move {
@@ -680,7 +394,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn concurrent_request_reads_the_current_view_until_complete() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(false, Some(Duration::from_millis(250))),
             {
@@ -713,7 +427,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn accepted_remote_request_waits_until_timeout_after_progress_expires() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(false, Some(Duration::from_millis(250))),
             {
@@ -746,7 +460,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn accepted_initial_expired_view_waits_until_timeout() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(false, Some(Duration::from_millis(250))),
             {
@@ -775,7 +489,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn remote_request_retries_temporary_rpc_errors_until_complete() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(false, Some(Duration::from_millis(350))),
             {
@@ -812,7 +526,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn remote_wait_renews_at_request_end_and_stops_on_user_request() {
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -847,7 +561,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn remote_wait_renews_before_request_expiry() {
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -882,7 +596,7 @@ mod tests {
     async fn remote_wait_renewal_includes_request_delay() {
         let calls = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -921,7 +635,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn remote_wait_retries_rpc_errors_until_user_stop() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -954,7 +668,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rejected_initial_wait_request_retries_after_poll_interval() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -987,7 +701,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn failed_renewal_waits_for_the_poll_interval() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let result = collect_remote(
+        let result = remote_progress::collect(
             remote_request(),
             remote_options(true, None),
             {
@@ -1029,21 +743,21 @@ mod tests {
     #[test]
     fn terminal_outcomes_follow_wait_mode() {
         assert_eq!(
-            terminal_remote_outcome(
+            remote_progress::terminal_outcome(
                 &remote_response(api::BlobRemoteProgressState::Complete, true, 1_000),
                 true,
             ),
             None,
         );
         assert_eq!(
-            terminal_remote_outcome(
+            remote_progress::terminal_outcome(
                 &remote_response(api::BlobRemoteProgressState::Complete, true, 1_000),
                 false,
             ),
             Some(RemoteOutcome::Complete),
         );
         assert_eq!(
-            terminal_remote_outcome(
+            remote_progress::terminal_outcome(
                 &remote_response(api::BlobRemoteProgressState::Expired, false, 0),
                 true,
             ),

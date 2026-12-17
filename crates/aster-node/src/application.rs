@@ -403,6 +403,8 @@ pub struct EventQuery {
     pub scope: Option<Scope>,
     pub include_descendant_scopes: bool,
     pub logical_key: Option<Vec<u8>>,
+    /// Maximum source-authenticated payload length, or any length when absent.
+    pub maximum_payload_bytes: Option<u64>,
     pub after_acceptance_marker: u64,
     /// Exclusive upper bound, or unbounded when absent.
     pub before_acceptance_marker: Option<u64>,
@@ -417,6 +419,7 @@ impl Default for EventQuery {
             scope: None,
             include_descendant_scopes: false,
             logical_key: None,
+            maximum_payload_bytes: None,
             after_acceptance_marker: 0,
             before_acceptance_marker: None,
             limit: 128,
@@ -453,6 +456,9 @@ impl EventQuery {
                 .logical_key
                 .as_ref()
                 .is_none_or(|key| &event.header.logical_key == key)
+            && self
+                .maximum_payload_bytes
+                .is_none_or(|maximum| event.header.content_len <= maximum)
     }
 }
 
@@ -2458,6 +2464,7 @@ impl SelectedEventNode {
             topic: query.topic.clone(),
             scope: query.scope.clone(),
             logical_key: query.logical_key.clone(),
+            maximum_content_bytes: query.maximum_payload_bytes,
             include_descendant_scopes: query.include_descendant_scopes,
         };
         let candidates = self
@@ -4604,6 +4611,10 @@ mod tests {
             },
             EventQuery {
                 logical_key: Some(b"absent".to_vec()),
+                ..matching.clone()
+            },
+            EventQuery {
+                maximum_payload_bytes: Some(0),
                 ..matching.clone()
             },
         ];
