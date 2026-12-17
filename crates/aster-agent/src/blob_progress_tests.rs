@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use aster_node::application::{BlobStreamPublicationId, EventId, Scope, Topic};
 use tokio::{
-    sync::{Mutex, oneshot},
+    sync::{Mutex, Semaphore, oneshot},
+    task::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -16,11 +19,14 @@ fn publication_id(byte: u8) -> BlobStreamPublicationId {
 
 #[tokio::test]
 async fn detached_request_work_survives_waiter_cancellation() {
+    let request_permit = Arc::new(Semaphore::new(1));
+    let request_tasks = Arc::new(Mutex::new(Vec::<JoinHandle<()>>::new()));
+    let waiter_tasks = Arc::clone(&request_tasks);
     let (started_send, started_receive) = oneshot::channel();
     let (release_send, release_receive) = oneshot::channel();
     let (finished_send, finished_receive) = oneshot::channel();
     let waiter = tokio::spawn(async move {
-        super::finish_progress_request(async move {
+        super::finish_progress_request(&request_permit, &waiter_tasks, async move {
             let _ = started_send.send(());
             let _ = release_receive.await;
             let _ = finished_send.send(());
@@ -36,12 +42,93 @@ async fn detached_request_work_survives_waiter_cancellation() {
         .await
         .expect("request work did not stop with its waiter")
         .expect("request work finished");
+    let tasks = std::mem::take(&mut *request_tasks.lock().await);
+    for task in tasks {
+        task.await.expect("tracked request task");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_request_does_not_wait() {
+    let request_permit = Arc::new(Semaphore::new(1));
+    let request_tasks = Arc::new(Mutex::new(Vec::<JoinHandle<()>>::new()));
+    let first_permit = Arc::clone(&request_permit);
+    let first_tasks = Arc::clone(&request_tasks);
+    let (started_send, started_receive) = oneshot::channel();
+    let (release_send, release_receive) = oneshot::channel();
+    let first = tokio::spawn(async move {
+        super::finish_progress_request(&first_permit, &first_tasks, async move {
+            let _ = started_send.send(());
+            let _ = release_receive.await;
+            Ok::<_, super::ProgressRequestError>(())
+        })
+        .await
+    });
+    started_receive.await.expect("first request started");
+
+    assert_eq!(
+        super::finish_progress_request(&request_permit, &request_tasks, async { Ok(()) }).await,
+        Err(super::ProgressRequestError::Busy)
+    );
+    let _ = release_send.send(());
+    assert_eq!(first.await.expect("first waiter"), Ok(()));
+}
+
+#[tokio::test]
+async fn stopped_progress_rejects_new_request_work() {
+    let request_permit = Arc::new(Semaphore::new(1));
+    request_permit.close();
+    let request_tasks = Mutex::new(Vec::<JoinHandle<()>>::new());
+
+    assert_eq!(
+        super::finish_progress_request(&request_permit, &request_tasks, async { Ok(()) }).await,
+        Err(super::ProgressRequestError::Unavailable)
+    );
+    assert!(request_tasks.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn source_summary_reads_the_current_memory_view() {
+    let now = Instant::now();
+    let selector = super::PublicationSelector {
+        publication_id: publication_id(0x31),
+        topic: Topic::new("blob.data").expect("topic"),
+        scope: Scope::new("mission/data").expect("scope"),
+    };
+    let mut reporters = ReporterCollection::new(1);
+    assert!(reporters.apply(
+        [0x41; 32],
+        1,
+        ProgressReport {
+            percent: 40,
+            state: ProgressState::Active,
+            reason: None,
+        },
+        now + Duration::from_secs(1),
+    ));
+    let mut state = super::RuntimeState {
+        source_folds: vec![super::SourceFold {
+            selector: selector.clone(),
+            request_id: EventId::from_bytes([0x51; 32]),
+            request_ttl_ms: 1_000,
+            deadline: now + Duration::from_secs(1),
+            reporters,
+        }],
+        ..super::RuntimeState::default()
+    };
+
+    let summary = state.source_summary(&selector, now);
+
+    assert_eq!(summary.reporters.len(), 1);
+    assert_eq!(summary.reporters[0].percent, 40);
 }
 
 #[tokio::test]
 async fn source_fold_publication_does_not_hold_runtime_state() {
-    let request_gate = Mutex::new(());
-    let state = Mutex::new(super::RuntimeState::default());
+    let state = Mutex::new(super::RuntimeState {
+        event_cursor: Some(10),
+        ..super::RuntimeState::default()
+    });
     let selector = super::PublicationSelector {
         publication_id: publication_id(0x31),
         topic: Topic::new("blob.data").expect("topic"),
@@ -49,15 +136,21 @@ async fn source_fold_publication_does_not_hold_runtime_state() {
     };
     let (started_send, started_receive) = oneshot::channel();
     let (release_send, release_receive) = oneshot::channel();
-    let publication =
-        super::publish_source_fold(&request_gate, &state, 1, selector, 1_000, || async move {
+    let publication = super::publish_source_fold(
+        &state,
+        1,
+        selector,
+        Instant::now() + Duration::from_secs(1),
+        || async move {
             let _ = started_send.send(());
             let _ = release_receive.await;
             Ok(super::PublishedEvent {
                 id: EventId::from_bytes([0x51; 32]),
                 acceptance_marker: 1,
+                ttl_ms: 1_000,
             })
-        });
+        },
+    );
     let inspect = async {
         started_receive.await.expect("publication started");
         let runtime_state = tokio::time::timeout(Duration::from_secs(1), state.lock())
@@ -69,7 +162,9 @@ async fn source_fold_publication_does_not_hold_runtime_state() {
 
     let (published, ()) = tokio::join!(publication, inspect);
     assert!(published.is_ok());
-    assert_eq!(state.lock().await.source_folds.len(), 1);
+    let state = state.lock().await;
+    assert_eq!(state.source_folds.len(), 1);
+    assert_eq!(state.event_cursor, Some(1));
 }
 
 #[test]

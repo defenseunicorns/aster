@@ -1,15 +1,14 @@
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use aster_node::application::{
-    BlobNetworkProgressInspection, BlobPublicationInspection, BlobPublicationInspectionRequest,
-    BlobPublicationPhase, BlobStreamPublicationId, BlobTransferAttemptEndReason,
-    CommittedEventContent, EventClientId, EventId, EventOperationSequence, EventPublicationSession,
-    EventPublishOptions, EventQuery, NumberedEventPublishRequest, Priority, Scope,
-    SelectedBlobHandle, SelectedEventHandle, Topic,
+    BlobNetworkProgressInspection, BlobPublicationInspectionRequest, BlobPublicationPhase,
+    BlobStreamPublicationId, BlobTransferAttemptEndReason, CommittedEventContent, EventClientId,
+    EventId, EventOperationSequence, EventPublicationSession, EventPublishOptions, EventQuery,
+    NumberedEventPublishRequest, Priority, Scope, SelectedBlobHandle, SelectedEventHandle, Topic,
 };
 use aster_redb_store::MAX_EVENT_PAGE;
 use tokio::{
-    sync::{Mutex, watch},
+    sync::{Mutex, Semaphore, TryAcquireError, oneshot, watch},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
@@ -417,13 +416,13 @@ pub(crate) struct BlobProgressUnavailable;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProgressRequestError {
     WrongSourceAgent,
+    Busy,
     Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProgressRequestAcceptance {
     pub(crate) effective_ttl_ms: u64,
-    pub(crate) publication: BlobPublicationInspection,
 }
 
 struct ProgressCore {
@@ -432,13 +431,15 @@ struct ProgressCore {
     topic: Topic,
     config: BlobProgressConfig,
     writer: Mutex<Option<EventWriter>>,
-    request_gate: Mutex<()>,
+    request_permit: Arc<Semaphore>,
+    request_tasks: Mutex<Vec<JoinHandle<()>>>,
     state: Mutex<RuntimeState>,
 }
 
 #[derive(Default)]
 struct RuntimeState {
-    receiver_cursor: Option<u64>,
+    event_cursor: Option<u64>,
+    events_pending: bool,
     receiver_requests: Vec<ReceiverRequest>,
     source_folds: Vec<SourceFold>,
     next_receiver: usize,
@@ -459,7 +460,6 @@ struct ReceiverRequest {
 struct SourceFold {
     selector: PublicationSelector,
     request_id: EventId,
-    cursor: u64,
     request_ttl_ms: u64,
     deadline: Instant,
     reporters: ReporterCollection,
@@ -469,6 +469,7 @@ struct SourceFold {
 struct PublishedEvent {
     id: EventId,
     acceptance_marker: u64,
+    ttl_ms: u64,
 }
 
 struct EventWriter {
@@ -561,6 +562,7 @@ impl EventWriter {
         Ok(PublishedEvent {
             id: EventId::from_bytes(*outcome.result.receipt.semantic_id.as_bytes()),
             acceptance_marker: outcome.result.receipt.acceptance_marker,
+            ttl_ms,
         })
     }
 }
@@ -579,11 +581,15 @@ impl BlobProgressHandle {
         ttl_ms: Option<u64>,
     ) -> Result<ProgressRequestAcceptance, ProgressRequestError> {
         let handle = self.clone();
-        finish_progress_request(async move {
-            handle
-                .request_inner(publication_id, topic, scope, interval_ms, ttl_ms)
-                .await
-        })
+        finish_progress_request(
+            &self.core.request_permit,
+            &self.core.request_tasks,
+            async move {
+                handle
+                    .request_inner(publication_id, topic, scope, interval_ms, ttl_ms)
+                    .await
+            },
+        )
         .await
     }
 
@@ -625,28 +631,27 @@ impl BlobProgressHandle {
             self.core.config.maximum_lease_ms(),
         )
         .ok_or(ProgressRequestError::Unavailable)?;
+        let deadline = Instant::now() + Duration::from_millis(effective_ttl_ms);
         let payload = encode_progress_request(interval_ms, publication_id, &selector.topic)
             .map_err(|_| ProgressRequestError::Unavailable)?;
-        publish_source_fold(
-            &self.core.request_gate,
+        let published = publish_source_fold(
             &self.core.state,
             self.core.config.maximum_active_requests(),
             selector.clone(),
-            effective_ttl_ms,
+            deadline,
             || {
-                self.core.publish(
+                self.core.publish_until(
                     selector.scope.clone(),
                     request_logical_key(publication_id),
                     payload,
-                    effective_ttl_ms,
+                    deadline,
                 )
             },
         )
         .await
         .map_err(|_| ProgressRequestError::Unavailable)?;
         Ok(ProgressRequestAcceptance {
-            effective_ttl_ms,
-            publication: inspection.publication,
+            effective_ttl_ms: published.ttl_ms,
         })
     }
 
@@ -655,118 +660,60 @@ impl BlobProgressHandle {
         publication_id: BlobStreamPublicationId,
         topic: Topic,
         scope: Scope,
-    ) -> Result<ReporterSummary, BlobProgressUnavailable> {
+    ) -> ReporterSummary {
         let selector = PublicationSelector {
             publication_id,
             topic,
             scope,
         };
         let now = Instant::now();
-        let (request_id, cursor) = {
-            let mut state = self.core.state.lock().await;
-            state.remove_expired(now);
-            let Some(fold) = state
-                .source_folds
-                .iter()
-                .find(|fold| fold.selector == selector)
-            else {
-                return Ok(ReporterSummary {
-                    reporters: Vec::new(),
-                    saturated: false,
-                    has_more: false,
-                });
-            };
-            (fold.request_id, fold.cursor)
-        };
-        let page = self
-            .core
-            .events
-            .query(EventQuery {
-                topic: Some(self.core.topic.clone()),
-                scope: Some(selector.scope.clone()),
-                logical_key: Some(report_logical_key(request_id)),
-                after_acceptance_marker: cursor,
-                limit: MAX_EVENT_PAGE,
-                ..EventQuery::default()
-            })
-            .await
-            .map_err(|_| BlobProgressUnavailable)?;
-        let now = Instant::now();
         let mut state = self.core.state.lock().await;
-        state.remove_expired(now);
-        let Some(fold) = state
-            .source_folds
-            .iter_mut()
-            .find(|fold| fold.selector == selector && fold.request_id == request_id)
-        else {
-            return Ok(ReporterSummary {
-                reporters: Vec::new(),
-                saturated: false,
-                has_more: false,
-            });
-        };
-        fold.cursor = fold.cursor.max(page.scanned_through);
-        fold.reporters.remove_expired(now);
-        for event in page.items {
-            if event.publisher == self.identity()
-                || event.priority != Priority::Routine
-                || event.tombstone
-                || event.topic != self.core.topic
-                || event.scope != selector.scope
-                || event.logical_key.as_slice() != request_id.as_bytes()
-                || !valid_event_life(&event, self.core.config.maximum_lease_ms())
-            {
-                continue;
-            }
-            let Ok(ProgressMessage::Report(report)) = decode_progress_message(&event.payload)
-            else {
-                continue;
-            };
-            let (Some(ttl_ms), Some(remaining_life_ms)) = (event.ttl_ms, event.remaining_life_ms)
-            else {
-                continue;
-            };
-            if ttl_ms > fold.request_ttl_ms {
-                continue;
-            }
-            let report_deadline =
-                (now + Duration::from_millis(remaining_life_ms)).min(fold.deadline);
-            fold.reporters.apply(
-                event.publisher,
-                event.event_sequence,
-                report,
-                report_deadline,
-            );
-        }
-        let mut summary = fold.reporters.summary(now);
-        summary.has_more = page.has_more;
-        Ok(summary)
+        state.source_summary(&selector, now)
     }
 }
 
-async fn finish_progress_request<T, F>(work: F) -> Result<T, ProgressRequestError>
+async fn finish_progress_request<T, F>(
+    request_permit: &Arc<Semaphore>,
+    request_tasks: &Mutex<Vec<JoinHandle<()>>>,
+    work: F,
+) -> Result<T, ProgressRequestError>
 where
     T: Send + 'static,
     F: Future<Output = Result<T, ProgressRequestError>> + Send + 'static,
 {
-    tokio::spawn(work)
+    let permit = Arc::clone(request_permit)
+        .try_acquire_owned()
+        .map_err(|error| match error {
+            TryAcquireError::NoPermits => ProgressRequestError::Busy,
+            TryAcquireError::Closed => ProgressRequestError::Unavailable,
+        })?;
+    let (result_send, result_receive) = oneshot::channel();
+    let mut tasks = request_tasks.lock().await;
+    if request_permit.is_closed() {
+        return Err(ProgressRequestError::Unavailable);
+    }
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(tokio::spawn(async move {
+        let _permit = permit;
+        let _ = result_send.send(work.await);
+    }));
+    drop(tasks);
+    result_receive
         .await
         .unwrap_or(Err(ProgressRequestError::Unavailable))
 }
 
 async fn publish_source_fold<F, Fut>(
-    request_gate: &Mutex<()>,
     state: &Mutex<RuntimeState>,
     capacity: usize,
     selector: PublicationSelector,
-    request_ttl_ms: u64,
+    deadline: Instant,
     publish: F,
 ) -> Result<PublishedEvent, BlobProgressUnavailable>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<PublishedEvent, BlobProgressUnavailable>>,
 {
-    let _request = request_gate.lock().await;
     {
         let mut state = state.lock().await;
         state.remove_expired(Instant::now());
@@ -782,13 +729,19 @@ where
     let fold = SourceFold {
         selector,
         request_id: published.id,
-        cursor: published.acceptance_marker,
-        request_ttl_ms,
-        deadline: Instant::now() + Duration::from_millis(request_ttl_ms),
+        request_ttl_ms: published.ttl_ms,
+        deadline,
         reporters: ReporterCollection::new(MAX_EVENT_PAGE),
     };
     let mut state = state.lock().await;
     state.remove_expired(Instant::now());
+    state.event_cursor = Some(
+        state
+            .event_cursor
+            .map_or(published.acceptance_marker, |cursor| {
+                cursor.min(published.acceptance_marker)
+            }),
+    );
     let existing = state
         .source_folds
         .iter()
@@ -807,8 +760,13 @@ impl RunningBlobProgress {
     }
 
     pub(crate) async fn shutdown(self) {
+        self.handle.core.request_permit.close();
         let _ = self.stop.send(true);
         let _ = self.task.await;
+        let tasks = std::mem::take(&mut *self.handle.core.request_tasks.lock().await);
+        for task in tasks {
+            let _ = task.await;
+        }
     }
 }
 
@@ -823,7 +781,8 @@ pub(crate) fn spawn_progress(
         blobs,
         config,
         writer: Mutex::new(None),
-        request_gate: Mutex::new(()),
+        request_permit: Arc::new(Semaphore::new(1)),
+        request_tasks: Mutex::new(Vec::new()),
         state: Mutex::new(RuntimeState::default()),
     });
     let handle = BlobProgressHandle {
@@ -850,17 +809,20 @@ pub(crate) fn spawn_progress(
 }
 
 impl ProgressCore {
-    async fn publish(
+    async fn publish_until(
         &self,
         scope: Scope,
         logical_key: Vec<u8>,
         payload: Vec<u8>,
-        ttl_ms: u64,
+        deadline: Instant,
     ) -> Result<PublishedEvent, BlobProgressUnavailable> {
         let mut writer = self.writer.lock().await;
         if writer.is_none() {
             *writer = Some(EventWriter::open(&self.events).await?);
         }
+        let ttl_ms = remaining_ms(deadline, Instant::now())
+            .filter(|ttl_ms| *ttl_ms >= MIN_LEASE_MS)
+            .ok_or(BlobProgressUnavailable)?;
         let result = writer
             .as_mut()
             .expect("writer opened")
@@ -880,15 +842,15 @@ impl ProgressCore {
     }
 
     async fn receiver_tick(&self) {
-        if !self.receiver_cursor_ready().await {
+        if !self.event_cursor_ready().await {
             return;
         }
-        self.read_request_page().await;
+        self.read_event_page().await;
         self.report_one_due_request().await;
     }
 
-    async fn receiver_cursor_ready(&self) -> bool {
-        if self.state.lock().await.receiver_cursor.is_some() {
+    async fn event_cursor_ready(&self) -> bool {
+        if self.state.lock().await.event_cursor.is_some() {
             return true;
         }
         let Ok(page) = self
@@ -905,13 +867,13 @@ impl ProgressCore {
         };
         let mut state = self.state.lock().await;
         state
-            .receiver_cursor
+            .event_cursor
             .get_or_insert(page.acceptance_frontier.saturating_sub(1));
         false
     }
 
-    async fn read_request_page(&self) {
-        let cursor = match self.state.lock().await.receiver_cursor {
+    async fn read_event_page(&self) {
+        let cursor = match self.state.lock().await.event_cursor {
             Some(cursor) => cursor,
             None => return,
         };
@@ -929,7 +891,8 @@ impl ProgressCore {
         };
         {
             let mut state = self.state.lock().await;
-            state.receiver_cursor = Some(cursor.max(page.scanned_through));
+            state.event_cursor = Some(cursor.max(page.scanned_through));
+            state.events_pending = page.has_more;
         }
         for event in page.items {
             if event.publisher == self.events.identity()
@@ -940,44 +903,68 @@ impl ProgressCore {
             {
                 continue;
             }
-            let Ok(ProgressMessage::Request(request)) = decode_progress_message(&event.payload)
-            else {
-                continue;
-            };
-            if event.logical_key != request_logical_key(request.publication_id) {
-                continue;
+            match decode_progress_message(&event.payload) {
+                Ok(ProgressMessage::Request(request)) => {
+                    if event.logical_key != request_logical_key(request.publication_id) {
+                        continue;
+                    }
+                    let Some(remaining_life_ms) = event.remaining_life_ms else {
+                        continue;
+                    };
+                    let selector = PublicationSelector {
+                        publication_id: request.publication_id,
+                        topic: request.topic,
+                        scope: event.scope,
+                    };
+                    // The request can arrive before the Blob. Keep it until its deadline.
+                    let interval = Duration::from_millis(u64::from(
+                        request
+                            .interval_ms
+                            .max(self.config.minimum_report_interval_ms()),
+                    ));
+                    let now = Instant::now();
+                    let active = ReceiverRequest {
+                        source: event.publisher,
+                        source_confirmed: false,
+                        selector,
+                        request_id: event.id,
+                        sequence: event.event_sequence,
+                        deadline: now + Duration::from_millis(remaining_life_ms),
+                        interval,
+                        next_due: now,
+                        last_report: None,
+                    };
+                    self.state.lock().await.accept_receiver_request(
+                        active,
+                        self.config.maximum_active_requests(),
+                        now,
+                    );
+                }
+                Ok(ProgressMessage::Report(report)) => {
+                    let (Some(ttl_ms), Some(remaining_life_ms)) =
+                        (event.ttl_ms, event.remaining_life_ms)
+                    else {
+                        continue;
+                    };
+                    let now = Instant::now();
+                    let mut state = self.state.lock().await;
+                    state.remove_expired(now);
+                    let Some(fold) = state.source_folds.iter_mut().find(|fold| {
+                        fold.request_id.as_bytes() == event.logical_key.as_slice()
+                            && fold.selector.scope == event.scope
+                    }) else {
+                        continue;
+                    };
+                    if ttl_ms > fold.request_ttl_ms {
+                        continue;
+                    }
+                    let deadline =
+                        (now + Duration::from_millis(remaining_life_ms)).min(fold.deadline);
+                    fold.reporters
+                        .apply(event.publisher, event.event_sequence, report, deadline);
+                }
+                Err(_) => {}
             }
-            let Some(remaining_life_ms) = event.remaining_life_ms else {
-                continue;
-            };
-            let selector = PublicationSelector {
-                publication_id: request.publication_id,
-                topic: request.topic,
-                scope: event.scope,
-            };
-            // The request can arrive before the Blob. Keep it until its deadline.
-            let interval = Duration::from_millis(u64::from(
-                request
-                    .interval_ms
-                    .max(self.config.minimum_report_interval_ms()),
-            ));
-            let active = ReceiverRequest {
-                source: event.publisher,
-                source_confirmed: false,
-                selector,
-                request_id: event.id,
-                sequence: event.event_sequence,
-                deadline: Instant::now() + Duration::from_millis(remaining_life_ms),
-                interval,
-                next_due: Instant::now(),
-                last_report: None,
-            };
-            let mut state = self.state.lock().await;
-            state.accept_receiver_request(
-                active,
-                self.config.maximum_active_requests(),
-                Instant::now(),
-            );
         }
     }
 
@@ -1031,25 +1018,22 @@ impl ProgressCore {
         if last_report == Some(report) {
             return;
         }
-        let Some(mut ttl_ms) = remaining_ms(deadline, Instant::now()) else {
-            return;
-        };
+        let mut report_deadline = deadline;
         if let Some(blob_life) = inspection.remaining_life_ms {
-            ttl_ms = ttl_ms.min(blob_life);
+            report_deadline =
+                report_deadline.min(Instant::now() + Duration::from_millis(blob_life));
         }
-        ttl_ms = ttl_ms.min(self.config.maximum_lease_ms());
-        if ttl_ms < MIN_LEASE_MS {
-            return;
-        }
+        report_deadline = report_deadline
+            .min(Instant::now() + Duration::from_millis(self.config.maximum_lease_ms()));
         let Ok(payload) = encode_progress_report(report) else {
             return;
         };
         if self
-            .publish(
+            .publish_until(
                 selector.scope.clone(),
                 report_logical_key(request_id),
                 payload.to_vec(),
-                ttl_ms,
+                report_deadline,
             )
             .await
             .is_err()
@@ -1076,6 +1060,24 @@ impl ProgressCore {
 }
 
 impl RuntimeState {
+    fn source_summary(&mut self, selector: &PublicationSelector, now: Instant) -> ReporterSummary {
+        self.remove_expired(now);
+        let Some(fold) = self
+            .source_folds
+            .iter_mut()
+            .find(|fold| &fold.selector == selector)
+        else {
+            return ReporterSummary {
+                reporters: Vec::new(),
+                saturated: false,
+                has_more: self.events_pending,
+            };
+        };
+        let mut summary = fold.reporters.summary(now);
+        summary.has_more = self.events_pending;
+        summary
+    }
+
     fn accept_receiver_request(
         &mut self,
         mut request: ReceiverRequest,

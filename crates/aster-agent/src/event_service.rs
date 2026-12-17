@@ -1564,7 +1564,7 @@ mod tests {
             None,
             shutdown,
         )
-        .with_blobs(node.selected_blobs(), node.state_root())
+        .with_blobs(node.selected_blobs(), node.state_root(), None)
         .expect("construct combined service without Linux staging");
 
         let status_message = api::GetStatusRequest::default();

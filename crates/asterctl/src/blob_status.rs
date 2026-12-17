@@ -327,12 +327,6 @@ where
         {
             return Ok(RemoteRun { response, outcome });
         }
-        if !initial.request_accepted {
-            return Ok(RemoteRun {
-                response,
-                outcome: RemoteOutcome::Unavailable,
-            });
-        }
     }
     observe(&response).map_err(|message| Error {
         message,
@@ -681,6 +675,39 @@ mod tests {
 
         assert_eq!(result.outcome, RemoteOutcome::TimedOut);
         assert!(result.response.remote_progress.is_set());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_request_reads_the_current_view_until_complete() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let result = collect_remote(
+            remote_request(),
+            remote_options(false, Some(Duration::from_millis(250))),
+            {
+                let calls = Arc::clone(&calls);
+                move |_| {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        Ok(remote_response(
+                            if call == 0 {
+                                api::BlobRemoteProgressState::Active
+                            } else {
+                                api::BlobRemoteProgressState::Complete
+                            },
+                            false,
+                            0,
+                        ))
+                    }
+                }
+            },
+            |_| Ok(()),
+            std::future::pending(),
+        )
+        .await
+        .expect("completed result");
+
+        assert_eq!(result.outcome, RemoteOutcome::Complete);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test(start_paused = true)]
