@@ -10,7 +10,6 @@ use std::{
 use zeroize::Zeroizing;
 
 #[cfg(test)]
-#[path = "../tests/unit/mission.rs"]
 mod tests;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {

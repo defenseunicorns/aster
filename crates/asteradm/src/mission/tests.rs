@@ -2,7 +2,6 @@ use super::*;
 use aster_mesh::ReferenceProvisioner;
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn encryption_roundtrip_recovers_same_mission() {
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *seed).unwrap();

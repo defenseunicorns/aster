@@ -88,7 +88,6 @@ fn missing_encryptor_leaves_no_output_files() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn resolves_default_directory() {
     for data_home in [None, Some(""), Some("data")] {
         let temp = Temp::new();
@@ -115,7 +114,6 @@ fn resolves_default_directory() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn failed_write_removes_partial_outputs() {
     let temp = Temp::new();
     let path = temp.0.join("authority");
@@ -141,7 +139,6 @@ fn failed_write_removes_partial_outputs() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn creates_private_random_recoverable_seed() {
     let temp = Temp::new();
     let first = temp.0.join("first");
