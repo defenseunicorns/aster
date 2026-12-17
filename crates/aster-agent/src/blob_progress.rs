@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use aster_node::application::{
-    BlobNetworkProgressInspection, BlobPublicationInspectionRequest, BlobPublicationPhase,
-    BlobStreamPublicationId, BlobTransferAttemptEndReason, CommittedEventContent, EventClientId,
-    EventId, EventOperationSequence, EventPublicationSession, EventPublishOptions, EventQuery,
-    NumberedEventPublishRequest, Priority, Scope, SelectedBlobHandle, SelectedEventHandle, Topic,
+    BlobNetworkProgressInspection, BlobPublicationInspection, BlobPublicationInspectionRequest,
+    BlobPublicationPhase, BlobStreamPublicationId, BlobTransferAttemptEndReason,
+    CommittedEventContent, EventClientId, EventId, EventOperationSequence, EventPublicationSession,
+    EventPublishOptions, EventQuery, NumberedEventPublishRequest, Priority, Scope,
+    SelectedBlobHandle, SelectedEventHandle, Topic,
 };
 use aster_redb_store::MAX_EVENT_PAGE;
 use tokio::{
@@ -422,6 +423,7 @@ pub(crate) enum ProgressRequestError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ProgressRequestAcceptance {
     pub(crate) effective_ttl_ms: u64,
+    pub(crate) publication: BlobPublicationInspection,
 }
 
 struct ProgressCore {
@@ -641,7 +643,10 @@ impl BlobProgressHandle {
         } else {
             state.source_folds.push(fold);
         }
-        Ok(ProgressRequestAcceptance { effective_ttl_ms })
+        Ok(ProgressRequestAcceptance {
+            effective_ttl_ms,
+            publication: inspection.publication,
+        })
     }
 
     pub(crate) async fn summary(

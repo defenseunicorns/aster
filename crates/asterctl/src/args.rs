@@ -58,7 +58,7 @@ pub const BLOB_HELP: &str = "Usage: asterctl [OPTIONS] blob COMMAND [ARGS...]
 COMMANDS:
   publish  Publish a file as a Blob
   read     Read a Blob to a new file
-  status   Inspect or wait for a local Blob publication
+  status   Inspect a Blob and optional receiver save progress
 
 Use blob COMMAND --help for command options.
 Global options: see asterctl --help.

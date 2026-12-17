@@ -100,8 +100,10 @@ Default: 8181.
 .TP
 .BI \-\-timeout " SECONDS"
 Set the client timeout for each RPC to an integer from 1 to 86400 seconds.
-Default: 10 seconds, or 15 minutes for Blob publish/read. Blob status wait uses
-one global client deadline. Each query page gets its own deadline.
+Default: 10 seconds, or 15 minutes for Blob publish/read. Local Blob status
+wait uses one global client deadline. Remote progress wait uses this timeout for
+each RPC and continues until the user stops it. Each query page gets its own
+deadline.
 The agent may enforce a shorter deadline; the current aster-agent caps each
 RPC at 15 minutes, even when the client requests more.
 This timeout does not limit payload input from stdin or local lock waits.

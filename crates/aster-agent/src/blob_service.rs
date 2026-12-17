@@ -226,85 +226,61 @@ impl BlobConnectService {
             .map_err(|_| malformed(operation))?;
         let topic = Topic::new(request.topic).map_err(|_| malformed(operation))?;
         let scope = Scope::new(request.scope).map_err(|_| malformed(operation))?;
-        let inspection = self
-            .blobs
-            .inspect_publication(BlobPublicationInspectionRequest {
-                publication_id,
-                topic: topic.clone(),
-                scope: scope.clone(),
-            })
-            .await
-            .map_err(|error| connect_blob_application_error(error, operation))?;
+        let request_result = match (&remote_request, &self.progress) {
+            (Some(remote_request), Some(progress)) => Some(
+                progress
+                    .request(
+                        publication_id,
+                        topic.clone(),
+                        scope.clone(),
+                        remote_request.interval_ms,
+                        remote_request.ttl_ms,
+                    )
+                    .await,
+            ),
+            _ => None,
+        };
+        let cached_publication = request_result
+            .and_then(Result::ok)
+            .map(|acceptance| acceptance.publication);
+        let inspection = if let Some(inspection) = cached_publication {
+            inspection
+        } else {
+            self.blobs
+                .inspect_publication(BlobPublicationInspectionRequest {
+                    publication_id,
+                    topic: topic.clone(),
+                    scope: scope.clone(),
+                })
+                .await
+                .map_err(|error| connect_blob_application_error(error, operation))?
+        };
         let expired = inspection.phase == BlobPublicationPhase::ExpiredOrRetired;
         let mut response = publication_status_message(inspection);
         if include_remote_progress {
             response.remote_progress = buffa::MessageField::some(if expired {
                 remote_progress_state(api::BlobRemoteProgressState::Expired, None)
             } else if let Some(progress) = &self.progress {
-                let acceptance = if let Some(remote_request) = remote_request {
-                    match progress
-                        .request(
-                            publication_id,
-                            topic.clone(),
-                            scope.clone(),
-                            remote_request.interval_ms,
-                            remote_request.ttl_ms,
-                        )
-                        .await
-                    {
-                        Ok(acceptance) => Some(acceptance),
-                        Err(error) => {
-                            let reason = match error {
-                                ProgressRequestError::WrongSourceAgent => {
-                                    api::BlobRemoteProgressReason::WrongSourceAgent
-                                }
-                                ProgressRequestError::Unavailable => {
-                                    api::BlobRemoteProgressReason::RequestUnavailable
-                                }
-                            };
-                            return Response::ok(with_remote_progress(
-                                response,
-                                remote_progress_state(
-                                    api::BlobRemoteProgressState::Unavailable,
-                                    Some(reason),
-                                ),
-                            ));
-                        }
+                let acceptance = match request_result {
+                    Some(Ok(acceptance)) => Some(acceptance),
+                    Some(Err(error)) => {
+                        let reason = match error {
+                            ProgressRequestError::WrongSourceAgent => {
+                                api::BlobRemoteProgressReason::WrongSourceAgent
+                            }
+                            ProgressRequestError::Unavailable => {
+                                api::BlobRemoteProgressReason::RequestUnavailable
+                            }
+                        };
+                        return Response::ok(with_remote_progress(
+                            response,
+                            remote_progress_state(
+                                api::BlobRemoteProgressState::Unavailable,
+                                Some(reason),
+                            ),
+                        ));
                     }
-                } else {
-                    match self
-                        .blobs
-                        .inspect_network_progress(
-                            BlobPublicationInspectionRequest {
-                                publication_id,
-                                topic: topic.clone(),
-                                scope: scope.clone(),
-                            },
-                            progress.identity(),
-                        )
-                        .await
-                    {
-                        Ok(Some(_)) => {}
-                        Ok(None) => {
-                            return Response::ok(with_remote_progress(
-                                response,
-                                remote_progress_state(
-                                    api::BlobRemoteProgressState::Unavailable,
-                                    Some(api::BlobRemoteProgressReason::WrongSourceAgent),
-                                ),
-                            ));
-                        }
-                        Err(_) => {
-                            return Response::ok(with_remote_progress(
-                                response,
-                                remote_progress_state(
-                                    api::BlobRemoteProgressState::Unavailable,
-                                    Some(api::BlobRemoteProgressReason::ProgressUnavailable),
-                                ),
-                            ));
-                        }
-                    }
-                    None
+                    None => None,
                 };
                 match progress.summary(publication_id, topic, scope).await {
                     Ok(summary) => remote_progress_message(acceptance, summary),
@@ -1048,6 +1024,17 @@ mod tests {
         let view = remote_progress_message(
             Some(crate::blob_progress::ProgressRequestAcceptance {
                 effective_ttl_ms: 5_000,
+                publication: BlobPublicationInspection {
+                    publication_id: BlobStreamPublicationId::from_bytes([0x31; 32]).unwrap(),
+                    phase: BlobPublicationPhase::Available,
+                    plaintext_total_bytes: 1,
+                    durable_plaintext_bytes: 1,
+                    transfer_total_bytes: 1,
+                    durable_transfer_bytes: 1,
+                    total_units: 1,
+                    durable_units: 1,
+                    blob_id: None,
+                },
             }),
             crate::blob_progress::ReporterSummary {
                 reporters: vec![crate::blob_progress::ReporterView {

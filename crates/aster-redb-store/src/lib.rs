@@ -5341,8 +5341,12 @@ pub struct Store {
     blob_completion_authority: std::sync::Arc<()>,
     blob_upload_publication_keys:
         std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
+    blob_operation_publication_keys:
+        std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
     #[cfg(test)]
     blob_upload_publication_scans: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    blob_operation_publication_scans: std::sync::atomic::AtomicU64,
     blob_depot_owner_token: [u8; 32],
     blob_depot_owner_binding: [u8; 32],
     #[cfg(test)]
@@ -6727,8 +6731,11 @@ impl Store {
             blob_depot_lock: std::sync::RwLock::new(()),
             blob_completion_authority: std::sync::Arc::new(()),
             blob_upload_publication_keys: std::sync::Mutex::new(None),
+            blob_operation_publication_keys: std::sync::Mutex::new(None),
             #[cfg(test)]
             blob_upload_publication_scans: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            blob_operation_publication_scans: std::sync::atomic::AtomicU64::new(0),
             blob_depot_owner_token,
             blob_depot_owner_binding,
             #[cfg(test)]
@@ -7101,8 +7108,11 @@ impl Store {
             blob_depot_lock: _,
             blob_completion_authority: _,
             blob_upload_publication_keys: _,
+            blob_operation_publication_keys: _,
             #[cfg(test)]
                 blob_upload_publication_scans: _,
+            #[cfg(test)]
+                blob_operation_publication_scans: _,
             blob_depot_owner_token: _,
             blob_depot_owner_binding: _,
             #[cfg(test)]
