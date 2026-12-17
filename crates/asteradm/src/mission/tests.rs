@@ -9,13 +9,7 @@ fn encryption_roundtrip_recovers_same_mission() {
     let original = ReferenceProvisioner::from_seed(*seed).unwrap();
     let encrypted = encrypt(&seed).unwrap();
     let mut child = Command::new("systemd-creds")
-        .args([
-            "--no-ask-password",
-            "--name=root-secret.cred",
-            "decrypt",
-            "-",
-            "-",
-        ])
+        .args(["--name=root-secret.cred", "decrypt", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

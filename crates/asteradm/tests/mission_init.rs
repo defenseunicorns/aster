@@ -41,13 +41,7 @@ fn init(path: &std::path::Path) -> std::process::Output {
 fn decrypt(path: &std::path::Path) -> Vec<u8> {
     let encrypted = fs::read(path.join("root-secret.cred")).unwrap();
     let mut child = Command::new("systemd-creds")
-        .args([
-            "--no-ask-password",
-            "--name=root-secret.cred",
-            "decrypt",
-            "-",
-            "-",
-        ])
+        .args(["--name=root-secret.cred", "decrypt", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

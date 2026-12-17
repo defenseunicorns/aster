@@ -89,7 +89,6 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
     let mut child = Command::new("systemd-creds")
         .args([
             "--with-key=host",
-            "--no-ask-password",
             "--name=root-secret.cred",
             "encrypt",
             "-",
