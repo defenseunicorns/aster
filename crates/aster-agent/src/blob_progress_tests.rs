@@ -140,6 +140,7 @@ fn delayed_old_request_does_not_replace_new_request() {
     };
     let request = |sequence, id| super::ReceiverRequest {
         source: [1; 32],
+        source_confirmed: false,
         selector: selector.clone(),
         request_id: EventId::from_bytes([id; 32]),
         sequence,
@@ -157,6 +158,68 @@ fn delayed_old_request_does_not_replace_new_request() {
         state.receiver_requests[0].request_id,
         EventId::from_bytes([2; 32])
     );
+}
+
+#[test]
+fn one_source_cannot_fill_receiver_slots_with_unconfirmed_requests() {
+    let now = Instant::now();
+    let request = |source, publication, sequence| super::ReceiverRequest {
+        source: [source; 32],
+        source_confirmed: false,
+        selector: super::PublicationSelector {
+            publication_id: publication_id(publication),
+            topic: Topic::new("blob.data").unwrap(),
+            scope: Scope::new("mission/data").unwrap(),
+        },
+        request_id: EventId::from_bytes([publication; 32]),
+        sequence,
+        deadline: now + Duration::from_secs(1),
+        interval: Duration::from_millis(100),
+        next_due: now,
+        last_report: None,
+    };
+    let mut state = super::RuntimeState::default();
+
+    state.accept_receiver_request(request(1, 1, 1), 2, now);
+    state.accept_receiver_request(request(1, 2, 2), 2, now);
+    state.accept_receiver_request(request(2, 3, 1), 2, now);
+
+    assert_eq!(state.receiver_requests.len(), 2);
+    assert_eq!(
+        state.receiver_requests[0].selector.publication_id,
+        publication_id(2)
+    );
+    assert_eq!(
+        state.receiver_requests[1].selector.publication_id,
+        publication_id(3)
+    );
+}
+
+#[test]
+fn confirmed_source_can_track_more_than_one_request() {
+    let now = Instant::now();
+    let request = |publication, sequence| super::ReceiverRequest {
+        source: [1; 32],
+        source_confirmed: false,
+        selector: super::PublicationSelector {
+            publication_id: publication_id(publication),
+            topic: Topic::new("blob.data").unwrap(),
+            scope: Scope::new("mission/data").unwrap(),
+        },
+        request_id: EventId::from_bytes([publication; 32]),
+        sequence,
+        deadline: now + Duration::from_secs(1),
+        interval: Duration::from_millis(100),
+        next_due: now,
+        last_report: None,
+    };
+    let mut state = super::RuntimeState::default();
+
+    state.accept_receiver_request(request(1, 1), 2, now);
+    state.receiver_requests[0].source_confirmed = true;
+    state.accept_receiver_request(request(2, 2), 2, now);
+
+    assert_eq!(state.receiver_requests.len(), 2);
 }
 
 #[test]

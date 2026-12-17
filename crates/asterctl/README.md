@@ -191,6 +191,7 @@ normal Event subscription for this topic and scope. A missing grant rejects the
 request. A missing subscription can cause a timeout with no receiver report.
 
 The command exits when all reported receivers reach 100% or the timeout ends.
+A remote timeout, including no reports, exits successfully.
 The receiver view is bounded. Extra receiver reports can keep it active until the timeout.
 Use `--wait` to renew the request and retry temporary errors until you stop the
 command. Progress failure does not change a successful local publish result.

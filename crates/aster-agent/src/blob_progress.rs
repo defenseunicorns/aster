@@ -32,7 +32,7 @@ pub(crate) const MIN_LEASE_MS: u64 = 100;
 pub(crate) const DEFAULT_MAXIMUM_LEASE_MS: u64 = 86_400_000;
 pub(crate) const MAX_LEASE_MS: u64 = 86_400_000;
 pub(crate) const DEFAULT_MAXIMUM_ACTIVE_REQUESTS: usize = 128;
-pub(crate) const MAXIMUM_ACTIVE_REQUESTS: usize = MAX_EVENT_PAGE;
+pub(crate) const MAXIMUM_ACTIVE_REQUESTS: usize = DEFAULT_MAXIMUM_ACTIVE_REQUESTS;
 pub(crate) const PROGRESS_TOPIC: &str = "aster.blob-progress.v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -445,6 +445,7 @@ struct RuntimeState {
 
 struct ReceiverRequest {
     source: [u8; 32],
+    source_confirmed: bool,
     selector: PublicationSelector,
     request_id: EventId,
     sequence: u64,
@@ -904,6 +905,7 @@ impl ProgressCore {
             ));
             let active = ReceiverRequest {
                 source: event.publisher,
+                source_confirmed: false,
                 selector,
                 request_id: event.id,
                 sequence: event.event_sequence,
@@ -956,6 +958,17 @@ impl ProgressCore {
         else {
             return;
         };
+        {
+            let mut state = self.state.lock().await;
+            let Some(active) = state
+                .receiver_requests
+                .iter_mut()
+                .find(|active| active.request_id == request_id)
+            else {
+                return;
+            };
+            active.source_confirmed = true;
+        }
         let report = report_for_inspection(inspection);
         if last_report == Some(report) {
             return;
@@ -1005,11 +1018,25 @@ impl ProgressCore {
 }
 
 impl RuntimeState {
-    fn accept_receiver_request(&mut self, request: ReceiverRequest, capacity: usize, now: Instant) {
+    fn accept_receiver_request(
+        &mut self,
+        mut request: ReceiverRequest,
+        capacity: usize,
+        now: Instant,
+    ) {
         self.remove_expired(now);
         if let Some(index) = self.receiver_requests.iter().position(|current| {
             current.source == request.source && current.selector == request.selector
         }) {
+            if request.sequence > self.receiver_requests[index].sequence {
+                request.source_confirmed = self.receiver_requests[index].source_confirmed;
+                self.receiver_requests[index] = request;
+            }
+        } else if let Some(index) = self
+            .receiver_requests
+            .iter()
+            .position(|current| current.source == request.source && !current.source_confirmed)
+        {
             if request.sequence > self.receiver_requests[index].sequence {
                 self.receiver_requests[index] = request;
             }

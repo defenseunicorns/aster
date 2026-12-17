@@ -21,8 +21,11 @@ OPTIONS:
 See asterctl --help for global options.
 Without --remote-progress, status stays local and creates no progress traffic.
 A durable Blob needs --remote-progress-ttl-ms for remote progress.
+Remote progress uses normal Event topic aster.blob-progress.v1.
+The mission must grant this topic. Each agent needs one normal subscription for it.
 Remote progress stops on receiver completion or timeout. --wait retries and stops only on Ctrl-C.
 If no receiver reports, the command waits for the full timeout.
+Remote timeout, including no reports, exits successfully.
 Early completion needs at least one reporter and all reporters at 100%.
 The receiver view is bounded. Extra receiver reports can make the command wait for the timeout.
 The global timeout bounds request acceptance. The remote timeout starts after acceptance.

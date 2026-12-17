@@ -272,7 +272,7 @@ fn remote_progress_record_with_rows(
     let average_tenths = (!reporters.is_empty())
         .then(|| sum.saturating_mul(10) / u64::try_from(reporters.len()).expect("reporter count"));
     if !json {
-        let mut text = String::from("Remote save: ");
+        let mut text = String::from("Remote save average: ");
         use std::fmt::Write as _;
         if let Some(average) = average_tenths {
             let noun = if reporters.len() == 1 {
@@ -877,7 +877,7 @@ mod tests {
                 false,
             )
             .unwrap(),
-            "Remote save: 100% — 1 receiver\nAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=: 100% complete\n"
+            "Remote save average: 100% — 1 receiver\nAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=: 100% complete\n"
         );
         assert_eq!(
             remote_progress_summary_record(
@@ -887,7 +887,7 @@ mod tests {
                 false,
             )
             .unwrap(),
-            "Remote save: 100% — 1 receiver\n"
+            "Remote save average: 100% — 1 receiver\n"
         );
     }
 
@@ -922,7 +922,7 @@ mod tests {
             )
             .unwrap(),
             concat!(
-                "Remote save: 40.5% — 2 receivers — timed-out\n",
+                "Remote save average: 40.5% — 2 receivers — timed-out\n",
                 "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=: 20% active\n",
                 "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=: 61% attempt-ended (transport)\n",
             )

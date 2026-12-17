@@ -4003,63 +4003,61 @@ impl Store {
     ) -> Result<Option<StoredBlob>, StoreError> {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
+        let mut cache = self
+            .blob_operation_publication_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let read = self.database.begin_read()?;
         require_control_policy_read(&read, authority, policy)?;
         let operations = read.open_table(BLOB_OPERATIONS)?;
-        let publications = read.open_table(BLOB_PUBLICATIONS)?;
         let publication_key = *publication_id.as_bytes();
-        let matched = {
-            let mut cache = self
-                .blob_operation_publication_keys
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(keys) = cache.as_mut() {
-                let Some(owner_key) = keys.get(&publication_key).cloned() else {
-                    return Ok(None);
-                };
-                let encoded = operations
-                    .get(owner_key.as_slice())?
-                    .map(|value| value.value().to_vec());
-                let Some(encoded) = encoded else {
-                    keys.remove(&publication_key);
-                    return Ok(None);
-                };
-                let owner = decode_blob_operation_owner_key(&owner_key)?;
-                if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
-                    != publication_id
-                {
-                    return Err(blob_error(BlobStoreError::SchemaInvariant(
-                        "cached Blob operation publication ID is invalid",
-                    )));
-                }
-                Some((owner, encoded))
-            } else {
-                #[cfg(test)]
-                self.blob_operation_publication_scans
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut keys = BTreeMap::new();
-                let mut matched = None;
-                for row in operations.iter()? {
-                    let (key, value) = row?;
-                    let owner = decode_blob_operation_owner_key(key.value())?;
-                    let row_publication_id = local_blob_publication_stream_id(
-                        owner.publisher,
-                        owner.operation.as_bytes(),
-                    );
-                    if keys
-                        .insert(*row_publication_id.as_bytes(), key.value().to_vec())
-                        .is_some()
-                    {
-                        return Err(blob_error(BlobStoreError::OperationConflict));
-                    }
-                    if row_publication_id == publication_id {
-                        matched = Some((owner, value.value().to_vec()));
-                    }
-                }
-                *cache = Some(keys);
-                matched
+        let matched = if let Some(keys) = cache.as_mut() {
+            let Some(owner_key) = keys.get(&publication_key).cloned() else {
+                return Ok(None);
+            };
+            let encoded = operations
+                .get(owner_key.as_slice())?
+                .map(|value| value.value().to_vec());
+            let Some(encoded) = encoded else {
+                keys.remove(&publication_key);
+                return Ok(None);
+            };
+            let owner = decode_blob_operation_owner_key(&owner_key)?;
+            if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
+                != publication_id
+            {
+                return Err(blob_error(BlobStoreError::SchemaInvariant(
+                    "cached Blob operation publication ID is invalid",
+                )));
             }
+            Some((owner, encoded))
+        } else {
+            #[cfg(test)]
+            self.blob_operation_publication_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut keys = BTreeMap::new();
+            let mut matched = None;
+            for row in operations.iter()? {
+                let (key, value) = row?;
+                let owner = decode_blob_operation_owner_key(key.value())?;
+                let row_publication_id =
+                    local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+                if keys
+                    .insert(*row_publication_id.as_bytes(), key.value().to_vec())
+                    .is_some()
+                {
+                    return Err(blob_error(BlobStoreError::OperationConflict));
+                }
+                if row_publication_id == publication_id {
+                    matched = Some((owner, value.value().to_vec()));
+                }
+            }
+            *cache = Some(keys);
+            matched
         };
+        drop(operations);
+        drop(cache);
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
         if let Some((owner, encoded)) = matched {
             let retired = lifecycle::operation_record_is_retired(&encoded).map_err(blob_error)?;
             let metadata = if retired {

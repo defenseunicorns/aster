@@ -1169,18 +1169,18 @@ fn reservation_for_store(store: &Store, upload: &DurableBlobUpload) -> BlobUploa
 
 fn blob_upload_by_publication_id_read(
     store: &Store,
-    read: &redb::ReadTransaction,
     authority: Arc<()>,
     publication_id: BlobPublicationStreamId,
-) -> Result<Option<DurableBlobUpload>, StoreError> {
+) -> Result<(redb::ReadTransaction, Option<DurableBlobUpload>), StoreError> {
     let publication_key = *publication_id.as_bytes();
     let mut cache = store
         .blob_upload_publication_keys
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let read = store.database.begin_read()?;
     if let Some(keys) = cache.as_mut() {
         let Some(owner_key) = keys.get(&publication_key).cloned() else {
-            return Ok(None);
+            return Ok((read, None));
         };
         let encoded = read
             .open_table(super::BLOB_UPLOADS)?
@@ -1188,7 +1188,7 @@ fn blob_upload_by_publication_id_read(
             .map(|value| value.value().to_vec());
         let Some(encoded) = encoded else {
             keys.remove(&publication_key);
-            return Ok(None);
+            return Ok((read, None));
         };
         let upload = DurableBlobUpload::decode(authority, &encoded)?;
         let owner = &upload.reservation.request.owner;
@@ -1197,7 +1197,7 @@ fn blob_upload_by_publication_id_read(
         {
             return Err(schema_error());
         }
-        return Ok(Some(upload));
+        return Ok((read, Some(upload)));
     }
 
     #[cfg(test)]
@@ -1223,7 +1223,7 @@ fn blob_upload_by_publication_id_read(
         }
     }
     *cache = Some(keys);
-    Ok(matched)
+    Ok((read, matched))
 }
 
 fn cache_blob_upload_publication_key(store: &Store, owner_key: &[u8], owner: &BlobOperationOwner) {
@@ -2667,15 +2667,14 @@ impl Store {
     ) -> Result<Option<(BlobUploadReservation, BlobUploadCheckpoint)>, StoreError> {
         self.require_live()?;
         self.require_bound_mission()?;
-        let read = self.database.begin_read()?;
-        blob_upload_by_publication_id_read(
+        let (_, upload) = blob_upload_by_publication_id_read(
             self,
-            &read,
             Arc::clone(&self.blob_completion_authority),
             publication_id,
-        )?
-        .map(|upload| Ok((reservation_for_store(self, &upload), upload.projection()?)))
-        .transpose()
+        )?;
+        upload
+            .map(|upload| Ok((reservation_for_store(self, &upload), upload.projection()?)))
+            .transpose()
     }
 
     /// Resolves active progress and finite local life from one upload snapshot.
@@ -2688,14 +2687,12 @@ impl Store {
     {
         self.require_live()?;
         self.require_bound_mission()?;
-        let read = self.database.begin_read()?;
-        let Some(upload) = blob_upload_by_publication_id_read(
+        let (read, upload) = blob_upload_by_publication_id_read(
             self,
-            &read,
             Arc::clone(&self.blob_completion_authority),
             publication_id,
-        )?
-        else {
+        )?;
+        let Some(upload) = upload else {
             return Ok(None);
         };
         let continuity = crate::custody::lower_bound_continuity_read(&read)?;
@@ -3926,6 +3923,34 @@ mod tests {
             publication_id
         ));
         assert_eq!(publication_lookup_scans(&fixture.store), 1);
+    }
+
+    #[test]
+    fn publication_lookup_does_not_install_a_stale_snapshot() {
+        let fixture = fixture(
+            "stale-publication-lookup-cache",
+            0x1b,
+            BlobDepotLimits::DEFAULT,
+        );
+        let request = request(&fixture, b"concurrent-upload", 4096);
+        let publication_id = local_blob_publication_stream_id(
+            request.owner.publisher,
+            request.owner.operation.as_bytes(),
+        );
+        let _stale_read = fixture.store.database.begin_read().unwrap();
+
+        reserve_profile5(&fixture, &request);
+
+        assert!(
+            blob_upload_by_publication_id_read(
+                &fixture.store,
+                Arc::clone(&fixture.store.blob_completion_authority),
+                publication_id,
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
     }
 
     fn reserve_profile5(

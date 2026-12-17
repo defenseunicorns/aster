@@ -39,8 +39,11 @@ Generated keys are printed to stderr before sending and included in JSON output.
 The path remains local; file contents stream to the local agent.
 The source file's contents and length must remain unchanged until the command exits.
 Remote progress starts after the local receipt. A durable Blob requires a request life.
+Remote progress uses normal Event topic aster.blob-progress.v1.
+The mission must grant this topic. Each agent needs one normal subscription for it.
 Without --wait, the command stops on receiver completion or timeout.
 If no receiver reports, the command waits for the full timeout.
+Remote timeout, including no reports, exits successfully.
 Early completion needs at least one reporter and all reporters at 100%.
 The receiver view is bounded. Extra reports can cause a collection-incomplete timeout.
 The global timeout bounds request acceptance. The remote timeout starts after acceptance.
