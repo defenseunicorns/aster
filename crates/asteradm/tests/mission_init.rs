@@ -68,6 +68,7 @@ fn non_root_init_leaves_directory_unchanged() {
 }
 
 #[test]
+#[ignore = "requires root"]
 fn preserves_each_existing_target() {
     assert!(rustix::process::geteuid().is_root());
     for occupied in ["root-secret.cred", "state.json"] {
@@ -82,6 +83,7 @@ fn preserves_each_existing_target() {
 }
 
 #[test]
+#[ignore = "requires root"]
 fn missing_encryptor_leaves_no_output_files() {
     assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
@@ -98,6 +100,7 @@ fn missing_encryptor_leaves_no_output_files() {
 }
 
 #[test]
+#[ignore = "requires root and systemd host credentials"]
 fn resolves_default_directory() {
     assert!(rustix::process::geteuid().is_root());
     for data_home in [None, Some(""), Some("data")] {
@@ -131,6 +134,7 @@ fn resolves_default_directory() {
 }
 
 #[test]
+#[ignore = "requires root and systemd host credentials"]
 fn failed_write_removes_partial_outputs() {
     assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();
@@ -157,6 +161,7 @@ fn failed_write_removes_partial_outputs() {
 }
 
 #[test]
+#[ignore = "requires root and systemd host credentials"]
 fn creates_private_random_recoverable_seed() {
     assert!(rustix::process::geteuid().is_root());
     let temp = Temp::new();

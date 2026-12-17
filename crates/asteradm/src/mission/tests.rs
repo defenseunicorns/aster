@@ -2,6 +2,7 @@ use super::*;
 use aster_mesh::ReferenceProvisioner;
 
 #[test]
+#[ignore = "requires root and systemd host credentials"]
 fn encryption_roundtrip_recovers_same_mission() {
     assert!(rustix::process::geteuid().is_root());
     let mut seed = Zeroizing::new([0u8; 32]);
