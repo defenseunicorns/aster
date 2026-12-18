@@ -16,6 +16,7 @@ serde_json.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+aster-core = { path = "../aster-core" }
 aster-agent = { path = "../aster-agent", default-features = false }
 aster-node = { path = "../aster-node" }
 

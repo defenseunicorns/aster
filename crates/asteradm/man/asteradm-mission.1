@@ -1,0 +1,47 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm-mission \- manage a mission authority
+.SH SYNOPSIS
+.SY "asteradm mission"
+.I COMMAND
+.YS
+.SH DESCRIPTION
+Manage the root secret and bundle issuance records for a mission.
+.SH COMMANDS
+.PP
+.B init [\-\-authority PATH]
+.RS 4
+Generate and encrypt the root secret for a mission.
+.PP
+The default directory is
+.BR $XDG_DATA_HOME/aster/authority .
+If XDG_DATA_HOME is unset or empty, the default is
+.BR $HOME/.local/share/aster/authority .
+Use
+.B \-\-authority PATH
+to select another directory.
+.PP
+The command creates missing directories and rejects existing output files.
+Directory permissions are 0700. File permissions are 0600.
+.PP
+.TS
+allbox tab(|);
+lb lb
+l l.
+File|Description
+root-secret.cred|Encrypted root secret
+state.json|Issuance records and next serial number
+.TE
+.PP
+Requires root and systemd 255 or later.
+.PP
+Encryption uses the system host key.
+Recovery requires this key and the original machine ID.
+A backup of the authority directory alone is insufficient.
+.RE
+.SH SEE ALSO
+.BR asteradm (1),
+.BR systemd-creds (1)

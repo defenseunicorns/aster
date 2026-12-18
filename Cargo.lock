@@ -493,6 +493,7 @@ name = "asteradm"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aster-agent",
+ "aster-core",
  "aster-node",
  "clap",
  "ed25519-dalek",

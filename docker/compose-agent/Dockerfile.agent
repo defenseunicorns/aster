@@ -12,11 +12,13 @@ COPY crates ./crates
 COPY proto ./proto
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 ENV RUSTFLAGS="-C target-feature=+crt-static"
+# Use pod-secret-mounts for images built for Kubernetes.
+ARG ASTER_AGENT_FEATURES=""
 RUN --mount=type=secret,id=aster_build_ca,target=/etc/ssl/certs/ca-certificates.crt,required=true \
     toolchain="$(sh tools/stable-rust-version.sh)" \
     && target="$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')" \
     && rustup run "$toolchain" cargo build --locked --release --target "$target" \
-    -p aster-compose-credentials \
+    -p aster-compose-credentials --features "$ASTER_AGENT_FEATURES" \
     --bin aster-compose-agent \
     --bin aster-compose-healthcheck \
     && install -d -m 0755 /out/rootfs/usr/local/bin /out/rootfs/usr/share/licenses/aster \
