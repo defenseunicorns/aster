@@ -510,10 +510,29 @@ pub async fn inspect_blob_publication(
         .await
         .map_err(|error| describe_rpc_error("InspectBlobPublication", error.code))?
         .into_owned();
-    if !blob_inspection_is_valid(&expected_id, &response) {
-        return Err("InspectBlobPublication failed: invalid status response".to_owned());
+    validated_blob_inspection(&expected_id, response)
+        .ok_or_else(|| "InspectBlobPublication failed: invalid status response".to_owned())
+}
+
+fn validated_blob_inspection(
+    expected_id: &[u8],
+    mut response: api::InspectBlobPublicationResponse,
+) -> Option<api::InspectBlobPublicationResponse> {
+    if !blob_inspection_is_valid(expected_id, &response) {
+        return None;
     }
-    Ok(response)
+    if response
+        .remote_progress
+        .as_option()
+        .is_some_and(|progress| !remote_progress_is_valid(progress))
+    {
+        response.remote_progress = buffa::MessageField::some(api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Unavailable.into(),
+            reason: Some(api::BlobRemoteProgressReason::ProgressUnavailable.into()),
+            ..Default::default()
+        });
+    }
+    Some(response)
 }
 
 fn blob_inspection_is_valid(
@@ -577,6 +596,83 @@ fn blob_inspection_is_valid(
             totals_consistent && complete && response.blob_id.is_some()
         }
     }
+}
+
+fn remote_progress_is_valid(progress: &api::BlobRemoteProgressView) -> bool {
+    let Some(state) = progress.state.as_known() else {
+        return false;
+    };
+    if state == api::BlobRemoteProgressState::Unspecified
+        || progress.request_accepted != (progress.effective_request_ttl_ms > 0)
+        || (progress.request_accepted
+            && !(100..=86_400_000).contains(&progress.effective_request_ttl_ms))
+    {
+        return false;
+    }
+    let collection_reason = match progress.reason {
+        Some(reason) => match reason.as_known() {
+            Some(reason) => Some(reason),
+            None => return false,
+        },
+        None => None,
+    };
+    if (state == api::BlobRemoteProgressState::Unavailable) != collection_reason.is_some() {
+        return false;
+    }
+    if collection_reason.is_some_and(|reason| {
+        !matches!(
+            reason,
+            api::BlobRemoteProgressReason::WrongSourceAgent
+                | api::BlobRemoteProgressReason::RequestUnavailable
+                | api::BlobRemoteProgressReason::ProgressUnavailable
+        )
+    }) {
+        return false;
+    }
+    let valid_reporters = progress.reporters.iter().all(|reporter| {
+        if reporter.receiver_id.len() != 32 {
+            return false;
+        }
+        let reason = match reporter.reason {
+            Some(reason) => match reason.as_known() {
+                Some(reason) => Some(reason),
+                None => return false,
+            },
+            None => None,
+        };
+        match reporter.state.as_known() {
+            Some(api::BlobRemoteProgressReporterState::Active) => {
+                reporter.percent < 100 && reason.is_none()
+            }
+            Some(api::BlobRemoteProgressReporterState::Complete) => {
+                reporter.percent == 100 && reason.is_none()
+            }
+            Some(api::BlobRemoteProgressReporterState::AttemptEnded) => {
+                reporter.percent < 100
+                    && matches!(
+                        reason,
+                        Some(
+                            api::BlobRemoteProgressReason::Framing
+                                | api::BlobRemoteProgressReason::Authentication
+                                | api::BlobRemoteProgressReason::Transport
+                                | api::BlobRemoteProgressReason::Protocol
+                                | api::BlobRemoteProgressReason::Verification
+                                | api::BlobRemoteProgressReason::Durability
+                                | api::BlobRemoteProgressReason::Lifecycle
+                                | api::BlobRemoteProgressReason::Settlement
+                        )
+                    )
+            }
+            Some(api::BlobRemoteProgressReporterState::Unspecified) | None => false,
+        }
+    });
+    valid_reporters
+        && (state != api::BlobRemoteProgressState::Complete
+            || (!progress.reporters.is_empty()
+                && progress.reporters.iter().all(|reporter| {
+                    reporter.state.as_known()
+                        == Some(api::BlobRemoteProgressReporterState::Complete)
+                })))
 }
 
 pub fn publication_sdk(
@@ -1094,6 +1190,111 @@ mod tests {
                 ..Default::default()
             }
         ));
+    }
+
+    #[test]
+    fn blob_status_keeps_local_state_when_remote_progress_is_invalid() {
+        let publication_id = vec![7; 32];
+        let base = api::InspectBlobPublicationResponse {
+            publication_id: publication_id.clone(),
+            phase: api::BlobPublicationPhase::Available.into(),
+            blob_id: Some(vec![9; 32]),
+            remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                state: api::BlobRemoteProgressState::Active.into(),
+                reporters: vec![api::BlobRemoteProgressReporter {
+                    receiver_id: vec![1; 32],
+                    percent: 40,
+                    state: api::BlobRemoteProgressReporterState::Active.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(validated_blob_inspection(&publication_id, base.clone()).is_some());
+        for invalid in [
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    reporters: vec![api::BlobRemoteProgressReporter {
+                        receiver_id: vec![1; 32],
+                        percent: 101,
+                        state: api::BlobRemoteProgressReporterState::Active.into(),
+                        ..Default::default()
+                    }],
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    state: api::BlobRemoteProgressState::Unspecified.into(),
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    request_accepted: true,
+                    effective_request_ttl_ms: 99,
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    request_accepted: true,
+                    effective_request_ttl_ms: 86_400_001,
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    reason: Some(buffa::EnumValue::Unknown(71)),
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    reporters: vec![api::BlobRemoteProgressReporter {
+                        receiver_id: vec![1; 32],
+                        percent: 40,
+                        state: api::BlobRemoteProgressReporterState::Active.into(),
+                        reason: Some(buffa::EnumValue::Unknown(71)),
+                        ..Default::default()
+                    }],
+                    ..base.remote_progress.as_option().unwrap().clone()
+                }),
+                ..base.clone()
+            },
+            api::InspectBlobPublicationResponse {
+                remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                    state: api::BlobRemoteProgressState::Unavailable.into(),
+                    reason: Some(api::BlobRemoteProgressReason::Transport.into()),
+                    ..Default::default()
+                }),
+                publication_id: publication_id.clone(),
+                phase: api::BlobPublicationPhase::Available.into(),
+                blob_id: Some(vec![9; 32]),
+                ..Default::default()
+            },
+        ] {
+            let sanitized = validated_blob_inspection(&publication_id, invalid)
+                .expect("valid local Blob state");
+            let progress = sanitized
+                .remote_progress
+                .as_option()
+                .expect("safe unavailable progress");
+            assert_eq!(
+                progress.state.as_known(),
+                Some(api::BlobRemoteProgressState::Unavailable)
+            );
+            assert_eq!(
+                progress.reason,
+                Some(api::BlobRemoteProgressReason::ProgressUnavailable.into())
+            );
+        }
     }
     use std::{
         future::poll_fn,

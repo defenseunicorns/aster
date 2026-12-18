@@ -424,6 +424,7 @@ pub extern "C" fn aster_node_query(
                                 } else {
                                     Some(input_bytes(r.logical_key, "logical_key")?.to_vec())
                                 },
+                                maximum_payload_bytes: None,
                                 include_descendant_scopes: descendants,
                                 after_acceptance_marker: r.after_acceptance_marker,
                                 before_acceptance_marker: (r.before_acceptance_marker != 0)

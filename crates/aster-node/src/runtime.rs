@@ -54,16 +54,17 @@ use aster_iroh::{
 };
 use aster_mesh::{
     BLOB_STREAM_SEGMENT_BYTES, BlobContentVerification, BlobId, BlobPhysicalLineage,
-    ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope, CustodyClaims, CustodyError,
-    CustodyExpectation, CustodyHop, CustodySample, CustodyTransferClaims, CustodyTransferId,
-    EventContentVerification, EventRouteLineage, MAX_CUSTODY_WRAPPER_BYTES,
-    MIN_CUSTODY_SEMANTIC_VERSION, NodeId, Priority, ProvisioningAccess, ProvisioningLoadId,
-    ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES, RecordContentVerification,
-    ReferenceEnvelopeSealer, ReferenceProvisioner, RouteVerifiedEventEnvelope,
-    RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope, ScopeRekeyRecipient,
-    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobStreamPublicationSource,
-    VerifiedControlEnvelope, VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
+    BlobPublicationStreamId, ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope,
+    CustodyClaims, CustodyError, CustodyExpectation, CustodyHop, CustodySample,
+    CustodyTransferClaims, CustodyTransferId, EventContentVerification, EventRouteLineage,
+    MAX_CUSTODY_WRAPPER_BYTES, MIN_CUSTODY_SEMANTIC_VERSION, NodeId, Priority, ProvisioningAccess,
+    ProvisioningLoadId, ProvisioningProtectionError, ProvisioningSecretLoader,
+    ProvisioningSecretRef, ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES,
+    RecordContentVerification, ReferenceEnvelopeSealer, ReferenceProvisioner,
+    RouteVerifiedEventEnvelope, RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope,
+    ScopeRekeyRecipient, SourceRouteLineage, StateContentVerification, Topic,
+    VerifiedBlobStreamPublicationSource, VerifiedControlEnvelope, VerifiedControlKind,
+    VerifiedCustodyClaims, engine::EnvelopeError,
 };
 use aster_negentropy::{
     DEFAULT_FRAME_SIZE_LIMIT, Difference, Initiator, InitiatorStep, MAX_CARDINALITY_LIMIT,
@@ -129,9 +130,9 @@ use crate::mission::{initiate_discovered_over_iroh_metered, respond_discovered_o
 use crate::{
     NodeIdentity,
     application::{
-        AuthenticatedPeerStatus, BlobReceivePolicyCommand, ContactSyncStatus,
-        EventOperationCapacity, EventPublicationGroupDiagnostic, EventPublishOptions,
-        EventSyncStatus, NumberedEventPublishRequest, PeerAuthorization,
+        AuthenticatedPeerStatus, BlobReceivePolicyCommand, BlobTransferAttemptEndReason,
+        ContactSyncStatus, EventOperationCapacity, EventPublicationGroupDiagnostic,
+        EventPublishOptions, EventSyncStatus, NumberedEventPublishRequest, PeerAuthorization,
         SelectedApplicationCommand, SelectedBlobCommand, SelectedBlobHandle, SelectedBlobNode,
         SelectedEventCommand, SelectedEventHandle, SelectedEventNode, SelectedEventStatus,
         SelectedRecordCommand, SelectedRecordHandle, SelectedRecordNode, SelectedStateCommand,
@@ -2670,6 +2671,38 @@ tokio::task_local! {
     static CONTACT_EMISSION_GUARD: ContactEmissionGuard;
     static CONTACT_EVENT_ROUTE_CACHE: Arc<AuthenticatedEventRouteCache>;
     static CONTACT_EVENT_INSERTED: Arc<AtomicBool>;
+}
+
+fn record_profile5_blob_attempt_end(
+    store: &Store,
+    owner: &aster_redb_store::BlobOperationOwner,
+    publication_id: BlobPublicationStreamId,
+    reason: BlobTransferAttemptEndReason,
+) {
+    let Ok(Some((reservation, checkpoint))) = store.resume_blob_upload(owner) else {
+        return;
+    };
+    if reservation.request().owner != *owner {
+        return;
+    }
+    let source = owner.publisher;
+    let durable_plaintext_bytes = checkpoint.durable_plaintext_offset();
+    let durable_transfer_bytes = checkpoint
+        .durable_pack_checkpoint()
+        .map_or(0, |checkpoint| checkpoint.payload_len());
+    _ = CONTACT_EVENT_ROUTE_CACHE.try_with(|cache| {
+        cache.record_blob_attempt_end(
+            publication_id,
+            source,
+            durable_plaintext_bytes,
+            durable_transfer_bytes,
+            reason,
+        )
+    });
+}
+
+fn clear_profile5_blob_attempt_end(publication_id: BlobPublicationStreamId) {
+    _ = CONTACT_EVENT_ROUTE_CACHE.try_with(|cache| cache.clear_blob_attempt_end(publication_id));
 }
 
 #[cfg(test)]
@@ -9868,6 +9901,14 @@ impl AuthenticatedMutableSenderSnapshot {
 
 const MAX_AUTHENTICATED_MUTABLE_ROUTE_CLAIMS: usize = 8_192;
 
+#[derive(Clone, Copy)]
+struct AuthenticatedBlobAttemptEnd {
+    source: NodeId,
+    durable_plaintext_bytes: u64,
+    durable_transfer_bytes: u64,
+    reason: BlobTransferAttemptEndReason,
+}
+
 struct AuthenticatedEventRouteCacheInner {
     verifier_identity: NodeId,
     mission_authority: NodeId,
@@ -9876,6 +9917,7 @@ struct AuthenticatedEventRouteCacheInner {
     mutable_claims: BTreeMap<MutableTransferId, AuthenticatedMutableRouteClaim>,
     blob_claims: BTreeMap<BlobTransferId, AuthenticatedBlobRouteClaim>,
     profile5_blob_claims: BTreeMap<BlobTransferId, AuthenticatedProfile5BlobRouteClaim>,
+    blob_attempt_ends: BTreeMap<[u8; 32], AuthenticatedBlobAttemptEnd>,
 }
 
 pub(crate) struct AuthenticatedEventRouteCache {
@@ -9913,6 +9955,7 @@ impl AuthenticatedEventRouteCache {
                 mutable_claims: BTreeMap::new(),
                 blob_claims: BTreeMap::new(),
                 profile5_blob_claims: BTreeMap::new(),
+                blob_attempt_ends: BTreeMap::new(),
             }),
             capacity: MAX_CARDINALITY_LIMIT,
             blob_capacity: MAX_CARDINALITY_LIMIT + MAX_BLOB_NETWORK_STAGING_ROWS as usize,
@@ -9970,6 +10013,77 @@ impl AuthenticatedEventRouteCache {
         self.blob_lifecycle.lock().map_err(|_| {
             NodeError::Protocol("authenticated Blob source lifecycle lock is poisoned".into())
         })
+    }
+
+    fn record_blob_attempt_end(
+        &self,
+        publication_id: BlobPublicationStreamId,
+        source: NodeId,
+        durable_plaintext_bytes: u64,
+        durable_transfer_bytes: u64,
+        reason: BlobTransferAttemptEndReason,
+    ) -> Result<(), NodeError> {
+        let mut inner = self.inner.write().map_err(|_| {
+            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
+        })?;
+        let key = *publication_id.as_bytes();
+        if !inner.blob_attempt_ends.contains_key(&key) {
+            if self.blob_capacity == 0 {
+                return Ok(());
+            }
+            if inner.blob_attempt_ends.len() >= self.blob_capacity {
+                return Ok(());
+            }
+        }
+        inner.blob_attempt_ends.insert(
+            key,
+            AuthenticatedBlobAttemptEnd {
+                source,
+                durable_plaintext_bytes,
+                durable_transfer_bytes,
+                reason,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn clear_blob_attempt_end(
+        &self,
+        publication_id: BlobPublicationStreamId,
+    ) -> Result<(), NodeError> {
+        let mut inner = self.inner.write().map_err(|_| {
+            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
+        })?;
+        inner.blob_attempt_ends.remove(publication_id.as_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn blob_attempt_end_reason(
+        &self,
+        publication_id: BlobPublicationStreamId,
+        source: NodeId,
+        complete: bool,
+        durable_plaintext_bytes: u64,
+        durable_transfer_bytes: u64,
+    ) -> Result<Option<BlobTransferAttemptEndReason>, NodeError> {
+        let mut inner = self.inner.write().map_err(|_| {
+            NodeError::Protocol("authenticated Event route cache lock is poisoned".into())
+        })?;
+        let key = *publication_id.as_bytes();
+        let Some(observation) = inner.blob_attempt_ends.get(&key).copied() else {
+            return Ok(None);
+        };
+        if observation.source != source {
+            return Ok(None);
+        }
+        if complete
+            || durable_plaintext_bytes > observation.durable_plaintext_bytes
+            || durable_transfer_bytes > observation.durable_transfer_bytes
+        {
+            inner.blob_attempt_ends.remove(&key);
+            return Ok(None);
+        }
+        Ok(Some(observation.reason))
     }
 
     fn observe_control_head(
@@ -35866,6 +35980,110 @@ mod tests {
         fs::remove_dir_all(state).expect("cache cleanup");
     }
 
+    #[test]
+    fn blob_attempt_observation_survives_retry_until_progress() {
+        let services = control_test_services([0x7d; 32]);
+        let verifier = open_test_sealer(&services.other);
+        let cache = AuthenticatedEventRouteCache::empty(&verifier);
+        let publication_id =
+            BlobPublicationStreamId::from_bytes([0x7e; 32]).expect("publication id");
+        let source = services.member.identity();
+
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(publication_id, source, false, 10, 20)
+                .unwrap(),
+            None
+        );
+        cache
+            .record_blob_attempt_end(
+                publication_id,
+                source,
+                10,
+                20,
+                BlobTransferAttemptEndReason::Transport,
+            )
+            .unwrap();
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(publication_id, source, false, 10, 20)
+                .unwrap(),
+            Some(BlobTransferAttemptEndReason::Transport)
+        );
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(publication_id, source, false, 10, 20)
+                .unwrap(),
+            Some(BlobTransferAttemptEndReason::Transport),
+            "a retry without new durable bytes must keep the prior attempt end"
+        );
+        cache.clear_blob_attempt_end(publication_id).unwrap();
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(publication_id, source, false, 10, 20)
+                .unwrap(),
+            None
+        );
+        cache
+            .record_blob_attempt_end(
+                publication_id,
+                source,
+                10,
+                20,
+                BlobTransferAttemptEndReason::Transport,
+            )
+            .unwrap();
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(publication_id, source, false, 11, 20)
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn blob_attempt_observation_bound_does_not_evict_live_work() {
+        let services = control_test_services([0x7d; 32]);
+        let verifier = open_test_sealer(&services.other);
+        let mut cache = AuthenticatedEventRouteCache::empty(&verifier);
+        cache.blob_capacity = 1;
+        let first = BlobPublicationStreamId::from_bytes([0x7e; 32]).expect("first publication");
+        let second = BlobPublicationStreamId::from_bytes([0x7f; 32]).expect("second publication");
+        let source = services.member.identity();
+        cache
+            .record_blob_attempt_end(
+                first,
+                source,
+                10,
+                20,
+                BlobTransferAttemptEndReason::Transport,
+            )
+            .unwrap();
+
+        cache
+            .record_blob_attempt_end(
+                second,
+                source,
+                30,
+                40,
+                BlobTransferAttemptEndReason::Durability,
+            )
+            .unwrap();
+
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(first, source, false, 10, 20)
+                .unwrap(),
+            Some(BlobTransferAttemptEndReason::Transport)
+        );
+        assert_eq!(
+            cache
+                .blob_attempt_end_reason(second, source, false, 30, 40)
+                .unwrap(),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn authenticated_mutable_cache_reuses_noop_claims_and_verifies_only_new_rows() {
         let state = root("authenticated-mutable-route-cache");
@@ -57562,8 +57780,7 @@ mod tests {
                     assert!(resumed > 0 && resumed < wire_len);
                 }
                 let inspection_verifier = open_test_sealer(&services.other);
-                let inspection_cache =
-                    Arc::new(AuthenticatedEventRouteCache::empty(&inspection_verifier));
+                let inspection_cache = Arc::clone(&target_route_cache);
                 let mut target_node = SelectedBlobNode::from_runtime(
                     services.other.clone(),
                     Arc::clone(&target_store),
@@ -57575,16 +57792,36 @@ mod tests {
                     NodeCustodyClock::injected([0xe5; 16], 7_500, 0),
                 )
                 .expect("open public Blob status for interrupted native pack");
+                let inspection_request = crate::application::BlobPublicationInspectionRequest {
+                    publication_id: crate::application::BlobStreamPublicationId::from_bytes(
+                        *publication_stream_id.as_bytes(),
+                    )
+                    .expect("native publication identity"),
+                    topic: services.topic.clone(),
+                    scope: services.scope.clone(),
+                };
                 let inspection = target_node
-                    .inspect_publication(crate::application::BlobPublicationInspectionRequest {
-                        publication_id: crate::application::BlobStreamPublicationId::from_bytes(
-                            *publication_stream_id.as_bytes(),
-                        )
-                        .expect("native publication identity"),
-                        topic: services.topic.clone(),
-                        scope: services.scope.clone(),
-                    })
+                    .inspect_publication_for_source(
+                        inspection_request.clone(),
+                        services.member.identity(),
+                    )
                     .expect("inspect interrupted native publication");
+                assert!(
+                    target_node
+                        .inspect_publication_for_source(
+                            inspection_request,
+                            services.excluded.identity(),
+                        )
+                        .expect("reject another source")
+                        .is_none(),
+                    "receiver progress must bind to its authenticated source"
+                );
+                let progress = inspection.expect("authenticated source matches");
+                assert_eq!(
+                    progress.attempt_ended_reason,
+                    Some(crate::application::BlobTransferAttemptEndReason::Transport)
+                );
+                let inspection = progress.publication;
                 assert_eq!(
                     inspection.phase,
                     if fail_after_receives == 5 {
@@ -58117,6 +58354,19 @@ mod tests {
             received.expect("join native Profile-5 receiver");
         let received = received.expect("native Profile-5 receiver");
         target_verifier = returned_target_verifier;
+        assert_eq!(
+            target_route_cache
+                .blob_attempt_end_reason(
+                    publication_stream_id,
+                    services.member.identity(),
+                    false,
+                    0,
+                    0,
+                )
+                .expect("read completed attempt state"),
+            None,
+            "durable progress or completion must clear the prior attempt result"
+        );
         if pressure_before_promotion {
             assert!(promotion_hook_ran.load(Ordering::SeqCst));
         }
@@ -58369,7 +58619,7 @@ mod tests {
             assert_eq!(target_blob.variant_id, existing_variant);
         }
         let inspection_verifier = open_test_sealer(&services.other);
-        let inspection_cache = Arc::new(AuthenticatedEventRouteCache::empty(&inspection_verifier));
+        let inspection_cache = Arc::clone(&target_route_cache);
         let mut target_node = SelectedBlobNode::from_runtime(
             services.other.clone(),
             Arc::clone(&target_store),
@@ -58381,16 +58631,27 @@ mod tests {
             NodeCustodyClock::injected([0xe5; 16], 20_000, 0),
         )
         .expect("open public Blob status for completed native pack");
+        let inspection_request = crate::application::BlobPublicationInspectionRequest {
+            publication_id: crate::application::BlobStreamPublicationId::from_bytes(
+                *publication_stream_id.as_bytes(),
+            )
+            .expect("completed native publication identity"),
+            topic: services.topic.clone(),
+            scope: services.scope.clone(),
+        };
         let inspection = target_node
-            .inspect_publication(crate::application::BlobPublicationInspectionRequest {
-                publication_id: crate::application::BlobStreamPublicationId::from_bytes(
-                    *publication_stream_id.as_bytes(),
-                )
-                .expect("completed native publication identity"),
-                topic: services.topic.clone(),
-                scope: services.scope.clone(),
-            })
+            .inspect_publication_for_source(inspection_request.clone(), services.member.identity())
             .expect("inspect completed incoming native publication");
+        assert!(
+            target_node
+                .inspect_publication_for_source(inspection_request, services.excluded.identity(),)
+                .expect("reject another completed source")
+                .is_none(),
+            "available receiver progress must bind to its authenticated source"
+        );
+        let progress = inspection.expect("authenticated completed source matches");
+        assert_eq!(progress.attempt_ended_reason, None);
+        let inspection = progress.publication;
         assert_eq!(
             inspection.phase,
             crate::application::BlobPublicationPhase::Available

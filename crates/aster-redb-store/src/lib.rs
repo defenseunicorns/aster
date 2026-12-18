@@ -2693,30 +2693,32 @@ pub struct EventQueryFilter {
     pub scope: Option<Scope>,
     /// Exact source-authenticated logical key, or every key when absent.
     pub logical_key: Option<Vec<u8>>,
+    /// Maximum source-authenticated content length, or any length when absent.
+    pub maximum_content_bytes: Option<u64>,
     /// Includes descendants of `scope`; ignored when `scope` is absent.
     pub include_descendant_scopes: bool,
 }
 
 impl EventQueryFilter {
-    fn matches(&self, event: &StoredEvent) -> bool {
+    fn matches(&self, header: &EnvelopeHeader) -> bool {
         if self
             .publisher
-            .is_some_and(|publisher| event.header.stamp.dot.publisher != publisher)
+            .is_some_and(|publisher| header.stamp.dot.publisher != publisher)
         {
             return false;
         }
         if self
             .topic
             .as_ref()
-            .is_some_and(|topic| event.header.topic != *topic)
+            .is_some_and(|topic| header.topic != *topic)
         {
             return false;
         }
         if let Some(scope) = &self.scope {
             let matches = if self.include_descendant_scopes {
-                scope.contains(&event.header.scope)
+                scope.contains(&header.scope)
             } else {
-                event.header.scope == *scope
+                header.scope == *scope
             };
             if !matches {
                 return false;
@@ -2725,7 +2727,13 @@ impl EventQueryFilter {
         if self
             .logical_key
             .as_ref()
-            .is_some_and(|logical_key| event.header.logical_key != *logical_key)
+            .is_some_and(|logical_key| header.logical_key != *logical_key)
+        {
+            return false;
+        }
+        if self
+            .maximum_content_bytes
+            .is_some_and(|maximum| header.content_len > maximum)
         {
             return false;
         }
@@ -2738,6 +2746,8 @@ impl EventQueryFilter {
 pub struct EventCandidatePage {
     /// Matching accepted Events in durable acceptance order.
     pub events: Vec<StoredEvent>,
+    /// Exclusive upper bound for the accepted Event set in this read.
+    pub acceptance_frontier: u64,
     /// Last acceptance marker examined, or the input marker when no row was examined.
     pub scanned_through: u64,
     /// Whether an accepted row exists after `scanned_through`, independent of matches.
@@ -5337,6 +5347,14 @@ pub struct Store {
     live: AtomicBool,
     blob_depot_lock: std::sync::RwLock<()>,
     blob_completion_authority: std::sync::Arc<()>,
+    blob_upload_publication_keys:
+        std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
+    blob_operation_publication_keys:
+        std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
+    #[cfg(test)]
+    blob_upload_publication_scans: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    blob_operation_publication_scans: std::sync::atomic::AtomicU64,
     blob_depot_owner_token: [u8; 32],
     blob_depot_owner_binding: [u8; 32],
     #[cfg(test)]
@@ -6720,6 +6738,12 @@ impl Store {
             live: AtomicBool::new(true),
             blob_depot_lock: std::sync::RwLock::new(()),
             blob_completion_authority: std::sync::Arc::new(()),
+            blob_upload_publication_keys: std::sync::Mutex::new(None),
+            blob_operation_publication_keys: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            blob_upload_publication_scans: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            blob_operation_publication_scans: std::sync::atomic::AtomicU64::new(0),
             blob_depot_owner_token,
             blob_depot_owner_binding,
             #[cfg(test)]
@@ -7091,6 +7115,12 @@ impl Store {
             live: _,
             blob_depot_lock: _,
             blob_completion_authority: _,
+            blob_upload_publication_keys: _,
+            blob_operation_publication_keys: _,
+            #[cfg(test)]
+                blob_upload_publication_scans: _,
+            #[cfg(test)]
+                blob_operation_publication_scans: _,
             blob_depot_owner_token: _,
             blob_depot_owner_binding: _,
             #[cfg(test)]
@@ -11323,8 +11353,8 @@ impl Store {
     /// Returns one bounded acceptance-ordered page of matching Event candidates.
     ///
     /// At most `scan_limit` accepted rows after `after_acceptance_marker` are
-    /// examined, even when the filter matches none of them. `scanned_through`
-    /// therefore advances by examined rows rather than returned rows, and
+    /// examined. `scanned_through` advances by examined rows rather than
+    /// returned rows, and
     /// `has_more` reports continuation independently of match count, within the
     /// exclusive `before_acceptance_marker` bound when present. Empty intervals
     /// leave `scanned_through` at the lower bound and have no continuation.
@@ -11357,6 +11387,9 @@ impl Store {
             .get(LAST_SEMANTIC_ACCEPTANCE_MARKER)?
             .map_or(0, |value| value.value());
         let mut page = EventCandidatePage {
+            acceptance_frontier: last_acceptance_marker
+                .checked_add(1)
+                .ok_or(StoreError::AcceptanceMarkerExhausted)?,
             scanned_through: after_acceptance_marker,
             ..EventCandidatePage::default()
         };
@@ -11385,22 +11418,24 @@ impl Store {
             if !custody::sender_row_live_read(&read, CustodyObjectKey::event(transfer_id))? {
                 continue;
             }
-            let Some(event) = load_event_from_read(&read, transfer_id)? else {
+            let Some(metadata) = load_event_metadata_from_read(&read, transfer_id)? else {
                 if custody::retired_event_read(&read, transfer_id)?.is_none() {
                     return Err(StoreError::SemanticInvariant(
-                        "Event acceptance-order index points to missing non-retired bytes",
+                        "Event acceptance-order index points to missing non-retired metadata",
                     ));
                 }
                 continue;
             };
+            if !filter.matches(&metadata.header) {
+                continue;
+            }
+            let event = load_event_from_metadata_read(&read, transfer_id, metadata)?;
             if event.acceptance_marker != marker {
                 return Err(StoreError::SemanticInvariant(
                     "Event acceptance-order index differs from its forward marker",
                 ));
             }
-            if filter.matches(&event) {
-                page.events.push(event);
-            }
+            page.events.push(event);
         }
         if visited < scan_limit && page.scanned_through < last_acceptance_marker {
             return Err(StoreError::SemanticInvariant(
@@ -15621,6 +15656,15 @@ fn decode_stored_event(
     acceptance_marker: u64,
 ) -> Result<StoredEvent, StoreError> {
     let metadata = decode_event_metadata(encoded)?;
+    stored_event_from_metadata(transfer_id, metadata, sealed, acceptance_marker)
+}
+
+fn stored_event_from_metadata(
+    transfer_id: EventTransferId,
+    metadata: EventMetadata,
+    sealed: Vec<u8>,
+    acceptance_marker: u64,
+) -> Result<StoredEvent, StoreError> {
     if metadata.transfer_id != transfer_id {
         return Err(StoreError::SemanticInvariant(
             "Event metadata transfer identity differs from its table key",
@@ -15641,10 +15685,10 @@ fn decode_stored_event(
     })
 }
 
-fn load_event_from_read(
+fn load_event_metadata_from_read(
     read: &redb::ReadTransaction,
     transfer_id: EventTransferId,
-) -> Result<Option<StoredEvent>, StoreError> {
+) -> Result<Option<EventMetadata>, StoreError> {
     let encoded = read
         .open_table(EVENTS)?
         .get(transfer_id.as_bytes().as_slice())?
@@ -15655,6 +15699,20 @@ fn load_event_from_read(
     if custody::retired_event_read(read, transfer_id)?.is_some() {
         return Ok(None);
     }
+    let metadata = decode_event_metadata(&encoded)?;
+    if metadata.transfer_id != transfer_id {
+        return Err(StoreError::SemanticInvariant(
+            "Event metadata transfer identity differs from its table key",
+        ));
+    }
+    Ok(Some(metadata))
+}
+
+fn load_event_from_metadata_read(
+    read: &redb::ReadTransaction,
+    transfer_id: EventTransferId,
+    metadata: EventMetadata,
+) -> Result<StoredEvent, StoreError> {
     let sealed = read
         .open_table(EVENT_BYTES)?
         .get(transfer_id.as_bytes().as_slice())?
@@ -15669,7 +15727,17 @@ fn load_event_from_read(
         .ok_or(StoreError::SemanticInvariant(
             "Event metadata is missing its acceptance marker",
         ))?;
-    decode_stored_event(transfer_id, &encoded, sealed, marker).map(Some)
+    stored_event_from_metadata(transfer_id, metadata, sealed, marker)
+}
+
+fn load_event_from_read(
+    read: &redb::ReadTransaction,
+    transfer_id: EventTransferId,
+) -> Result<Option<StoredEvent>, StoreError> {
+    let Some(metadata) = load_event_metadata_from_read(read, transfer_id)? else {
+        return Ok(None);
+    };
+    load_event_from_metadata_read(read, transfer_id, metadata).map(Some)
 }
 
 fn load_state_from_write(
@@ -30080,6 +30148,7 @@ mod tests {
                     topic: Some(event_topic()),
                     scope: Some(event_scope()),
                     logical_key: Some(b"alpha".to_vec()),
+                    maximum_content_bytes: None,
                     include_descendant_scopes: true,
                 },
                 0,
@@ -30276,6 +30345,80 @@ mod tests {
             store.query_event_candidates_with_policy(&policy, &filter, 0, Some(0), 0),
             Err(StoreError::EventPageLimitExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn event_candidate_query_checks_content_length_before_loading_bytes() {
+        let file = TestFile::new("event-candidate-query-content-bound");
+        let mut services = event_services(0x45);
+        let store = Store::open_for_mission(&file.0, services.authority).unwrap();
+        let publisher = services.publisher.identity();
+        let small_payload = [1u8];
+        let small = accept_event(
+            &store,
+            &mut services,
+            event_header(
+                publisher,
+                1,
+                1,
+                VersionVector::default(),
+                b"small",
+                &small_payload,
+                None,
+            ),
+            &small_payload,
+        );
+        let large_payload = [2u8; 32];
+        let large = accept_event(
+            &store,
+            &mut services,
+            event_header(
+                publisher,
+                2,
+                2,
+                VersionVector::default(),
+                b"large",
+                &large_payload,
+                None,
+            ),
+            &large_payload,
+        );
+        let policy = store.control_policy_snapshot().unwrap();
+
+        let write = store.database.begin_write().unwrap();
+        write
+            .open_table(EVENT_BYTES)
+            .unwrap()
+            .remove(large.transfer_id.as_bytes().as_slice())
+            .unwrap();
+        write.commit().unwrap();
+
+        let page = store
+            .query_event_candidates_with_policy(
+                &policy,
+                &EventQueryFilter {
+                    maximum_content_bytes: Some(1),
+                    ..EventQueryFilter::default()
+                },
+                0,
+                None,
+                2,
+            )
+            .expect("oversize content must be excluded before its bytes are loaded");
+        assert_eq!(page.events, vec![small]);
+        assert_eq!(page.scanned_through, 2);
+        assert!(!page.has_more);
+        assert!(
+            store
+                .query_event_candidates_with_policy(
+                    &policy,
+                    &EventQueryFilter::default(),
+                    0,
+                    None,
+                    2,
+                )
+                .is_err()
+        );
     }
 
     #[test]

@@ -37,11 +37,12 @@ use aster_transport_startup::btle::BtleAttemptSchedule;
 use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
+    blob_progress::{RunningBlobProgress, spawn_progress},
     config::{ConfigReason, ValidatedRuntimeConfig, ValidatedSystemdAgentConfig},
     credentials::{
         CredentialReason, StartupCredentials, load_startup_credentials, open_node_config,
     },
-    event_service::application_service_with_blobs,
+    event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
     lifecycle::{FailureReason, LifecycleState, ServiceStatus, credential_generation_hex},
     server::{BoundAgent, ServerStop},
@@ -527,6 +528,7 @@ where
 
 struct Generation {
     runtime: RunningAsterRuntime,
+    progress: RunningBlobProgress,
     stream_stop: tokio::sync::watch::Sender<bool>,
     server_stop: tokio::sync::watch::Sender<ServerStop>,
     server_task: JoinHandle<Result<(), crate::server::ServerError>>,
@@ -895,16 +897,24 @@ async fn start_prepared_generation(
     }
     let state_root = runtime.node().state_root().to_path_buf();
     let (stream_stop, stream_stop_receive) = tokio::sync::watch::channel(false);
-    let service = match application_service_with_blobs(
+    let progress = spawn_progress(
+        runtime.node().selected_events(),
+        runtime.node().selected_blobs(),
+        config.blob_progress(),
+    );
+    let progress_handle = Some(progress.handle());
+    let service = match application_service_with_blobs_and_progress(
         runtime.node().selected_events(),
         runtime.node().selected_blobs(),
         state_root,
         config.emission_policy(),
         credentials.generation(),
         stream_stop_receive,
+        progress_handle,
     ) {
         Ok(service) => service,
         Err(_) => {
+            progress.shutdown().await;
             rollback_runtime(runtime).await?;
             return Err(AgentRuntimeError::Listener(FailureReason::Startup));
         }
@@ -929,11 +939,13 @@ async fn start_prepared_generation(
         ))
     });
     let Some(server_task) = server_task else {
+        progress.shutdown().await;
         rollback_runtime(runtime).await?;
         return Ok(GenerationStartup::Cancelled);
     };
     let generation = Generation {
         runtime,
+        progress,
         stream_stop,
         server_stop,
         server_task,
@@ -943,7 +955,10 @@ async fn start_prepared_generation(
         return cancel_generation(generation).await;
     }
     if generation.server_task.is_finished() {
-        let Generation { runtime, .. } = generation;
+        let Generation {
+            runtime, progress, ..
+        } = generation;
+        progress.shutdown().await;
         rollback_runtime(runtime).await?;
         return Err(AgentRuntimeError::Listener(FailureReason::Startup));
     }
@@ -1241,6 +1256,7 @@ fn begin_retirement(generation: Generation, initial_stop: ServerStop) -> Retirem
     let task = tokio::spawn(async move {
         let Generation {
             runtime,
+            progress,
             stream_stop,
             server_stop,
             mut server_task,
@@ -1262,6 +1278,7 @@ fn begin_retirement(generation: Generation, initial_stop: ServerStop) -> Retirem
                 }
             }
         }
+        progress.shutdown().await;
         runtime.shutdown().await
     });
     RetirementSupervisor { force, task }
