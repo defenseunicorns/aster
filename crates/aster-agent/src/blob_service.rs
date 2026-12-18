@@ -887,38 +887,37 @@ fn internal(operation: PublicOperation) -> ConnectError {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     use std::{
         fs,
+        os::unix::fs::PermissionsExt as _,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    #[cfg(target_os = "linux")]
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
     use crate::api;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
     use aster_node::application::{
         BlobPublicationInspection, BlobPublicationPhase, BlobStreamPublicationId,
         MAX_SELECTED_BLOB_STREAM_BYTES,
     };
-    #[cfg(target_os = "linux")]
-    use aster_node::mission::UnprotectedReferenceMission;
-    #[cfg(target_os = "linux")]
-    use aster_node::{MutableSourceInterests, NodeApplication, NodeConfig, start_node};
+    #[cfg(unix)]
+    use aster_node::{
+        MutableSourceInterests, NodeApplication, NodeConfig, mission::UnprotectedReferenceMission,
+        start_node,
+    };
     use buffa::Message as _;
     use connectrpc::ErrorCode;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     static NEXT_STAGING_TEST: AtomicU64 = AtomicU64::new(0);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     struct StagingTestRoot(PathBuf);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     impl StagingTestRoot {
         fn new() -> Self {
             let sequence = NEXT_STAGING_TEST.fetch_add(1, Ordering::Relaxed);
@@ -932,7 +931,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     impl Drop for StagingTestRoot {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
@@ -1313,11 +1312,10 @@ mod tests {
         assert_eq!(crate::BLOB_RPC_FRAME_BYTES, 512 * 1024);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn lazy_read_reauthenticates_expiry_between_pages() {
+    async fn lazy_read_rechecks_node_admission_between_pages() {
         const TEST_PAGE_BYTES: usize = 4;
-        let ttl = std::time::Duration::from_secs(2);
         let fixture = StagingTestRoot::new();
         let state_root = fixture.0.join("state");
         fs::create_dir(&state_root).unwrap();
@@ -1353,19 +1351,15 @@ mod tests {
         let source_path = fixture.0.join("source.bin");
         fs::write(&source_path, vec![0x5c; TEST_PAGE_BYTES + 1]).unwrap();
         let publication = blobs
-            .publish_with_options(
+            .publish(
                 NodeBlobPublishRequest {
-                    operation_key: b"lazy-expiry".to_vec(),
+                    operation_key: b"lazy-admission".to_vec(),
                     topic: Topic::new("imagery.maps").unwrap(),
                     scope: Scope::new("mission/team/alpha").unwrap(),
                     priority: Priority::Routine,
                     media_type: None,
                     schema_id: Vec::new(),
                 },
-                BlobPublishOptions::finite_ttl_ms(
-                    u64::try_from(ttl.as_millis()).expect("test TTL fits u64"),
-                )
-                .unwrap(),
                 fs::File::open(source_path).unwrap(),
             )
             .await
@@ -1389,15 +1383,15 @@ mod tests {
         assert_eq!(first.chunk.len(), TEST_PAGE_BYTES);
         assert!(!first.complete);
 
-        tokio::time::sleep(ttl + std::time::Duration::from_millis(100)).await;
-        let expired = stream.next().await.unwrap().unwrap_err();
-        assert_eq!(expired.code, ErrorCode::NotFound);
-        assert_eq!(
-            expired.message.as_deref(),
-            Some("durable object expired or was retired")
-        );
-
+        // Close admission only after page one. The node's page tests cover
+        // expiry with an injected custody clock.
         node.shutdown().await.unwrap();
+        let stopped = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(stopped.code, ErrorCode::Unavailable);
+        assert_eq!(
+            stopped.message.as_deref(),
+            Some("service state is unavailable")
+        );
     }
 
     #[cfg(target_os = "linux")]

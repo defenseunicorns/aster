@@ -19,12 +19,3 @@ mesh-cli-process = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'package(aster-node) & binary(=mesh_cli)'
 test-group = 'mesh-cli-process'
-
-# Run these timing-sensitive CI tests without concurrent nextest tests.
-[[profile.ci.overrides]]
-filter = 'package(=aster-agent) & test(=blob_service::tests::lazy_read_reauthenticates_expiry_between_pages)'
-threads-required = "num-test-threads"
-
-[[profile.ci.overrides]]
-filter = 'package(=aster-agent) & binary(=real_node_connect) & test(=numbered_sdk_recovers_its_committed_result_across_restart)'
-threads-required = "num-test-threads"
