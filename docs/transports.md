@@ -92,7 +92,7 @@ internally. The `aster-node` runtime owns semantic-v9/profile-5 streaming.
 | Selected nearby Iroh discovery | Feature-gated Iroh mDNS lookup using an exact roster or mission-authenticated `--discover-lan`; each window is at most 30 seconds | Default off; upstream observations are not globally capped, so this is not a hostile-LAN or production discovery service |
 | Selected controlled Iroh relay | One operator-pinned HTTPS relay with explicit trust, alongside an initial direct locator or with IP disabled | No public/default relay selection; the relay is transport infrastructure rather than an Aster mission or payload-blind application relay |
 | Selected node and CLI | Networked Event, State, and Record reconciliation; semantic-v9/profile-5 checkpointed Blob streaming plus semantic-v7/v8 profile-4 compatibility; live and stopped Rust APIs; bounded application delivery; payload-blind Event relay; restart/idempotency; Unix zeroization | Reference provisioning; no physically qualified cross-transport failover, dynamic application-driven network interests, automatic Record merge, route-only Blob custody, finite State/Record TTL, public Blob lifecycle controls, generalized control administration, or production authorization |
-| Linux BlueZ Event evaluation | Fixed-locator Ring 1 uses one exact controller and provisioned peer per process, event-driven availability, deterministic Linux role, bounded retry, and one semantic-v9 ordered Event contact. A separate source-present rostered evaluator adds authenticated transient discovery, a dynamic listener PSM, bounded credential/candidate state, and the same one-peer Event boundary. The Linux `systemd-provider` composition additionally implements bounded automatic controller inventory, passive compatibility probing, sticky selection, and one operational rostered epoch for `Normal` policy. | The Debian source profile now presents an optional encrypted roster credential, admits Bluetooth sockets without raw/admin capabilities, and restricts the service user to the exact BlueZ methods used by the adapter. Discovery-secret HMAC pads, hash state, and intermediate digests use zeroize-on-drop storage with frozen byte vectors. Installed-package qualification remains open because stock `bluer` does not establish acknowledged cancellation-safe advertisement/discovery teardown or a bounded first D-Bus ingress queue. No physically validated cross-transport fallback, other data class, requirement credit, support claim, or production authorization is claimed. |
+| Linux BlueZ Event and Blob evaluation | Fixed-locator Ring 1 uses one exact controller and provisioned peer per process, event-driven availability, deterministic Linux role, bounded retry, and one semantic-v9 ordered Event contact. When both authenticated peers offer the framed capability, the same LE L2CAP CoC carries incremental Event turns and fragmented existing Profile 5 Blob records. The internal Blob fragment default is 16 KiB. A separate source-present rostered evaluator adds authenticated transient discovery, a dynamic listener PSM, bounded credential/candidate state, and the same one-peer boundary. The Linux `systemd-provider` composition additionally implements bounded automatic controller inventory, passive compatibility probing, sticky selection, and one operational rostered epoch for `Normal` policy. | Blob transport selection is internal and automatic. The Blob and Event commands, RPCs, status, Profile 5 frames, durable checkpoints, and resume semantics do not change. The Debian source profile now presents an optional encrypted roster credential, admits Bluetooth sockets without raw/admin capabilities, and restricts the service user to the exact BlueZ methods used by the adapter. Discovery-secret HMAC pads, hash state, and intermediate digests use zeroize-on-drop storage with frozen byte vectors. Installed-package qualification remains open because stock `bluer` does not establish acknowledged cancellation-safe advertisement/discovery teardown or a bounded first D-Bus ingress queue. No production support claim, requirement credit, or production authorization is claimed. |
 | Current semantic BTLE | MTU-aware link, unicast plus an advertisement primitive, disconnect handling, platform `BleRadio` seam | Selected-node integration; a shipped Android, iOS, Linux, or controller-specific radio driver; complete one-to-many profile |
 | LoRa, serial, file | The requirements and semantic design do not preclude them | No selected adapters ship |
 
@@ -313,11 +313,18 @@ admission, so an unadmitted or stalled connection cannot own the listener
 indefinitely. A remote-low direction is rejected without restarting the adapter;
 a missing or locally low receive direction remains a platform failure.
 
-This composition changes no semantic-v9 bytes and adds no new third-party
-package to the workspace lock graph. It advances no requirement credit.
-Installed-package execution and qualification, supported-hardware rows,
-physical qualification, and production authorization remain open; State,
-Record, and Blob over this automatic path are not claimed.
+This composition does not change existing Profile 5 or Event frame bytes, and
+it adds no new third-party package to the workspace lock graph. It adds an
+authenticated semantic-v9 BTLE capability offer and BTLE mux carrier records.
+It advances no requirement credit.
+When both authenticated peers offer the framed BTLE capability, the runtime
+can carry existing Profile 5 Blob records and incremental Event turns on one
+CoC. Transport selection remains internal. There is no Blob or Event command,
+RPC parameter, or status change. A disconnect keeps the current durable Blob
+checkpoint and a later eligible transport resumes from it. Installed-package
+execution and qualification, supported-hardware rows, physical qualification,
+production authorization, and State or Record over this automatic path remain
+open.
 
 The default driver policy permits an unknown probe-compatible controller to
 attempt operational activation as `Unqualified`. That means only that the
@@ -543,8 +550,10 @@ descending order:
   data/control pair, adapter-neutral registry and selector, bounded parallel
   segment verification, durable pack checkpoints, resume, and lifecycle
   promotion are implemented. The optional source-level Linux `BLE_L2CAP_V1`
-  registration begins unavailable and may carry an Event attempt only after
-  automatic operational activation under `Normal` policy. The Debian source
+  registration begins unavailable. After automatic operational activation
+  under `Normal` policy, it can carry an Event attempt. If both authenticated
+  peers offer the framed capability, the same contact can also carry Profile 5
+  Blob records and incremental Event turns. The Debian source
   profile now supplies the required credential/socket/D-Bus boundary. A disposable
   current-source run exercises the installed service identity, but installed-package
   execution and hardware qualification remain open. This does not yet establish

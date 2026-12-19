@@ -18,6 +18,10 @@ compatibility matrix format.
 
 ### Added
 
+- Carry existing Profile 5 Blob transfers and incremental Event turns on one
+  Linux BTLE CoC after mission authentication. Selection is internal and automatic. Blob and
+  Event commands, RPCs, status, checkpoints, and resume semantics do not
+  change. The internal Blob fragment default is 16 KiB.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
