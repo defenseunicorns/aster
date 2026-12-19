@@ -142,6 +142,7 @@ use crate::{
         SelectedEventBridgeApplyDisposition, SelectedEventBridgeConfig,
         SelectedEventBridgeDeliveryReceipt, SelectedEventBridgeRuntime,
     },
+    btle_mux::{BleL2capStreamV1Adapter, BtleMux, LocalRole as BtleMuxRole},
     contact::SelectedContact,
     control_admin::{SelectedControlCommand, SelectedControlHandle, admin_error},
     event_pages::{
@@ -175,7 +176,7 @@ use crate::{
         HybridMissionSession, MissionHandshakeReceipt, MissionPeerBinding, MissionPeerExpectation,
         MissionProvisioningError, MissionProvisioningOrigin, MissionSession, MissionSessionError,
         PreparedIdentityErasure, PreparedMissionErasure, ResumedSoftwareErasure,
-        SoftwareErasureError, SoftwareErasureTarget, SoftwareSecretArtifact,
+        SharedMissionCodec, SoftwareErasureError, SoftwareErasureTarget, SoftwareSecretArtifact,
         UnprotectedReferenceMission, initiate_over_contact_metered, initiate_over_iroh_metered,
         respond_over_contact_metered, respond_over_iroh_metered,
     },
@@ -4155,6 +4156,7 @@ struct RequestedEventGeneration {
 pub struct RunningAutomaticEventTransportHandle {
     coordinator: AutomaticEventTransportHandle,
     admission: Arc<TransportAdmission>,
+    durable_work: watch::Sender<u64>,
     lifecycle: Arc<StdMutex<()>>,
     route_authority: Arc<NodeEventRouteAuthority>,
     state: Arc<StdMutex<AutomaticEventRuntimeState>>,
@@ -4197,11 +4199,13 @@ impl RunningAutomaticEventTransportHandle {
     ) -> Self {
         let coordinator = AutomaticEventTransportHandle::new();
         coordinator.set_outbound_suspended(!outbound_enabled);
+        let (durable_work, _) = watch::channel(0);
         let lifecycle = Arc::clone(&ordered_contacts.lifecycle);
         let route_authority = Arc::clone(&ordered_contacts.route_authority);
         Self {
             coordinator,
             admission,
+            durable_work,
             lifecycle,
             route_authority,
             state: Arc::new(StdMutex::new(AutomaticEventRuntimeState::default())),
@@ -4414,9 +4418,14 @@ impl RunningAutomaticEventTransportHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.durable_generation = state.durable_generation.saturating_add(1);
+        self.durable_work.send_replace(state.durable_generation);
         if self.admission.is_open() {
             self.schedule_current_generation(&mut state);
         }
+    }
+
+    fn subscribe_durable_work(&self) -> watch::Receiver<u64> {
+        self.durable_work.subscribe()
     }
 
     fn retry_pending_capacity(&self) {
@@ -11110,12 +11119,39 @@ fn require_event_page_final_send(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn send_event_page_turn(
+    store: &Store,
+    contact: &SelectedContact,
+    mission: &mut HybridMissionSession,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    profiles: &V7TransferProfiles,
+    local_plan: &RuntimeLocalEventSendPlan,
+    exchanges: &mut CustodyExchangeSequence,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    send_event_page_turn_with_codec(
+        store,
+        contact,
+        &mut mission,
+        event_verifier,
+        lane,
+        profiles,
+        local_plan,
+        exchanges,
+        receipt,
+    )
+    .await
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "authenticated source, page batch authority, and wrapper inputs stay explicit"
 )]
 fn prepare_event_page_custody(
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     exchanges: &mut CustodyExchangeSequence,
     transfer_id: EventTransferId,
     state: EventTransferState,
@@ -11154,7 +11190,11 @@ fn prepare_event_page_custody(
     let exchange_id = exchanges.take()?;
     let claims = CustodyClaims::new(transfer, exchange_id, emission.revision, hop)
         .map_err(custody_claim_error)?;
-    let wrapper = mission.seal_custody_wrapper(&claims)?;
+    let wrapper = mission.try_with(|mission| {
+        mission
+            .seal_custody_wrapper(&claims)
+            .map_err(NodeError::from)
+    })?;
     Ok((
         ChangePageCustody {
             exchange_id,
@@ -11170,7 +11210,7 @@ fn prepare_event_page_custody(
 
 fn prepare_loaded_event_page_entries(
     store: &Store,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     exchanges: &mut CustodyExchangeSequence,
     loaded: Vec<LoadedEventPageEntry>,
 ) -> Result<PreparedEventPage, NodeError> {
@@ -13019,8 +13059,8 @@ struct PreparedReceivedPageEntry<'a> {
     sealed: &'a [u8],
 }
 
-struct ReceivedPageCustody<'a> {
-    mission: &'a mut HybridMissionSession,
+struct ReceivedPageCustody<'a, 'codec> {
+    mission: &'a mut EventMissionCodec<'codec>,
     expected_sender_policy_revision: u64,
     evidence: Option<&'a ChangePageCustody>,
 }
@@ -13031,7 +13071,7 @@ fn prepare_received_page_transfer(
     authority: EventReceiveAuthority<'_>,
     transfer_id: EventTransferId,
     sealed: &[u8],
-    custody: ReceivedPageCustody<'_>,
+    custody: ReceivedPageCustody<'_, '_>,
 ) -> Result<PreparedReceivedEvent, NodeError> {
     let route_verified = verifier.verify_event(sealed)?;
     if EventTransferId::new(route_verified.envelope_id()) != transfer_id {
@@ -13057,9 +13097,11 @@ fn prepare_received_page_transfer(
             )
             .map_err(custody_claim_error)?;
             let expected = CustodyExpectation::new(transfer, evidence.exchange_id);
-            let verified = custody
-                .mission
-                .open_custody_wrapper(&evidence.wrapper, expected)?;
+            let verified = custody.mission.try_with(|mission| {
+                mission
+                    .open_custody_wrapper(&evidence.wrapper, expected)
+                    .map_err(NodeError::from)
+            })?;
             if verified.policy_revision() != custody.expected_sender_policy_revision {
                 return Err(NodeError::Protocol(
                     "Event-page custody policy revision differs from the authenticated sender snapshot"
@@ -18742,6 +18784,9 @@ async fn run_node_actor_inner(
                         let custody_clock = custody_clock.clone();
                         let event_route_cache = event_route_cache.clone();
                         let event_inserted = Arc::new(AtomicBool::new(false));
+                        let durable_work = automatic_event_transports
+                            .as_ref()
+                            .map(RunningAutomaticEventTransportHandle::subscribe_durable_work);
                         ordered_event_contacts.spawn(inherit_node_output(async move {
                             let OrderedEventContactCommand {
                                 role,
@@ -18774,18 +18819,19 @@ async fn run_node_actor_inner(
                                 let session = async {
                                     match role {
                                         OrderedEventContactRole::Initiator => {
-                                            sync_ordered_event_session(
+                                            sync_ordered_event_session_with_durable_work(
                                                 store,
                                                 contact,
                                                 credentials,
                                                 peer,
                                                 policy_lock,
                                                 MutableSourceInterests::default(),
+                                                durable_work,
                                             )
                                             .await
                                         }
                                         OrderedEventContactRole::Responder => {
-                                            serve_ordered_event_session(
+                                            serve_ordered_event_session_with_durable_work(
                                                 store,
                                                 contact,
                                                 credentials,
@@ -18793,6 +18839,7 @@ async fn run_node_actor_inner(
                                                 custody_clock,
                                                 policy_lock,
                                                 MutableSourceInterests::default(),
+                                                durable_work,
                                             )
                                             .await
                                         }
@@ -20935,6 +20982,7 @@ async fn sync_opened_iroh_session(
                         policy_lock,
                         event_bridge,
                         mutable_interests,
+                        durable_work: None,
                     },
                 )),
             ),
@@ -21404,11 +21452,11 @@ fn reconciliation_query_plaintext_bytes(query_len: usize) -> Result<usize, NodeE
 
 async fn defer_event_lane(
     connection: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     direction: EventDirection,
     receipt: &mut PeerReceipt,
 ) -> Result<(), NodeError> {
-    if request_mission_frame(
+    if request_event_mission_frame(
         connection,
         mission,
         Frame::EventLaneDeferred { direction },
@@ -21432,10 +21480,10 @@ fn record_event_lane_deferred(receipt: &mut PeerReceipt) -> Result<(), NodeError
     add_unscheduled_events(receipt, 1)
 }
 
-async fn sync_event_reconciliation_lane(
+async fn sync_event_reconciliation_lane_with_codec(
     store: &Store,
     connection: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_verifier: &mut ReferenceEnvelopeSealer,
     lane: DirectedEventLane<'_>,
     remote_emission: EmissionPolicySnapshot,
@@ -21448,18 +21496,20 @@ async fn sync_event_reconciliation_lane(
         direction,
     } = lane;
     event_guard.check(store)?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
+    let semantic_version = mission.semantic_version()?;
+    let semantic_v3 = semantic_version >= MIN_CUSTODY_SEMANTIC_VERSION;
+    let post_event_semantic = (supports_mutable_semantic(semantic_version)
         && !matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
+    .then_some(semantic_version);
     let allow_finite_ttl = semantic_v3 && contact_supports_finite_ttl();
+    let (peer, peer_route_commitments) = mission.peer_context()?;
     let inventory = match direction {
         EventDirection::ToSessionResponder => transfer_inventory_for_peer(
             store,
             event_guard.policy(),
             event_verifier,
-            mission.peer_observation().mission_id(),
-            mission.peer_route_grant_commitments(),
+            peer,
+            &peer_route_commitments,
             receiver_interest,
             allow_finite_ttl,
         )?,
@@ -21487,7 +21537,7 @@ async fn sync_event_reconciliation_lane(
             defer_event_lane(connection, mission, direction, receipt).await?;
             return Ok(EventReconciliationOutcome::Deferred);
         }
-        let response = request_mission_frame(
+        let response = request_event_mission_frame(
             connection,
             mission,
             Frame::InventoryQuery {
@@ -21531,7 +21581,7 @@ async fn sync_event_reconciliation_lane(
         defer_event_lane(connection, mission, direction, receipt).await?;
         return Ok(EventReconciliationOutcome::Deferred);
     }
-    if request_mission_frame(
+    if request_event_mission_frame(
         connection,
         mission,
         Frame::InventoryComplete { direction },
@@ -21564,11 +21614,11 @@ async fn sync_event_reconciliation_lane(
     loop {
         event_guard.check(store)?;
         let wire_budget = exchange_wire_budget(receipt)?;
-        let (complete, request_bytes, response_bytes) = respond_mission_frame(
+        let (complete, request_bytes, response_bytes) = respond_event_mission_frame(
             connection,
             mission,
             wire_budget,
-            |frame, _request_wire_len, _mission| match frame {
+            |frame, _request_wire_len| match frame {
                 Frame::DifferenceQuery {
                     direction: request_direction,
                     bytes: query,
@@ -21628,6 +21678,28 @@ async fn sync_event_reconciliation_lane(
             ),
         ))
     }
+}
+
+async fn sync_event_reconciliation_lane(
+    store: &Store,
+    connection: &dyn OrderedContact,
+    mission: &mut HybridMissionSession,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    remote_emission: EmissionPolicySnapshot,
+    receipt: &mut PeerReceipt,
+) -> Result<EventReconciliationOutcome, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    sync_event_reconciliation_lane_with_codec(
+        store,
+        connection,
+        &mut mission,
+        event_verifier,
+        lane,
+        remote_emission,
+        receipt,
+    )
+    .await
 }
 
 struct RuntimeLocalEventSendPlan {
@@ -22952,7 +23024,7 @@ impl SelectedEventReceiveTurn<'_> {
 async fn write_v7_event_turn_frame_checked<F>(
     turn: &mut SelectedEventSendTurn<'_>,
     store: &Store,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_guard: &EventLaneGuard,
     profiles: &V7TransferProfiles,
     direction: EventDirection,
@@ -22970,19 +23042,22 @@ where
         .negotiated
         .profile(LaneId::Event)
         .ok_or_else(|| NodeError::Protocol("Event lane has no negotiated profile".into()))?;
-    let plaintext = frame.encode_for_semantic_version(mission.semantic_version())?;
-    let expected_wire_bytes = plaintext
-        .len()
-        .checked_add(REFERENCE_SESSION_FRAME_OVERHEAD_BYTES)
-        .ok_or_else(|| NodeError::Protocol("protected Event frame length overflow".into()))?;
+    let (protected, expected_wire_bytes) = mission.try_with(|mission| {
+        let plaintext = frame.encode_for_semantic_version(mission.semantic_version())?;
+        let expected_wire_bytes = plaintext
+            .len()
+            .checked_add(REFERENCE_SESSION_FRAME_OVERHEAD_BYTES)
+            .ok_or_else(|| NodeError::Protocol("protected Event frame length overflow".into()))?;
+        let protected = mission.seal_profiled_application_frame(
+            profiles.digest,
+            LaneId::Event,
+            profile,
+            direction,
+            &plaintext,
+        )?;
+        Ok((protected, expected_wire_bytes))
+    })?;
     check_protected_frame_with_reserve(receipt, expected_wire_bytes, reserve)?;
-    let protected = mission.seal_profiled_application_frame(
-        profiles.digest,
-        LaneId::Event,
-        profile,
-        direction,
-        &plaintext,
-    )?;
     if protected.len() != expected_wire_bytes {
         return Err(NodeError::Protocol(
             "reference-session Event protection overhead changed".into(),
@@ -23007,7 +23082,7 @@ where
 async fn write_v7_event_turn_frame(
     turn: &mut SelectedEventSendTurn<'_>,
     store: &Store,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_guard: &EventLaneGuard,
     profiles: &V7TransferProfiles,
     direction: EventDirection,
@@ -23037,7 +23112,7 @@ async fn write_v7_event_turn_frame(
 async fn read_v7_event_turn_frame(
     turn: &mut SelectedEventReceiveTurn<'_>,
     store: &Store,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_guard: &EventLaneGuard,
     profiles: &V7TransferProfiles,
     direction: EventDirection,
@@ -23062,14 +23137,16 @@ async fn read_v7_event_turn_frame(
         .negotiated
         .profile(LaneId::Event)
         .ok_or_else(|| NodeError::Protocol("Event lane has no negotiated profile".into()))?;
-    let plaintext = mission.open_profiled_application_frame(
-        profiles.digest,
-        LaneId::Event,
-        profile,
-        direction,
-        &protected,
-    )?;
-    let frame = Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())?;
+    let frame = mission.try_with(|mission| {
+        let plaintext = mission.open_profiled_application_frame(
+            profiles.digest,
+            LaneId::Event,
+            profile,
+            direction,
+            &protected,
+        )?;
+        Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())
+    })?;
     account_inbound_protected_frame(receipt, protected.len())?;
     Ok(frame)
 }
@@ -23081,7 +23158,7 @@ async fn read_v7_event_turn_frame(
 async fn write_change_page<F>(
     turn: &mut SelectedEventSendTurn<'_>,
     store: &Store,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_guard: &EventLaneGuard,
     profiles: &V7TransferProfiles,
     direction: EventDirection,
@@ -23198,10 +23275,10 @@ fn revalidate_event_page_schedule(
     clippy::too_many_arguments,
     reason = "directional authorization, carrier, plan, and accounting inputs stay explicit"
 )]
-async fn send_event_page_turn(
+async fn send_event_page_turn_with_codec(
     store: &Store,
     contact: &SelectedContact,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_verifier: &mut ReferenceEnvelopeSealer,
     lane: DirectedEventLane<'_>,
     profiles: &V7TransferProfiles,
@@ -23259,8 +23336,7 @@ async fn send_event_page_turn(
     let mut turn =
         open_selected_event_send_turn(contact, event_turn_wire_budget(receipt, reserve)?).await?;
     let digest = schedule_digest(&built.scheduled);
-    let authenticated_peer = mission.peer_observation().mission_id();
-    let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
+    let (authenticated_peer, peer_route_commitments) = mission.peer_context()?;
     write_v7_event_turn_frame_checked(
         &mut turn,
         store,
@@ -23494,10 +23570,10 @@ async fn send_event_page_turn(
     clippy::too_many_arguments,
     reason = "directional authorization, carrier, plan, and accounting inputs stay explicit"
 )]
-async fn receive_event_page_turn(
+async fn receive_event_page_turn_with_codec(
     store: &Store,
     contact: &SelectedContact,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_verifier: &mut ReferenceEnvelopeSealer,
     lane: DirectedEventLane<'_>,
     profiles: &V7TransferProfiles,
@@ -23594,8 +23670,7 @@ async fn receive_event_page_turn(
         ));
     }
 
-    let authenticated_peer = mission.peer_observation().mission_id();
-    let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
+    let (authenticated_peer, peer_route_commitments) = mission.peer_context()?;
     let mut consumed = 0usize;
     let mut page_count = 0usize;
     loop {
@@ -23780,6 +23855,37 @@ async fn receive_event_page_turn(
         .checked_add(1)
         .ok_or_else(|| NodeError::Protocol("Event uni-turn receive count overflow".into()))?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_event_page_turn(
+    store: &Store,
+    contact: &SelectedContact,
+    mission: &mut HybridMissionSession,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    profiles: &V7TransferProfiles,
+    remote_plan: &EventTurnPlanV1,
+    limits: EventPageScheduleLimits,
+    authenticated_missing: &[EventTransferId],
+    expected_sender_policy_revision: u64,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    receive_event_page_turn_with_codec(
+        store,
+        contact,
+        &mut mission,
+        event_verifier,
+        lane,
+        profiles,
+        remote_plan,
+        limits,
+        authenticated_missing,
+        expected_sender_policy_revision,
+        receipt,
+    )
+    .await
 }
 
 struct EventTransferLaneContext<'io, 'lane> {
@@ -25435,6 +25541,16 @@ async fn sync_blob_interests(
     local_interest: &BlobInterest,
     receipt: &mut PeerReceipt,
 ) -> Result<BlobInterest, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    sync_blob_interests_with_codec(connection, &mut mission, local_interest, receipt).await
+}
+
+async fn sync_blob_interests_with_codec(
+    connection: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
+    local_interest: &BlobInterest,
+    receipt: &mut PeerReceipt,
+) -> Result<BlobInterest, NodeError> {
     if !exchange_preserves_reserve(
         receipt,
         BLOB_INTEREST_PLAINTEXT_MAX_BYTES,
@@ -25446,7 +25562,7 @@ async fn sync_blob_interests(
             "contact lacks the reserved Blob stream capacity".into(),
         ));
     }
-    let response = request_mission_frame(
+    let response = request_event_mission_frame(
         connection,
         mission,
         Frame::BlobInterest(local_interest.clone()),
@@ -26638,7 +26754,11 @@ async fn serve_selected_event_bridge(
 struct V7TransferProfiles {
     negotiated: NegotiatedTransferProfiles,
     digest: [u8; 32],
+    btle_framed_v1: bool,
 }
+
+const BTLE_FRAMED_PROFILE_LANE: u16 = 6;
+const BTLE_FRAMED_PROFILE_V1: u16 = 2;
 
 fn record_v7_transfer_profiles(receipt: &mut PeerReceipt, profiles: &V7TransferProfiles) {
     receipt.transfer_profile_digest = Some(profiles.digest);
@@ -26699,14 +26819,53 @@ fn record_local_event_plan(
 }
 
 fn local_transfer_profile_offer(
+    contact: &dyn OrderedContact,
     semantic_version: u16,
 ) -> Result<TransferProfileOfferV1, NodeError> {
     #[cfg(test)]
     if let Ok(Some(offer)) = TEST_TRANSFER_PROFILE_OFFER.try_with(|offer| offer.borrow().clone()) {
+        return add_local_btle_framed_offer(contact, semantic_version, offer);
+    }
+    let offer = TransferProfileOfferV1::for_semantic_version(semantic_version)
+        .map_err(|error| NodeError::Protocol(error.to_string()))?;
+    add_local_btle_framed_offer(contact, semantic_version, offer)
+}
+
+fn add_local_btle_framed_offer(
+    contact: &dyn OrderedContact,
+    semantic_version: u16,
+    offer: TransferProfileOfferV1,
+) -> Result<TransferProfileOfferV1, NodeError> {
+    if semantic_version < SEMANTIC_PROTOCOL_V9 {
+        if offer.raw_lane_contains(BTLE_FRAMED_PROFILE_LANE, BTLE_FRAMED_PROFILE_V1) {
+            return Err(NodeError::Protocol(
+                "BTLE framed profile requires semantic protocol v9".into(),
+            ));
+        }
         return Ok(offer);
     }
-    TransferProfileOfferV1::for_semantic_version(semantic_version)
+    if contact.framed_capabilities().is_none() {
+        if offer.raw_lane_contains(BTLE_FRAMED_PROFILE_LANE, BTLE_FRAMED_PROFILE_V1) {
+            return Err(NodeError::Protocol(
+                "BTLE framed profile requires a capable ordered contact".into(),
+            ));
+        }
+        return Ok(offer);
+    }
+    if offer.raw_lane_contains(BTLE_FRAMED_PROFILE_LANE, BTLE_FRAMED_PROFILE_V1) {
+        return Ok(offer);
+    }
+    offer
+        .with_raw_noncritical_lane(BTLE_FRAMED_PROFILE_LANE, vec![BTLE_FRAMED_PROFILE_V1])
         .map_err(|error| NodeError::Protocol(error.to_string()))
+}
+
+fn authenticated_btle_framed_v1(
+    initiator: &TransferProfileOfferV1,
+    responder: &TransferProfileOfferV1,
+) -> bool {
+    initiator.raw_lane_contains(BTLE_FRAMED_PROFILE_LANE, BTLE_FRAMED_PROFILE_V1)
+        && responder.raw_lane_contains(BTLE_FRAMED_PROFILE_LANE, BTLE_FRAMED_PROFILE_V1)
 }
 
 async fn sync_transfer_profiles(
@@ -26717,7 +26876,7 @@ async fn sync_transfer_profiles(
     if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
         return Ok(None);
     }
-    let initiator = local_transfer_profile_offer(mission.semantic_version())?;
+    let initiator = local_transfer_profile_offer(contact, mission.semantic_version())?;
     require_contact_frame_initiation()?;
     let wire_budget = exchange_wire_budget(receipt)?;
     let protected_request = mission.seal_transfer_profile_offer(&initiator)?;
@@ -26751,7 +26910,12 @@ async fn sync_transfer_profiles(
     )
     .map_err(|error| NodeError::Protocol(error.to_string()))?;
     let digest = transfer_profile_digest(&initiator, &responder, &negotiated);
-    let profiles = V7TransferProfiles { negotiated, digest };
+    let btle_framed_v1 = authenticated_btle_framed_v1(&initiator, &responder);
+    let profiles = V7TransferProfiles {
+        negotiated,
+        digest,
+        btle_framed_v1,
+    };
     record_v7_transfer_profiles(receipt, &profiles);
     Ok(Some(profiles))
 }
@@ -26764,8 +26928,7 @@ async fn serve_transfer_profiles(
     if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
         return Ok(None);
     }
-    let responder = TransferProfileOfferV1::for_semantic_version(mission.semantic_version())
-        .map_err(|error| NodeError::Protocol(error.to_string()))?;
+    let responder = local_transfer_profile_offer(contact, mission.semantic_version())?;
     let wire_budget = exchange_wire_budget(receipt)?;
     let mut application_error = None;
     let mut initiator = None;
@@ -26829,7 +26992,12 @@ async fn serve_transfer_profiles(
     )
     .map_err(|error| NodeError::Protocol(error.to_string()))?;
     let digest = transfer_profile_digest(&initiator, &responder, &negotiated);
-    let profiles = V7TransferProfiles { negotiated, digest };
+    let btle_framed_v1 = authenticated_btle_framed_v1(&initiator, &responder);
+    let profiles = V7TransferProfiles {
+        negotiated,
+        digest,
+        btle_framed_v1,
+    };
     record_v7_transfer_profiles(receipt, &profiles);
     Ok(Some(profiles))
 }
@@ -27069,37 +27237,33 @@ fn settle_blob_stream_cursor(
     }
 }
 
-struct Profile5BlobSendDirection<'a> {
-    store: Arc<Store>,
-    connection: &'a aster_iroh::Connection,
-    profiles: &'a V7TransferProfiles,
-    guard: &'a EventLaneGuard,
-    peer_interest: &'a BlobInterest,
+struct PreparedProfile5BlobSend {
+    peer: NodeId,
     direction: EventDirection,
+    expected_cursor: Option<[u8; 32]>,
+    source: blob_stream::CanonicalBlobSendSource,
+    nonce: [u8; 32],
 }
 
-async fn send_profile5_blob_direction(
-    context: Profile5BlobSendDirection<'_>,
-    mission: &mut HybridMissionSession,
+#[allow(clippy::too_many_arguments)]
+async fn prepare_profile5_blob_send(
+    store: &Arc<Store>,
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
+    guard: &EventLaneGuard,
     verifier: &mut ReferenceEnvelopeSealer,
+    peer_interest: &BlobInterest,
+    direction: EventDirection,
     receipt: &mut PeerReceipt,
-) -> Result<(), NodeError> {
-    let Profile5BlobSendDirection {
-        store,
-        connection,
-        profiles,
-        guard,
-        peer_interest,
-        direction,
-    } = context;
-    guard.check(&store)?;
-    let peer = mission.peer_observation().mission_id();
+) -> Result<Option<PreparedProfile5BlobSend>, NodeError> {
+    guard.check(store)?;
+    let (peer, route_commitments) = mission.peer_context()?;
     let selected = next_canonical_blob_publication(
-        &store,
+        store,
         guard.policy(),
         verifier,
         peer,
-        mission.peer_route_grant_commitments(),
+        &route_commitments,
         peer_interest,
         direction,
     )?;
@@ -27108,7 +27272,7 @@ async fn send_profile5_blob_direction(
     if let Some(nonce) = attempt_nonce.as_mut() {
         getrandom::fill(nonce).map_err(|error| blob_stream_error("Blob stream nonce", error))?;
     }
-    let source = match publication.as_ref() {
+    let source = match publication {
         Some(publication) => Some(BlobStreamSourceOfferV1 {
             transfer_id: *publication.publication().as_bytes(),
             topic: publication.topic().clone(),
@@ -27127,8 +27291,8 @@ async fn send_profile5_blob_direction(
         }),
         None => None,
     };
-    let response = request_mission_frame(
-        connection,
+    let response = request_event_mission_frame(
+        contact,
         mission,
         Frame::BlobStreamPlan {
             direction,
@@ -27158,7 +27322,7 @@ async fn send_profile5_blob_direction(
     }) = selected
     else {
         return if acknowledged_nonce.is_none() {
-            Ok(())
+            Ok(None)
         } else {
             Err(NodeError::Protocol(
                 "peer accepted an absent Blob stream offer".into(),
@@ -27167,62 +27331,65 @@ async fn send_profile5_blob_direction(
     };
     let nonce = attempt_nonce.expect("publication has attempt nonce");
     if acknowledged_nonce.is_none() {
-        // A bounded decline discloses no SOURCE bytes and is not settlement.
-        // Retain the cursor so a later contact with matching authenticated
-        // interest can schedule the publication.
-        return Ok(());
+        return Ok(None);
     }
     if acknowledged_nonce != Some(nonce) {
         return Err(NodeError::Protocol(
             "Blob stream plan acknowledgement changed the attempt nonce".into(),
         ));
     }
-    guard.check(&store)?;
-    // Keep the profile-5 state machine off the contact worker's stack. Debug
-    // builds on smaller-stack targets still retain scoped cancellation inside
-    // the boxed operation.
-    let transport = blob_stream::select_production_stream_transport(connection.clone())
-        .map_err(profile5_blob_network_error)?;
-    let report = Box::pin(blob_stream::send_canonical_blob_profile5(
-        transport.as_ref(),
-        Arc::clone(&store),
-        guard.policy(),
-        &source,
-        mission,
-        profiles.digest,
-        direction,
-        nonce,
-    ))
-    .await
-    .map_err(profile5_blob_network_error)?;
-    record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Sent)?;
-    settle_blob_stream_cursor(
-        &store,
+    Ok(Some(PreparedProfile5BlobSend {
         peer,
         direction,
         expected_cursor,
-        source.publication(),
+        source,
+        nonce,
+    }))
+}
+
+fn complete_profile5_blob_send(
+    store: &Store,
+    guard: &EventLaneGuard,
+    prepared: &PreparedProfile5BlobSend,
+    report: &blob_stream::BlobNetworkReport,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    record_blob_stream_report(receipt, report, BlobStreamReportDirection::Sent)?;
+    settle_blob_stream_cursor(
+        store,
+        prepared.peer,
+        prepared.direction,
+        prepared.expected_cursor,
+        prepared.source.publication(),
     )?;
-    guard.check(&store)
+    guard.check(store)
+}
+
+struct AcceptedProfile5BlobReceive {
+    nonce: [u8; 32],
+    source: BlobStreamSourceOfferV1,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn receive_profile5_blob_direction(
-    store: Arc<Store>,
-    connection: &aster_iroh::Connection,
-    mission: &mut HybridMissionSession,
-    profiles: &V7TransferProfiles,
+async fn accept_profile5_blob_receive<F>(
+    store: &Arc<Store>,
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
     guard: &EventLaneGuard,
     verifier: &mut ReferenceEnvelopeSealer,
     local_interest: &BlobInterest,
     direction: EventDirection,
     receipt: &mut PeerReceipt,
-) -> Result<(), NodeError> {
-    guard.check(&store)?;
+    prearm: F,
+) -> Result<Option<AcceptedProfile5BlobReceive>, NodeError>
+where
+    F: FnOnce() -> Result<(), NodeError> + Send,
+{
+    guard.check(store)?;
     let mut accepted = None;
     let wire_budget = exchange_wire_budget(receipt)?;
     let (complete, request_bytes, response_bytes) =
-        respond_mission_frame(connection, mission, wire_budget, |frame, _, _mission| {
+        respond_event_mission_frame(contact, mission, wire_budget, |frame, _| {
             let Frame::BlobStreamPlan {
                 direction: offered_direction,
                 attempt_nonce,
@@ -27246,7 +27413,8 @@ async fn receive_profile5_blob_direction(
                             .blob_receive_policy
                             .admits(&source.topic, &source.scope)
                     {
-                        accepted = Some((nonce, source));
+                        prearm()?;
+                        accepted = Some(AcceptedProfile5BlobReceive { nonce, source });
                         Some(nonce)
                     } else {
                         None
@@ -27273,31 +27441,123 @@ async fn receive_profile5_blob_direction(
             "Blob stream plan exchange did not complete".into(),
         ));
     }
-    let Some((nonce, source)) = accepted else {
-        return Ok(());
+    let Some(accepted) = accepted else {
+        return Ok(None);
     };
     local_interest
-        .selector(&source.topic, &source.scope)
-        .filter(|selector| selector.epoch() == source.key_epoch)
+        .selector(&accepted.source.topic, &accepted.source.scope)
+        .filter(|selector| selector.epoch() == accepted.source.key_epoch)
         .ok_or_else(|| NodeError::Protocol("accepted Blob offer lost local interest".into()))?;
-    let peer = mission.peer_observation().mission_id();
+    let (peer, route_commitments) = mission.peer_context()?;
     if !verifier.peer_can_route(
         peer,
-        mission.peer_route_grant_commitments(),
-        &source.scope,
-        source.key_epoch,
+        &route_commitments,
+        &accepted.source.scope,
+        accepted.source.key_epoch,
     ) || !verifier.peer_can_open_blob_content(
         peer,
-        mission.peer_route_grant_commitments(),
-        &source.scope,
-        &source.topic,
-        source.key_epoch,
-        &source.content_proof,
+        &route_commitments,
+        &accepted.source.scope,
+        &accepted.source.topic,
+        accepted.source.key_epoch,
+        &accepted.source.content_proof,
     ) {
         return Err(NodeError::Protocol(
             "authenticated peer lacks the offered Blob route/content grant".into(),
         ));
     }
+    Ok(Some(accepted))
+}
+
+struct Profile5BlobSendDirection<'a> {
+    store: Arc<Store>,
+    connection: &'a aster_iroh::Connection,
+    profiles: &'a V7TransferProfiles,
+    guard: &'a EventLaneGuard,
+    peer_interest: &'a BlobInterest,
+    direction: EventDirection,
+}
+
+async fn send_profile5_blob_direction(
+    context: Profile5BlobSendDirection<'_>,
+    mission: &mut HybridMissionSession,
+    verifier: &mut ReferenceEnvelopeSealer,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let Profile5BlobSendDirection {
+        store,
+        connection,
+        profiles,
+        guard,
+        peer_interest,
+        direction,
+    } = context;
+    let Some(prepared) = ({
+        let mut mission = EventMissionCodec::Borrowed(mission);
+        prepare_profile5_blob_send(
+            &store,
+            connection,
+            &mut mission,
+            guard,
+            verifier,
+            peer_interest,
+            direction,
+            receipt,
+        )
+        .await?
+    }) else {
+        return Ok(());
+    };
+    guard.check(&store)?;
+    // Keep the profile-5 state machine off the contact worker's stack. Debug
+    // builds on smaller-stack targets still retain scoped cancellation inside
+    // the boxed operation.
+    let transport = blob_stream::select_production_stream_transport(connection.clone())
+        .map_err(profile5_blob_network_error)?;
+    let report = Box::pin(blob_stream::send_canonical_blob_profile5(
+        transport.as_ref(),
+        Arc::clone(&store),
+        guard.policy(),
+        &prepared.source,
+        mission,
+        profiles.digest,
+        direction,
+        prepared.nonce,
+    ))
+    .await
+    .map_err(profile5_blob_network_error)?;
+    complete_profile5_blob_send(&store, guard, &prepared, &report, receipt)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_profile5_blob_direction(
+    store: Arc<Store>,
+    connection: &aster_iroh::Connection,
+    mission: &mut HybridMissionSession,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    verifier: &mut ReferenceEnvelopeSealer,
+    local_interest: &BlobInterest,
+    direction: EventDirection,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let Some(accepted) = ({
+        let mut mission = EventMissionCodec::Borrowed(mission);
+        accept_profile5_blob_receive(
+            &store,
+            connection,
+            &mut mission,
+            guard,
+            verifier,
+            local_interest,
+            direction,
+            receipt,
+            || Ok(()),
+        )
+        .await?
+    }) else {
+        return Ok(());
+    };
     guard.check(&store)?;
     let transport = blob_stream::select_production_stream_transport(connection.clone())
         .map_err(profile5_blob_network_error)?;
@@ -27309,8 +27569,8 @@ async fn receive_profile5_blob_direction(
         mission,
         profiles.digest,
         direction,
-        nonce,
-        &source,
+        accepted.nonce,
+        &accepted.source,
     ))
     .await
     .map_err(profile5_blob_network_error)?;
@@ -27439,9 +27699,269 @@ async fn serve_profile5_blob_lane_if_selected(
     Ok(())
 }
 
-async fn sync_event_turn_plans(
+#[allow(clippy::too_many_arguments)]
+async fn send_btle_profile5_blob_direction(
+    store: Arc<Store>,
     contact: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
+    transport: Arc<BleL2capStreamV1Adapter>,
+    mux: &BtleMux,
+    role: BtleMuxRole,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    verifier: &mut ReferenceEnvelopeSealer,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    durable_work: &mut Option<watch::Receiver<u64>>,
+    peer_interest: &BlobInterest,
+    direction: EventDirection,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let Some(prepared) = ({
+        let mut mission = EventMissionCodec::Shared(mission);
+        prepare_profile5_blob_send(
+            &store,
+            contact,
+            &mut mission,
+            guard,
+            verifier,
+            peer_interest,
+            direction,
+            receipt,
+        )
+        .await?
+    }) else {
+        return Ok(());
+    };
+    guard.check(&store)?;
+    let report = await_btle_blob_with_events(
+        Box::pin(blob_stream::send_canonical_blob_profile5_shared(
+            transport.as_ref(),
+            Arc::clone(&store),
+            guard.policy(),
+            &prepared.source,
+            mission.clone(),
+            profiles.digest,
+            direction,
+            prepared.nonce,
+        )),
+        role,
+        &store,
+        mux,
+        mission,
+        profiles,
+        guard,
+        event_verifier,
+        retained,
+        durable_work,
+        receipt,
+    )
+    .await?;
+    complete_profile5_blob_send(&store, guard, &prepared, &report, receipt)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_btle_profile5_blob_direction(
+    store: Arc<Store>,
+    contact: &dyn OrderedContact,
+    transport: Arc<BleL2capStreamV1Adapter>,
+    mux: &BtleMux,
+    role: BtleMuxRole,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    verifier: &mut ReferenceEnvelopeSealer,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    durable_work: &mut Option<watch::Receiver<u64>>,
+    local_interest: &BlobInterest,
+    direction: EventDirection,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let Some(accepted) = ({
+        let mut mission = EventMissionCodec::Shared(mission);
+        accept_profile5_blob_receive(
+            &store,
+            contact,
+            &mut mission,
+            guard,
+            verifier,
+            local_interest,
+            direction,
+            receipt,
+            || {
+                transport.prearm_receive_attempt()?;
+                Ok(())
+            },
+        )
+        .await?
+    }) else {
+        return Ok(());
+    };
+    guard.check(&store)?;
+    let report = await_btle_blob_with_events(
+        Box::pin(blob_stream::receive_canonical_blob_profile5_shared(
+            transport.as_ref(),
+            Arc::clone(&store),
+            guard.policy(),
+            verifier,
+            mission.clone(),
+            profiles.digest,
+            direction,
+            accepted.nonce,
+            &accepted.source,
+        )),
+        role,
+        &store,
+        mux,
+        mission,
+        profiles,
+        guard,
+        event_verifier,
+        retained,
+        durable_work,
+        receipt,
+    )
+    .await?;
+    record_blob_stream_report(receipt, &report, BlobStreamReportDirection::Received)?;
+    guard.check(&store)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sync_btle_profile5_blob_lane(
+    store: Arc<Store>,
+    contact: &dyn OrderedContact,
+    transport: Arc<BleL2capStreamV1Adapter>,
+    mux: &BtleMux,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    mut verifier: ReferenceEnvelopeSealer,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    durable_work: &mut Option<watch::Receiver<u64>>,
+    send_enabled: bool,
+    receive_enabled: bool,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let local_interest = protected_blob_interest(&store, &verifier, true)?;
+    let peer_interest = {
+        let mut mission = EventMissionCodec::Shared(mission);
+        sync_blob_interests_with_codec(contact, &mut mission, &local_interest, receipt).await?
+    };
+    if send_enabled {
+        send_btle_profile5_blob_direction(
+            Arc::clone(&store),
+            contact,
+            Arc::clone(&transport),
+            mux,
+            BtleMuxRole::Initiator,
+            mission,
+            profiles,
+            guard,
+            &mut verifier,
+            event_verifier,
+            retained,
+            durable_work,
+            &peer_interest,
+            EventDirection::ToSessionResponder,
+            receipt,
+        )
+        .await?;
+    }
+    if receive_enabled {
+        receive_btle_profile5_blob_direction(
+            store,
+            contact,
+            transport,
+            mux,
+            BtleMuxRole::Initiator,
+            mission,
+            profiles,
+            guard,
+            &mut verifier,
+            event_verifier,
+            retained,
+            durable_work,
+            &local_interest,
+            EventDirection::ToSessionInitiator,
+            receipt,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_btle_profile5_blob_lane(
+    store: Arc<Store>,
+    contact: &dyn OrderedContact,
+    transport: Arc<BleL2capStreamV1Adapter>,
+    mux: &BtleMux,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    mut verifier: ReferenceEnvelopeSealer,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    durable_work: &mut Option<watch::Receiver<u64>>,
+    receive_enabled: bool,
+    send_enabled: bool,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    let local_interest = protected_blob_interest(&store, &verifier, true)?;
+    let peer_interest = {
+        let mut mission = EventMissionCodec::Shared(mission);
+        serve_blob_interests_with_codec(contact, &mut mission, &local_interest, receipt).await?
+    };
+    if receive_enabled {
+        receive_btle_profile5_blob_direction(
+            Arc::clone(&store),
+            contact,
+            Arc::clone(&transport),
+            mux,
+            BtleMuxRole::Responder,
+            mission,
+            profiles,
+            guard,
+            &mut verifier,
+            event_verifier,
+            retained,
+            durable_work,
+            &local_interest,
+            EventDirection::ToSessionResponder,
+            receipt,
+        )
+        .await
+        .map_err(|error| blob_stream_error("profile-5 responder receive phase", error))?;
+    }
+    if send_enabled {
+        send_btle_profile5_blob_direction(
+            store,
+            contact,
+            transport,
+            mux,
+            BtleMuxRole::Responder,
+            mission,
+            profiles,
+            guard,
+            &mut verifier,
+            event_verifier,
+            retained,
+            durable_work,
+            &peer_interest,
+            EventDirection::ToSessionInitiator,
+            receipt,
+        )
+        .await
+        .map_err(|error| blob_stream_error("profile-5 responder send phase", error))?;
+    }
+    Ok(())
+}
+
+async fn sync_event_turn_plans_with_codec(
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
     profiles: &V7TransferProfiles,
     local_plan: EventTurnPlanV1,
     receipt: &mut PeerReceipt,
@@ -27451,15 +27971,19 @@ async fn sync_event_turn_plans(
         .negotiated
         .profile(LaneId::Event)
         .ok_or_else(|| NodeError::Protocol("Event lane has no negotiated profile".into()))?;
-    let plaintext =
-        Frame::EventTurnPlan(local_plan).encode_for_semantic_version(mission.semantic_version())?;
-    let protected_request = mission.seal_profiled_application_frame(
-        profiles.digest,
-        LaneId::Event,
-        profile,
-        EventDirection::ToSessionResponder,
-        &plaintext,
-    )?;
+    let protected_request = mission.try_with(|mission| {
+        let plaintext = Frame::EventTurnPlan(local_plan)
+            .encode_for_semantic_version(mission.semantic_version())?;
+        mission
+            .seal_profiled_application_frame(
+                profiles.digest,
+                LaneId::Event,
+                profile,
+                EventDirection::ToSessionResponder,
+                &plaintext,
+            )
+            .map_err(NodeError::from)
+    })?;
     let wire_budget = exchange_wire_budget(receipt)?;
     let mut preflight_error = None;
     let protected_response_result = contact
@@ -27482,14 +28006,16 @@ async fn sync_event_turn_plans(
         return Err(error);
     }
     let protected_response = protected_response_result?;
-    let plaintext = mission.open_profiled_application_frame(
-        profiles.digest,
-        LaneId::Event,
-        profile,
-        EventDirection::ToSessionInitiator,
-        &protected_response,
-    )?;
-    let response = Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())?;
+    let response = mission.try_with(|mission| {
+        let plaintext = mission.open_profiled_application_frame(
+            profiles.digest,
+            LaneId::Event,
+            profile,
+            EventDirection::ToSessionInitiator,
+            &protected_response,
+        )?;
+        Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())
+    })?;
     account(receipt, protected_request.len(), protected_response.len())?;
     match response {
         Frame::EventTurnPlan(plan) => Ok(plan),
@@ -27499,9 +28025,20 @@ async fn sync_event_turn_plans(
     }
 }
 
-async fn serve_event_turn_plans(
+async fn sync_event_turn_plans(
     contact: &dyn OrderedContact,
     mission: &mut HybridMissionSession,
+    profiles: &V7TransferProfiles,
+    local_plan: EventTurnPlanV1,
+    receipt: &mut PeerReceipt,
+) -> Result<EventTurnPlanV1, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    sync_event_turn_plans_with_codec(contact, &mut mission, profiles, local_plan, receipt).await
+}
+
+async fn serve_event_turn_plans_with_codec(
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
     profiles: &V7TransferProfiles,
     local_plan: EventTurnPlanV1,
     receipt: &mut PeerReceipt,
@@ -27523,7 +28060,7 @@ async fn serve_event_turn_plans(
                     ContactError::new(ContactErrorKind::Protocol, "live emission policy changed")
                 })?;
                 request_len = Some(protected_request.len());
-                let handled = (|| -> Result<Vec<u8>, NodeError> {
+                let handled = mission.try_with(|mission| {
                     let plaintext = mission.open_profiled_application_frame(
                         profiles.digest,
                         LaneId::Event,
@@ -27553,7 +28090,7 @@ async fn serve_event_turn_plans(
                     require_contact_policy_current()?;
                     response_len = Some(protected_response.len());
                     Ok(protected_response)
-                })();
+                });
                 match handled {
                     Ok(response) => Ok((response, true)),
                     Err(error) => {
@@ -27585,6 +28122,525 @@ async fn serve_event_turn_plans(
     remote_plan.ok_or_else(|| NodeError::Protocol("remote Event turn plan disappeared".into()))
 }
 
+async fn serve_event_turn_plans(
+    contact: &dyn OrderedContact,
+    mission: &mut HybridMissionSession,
+    profiles: &V7TransferProfiles,
+    local_plan: EventTurnPlanV1,
+    receipt: &mut PeerReceipt,
+) -> Result<EventTurnPlanV1, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    serve_event_turn_plans_with_codec(contact, &mut mission, profiles, local_plan, receipt).await
+}
+
+fn incremental_event_budget_available(receipt: &PeerReceipt) -> bool {
+    exchange_wire_budget(receipt).is_ok()
+        && event_transfer_capacity(receipt, Some(receipt.semantic_version))
+            .is_ok_and(|capacity| capacity > 0)
+}
+
+async fn finish_incremental_event_turn(
+    contact: &SelectedContact,
+    role: BtleMuxRole,
+) -> Result<(), NodeError> {
+    match role {
+        BtleMuxRole::Initiator => contact.finish_as_initiator().await?,
+        BtleMuxRole::Responder => contact.finish_as_responder().await?,
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_incremental_event_page(
+    store: &Arc<Store>,
+    contact: &SelectedContact,
+    codec: &mut EventMissionCodec<'_>,
+    verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    profiles: &V7TransferProfiles,
+    plan: &RuntimeLocalEventSendPlan,
+    exchanges: &mut CustodyExchangeSequence,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    match &plan.built.plan {
+        EventTurnPlanV1::PageActive { .. } | EventTurnPlanV1::PageBlindActive { .. }
+            if event_page_plan_requires_stream(&plan.built.plan) =>
+        {
+            send_event_page_turn_with_codec(
+                store, contact, codec, verifier, lane, profiles, plan, exchanges, receipt,
+            )
+            .await?;
+        }
+        EventTurnPlanV1::PageActive { .. }
+        | EventTurnPlanV1::PageBlindActive { .. }
+        | EventTurnPlanV1::Empty { .. }
+        | EventTurnPlanV1::Suppressed { .. } => {}
+        EventTurnPlanV1::LegacyActive { .. } => {
+            return Err(NodeError::Protocol(
+                "BTLE incremental Event turn selected a legacy profile".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_incremental_event_page(
+    store: &Arc<Store>,
+    contact: &SelectedContact,
+    codec: &mut EventMissionCodec<'_>,
+    verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    profiles: &V7TransferProfiles,
+    plan: &EventTurnPlanV1,
+    limits: EventPageScheduleLimits,
+    missing: &[EventTransferId],
+    remote_policy_revision: u64,
+    receipt: &mut PeerReceipt,
+) -> Result<(), NodeError> {
+    if event_page_plan_requires_stream(plan) {
+        receive_event_page_turn_with_codec(
+            store,
+            contact,
+            codec,
+            verifier,
+            lane,
+            profiles,
+            plan,
+            limits,
+            missing,
+            remote_policy_revision,
+            receipt,
+        )
+        .await?;
+    } else if matches!(plan, EventTurnPlanV1::LegacyActive { .. }) {
+        return Err(NodeError::Protocol(
+            "BTLE incremental Event turn received a legacy profile".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_incremental_event_turn(
+    role: BtleMuxRole,
+    store: &Arc<Store>,
+    mux: &BtleMux,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    receipt: &mut PeerReceipt,
+) -> Result<bool, NodeError> {
+    if !incremental_event_budget_available(receipt) {
+        return Ok(false);
+    }
+    guard.check(store)?;
+    let contact = SelectedContact::from_ordered(mux.open_event_contact()?);
+    let mut codec = EventMissionCodec::Shared(mission);
+    let (peer, route_commitments) = codec.peer_context()?;
+    let (to_responder_interest, to_initiator_interest, skip_to_initiator) = match role {
+        BtleMuxRole::Initiator => (
+            &retained.peer_interest,
+            &retained.local_interest,
+            matches!(
+                retained.remote_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+        ),
+        BtleMuxRole::Responder => (
+            &retained.local_interest,
+            &retained.peer_interest,
+            matches!(
+                retained.local_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+        ),
+    };
+    let to_responder_lane = DirectedEventLane {
+        guard,
+        receiver_interest: &to_responder_interest.interest,
+        receiver_selector_revision: to_responder_interest.selector_revision,
+        direction: EventDirection::ToSessionResponder,
+    };
+    let to_initiator_lane = DirectedEventLane {
+        guard,
+        receiver_interest: &to_initiator_interest.interest,
+        receiver_selector_revision: to_initiator_interest.selector_revision,
+        direction: EventDirection::ToSessionInitiator,
+    };
+
+    let to_responder = match role {
+        BtleMuxRole::Initiator => {
+            sync_event_reconciliation_lane_with_codec(
+                store,
+                &contact,
+                &mut codec,
+                verifier,
+                to_responder_lane,
+                retained.remote_emission,
+                receipt,
+            )
+            .await?
+        }
+        BtleMuxRole::Responder => {
+            serve_event_reconciliation_lane_with_codec(
+                store,
+                &contact,
+                &mut codec,
+                verifier,
+                to_responder_lane,
+                receipt,
+            )
+            .await?
+        }
+    };
+    let EventReconciliationOutcome::Complete(to_responder) = to_responder else {
+        finish_incremental_event_turn(&contact, role).await?;
+        return Ok(true);
+    };
+    settle_authenticated_event_common_set(
+        store,
+        guard,
+        peer,
+        true,
+        retained.remote_emission,
+        to_responder_lane.receiver_selector_revision,
+        &to_responder,
+    )?;
+
+    let to_initiator = if skip_to_initiator {
+        None
+    } else {
+        let outcome = match role {
+            BtleMuxRole::Initiator => {
+                sync_event_reconciliation_lane_with_codec(
+                    store,
+                    &contact,
+                    &mut codec,
+                    verifier,
+                    to_initiator_lane,
+                    retained.remote_emission,
+                    receipt,
+                )
+                .await?
+            }
+            BtleMuxRole::Responder => {
+                serve_event_reconciliation_lane_with_codec(
+                    store,
+                    &contact,
+                    &mut codec,
+                    verifier,
+                    to_initiator_lane,
+                    receipt,
+                )
+                .await?
+            }
+        };
+        let EventReconciliationOutcome::Complete(reconciliation) = outcome else {
+            finish_incremental_event_turn(&contact, role).await?;
+            return Ok(true);
+        };
+        settle_authenticated_event_common_set(
+            store,
+            guard,
+            peer,
+            true,
+            retained.remote_emission,
+            to_initiator_lane.receiver_selector_revision,
+            &reconciliation,
+        )?;
+        Some(reconciliation)
+    };
+
+    let (to_responder_count, to_initiator_count) = match role {
+        BtleMuxRole::Initiator => (
+            if skip_to_initiator {
+                MAX_CONTACT_ITEMS
+            } else {
+                to_responder.difference.local_only.len()
+            },
+            to_initiator.as_ref().map_or(0, |reconciliation| {
+                reconciliation.difference.remote_only.len()
+            }),
+        ),
+        BtleMuxRole::Responder => (
+            if skip_to_initiator {
+                MAX_CONTACT_ITEMS
+            } else {
+                to_responder.difference.remote_only.len()
+            },
+            to_initiator.as_ref().map_or(0, |reconciliation| {
+                reconciliation.difference.local_only.len()
+            }),
+        ),
+    };
+    let (to_responder_limits, to_initiator_limits) = directional_event_schedule_limits(
+        receipt,
+        to_responder_count,
+        to_initiator_count,
+        selected_event_max_frame_bytes(&contact),
+    )?;
+
+    let (local_direction, local_difference, local_suppressed, local_limits, local_lane) = match role
+    {
+        BtleMuxRole::Initiator => (
+            EventDirection::ToSessionResponder,
+            if skip_to_initiator {
+                LocalEventSendDifference::Blind
+            } else {
+                LocalEventSendDifference::Exact(&to_responder.difference.local_only)
+            },
+            false,
+            to_responder_limits,
+            to_responder_lane,
+        ),
+        BtleMuxRole::Responder => (
+            EventDirection::ToSessionInitiator,
+            to_initiator
+                .as_ref()
+                .map_or(LocalEventSendDifference::Blind, |reconciliation| {
+                    LocalEventSendDifference::Exact(&reconciliation.difference.local_only)
+                }),
+            skip_to_initiator,
+            to_initiator_limits,
+            to_initiator_lane,
+        ),
+    };
+    let local_plan = build_runtime_local_event_send_plan(
+        store,
+        guard,
+        verifier,
+        profiles,
+        local_direction,
+        local_difference,
+        local_suppressed,
+        local_limits,
+        peer,
+        &route_commitments,
+        local_lane.receiver_interest,
+        local_lane.receiver_selector_revision.value(),
+        retained.local_emission,
+    )?;
+    record_local_event_plan(receipt, &local_plan.built.plan)?;
+    let remote_plan = match role {
+        BtleMuxRole::Initiator => {
+            sync_event_turn_plans_with_codec(
+                &contact,
+                &mut codec,
+                profiles,
+                local_plan.built.plan.clone(),
+                receipt,
+            )
+            .await?
+        }
+        BtleMuxRole::Responder => {
+            serve_event_turn_plans_with_codec(
+                &contact,
+                &mut codec,
+                profiles,
+                local_plan.built.plan.clone(),
+                receipt,
+            )
+            .await?
+        }
+    };
+    let (remote_direction, remote_missing, remote_suppressed, remote_limits, remote_lane, missing) =
+        match role {
+            BtleMuxRole::Initiator => {
+                let missing = to_initiator
+                    .as_ref()
+                    .map(|reconciliation| reconciliation.difference.remote_only.as_slice())
+                    .unwrap_or_default();
+                (
+                    EventDirection::ToSessionInitiator,
+                    to_initiator.as_ref().map_or(
+                        LocalEventSendDifference::Blind,
+                        |reconciliation| {
+                            LocalEventSendDifference::Exact(&reconciliation.difference.remote_only)
+                        },
+                    ),
+                    skip_to_initiator,
+                    to_initiator_limits,
+                    to_initiator_lane,
+                    missing,
+                )
+            }
+            BtleMuxRole::Responder => (
+                EventDirection::ToSessionResponder,
+                if skip_to_initiator {
+                    LocalEventSendDifference::Blind
+                } else {
+                    LocalEventSendDifference::Exact(&to_responder.difference.remote_only)
+                },
+                false,
+                to_responder_limits,
+                to_responder_lane,
+                to_responder.difference.remote_only.as_slice(),
+            ),
+        };
+    validate_remote_event_send_plan(
+        &remote_plan,
+        remote_direction,
+        profiles.digest,
+        &profiles.negotiated,
+        remote_missing,
+        remote_suppressed,
+    )
+    .map_err(|error| NodeError::Protocol(error.to_string()))?;
+    validate_remote_event_page_budget(&remote_plan, remote_limits)
+        .map_err(|error| NodeError::Protocol(error.to_string()))?;
+
+    if role == BtleMuxRole::Initiator {
+        send_incremental_event_page(
+            store,
+            &contact,
+            &mut codec,
+            verifier,
+            local_lane,
+            profiles,
+            &local_plan,
+            &mut retained.custody_exchanges,
+            receipt,
+        )
+        .await?;
+    }
+    receive_incremental_event_page(
+        store,
+        &contact,
+        &mut codec,
+        verifier,
+        remote_lane,
+        profiles,
+        &remote_plan,
+        remote_limits,
+        missing,
+        retained.remote_emission.revision,
+        receipt,
+    )
+    .await?;
+    if role == BtleMuxRole::Responder {
+        send_incremental_event_page(
+            store,
+            &contact,
+            &mut codec,
+            verifier,
+            local_lane,
+            profiles,
+            &local_plan,
+            &mut retained.custody_exchanges,
+            receipt,
+        )
+        .await?;
+    }
+    finish_incremental_event_turn(&contact, role).await?;
+    Ok(true)
+}
+
+async fn wait_for_durable_event_work(durable_work: &mut Option<watch::Receiver<u64>>) {
+    if let Some(durable_work) = durable_work
+        && durable_work.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn poll_btle_blob_once<F>(mut blob: Pin<&mut F>) -> Option<F::Output>
+where
+    F: Future,
+{
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(match blob.as_mut().poll(context) {
+            std::task::Poll::Ready(report) => Some(report),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn await_btle_blob_with_events<F>(
+    mut blob: Pin<Box<F>>,
+    role: BtleMuxRole,
+    store: &Arc<Store>,
+    mux: &BtleMux,
+    mission: &SharedMissionCodec,
+    profiles: &V7TransferProfiles,
+    guard: &EventLaneGuard,
+    verifier: &mut ReferenceEnvelopeSealer,
+    retained: &mut RetainedIncrementalEvent,
+    durable_work: &mut Option<watch::Receiver<u64>>,
+    receipt: &mut PeerReceipt,
+) -> Result<blob_stream::BlobNetworkReport, NodeError>
+where
+    F: Future<Output = Result<blob_stream::BlobNetworkReport, blob_stream::BlobNetworkError>>,
+{
+    loop {
+        if !incremental_event_budget_available(receipt) {
+            return blob.await.map_err(profile5_blob_network_error);
+        }
+        match role {
+            BtleMuxRole::Initiator => {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_durable_event_work(durable_work) => {}
+                    wake = mux.wait_event_wake() => wake?,
+                    report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
+                }
+                if !run_incremental_event_turn(
+                    BtleMuxRole::Initiator,
+                    store,
+                    mux,
+                    mission,
+                    profiles,
+                    guard,
+                    verifier,
+                    retained,
+                    receipt,
+                )
+                .await?
+                {
+                    return blob.await.map_err(profile5_blob_network_error);
+                }
+            }
+            BtleMuxRole::Responder => {
+                let local_work = tokio::select! {
+                    biased;
+                    _ = wait_for_durable_event_work(durable_work) => true,
+                    request = mux.wait_event_request() => {
+                        request?;
+                        false
+                    },
+                    report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
+                };
+                if local_work {
+                    mux.send_event_wake().await?;
+                }
+                if !run_incremental_event_turn(
+                    BtleMuxRole::Responder,
+                    store,
+                    mux,
+                    mission,
+                    profiles,
+                    guard,
+                    verifier,
+                    retained,
+                    receipt,
+                )
+                .await?
+                {
+                    return blob.await.map_err(profile5_blob_network_error);
+                }
+            }
+        }
+        if let Some(report) = poll_btle_blob_once(blob.as_mut()).await {
+            return report.map_err(profile5_blob_network_error);
+        }
+    }
+}
+
 struct OutboundAuthenticatedSession {
     store: Arc<Store>,
     credentials: UnprotectedReferenceMission,
@@ -27594,6 +28650,7 @@ struct OutboundAuthenticatedSession {
     policy_lock: Arc<RwLock<()>>,
     event_bridge: Option<SelectedEventBridgeHandle>,
     mutable_interests: MutableSourceInterests,
+    durable_work: Option<watch::Receiver<u64>>,
 }
 
 enum OutboundMissionPeer {
@@ -27601,9 +28658,10 @@ enum OutboundMissionPeer {
     Ordered(MissionPeerExpectation),
 }
 
-struct IrohPostEventContext {
+struct PostEventContext {
     store: Arc<Store>,
     contact: SelectedContact,
+    credentials: UnprotectedReferenceMission,
     mission: HybridMissionSession,
     profiles: Option<V7TransferProfiles>,
     blob_transfer_mode: BlobTransferMode,
@@ -27614,21 +28672,48 @@ struct IrohPostEventContext {
     run_event_bridge: bool,
     local_emission_enabled: bool,
     remote_emission_enabled: bool,
+    incremental_event: RetainedIncrementalEvent,
+    durable_work: Option<watch::Receiver<u64>>,
     receipt: PeerReceipt,
+}
+
+struct RetainedIncrementalEvent {
+    local_interest: EventInterestSnapshot,
+    peer_interest: EventInterestSnapshot,
+    local_emission: EmissionPolicySnapshot,
+    remote_emission: EmissionPolicySnapshot,
+    custody_exchanges: CustodyExchangeSequence,
+}
+
+fn retain_incremental_event(
+    local_interest: EventInterestSnapshot,
+    peer_interest: EventInterestSnapshot,
+    local_emission: EmissionPolicySnapshot,
+    remote_emission: EmissionPolicySnapshot,
+    custody_exchanges: CustodyExchangeSequence,
+) -> RetainedIncrementalEvent {
+    RetainedIncrementalEvent {
+        local_interest,
+        peer_interest,
+        local_emission,
+        remote_emission,
+        custody_exchanges,
+    }
 }
 
 enum EventSessionOutcome {
     Completed(Box<CompletedPeerContact>),
-    IrohPostEvent(Box<IrohPostEventContext>),
+    PostEvent(Box<PostEventContext>),
 }
 
-fn sync_iroh_post_event(
-    context: Box<IrohPostEventContext>,
+fn sync_post_event(
+    context: Box<PostEventContext>,
 ) -> Pin<Box<dyn Future<Output = Result<CompletedPeerContact, NodeError>> + Send>> {
     Box::pin(async move {
-        let IrohPostEventContext {
+        let PostEventContext {
             store,
-            contact,
+            mut contact,
+            credentials,
             mut mission,
             profiles,
             blob_transfer_mode,
@@ -27639,8 +28724,58 @@ fn sync_iroh_post_event(
             run_event_bridge,
             local_emission_enabled,
             remote_emission_enabled,
+            mut incremental_event,
+            mut durable_work,
             mut receipt,
         } = *context;
+        if profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles.btle_framed_v1)
+        {
+            let blob_verifier = open_replayed_verifier(&store, &credentials)?;
+            mission.activate_interleaved_blob_replay()?;
+            let (framed, capabilities, peer_evidence) = contact.into_framed()?;
+            let mux = BtleMux::activate(
+                framed,
+                BtleMuxRole::Initiator,
+                capabilities.offered_fragment_bytes,
+                peer_evidence,
+            )
+            .await?;
+            contact = SelectedContact::from_ordered(mux.outer_contact());
+            if blob_transfer_mode == BlobTransferMode::StreamV1 {
+                let profiles = profiles.as_ref().ok_or_else(|| {
+                    NodeError::Protocol("BTLE Blob lane has no authenticated profiles".into())
+                })?;
+                let transport = blob_stream::select_production_stream_transport_for_adapter(
+                    mux.stream_adapter(),
+                )
+                .map_err(profile5_blob_network_error)?;
+                let mission = SharedMissionCodec::new(mission);
+                sync_btle_profile5_blob_lane(
+                    Arc::clone(&store),
+                    &contact,
+                    transport,
+                    &mux,
+                    &mission,
+                    profiles,
+                    &event_guard,
+                    blob_verifier,
+                    &mut event_verifier,
+                    &mut incremental_event,
+                    &mut durable_work,
+                    local_emission_enabled,
+                    remote_emission_enabled,
+                    &mut receipt,
+                )
+                .await?;
+            }
+            event_guard.check(&store)?;
+            let event_policy = ContactEventPolicy::capture(event_guard.replication_policy());
+            let completed = complete_peer_contact(&contact, receipt, event_policy);
+            contact.finish_as_initiator().await?;
+            return Ok(completed);
+        }
         let mutable_contact = MutableClassesContact {
             guard: &event_guard,
             interests: &mutable_interests,
@@ -27688,13 +28823,14 @@ fn sync_iroh_post_event(
     })
 }
 
-fn serve_iroh_post_event(
-    context: Box<IrohPostEventContext>,
+fn serve_post_event(
+    context: Box<PostEventContext>,
 ) -> Pin<Box<dyn Future<Output = Result<CompletedPeerContact, NodeError>> + Send>> {
     Box::pin(async move {
-        let IrohPostEventContext {
+        let PostEventContext {
             store,
-            contact,
+            mut contact,
+            credentials,
             mut mission,
             profiles,
             blob_transfer_mode,
@@ -27705,8 +28841,58 @@ fn serve_iroh_post_event(
             run_event_bridge,
             local_emission_enabled,
             remote_emission_enabled,
+            mut incremental_event,
+            mut durable_work,
             mut receipt,
         } = *context;
+        if profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles.btle_framed_v1)
+        {
+            let blob_verifier = open_replayed_verifier(&store, &credentials)?;
+            mission.activate_interleaved_blob_replay()?;
+            let (framed, capabilities, peer_evidence) = contact.into_framed()?;
+            let mux = BtleMux::activate(
+                framed,
+                BtleMuxRole::Responder,
+                capabilities.offered_fragment_bytes,
+                peer_evidence,
+            )
+            .await?;
+            contact = SelectedContact::from_ordered(mux.outer_contact());
+            if blob_transfer_mode == BlobTransferMode::StreamV1 {
+                let profiles = profiles.as_ref().ok_or_else(|| {
+                    NodeError::Protocol("BTLE Blob lane has no authenticated profiles".into())
+                })?;
+                let transport = blob_stream::select_production_stream_transport_for_adapter(
+                    mux.stream_adapter(),
+                )
+                .map_err(profile5_blob_network_error)?;
+                let mission = SharedMissionCodec::new(mission);
+                serve_btle_profile5_blob_lane(
+                    Arc::clone(&store),
+                    &contact,
+                    transport,
+                    &mux,
+                    &mission,
+                    profiles,
+                    &event_guard,
+                    blob_verifier,
+                    &mut event_verifier,
+                    &mut incremental_event,
+                    &mut durable_work,
+                    remote_emission_enabled,
+                    local_emission_enabled,
+                    &mut receipt,
+                )
+                .await?;
+            }
+            event_guard.check(&store)?;
+            let event_policy = ContactEventPolicy::capture(event_guard.replication_policy());
+            let completed = complete_peer_contact(&contact, receipt, event_policy);
+            contact.finish_as_responder().await?;
+            return Ok(completed);
+        }
         let mutable_contact = MutableClassesContact {
             guard: &event_guard,
             interests: &mutable_interests,
@@ -27753,13 +28939,15 @@ fn serve_iroh_post_event(
     })
 }
 
-async fn sync_ordered_event_session(
+#[allow(clippy::too_many_arguments)]
+async fn sync_ordered_event_session_with_durable_work(
     store: Arc<Store>,
     contact: SelectedContact,
     credentials: UnprotectedReferenceMission,
     peer: MissionPeerExpectation,
     policy_lock: Arc<RwLock<()>>,
     mutable_interests: MutableSourceInterests,
+    durable_work: Option<watch::Receiver<u64>>,
 ) -> Result<CompletedPeerContact, NodeError> {
     Box::pin(sync_authenticated_session(
         contact,
@@ -27772,6 +28960,7 @@ async fn sync_ordered_event_session(
             policy_lock,
             event_bridge: None,
             mutable_interests,
+            durable_work,
         },
     ))
     .await
@@ -27783,7 +28972,7 @@ async fn sync_authenticated_session(
 ) -> Result<CompletedPeerContact, NodeError> {
     match Box::pin(sync_authenticated_event_session(contact, session)).await? {
         EventSessionOutcome::Completed(completed) => Ok(*completed),
-        EventSessionOutcome::IrohPostEvent(context) => sync_iroh_post_event(context).await,
+        EventSessionOutcome::PostEvent(context) => sync_post_event(context).await,
     }
 }
 
@@ -27800,6 +28989,7 @@ async fn sync_authenticated_event_session(
         policy_lock,
         event_bridge,
         mutable_interests,
+        durable_work,
     } = session;
     let lease_store = store.clone();
     let store = store.as_ref();
@@ -27948,35 +29138,48 @@ async fn sync_authenticated_event_session(
                 skip_selected_event_turn(&contact)?;
                 skip_selected_event_turn(&contact)?;
             }
-            if let Some(completed) =
-                finish_ordered_event_initiator(store, &contact, &event_guard, &receipt).await?
+            if let Some(completed) = finish_ordered_event_initiator(
+                store,
+                &contact,
+                transfer_profiles.as_ref(),
+                &event_guard,
+                &receipt,
+            )
+            .await?
             {
                 return Ok(EventSessionOutcome::Completed(Box::new(completed)));
             }
             let run_event_bridge = transfer_profiles.is_some();
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store: lease_store,
-                    contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge,
-                    run_event_bridge,
-                    local_emission_enabled: !matches!(
-                        local_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    remote_emission_enabled: !matches!(
-                        remote_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    receipt,
-                },
-            )));
+            return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                store: lease_store,
+                contact,
+                credentials,
+                mission,
+                profiles: transfer_profiles,
+                blob_transfer_mode,
+                event_guard,
+                event_verifier,
+                mutable_interests,
+                event_bridge,
+                run_event_bridge,
+                local_emission_enabled: !matches!(
+                    local_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                remote_emission_enabled: !matches!(
+                    remote_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                incremental_event: retain_incremental_event(
+                    local_interest,
+                    peer_interest,
+                    local_emission,
+                    remote_emission,
+                    custody_exchanges,
+                ),
+                durable_work: durable_work.clone(),
+                receipt,
+            })));
         }
     };
     settle_authenticated_event_common_set(
@@ -28006,26 +29209,33 @@ async fn sync_authenticated_event_session(
         .await?;
 
         if matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly) {
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store: lease_store,
-                    contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge,
-                    run_event_bridge: false,
-                    local_emission_enabled: !matches!(
-                        local_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    remote_emission_enabled: false,
-                    receipt,
-                },
-            )));
+            return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                store: lease_store,
+                contact,
+                credentials,
+                mission,
+                profiles: transfer_profiles,
+                blob_transfer_mode,
+                event_guard,
+                event_verifier,
+                mutable_interests,
+                event_bridge,
+                run_event_bridge: false,
+                local_emission_enabled: !matches!(
+                    local_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                remote_emission_enabled: false,
+                incremental_event: retain_incremental_event(
+                    local_interest,
+                    peer_interest,
+                    local_emission,
+                    remote_emission,
+                    custody_exchanges,
+                ),
+                durable_work: durable_work.clone(),
+                receipt,
+            })));
         }
 
         let to_initiator_lane = DirectedEventLane {
@@ -28047,29 +29257,36 @@ async fn sync_authenticated_event_session(
         {
             EventReconciliationOutcome::Complete(reconciliation) => reconciliation,
             EventReconciliationOutcome::Deferred => {
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store: lease_store,
-                        contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge,
-                        run_event_bridge: false,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
+                return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                    store: lease_store,
+                    contact,
+                    credentials,
+                    mission,
+                    profiles: transfer_profiles,
+                    blob_transfer_mode,
+                    event_guard,
+                    event_verifier,
+                    mutable_interests,
+                    event_bridge,
+                    run_event_bridge: false,
+                    local_emission_enabled: !matches!(
+                        local_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    remote_emission_enabled: !matches!(
+                        remote_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    incremental_event: retain_incremental_event(
+                        local_interest,
+                        peer_interest,
+                        local_emission,
+                        remote_emission,
+                        custody_exchanges,
+                    ),
+                    durable_work: durable_work.clone(),
+                    receipt,
+                })));
             }
         };
         settle_authenticated_event_common_set(
@@ -28096,29 +29313,36 @@ async fn sync_authenticated_event_session(
             &to_initiator.difference,
         )
         .await?;
-        return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-            IrohPostEventContext {
-                store: lease_store,
-                contact,
-                mission,
-                profiles: transfer_profiles,
-                blob_transfer_mode,
-                event_guard,
-                event_verifier,
-                mutable_interests,
-                event_bridge,
-                run_event_bridge: false,
-                local_emission_enabled: !matches!(
-                    local_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                remote_emission_enabled: !matches!(
-                    remote_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                receipt,
-            },
-        )));
+        return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+            store: lease_store,
+            contact,
+            credentials,
+            mission,
+            profiles: transfer_profiles,
+            blob_transfer_mode,
+            event_guard,
+            event_verifier,
+            mutable_interests,
+            event_bridge,
+            run_event_bridge: false,
+            local_emission_enabled: !matches!(
+                local_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+            remote_emission_enabled: !matches!(
+                remote_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+            incremental_event: retain_incremental_event(
+                local_interest,
+                peer_interest,
+                local_emission,
+                remote_emission,
+                custody_exchanges,
+            ),
+            durable_work: durable_work.clone(),
+            receipt,
+        })));
     }
 
     let profiles = transfer_profiles
@@ -28148,34 +29372,47 @@ async fn sync_authenticated_event_session(
             EventReconciliationOutcome::Deferred => {
                 skip_selected_event_turn(&contact)?;
                 skip_selected_event_turn(&contact)?;
-                if let Some(completed) =
-                    finish_ordered_event_initiator(store, &contact, &event_guard, &receipt).await?
+                if let Some(completed) = finish_ordered_event_initiator(
+                    store,
+                    &contact,
+                    transfer_profiles.as_ref(),
+                    &event_guard,
+                    &receipt,
+                )
+                .await?
                 {
                     return Ok(EventSessionOutcome::Completed(Box::new(completed)));
                 }
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store: lease_store,
-                        contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge,
-                        run_event_bridge: true,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
+                return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                    store: lease_store,
+                    contact,
+                    credentials,
+                    mission,
+                    profiles: transfer_profiles,
+                    blob_transfer_mode,
+                    event_guard,
+                    event_verifier,
+                    mutable_interests,
+                    event_bridge,
+                    run_event_bridge: true,
+                    local_emission_enabled: !matches!(
+                        local_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    remote_emission_enabled: !matches!(
+                        remote_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    incremental_event: retain_incremental_event(
+                        local_interest,
+                        peer_interest,
+                        local_emission,
+                        remote_emission,
+                        custody_exchanges,
+                    ),
+                    durable_work: durable_work.clone(),
+                    receipt,
+                })));
             }
         };
         settle_authenticated_event_common_set(
@@ -28302,34 +29539,44 @@ async fn sync_authenticated_event_session(
     )
     .await?;
 
-    if let Some(completed) =
-        finish_ordered_event_initiator(store, &contact, &event_guard, &receipt).await?
+    if let Some(completed) = finish_ordered_event_initiator(
+        store,
+        &contact,
+        transfer_profiles.as_ref(),
+        &event_guard,
+        &receipt,
+    )
+    .await?
     {
         return Ok(EventSessionOutcome::Completed(Box::new(completed)));
     }
-    Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-        IrohPostEventContext {
-            store: lease_store,
-            contact,
-            mission,
-            profiles: transfer_profiles,
-            blob_transfer_mode,
-            event_guard,
-            event_verifier,
-            mutable_interests,
-            event_bridge,
-            run_event_bridge: true,
-            local_emission_enabled: !matches!(
-                local_emission.policy,
-                EventEmissionPolicy::ReceiveOnly
-            ),
-            remote_emission_enabled: !matches!(
-                remote_emission.policy,
-                EventEmissionPolicy::ReceiveOnly
-            ),
-            receipt,
-        },
-    )))
+    Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+        store: lease_store,
+        contact,
+        credentials,
+        mission,
+        profiles: transfer_profiles,
+        blob_transfer_mode,
+        event_guard,
+        event_verifier,
+        mutable_interests,
+        event_bridge,
+        run_event_bridge: true,
+        local_emission_enabled: !matches!(local_emission.policy, EventEmissionPolicy::ReceiveOnly),
+        remote_emission_enabled: !matches!(
+            remote_emission.policy,
+            EventEmissionPolicy::ReceiveOnly
+        ),
+        incremental_event: retain_incremental_event(
+            local_interest,
+            peer_interest,
+            local_emission,
+            remote_emission,
+            custody_exchanges,
+        ),
+        durable_work: durable_work.clone(),
+        receipt,
+    })))
 }
 
 #[cfg(test)]
@@ -28383,6 +29630,7 @@ struct InboundPreInventoryAuthorization {
     automatic_admission: Option<AutomaticNearbyAdmission>,
     deferred_custody_maintenance: Option<NodeCustodyClock>,
     event_bridge: Option<SelectedEventBridgeHandle>,
+    durable_work: Option<watch::Receiver<u64>>,
 }
 
 async fn serve_connection_with_forwarding(
@@ -28431,6 +29679,7 @@ async fn serve_connection_with_forwarding(
                     automatic_admission,
                     deferred_custody_maintenance,
                     event_bridge,
+                    durable_work: None,
                 },
                 policy_lock,
                 mutable_interests,
@@ -28792,10 +30041,10 @@ async fn serve_event_interests(
     ))
 }
 
-async fn serve_event_reconciliation_lane(
+async fn serve_event_reconciliation_lane_with_codec(
     store: &Store,
     connection: &dyn OrderedContact,
-    mission: &mut HybridMissionSession,
+    mission: &mut EventMissionCodec<'_>,
     event_verifier: &mut ReferenceEnvelopeSealer,
     lane: DirectedEventLane<'_>,
     receipt: &mut PeerReceipt,
@@ -28808,11 +30057,13 @@ async fn serve_event_reconciliation_lane(
     } = lane;
     event_guard.check(store)?;
     let emission = contact_policy_or_normal()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
+    let semantic_version = mission.semantic_version()?;
+    let semantic_v3 = semantic_version >= MIN_CUSTODY_SEMANTIC_VERSION;
+    let post_event_semantic = (supports_mutable_semantic(semantic_version)
         && !matches!(emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
+    .then_some(semantic_version);
     let allow_finite_ttl = semantic_v3 && contact_supports_finite_ttl();
+    let (peer, peer_route_commitments) = mission.peer_context()?;
     let inventory = if matches!(emission.policy, EventEmissionPolicy::ReceiveOnly) {
         InventorySnapshot::default()
     } else {
@@ -28828,8 +30079,8 @@ async fn serve_event_reconciliation_lane(
                 store,
                 event_guard.policy(),
                 event_verifier,
-                mission.peer_observation().mission_id(),
-                mission.peer_route_grant_commitments(),
+                peer,
+                &peer_route_commitments,
                 receiver_interest,
                 allow_finite_ttl,
             )?,
@@ -28841,11 +30092,11 @@ async fn serve_event_reconciliation_lane(
     loop {
         event_guard.check(store)?;
         let wire_budget = exchange_wire_budget(receipt)?;
-        let (complete, request_bytes, response_bytes) = respond_mission_frame(
+        let (complete, request_bytes, response_bytes) = respond_event_mission_frame(
             connection,
             mission,
             wire_budget,
-            |frame, _request_wire_len, _mission| match frame {
+            |frame, _request_wire_len| match frame {
                 Frame::InventoryQuery {
                     direction: request_direction,
                     bytes: query,
@@ -28930,7 +30181,7 @@ async fn serve_event_reconciliation_lane(
             defer_event_lane(connection, mission, direction, receipt).await?;
             return Ok(EventReconciliationOutcome::Deferred);
         }
-        let response = request_mission_frame(
+        let response = request_event_mission_frame(
             connection,
             mission,
             Frame::DifferenceQuery {
@@ -28973,7 +30224,7 @@ async fn serve_event_reconciliation_lane(
         defer_event_lane(connection, mission, direction, receipt).await?;
         return Ok(EventReconciliationOutcome::Deferred);
     }
-    if request_mission_frame(
+    if request_event_mission_frame(
         connection,
         mission,
         Frame::DifferenceBound { direction },
@@ -28998,6 +30249,26 @@ async fn serve_event_reconciliation_lane(
             direction == EventDirection::ToSessionInitiator,
         ),
     ))
+}
+
+async fn serve_event_reconciliation_lane(
+    store: &Store,
+    connection: &dyn OrderedContact,
+    mission: &mut HybridMissionSession,
+    event_verifier: &mut ReferenceEnvelopeSealer,
+    lane: DirectedEventLane<'_>,
+    receipt: &mut PeerReceipt,
+) -> Result<EventReconciliationOutcome, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    serve_event_reconciliation_lane_with_codec(
+        store,
+        connection,
+        &mut mission,
+        event_verifier,
+        lane,
+        receipt,
+    )
+    .await
 }
 
 async fn serve_event_transfer_lane_bounded(
@@ -29557,13 +30828,20 @@ async fn serve_blob_interests(
     local_interest: &BlobInterest,
     receipt: &mut PeerReceipt,
 ) -> Result<BlobInterest, NodeError> {
+    let mut mission = EventMissionCodec::Borrowed(mission);
+    serve_blob_interests_with_codec(connection, &mut mission, local_interest, receipt).await
+}
+
+async fn serve_blob_interests_with_codec(
+    connection: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
+    local_interest: &BlobInterest,
+    receipt: &mut PeerReceipt,
+) -> Result<BlobInterest, NodeError> {
     let wire_budget = exchange_wire_budget(receipt)?;
     let mut peer_interest = None;
-    let (_, request_bytes, response_bytes) = respond_mission_frame(
-        connection,
-        mission,
-        wire_budget,
-        |frame, _, _mission| match frame {
+    let (_, request_bytes, response_bytes) =
+        respond_event_mission_frame(connection, mission, wire_budget, |frame, _| match frame {
             Frame::BlobInterest(interest) => {
                 peer_interest = Some(interest);
                 Ok((Frame::BlobInterestReply(local_interest.clone()), true))
@@ -29571,9 +30849,8 @@ async fn serve_blob_interests(
             _ => Err(NodeError::Protocol(
                 "Blob reconciliation preceded its protected interest exchange".into(),
             )),
-        },
-    )
-    .await?;
+        })
+        .await?;
     account(receipt, request_bytes, response_bytes)?;
     peer_interest.ok_or_else(|| NodeError::Protocol("Blob interest request disappeared".into()))
 }
@@ -30076,7 +31353,8 @@ enum InboundMissionPeer {
     Ordered(MissionPeerExpectation),
 }
 
-async fn serve_ordered_event_session(
+#[allow(clippy::too_many_arguments)]
+async fn serve_ordered_event_session_with_durable_work(
     store: Arc<Store>,
     contact: SelectedContact,
     credentials: UnprotectedReferenceMission,
@@ -30084,6 +31362,7 @@ async fn serve_ordered_event_session(
     custody_clock: NodeCustodyClock,
     policy_lock: Arc<RwLock<()>>,
     mutable_interests: MutableSourceInterests,
+    durable_work: Option<watch::Receiver<u64>>,
 ) -> Result<CompletedPeerContact, NodeError> {
     Box::pin(serve_selected_session(
         store,
@@ -30095,6 +31374,7 @@ async fn serve_ordered_event_session(
             automatic_admission: None,
             deferred_custody_maintenance: Some(custody_clock),
             event_bridge: None,
+            durable_work,
         },
         policy_lock,
         mutable_interests,
@@ -30123,7 +31403,7 @@ async fn serve_selected_session(
     .await?
     {
         EventSessionOutcome::Completed(completed) => Ok(*completed),
-        EventSessionOutcome::IrohPostEvent(context) => serve_iroh_post_event(context).await,
+        EventSessionOutcome::PostEvent(context) => serve_post_event(context).await,
     }
 }
 
@@ -30137,6 +31417,7 @@ async fn serve_selected_event_session(
     mutable_interests: MutableSourceInterests,
 ) -> Result<EventSessionOutcome, NodeError> {
     let lease_store = store.clone();
+    let durable_work = pre_inventory.durable_work.clone();
     require_contact_policy_current()?;
     // No inventory is even loaded until the independent mission handshake and
     // either exact configured identity validation or discovered-peer mission admission
@@ -30269,36 +31550,48 @@ async fn serve_selected_event_session(
                 skip_selected_event_turn(&selected_contact)?;
                 skip_selected_event_turn(&selected_contact)?;
             }
-            if let Some(completed) =
-                finish_ordered_event_responder(&store, &selected_contact, &event_guard, &receipt)
-                    .await?
+            if let Some(completed) = finish_ordered_event_responder(
+                &store,
+                &selected_contact,
+                transfer_profiles.as_ref(),
+                &event_guard,
+                &receipt,
+            )
+            .await?
             {
                 return Ok(EventSessionOutcome::Completed(Box::new(completed)));
             }
             let run_event_bridge = transfer_profiles.is_some();
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store,
-                    contact: selected_contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge: pre_inventory.event_bridge,
-                    run_event_bridge,
-                    local_emission_enabled: !matches!(
-                        local_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    remote_emission_enabled: !matches!(
-                        remote_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    receipt,
-                },
-            )));
+            return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                store,
+                contact: selected_contact,
+                credentials,
+                mission,
+                profiles: transfer_profiles,
+                blob_transfer_mode,
+                event_guard,
+                event_verifier,
+                mutable_interests,
+                event_bridge: pre_inventory.event_bridge,
+                run_event_bridge,
+                local_emission_enabled: !matches!(
+                    local_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                remote_emission_enabled: !matches!(
+                    remote_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                incremental_event: retain_incremental_event(
+                    local_interest,
+                    peer_interest,
+                    local_emission,
+                    remote_emission,
+                    custody_exchanges,
+                ),
+                durable_work: durable_work.clone(),
+                receipt,
+            })));
         }
     };
     settle_authenticated_event_common_set(
@@ -30328,26 +31621,33 @@ async fn serve_selected_event_session(
         .await?;
 
         if matches!(local_emission.policy, EventEmissionPolicy::ReceiveOnly) {
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store,
-                    contact: selected_contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge: pre_inventory.event_bridge,
-                    run_event_bridge: false,
-                    local_emission_enabled: false,
-                    remote_emission_enabled: !matches!(
-                        remote_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    receipt,
-                },
-            )));
+            return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                store,
+                contact: selected_contact,
+                credentials,
+                mission,
+                profiles: transfer_profiles,
+                blob_transfer_mode,
+                event_guard,
+                event_verifier,
+                mutable_interests,
+                event_bridge: pre_inventory.event_bridge,
+                run_event_bridge: false,
+                local_emission_enabled: false,
+                remote_emission_enabled: !matches!(
+                    remote_emission.policy,
+                    EventEmissionPolicy::ReceiveOnly
+                ),
+                incremental_event: retain_incremental_event(
+                    local_interest,
+                    peer_interest,
+                    local_emission,
+                    remote_emission,
+                    custody_exchanges,
+                ),
+                durable_work: durable_work.clone(),
+                receipt,
+            })));
         }
 
         let to_initiator_lane = DirectedEventLane {
@@ -30368,29 +31668,36 @@ async fn serve_selected_event_session(
         {
             EventReconciliationOutcome::Complete(reconciliation) => reconciliation,
             EventReconciliationOutcome::Deferred => {
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store,
-                        contact: selected_contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge: pre_inventory.event_bridge,
-                        run_event_bridge: false,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
+                return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                    store,
+                    contact: selected_contact,
+                    credentials,
+                    mission,
+                    profiles: transfer_profiles,
+                    blob_transfer_mode,
+                    event_guard,
+                    event_verifier,
+                    mutable_interests,
+                    event_bridge: pre_inventory.event_bridge,
+                    run_event_bridge: false,
+                    local_emission_enabled: !matches!(
+                        local_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    remote_emission_enabled: !matches!(
+                        remote_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    incremental_event: retain_incremental_event(
+                        local_interest,
+                        peer_interest,
+                        local_emission,
+                        remote_emission,
+                        custody_exchanges,
+                    ),
+                    durable_work: durable_work.clone(),
+                    receipt,
+                })));
             }
         };
         settle_authenticated_event_common_set(
@@ -30417,29 +31724,36 @@ async fn serve_selected_event_session(
             &to_initiator.difference,
         )
         .await?;
-        return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-            IrohPostEventContext {
-                store,
-                contact: selected_contact,
-                mission,
-                profiles: transfer_profiles,
-                blob_transfer_mode,
-                event_guard,
-                event_verifier,
-                mutable_interests,
-                event_bridge: pre_inventory.event_bridge,
-                run_event_bridge: false,
-                local_emission_enabled: !matches!(
-                    local_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                remote_emission_enabled: !matches!(
-                    remote_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                receipt,
-            },
-        )));
+        return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+            store,
+            contact: selected_contact,
+            credentials,
+            mission,
+            profiles: transfer_profiles,
+            blob_transfer_mode,
+            event_guard,
+            event_verifier,
+            mutable_interests,
+            event_bridge: pre_inventory.event_bridge,
+            run_event_bridge: false,
+            local_emission_enabled: !matches!(
+                local_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+            remote_emission_enabled: !matches!(
+                remote_emission.policy,
+                EventEmissionPolicy::ReceiveOnly
+            ),
+            incremental_event: retain_incremental_event(
+                local_interest,
+                peer_interest,
+                local_emission,
+                remote_emission,
+                custody_exchanges,
+            ),
+            durable_work: durable_work.clone(),
+            receipt,
+        })));
     }
 
     let profiles = transfer_profiles
@@ -30471,6 +31785,7 @@ async fn serve_selected_event_session(
                 if let Some(completed) = finish_ordered_event_responder(
                     &store,
                     &selected_contact,
+                    transfer_profiles.as_ref(),
                     &event_guard,
                     &receipt,
                 )
@@ -30478,29 +31793,36 @@ async fn serve_selected_event_session(
                 {
                     return Ok(EventSessionOutcome::Completed(Box::new(completed)));
                 }
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store,
-                        contact: selected_contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge: pre_inventory.event_bridge,
-                        run_event_bridge: true,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
+                return Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+                    store,
+                    contact: selected_contact,
+                    credentials,
+                    mission,
+                    profiles: transfer_profiles,
+                    blob_transfer_mode,
+                    event_guard,
+                    event_verifier,
+                    mutable_interests,
+                    event_bridge: pre_inventory.event_bridge,
+                    run_event_bridge: true,
+                    local_emission_enabled: !matches!(
+                        local_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    remote_emission_enabled: !matches!(
+                        remote_emission.policy,
+                        EventEmissionPolicy::ReceiveOnly
+                    ),
+                    incremental_event: retain_incremental_event(
+                        local_interest,
+                        peer_interest,
+                        local_emission,
+                        remote_emission,
+                        custody_exchanges,
+                    ),
+                    durable_work: durable_work.clone(),
+                    receipt,
+                })));
             }
         };
         settle_authenticated_event_common_set(
@@ -30627,34 +31949,44 @@ async fn serve_selected_event_session(
     )
     .await?;
 
-    if let Some(completed) =
-        finish_ordered_event_responder(&store, &selected_contact, &event_guard, &receipt).await?
+    if let Some(completed) = finish_ordered_event_responder(
+        &store,
+        &selected_contact,
+        transfer_profiles.as_ref(),
+        &event_guard,
+        &receipt,
+    )
+    .await?
     {
         return Ok(EventSessionOutcome::Completed(Box::new(completed)));
     }
-    Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-        IrohPostEventContext {
-            store,
-            contact: selected_contact,
-            mission,
-            profiles: transfer_profiles,
-            blob_transfer_mode,
-            event_guard,
-            event_verifier,
-            mutable_interests,
-            event_bridge: pre_inventory.event_bridge,
-            run_event_bridge: true,
-            local_emission_enabled: !matches!(
-                local_emission.policy,
-                EventEmissionPolicy::ReceiveOnly
-            ),
-            remote_emission_enabled: !matches!(
-                remote_emission.policy,
-                EventEmissionPolicy::ReceiveOnly
-            ),
-            receipt,
-        },
-    )))
+    Ok(EventSessionOutcome::PostEvent(Box::new(PostEventContext {
+        store,
+        contact: selected_contact,
+        credentials,
+        mission,
+        profiles: transfer_profiles,
+        blob_transfer_mode,
+        event_guard,
+        event_verifier,
+        mutable_interests,
+        event_bridge: pre_inventory.event_bridge,
+        run_event_bridge: true,
+        local_emission_enabled: !matches!(local_emission.policy, EventEmissionPolicy::ReceiveOnly),
+        remote_emission_enabled: !matches!(
+            remote_emission.policy,
+            EventEmissionPolicy::ReceiveOnly
+        ),
+        incremental_event: retain_incremental_event(
+            local_interest,
+            peer_interest,
+            local_emission,
+            remote_emission,
+            custody_exchanges,
+        ),
+        durable_work: durable_work.clone(),
+        receipt,
+    })))
 }
 
 #[derive(Debug)]
@@ -30848,6 +32180,200 @@ async fn request_mission_frame(
             .await?
             .0,
     )
+}
+
+fn shared_mission_codec_error() -> NodeError {
+    NodeError::Protocol("shared mission codec is terminal".into())
+}
+
+async fn request_shared_mission_frame(
+    contact: &dyn OrderedContact,
+    mission: &SharedMissionCodec,
+    request: Frame,
+    receipt: &mut PeerReceipt,
+) -> Result<Frame, NodeError> {
+    require_contact_frame_initiation()?;
+    let wire_budget = exchange_wire_budget(receipt)?;
+    let protected_request = mission
+        .try_with(|mission| {
+            let plaintext = request.encode_for_semantic_version(mission.semantic_version())?;
+            mission
+                .seal_application_frame(&plaintext)
+                .map_err(NodeError::from)
+        })
+        .map_err(|_| shared_mission_codec_error())??;
+    let mut preflight_error = None;
+    let protected_response_result = contact
+        .request_with_total_limit_checked(
+            &protected_request,
+            wire_budget,
+            Box::new(|| match require_contact_frame_initiation() {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    preflight_error = Some(error);
+                    Err(ContactError::new(
+                        ContactErrorKind::Protocol,
+                        "shared mission-frame preflight rejected write",
+                    ))
+                }
+            }),
+        )
+        .await;
+    if let Some(error) = preflight_error {
+        return Err(error);
+    }
+    let protected_response = protected_response_result?;
+    let response = mission
+        .try_with(|mission| {
+            let plaintext = mission.open_application_frame(&protected_response)?;
+            Frame::decode_for_semantic_version(&plaintext, mission.semantic_version())
+        })
+        .map_err(|_| shared_mission_codec_error())??;
+    account(receipt, protected_request.len(), protected_response.len())?;
+    Ok(response)
+}
+
+async fn respond_shared_mission_frame<F>(
+    contact: &dyn OrderedContact,
+    mission: &SharedMissionCodec,
+    wire_budget: usize,
+    handler: F,
+) -> Result<(bool, usize, usize), NodeError>
+where
+    F: FnOnce(Frame, usize) -> Result<(Frame, bool), NodeError> + Send,
+{
+    let mut application_error = None;
+    let mut request_len = None;
+    let mut response_len = None;
+    let mut complete = None;
+    let carrier_result = contact
+        .respond_once_with_total_limit(
+            wire_budget,
+            Box::new(|protected_request| {
+                require_contact_policy_current().map_err(|_| {
+                    ContactError::new(ContactErrorKind::Protocol, "live emission policy changed")
+                })?;
+                request_len = Some(protected_request.len());
+                let handled = mission
+                    .try_with(|mission| -> Result<Vec<u8>, NodeError> {
+                        let plaintext = mission.open_application_frame(protected_request)?;
+                        let frame = Frame::decode_for_semantic_version(
+                            &plaintext,
+                            mission.semantic_version(),
+                        )?;
+                        let (response, session_complete) = handler(frame, protected_request.len())?;
+                        require_contact_frame_response(&response)?;
+                        let plaintext =
+                            response.encode_for_semantic_version(mission.semantic_version())?;
+                        let protected_response = mission.seal_application_frame(&plaintext)?;
+                        require_contact_policy_current()?;
+                        response_len = Some(protected_response.len());
+                        complete = Some(session_complete);
+                        Ok(protected_response)
+                    })
+                    .map_err(|_| shared_mission_codec_error())
+                    .and_then(std::convert::identity);
+                match handled {
+                    Ok(response) => Ok((response, complete.unwrap_or(false))),
+                    Err(error) => {
+                        application_error = Some(error);
+                        Err(ContactError::new(
+                            ContactErrorKind::Protocol,
+                            "shared mission-protected application frame rejected",
+                        ))
+                    }
+                }
+            }),
+        )
+        .await;
+    if let Some(error) = application_error {
+        return Err(error);
+    }
+    let carrier_complete = carrier_result?;
+    let response_len = response_len.ok_or_else(|| {
+        NodeError::Protocol("shared mission response omitted a protected frame".into())
+    })?;
+    let handler_complete = complete.ok_or_else(|| {
+        NodeError::Protocol("shared mission response omitted a phase disposition".into())
+    })?;
+    if carrier_complete != handler_complete {
+        return Err(NodeError::Protocol(
+            "carrier and shared mission phase dispositions differ".into(),
+        ));
+    }
+    let request_len = request_len
+        .ok_or_else(|| NodeError::Protocol("shared mission response omitted its request".into()))?;
+    Ok((carrier_complete, request_len, response_len))
+}
+
+enum EventMissionCodec<'a> {
+    Borrowed(&'a mut HybridMissionSession),
+    Shared(&'a SharedMissionCodec),
+}
+
+impl EventMissionCodec<'_> {
+    fn try_with<R>(
+        &mut self,
+        operation: impl FnOnce(&mut HybridMissionSession) -> Result<R, NodeError>,
+    ) -> Result<R, NodeError> {
+        match self {
+            Self::Borrowed(mission) => operation(mission),
+            Self::Shared(mission) => mission
+                .try_with(operation)
+                .map_err(|_| shared_mission_codec_error())?,
+        }
+    }
+
+    fn semantic_version(&mut self) -> Result<u16, NodeError> {
+        self.try_with(|mission| Ok(mission.semantic_version()))
+    }
+
+    fn peer_context(&mut self) -> Result<(NodeId, Vec<[u8; 32]>), NodeError> {
+        self.try_with(|mission| {
+            Ok((
+                mission.peer_observation().mission_id(),
+                mission.peer_route_grant_commitments().to_vec(),
+            ))
+        })
+    }
+}
+
+async fn request_event_mission_frame(
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
+    request: Frame,
+    receipt: &mut PeerReceipt,
+) -> Result<Frame, NodeError> {
+    match mission {
+        EventMissionCodec::Borrowed(mission) => {
+            request_mission_frame(contact, *mission, request, receipt).await
+        }
+        EventMissionCodec::Shared(mission) => {
+            request_shared_mission_frame(contact, mission, request, receipt).await
+        }
+    }
+}
+
+async fn respond_event_mission_frame<F>(
+    contact: &dyn OrderedContact,
+    mission: &mut EventMissionCodec<'_>,
+    wire_budget: usize,
+    handler: F,
+) -> Result<(bool, usize, usize), NodeError>
+where
+    F: FnOnce(Frame, usize) -> Result<(Frame, bool), NodeError> + Send,
+{
+    match mission {
+        EventMissionCodec::Borrowed(mission) => {
+            respond_mission_frame(contact, *mission, wire_budget, |frame, bytes, _| {
+                handler(frame, bytes)
+            })
+            .await
+        }
+        EventMissionCodec::Shared(mission) => {
+            respond_shared_mission_frame(contact, mission, wire_budget, handler).await
+        }
+    }
 }
 
 trait RuntimeMissionSession {
@@ -31175,10 +32701,11 @@ fn complete_peer_contact(
 async fn finish_ordered_event_initiator(
     store: &Store,
     contact: &SelectedContact,
+    profiles: Option<&V7TransferProfiles>,
     event_guard: &EventLaneGuard,
     receipt: &PeerReceipt,
 ) -> Result<Option<CompletedPeerContact>, NodeError> {
-    if contact.iroh().is_some() {
+    if contact.iroh().is_some() || profiles.is_some_and(|profiles| profiles.btle_framed_v1) {
         return Ok(None);
     }
     event_guard.check(store)?;
@@ -31191,10 +32718,11 @@ async fn finish_ordered_event_initiator(
 async fn finish_ordered_event_responder(
     store: &Store,
     contact: &SelectedContact,
+    profiles: Option<&V7TransferProfiles>,
     event_guard: &EventLaneGuard,
     receipt: &PeerReceipt,
 ) -> Result<Option<CompletedPeerContact>, NodeError> {
-    if contact.iroh().is_some() {
+    if contact.iroh().is_some() || profiles.is_some_and(|profiles| profiles.btle_framed_v1) {
         return Ok(None);
     }
     event_guard.check(store)?;
@@ -38153,6 +39681,7 @@ mod tests {
             server_task.await.expect("server task");
 
         assert_eq!(client_profiles, server_profiles);
+        assert!(!client_profiles.btle_framed_v1);
         assert_eq!(server_request_plan, request_plan);
         assert_eq!(response_plan, server_response_plan);
         assert_eq!(receipt.protected_frames, 4);
@@ -38297,6 +39826,7 @@ mod tests {
         let (server_profiles, server_request_plan, server_receipt) = responder_task.await.unwrap();
 
         assert_eq!(profiles, server_profiles);
+        assert!(profiles.btle_framed_v1);
         assert_eq!(server_request_plan, request_plan);
         assert_eq!(
             response_plan,
@@ -38494,6 +40024,40 @@ mod tests {
         clock_seed: u8,
         responder_emission_policy: EventEmissionPolicy,
     ) -> (CompletedPeerContact, CompletedPeerContact) {
+        ordered_test_event_contact_pair_with_durable_work(
+            initiator_store,
+            initiator_credentials,
+            initiator_id,
+            responder_store,
+            responder_credentials,
+            responder_id,
+            clock_seed,
+            responder_emission_policy,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ordered_test_event_contact_pair_with_durable_work(
+        initiator_store: Arc<Store>,
+        initiator_credentials: UnprotectedReferenceMission,
+        initiator_id: NodeId,
+        responder_store: Arc<Store>,
+        responder_credentials: UnprotectedReferenceMission,
+        responder_id: NodeId,
+        clock_seed: u8,
+        responder_emission_policy: EventEmissionPolicy,
+        preaccounted_contact_items: usize,
+        initiator_durable_work: Option<watch::Receiver<u64>>,
+        responder_durable_work: Option<watch::Receiver<u64>>,
+        initiator_route_cache: Option<Arc<AuthenticatedEventRouteCache>>,
+        responder_route_cache: Option<Arc<AuthenticatedEventRouteCache>>,
+    ) -> (CompletedPeerContact, CompletedPeerContact) {
         let (initiator_stream, responder_stream) = duplex(113);
         let initiator_contact = SelectedContact::from_ordered(Arc::new(
             BleL2capContact::new(
@@ -38530,23 +40094,28 @@ mod tests {
             captured: responder_policy.snapshot().unwrap(),
             custody_clock: responder_custody_clock.clone(),
         };
-        let responder_cache = test_event_route_cache(&responder_store, &responder_credentials);
+        let responder_cache = responder_route_cache
+            .unwrap_or_else(|| test_event_route_cache(&responder_store, &responder_credentials));
         let responder_task = tokio::spawn({
             let responder_store = responder_store.clone();
             async move {
-                CONTACT_EVENT_ROUTE_CACHE
+                TEST_PREACCOUNTED_CONTACT_ITEMS
                     .scope(
-                        responder_cache,
-                        CONTACT_EMISSION_GUARD.scope(
-                            responder_guard,
-                            serve_ordered_event_session(
-                                responder_store,
-                                responder_contact,
-                                responder_credentials,
-                                expectation(b"expected-initiator", initiator_id),
-                                responder_custody_clock,
-                                Arc::new(RwLock::new(())),
-                                MutableSourceInterests::default(),
+                        std::cell::Cell::new(preaccounted_contact_items),
+                        CONTACT_EVENT_ROUTE_CACHE.scope(
+                            responder_cache,
+                            CONTACT_EMISSION_GUARD.scope(
+                                responder_guard,
+                                serve_ordered_event_session_with_durable_work(
+                                    responder_store,
+                                    responder_contact,
+                                    responder_credentials,
+                                    expectation(b"expected-initiator", initiator_id),
+                                    responder_custody_clock,
+                                    Arc::new(RwLock::new(())),
+                                    MutableSourceInterests::default(),
+                                    responder_durable_work,
+                                ),
                             ),
                         ),
                     )
@@ -38560,19 +40129,24 @@ mod tests {
             captured: initiator_policy.snapshot().unwrap(),
             custody_clock: NodeCustodyClock::injected([clock_seed; 16], 0, 0),
         };
-        let initiator_cache = test_event_route_cache(&initiator_store, &initiator_credentials);
-        let initiator_receipt = CONTACT_EVENT_ROUTE_CACHE
+        let initiator_cache = initiator_route_cache
+            .unwrap_or_else(|| test_event_route_cache(&initiator_store, &initiator_credentials));
+        let initiator_receipt = TEST_PREACCOUNTED_CONTACT_ITEMS
             .scope(
-                initiator_cache,
-                CONTACT_EMISSION_GUARD.scope(
-                    initiator_guard,
-                    sync_ordered_event_session(
-                        initiator_store,
-                        initiator_contact,
-                        initiator_credentials,
-                        expectation(b"expected-responder", responder_id),
-                        Arc::new(RwLock::new(())),
-                        MutableSourceInterests::default(),
+                std::cell::Cell::new(preaccounted_contact_items),
+                CONTACT_EVENT_ROUTE_CACHE.scope(
+                    initiator_cache,
+                    CONTACT_EMISSION_GUARD.scope(
+                        initiator_guard,
+                        sync_ordered_event_session_with_durable_work(
+                            initiator_store,
+                            initiator_contact,
+                            initiator_credentials,
+                            expectation(b"expected-responder", responder_id),
+                            Arc::new(RwLock::new(())),
+                            MutableSourceInterests::default(),
+                            initiator_durable_work,
+                        ),
                     ),
                 ),
             )
@@ -39588,7 +41162,9 @@ mod tests {
             responder_receipt.receipt.transfer_profile_digest
         );
         let offer = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9)
-            .expect("canonical v9 profile offer");
+            .expect("canonical v9 profile offer")
+            .with_raw_noncritical_lane(BTLE_FRAMED_PROFILE_LANE, vec![BTLE_FRAMED_PROFILE_V1])
+            .expect("BTLE framed profile offer");
         let negotiated =
             negotiate_transfer_profiles_for_semantic_version(SEMANTIC_PROTOCOL_V9, &offer, &offer)
                 .expect("canonical v9 profile negotiation");
@@ -39659,6 +41235,313 @@ mod tests {
 
         drop((initiator_store, responder_store));
         fs::remove_dir_all(test_root).expect("ordered production cleanup");
+    }
+
+    #[tokio::test]
+    async fn ordered_btle_profile5_transfers_one_native_blob() {
+        let test_root = root("ordered-btle-profile5-native-blob");
+        let source_root = test_root.join("source");
+        let receiver_root = test_root.join("receiver");
+        fs::create_dir_all(&source_root).expect("BTLE Blob source state");
+        fs::create_dir_all(&receiver_root).expect("BTLE Blob receiver state");
+        let mut issued = issue_missions(2);
+        let source = issued.remove(0);
+        let receiver = issued.remove(0);
+        let authority = source.credentials.mission_authority_id();
+        let source_store = Arc::new(
+            Store::open_for_mission(source_root.join(STORE_FILE), authority)
+                .expect("BTLE Blob source store"),
+        );
+        let receiver_store = Arc::new(
+            Store::open_for_mission(receiver_root.join(STORE_FILE), authority)
+                .expect("BTLE Blob receiver store"),
+        );
+        let topic = Topic::new("opaque").expect("BTLE Blob topic");
+        let scope = Scope::new("test/runtime-contact").expect("BTLE Blob scope");
+        store_blob_receive_fixture(&source_store, &topic, &scope);
+        store_blob_receive_fixture(&receiver_store, &topic, &scope);
+        let plaintext = (0usize..(32 * 1024 + 17))
+            .map(|index| (index.wrapping_mul(29) % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut source_verifier = open_test_sealer(&source.credentials);
+        let publication = publish_test_profile5_pack(
+            &source_store,
+            &mut source_verifier,
+            &topic,
+            &scope,
+            1,
+            &plaintext,
+            None,
+        );
+        let (source_receipt, receiver_receipt) = timeout(
+            Duration::from_secs(30),
+            ordered_test_event_contact_pair(
+                Arc::clone(&source_store),
+                source.credentials.clone(),
+                source.identity,
+                Arc::clone(&receiver_store),
+                receiver.credentials.clone(),
+                receiver.identity,
+                0xb4,
+            ),
+        )
+        .await
+        .expect("BTLE Blob contact deadline");
+
+        assert!(source_receipt.receipt.blob_stream.sent_bytes > 0);
+        assert!(receiver_receipt.receipt.blob_stream.received_bytes > 0);
+        assert!(
+            receiver_store
+                .get_blob(publication)
+                .expect("BTLE Blob receiver lookup")
+                .is_some()
+        );
+
+        drop((source_store, receiver_store));
+        fs::remove_dir_all(test_root).expect("BTLE Blob cleanup");
+    }
+
+    async fn ordered_btle_profile5_concurrent_event_case(
+        publisher: BtleMuxRole,
+        event_count: u64,
+        preaccounted_contact_items: usize,
+    ) {
+        let event_item_bound = MAX_CONTACT_ITEMS
+            - post_event_reserve(SEMANTIC_PROTOCOL_V9)
+                .expect("semantic v9 post-Event reserve")
+                .items;
+        let event_budget_exhausted = preaccounted_contact_items >= event_item_bound;
+        let test_root = root(match (publisher, event_budget_exhausted) {
+            (BtleMuxRole::Initiator, true) => "ordered-btle-profile5-exhausted-event-budget",
+            (BtleMuxRole::Initiator, false) => "ordered-btle-profile5-initiator-events",
+            (BtleMuxRole::Responder, _) => "ordered-btle-profile5-responder-events",
+        });
+        let source_root = test_root.join("source");
+        let receiver_root = test_root.join("receiver");
+        fs::create_dir_all(&source_root).expect("BTLE concurrent source state");
+        fs::create_dir_all(&receiver_root).expect("BTLE concurrent receiver state");
+        let mut issued = issue_missions(2);
+        let source = issued.remove(0);
+        let receiver = issued.remove(0);
+        let authority = source.credentials.mission_authority_id();
+        let source_store = Arc::new(
+            Store::open_for_mission(source_root.join(STORE_FILE), authority)
+                .expect("BTLE concurrent source store"),
+        );
+        let receiver_store = Arc::new(
+            Store::open_for_mission(receiver_root.join(STORE_FILE), authority)
+                .expect("BTLE concurrent receiver store"),
+        );
+        let topic = Topic::new("opaque").expect("BTLE concurrent topic");
+        let scope = Scope::new("test/runtime-contact").expect("BTLE concurrent scope");
+        for store in [&source_store, &receiver_store] {
+            seed_test_event_subscription(
+                store,
+                EventSubscriptionMode::Consume,
+                &topic,
+                &scope,
+                b"ordered-btle-concurrent-event",
+            );
+            store_blob_receive_fixture(store, &topic, &scope);
+        }
+        let plaintext = (0usize..(1024 * 1024 + 17))
+            .map(|index| (index.wrapping_mul(31) % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut source_verifier = open_test_sealer(&source.credentials);
+        let mut receiver_verifier = open_test_sealer(&receiver.credentials);
+        let publication = publish_test_profile5_pack(
+            &source_store,
+            &mut source_verifier,
+            &topic,
+            &scope,
+            1,
+            &plaintext,
+            None,
+        );
+        let sender_gate = blob_receive_policy_test_hooks::pause_sender(&source_store);
+        let (source_durable, source_updates) = watch::channel(0);
+        let (receiver_durable, receiver_updates) = watch::channel(0);
+        let source_route_cache = test_event_route_cache(&source_store, &source.credentials);
+        let receiver_route_cache = test_event_route_cache(&receiver_store, &receiver.credentials);
+        let contact = tokio::spawn(ordered_test_event_contact_pair_with_durable_work(
+            Arc::clone(&source_store),
+            source.credentials.clone(),
+            source.identity,
+            Arc::clone(&receiver_store),
+            receiver.credentials.clone(),
+            receiver.identity,
+            0xb5,
+            EventEmissionPolicy::Normal,
+            preaccounted_contact_items,
+            Some(source_updates),
+            Some(receiver_updates),
+            Some(Arc::clone(&source_route_cache)),
+            Some(Arc::clone(&receiver_route_cache)),
+        ));
+
+        timeout(Duration::from_secs(30), sender_gate.paused.notified())
+            .await
+            .expect("BTLE receiver admitted the stream");
+        let mut events = Vec::new();
+        for generation in 1..=event_count {
+            let (event, destination_store) = match publisher {
+                BtleMuxRole::Initiator => {
+                    let event = publish_test_epoch_one_event_with_payload(
+                        &source_store,
+                        &mut source_verifier,
+                        &topic,
+                        &scope,
+                        b"ordered-btle-concurrent-source",
+                        &vec![0x6d; 8 * 1024],
+                        Priority::Priority,
+                    );
+                    let stored_event = source_store
+                        .get_event(event)
+                        .expect("BTLE concurrent Event reload")
+                        .expect("BTLE concurrent Event exists");
+                    cache_accepted_stored_event(
+                        &source_route_cache,
+                        &mut source_verifier,
+                        &stored_event,
+                    )
+                    .expect("BTLE concurrent Event route cache");
+                    source_durable.send_replace(generation);
+                    (event, &receiver_store)
+                }
+                BtleMuxRole::Responder => {
+                    let event = publish_test_epoch_one_event_with_payload(
+                        &receiver_store,
+                        &mut receiver_verifier,
+                        &topic,
+                        &scope,
+                        b"ordered-btle-concurrent-receiver",
+                        &vec![0x5c; 8 * 1024],
+                        Priority::Priority,
+                    );
+                    let stored_event = receiver_store
+                        .get_event(event)
+                        .expect("BTLE concurrent Event reload")
+                        .expect("BTLE concurrent Event exists");
+                    cache_accepted_stored_event(
+                        &receiver_route_cache,
+                        &mut receiver_verifier,
+                        &stored_event,
+                    )
+                    .expect("BTLE concurrent Event route cache");
+                    receiver_durable.send_replace(generation);
+                    (event, &source_store)
+                }
+            };
+            if !event_budget_exhausted {
+                timeout(Duration::from_secs(30), async {
+                    loop {
+                        if destination_store
+                            .get_event(event)
+                            .expect("BTLE concurrent destination Event lookup")
+                            .is_some()
+                        {
+                            break;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("BTLE concurrent Event transfer deadline");
+            }
+            events.push(event);
+        }
+        drop(sender_gate);
+
+        let (source_receipt, receiver_receipt) = timeout(Duration::from_secs(60), contact)
+            .await
+            .expect("BTLE concurrent contact deadline")
+            .expect("BTLE concurrent contact task");
+        assert!(source_receipt.receipt.blob_stream.sent_bytes > 0);
+        assert!(receiver_receipt.receipt.blob_stream.received_bytes > 0);
+        assert!(
+            receiver_store
+                .get_blob(publication)
+                .expect("BTLE concurrent Blob lookup")
+                .is_some()
+        );
+        let destination_store = match publisher {
+            BtleMuxRole::Initiator => &receiver_store,
+            BtleMuxRole::Responder => &source_store,
+        };
+        for event in &events {
+            assert_eq!(
+                destination_store
+                    .get_event(*event)
+                    .expect("BTLE concurrent Event lookup")
+                    .is_some(),
+                !event_budget_exhausted,
+                "incremental Event transfer did not follow the remaining contact budget"
+            );
+        }
+        if event_budget_exhausted {
+            let _ = timeout(
+                Duration::from_secs(30),
+                ordered_test_event_contact_pair(
+                    Arc::clone(&source_store),
+                    source.credentials.clone(),
+                    source.identity,
+                    Arc::clone(&receiver_store),
+                    receiver.credentials.clone(),
+                    receiver.identity,
+                    0xb6,
+                ),
+            )
+            .await
+            .expect("BTLE deferred Event contact deadline");
+            for event in events {
+                assert!(
+                    destination_store
+                        .get_event(event)
+                        .expect("BTLE deferred Event lookup")
+                        .is_some(),
+                    "Event work was not durable after contact budget exhaustion"
+                );
+            }
+        }
+
+        drop((source_store, receiver_store));
+        fs::remove_dir_all(test_root).expect("BTLE concurrent cleanup");
+    }
+
+    #[tokio::test]
+    async fn ordered_btle_profile5_transfers_initiator_event_during_blob() {
+        ordered_btle_profile5_concurrent_event_case(BtleMuxRole::Initiator, 1, 0).await;
+    }
+
+    #[tokio::test]
+    async fn completed_btle_event_turn_polls_the_blob_operation_once() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let operation = std::future::poll_fn({
+            let polls = Arc::clone(&polls);
+            move |_| {
+                polls.fetch_add(1, Ordering::SeqCst);
+                std::task::Poll::<Result<(), ()>>::Pending
+            }
+        });
+        let mut operation = Box::pin(operation);
+
+        assert!(poll_btle_blob_once(operation.as_mut()).await.is_none());
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ordered_btle_profile5_transfers_two_responder_events_during_blob() {
+        ordered_btle_profile5_concurrent_event_case(BtleMuxRole::Responder, 2, 0).await;
+    }
+
+    #[tokio::test]
+    async fn ordered_btle_profile5_defers_event_when_contact_budget_is_exhausted() {
+        let event_item_bound = MAX_CONTACT_ITEMS
+            - post_event_reserve(SEMANTIC_PROTOCOL_V9)
+                .expect("semantic v9 post-Event reserve")
+                .items;
+        ordered_btle_profile5_concurrent_event_case(BtleMuxRole::Initiator, 1, event_item_bound)
+            .await;
     }
 
     #[tokio::test]
@@ -39802,7 +41685,7 @@ mod tests {
                             responder_cache,
                             CONTACT_EMISSION_GUARD.scope(
                                 responder_guard,
-                                serve_ordered_event_session(
+                                serve_ordered_event_session_with_durable_work(
                                     responder_store,
                                     responder_contact,
                                     responder_credentials,
@@ -39810,6 +41693,7 @@ mod tests {
                                     responder_custody_clock,
                                     Arc::new(RwLock::new(())),
                                     MutableSourceInterests::default(),
+                                    None,
                                 ),
                             ),
                         ),
@@ -39830,13 +41714,14 @@ mod tests {
                 initiator_cache,
                 CONTACT_EMISSION_GUARD.scope(
                     initiator_guard,
-                    sync_ordered_event_session(
+                    sync_ordered_event_session_with_durable_work(
                         initiator_store.clone(),
                         initiator_contact,
                         initiator.credentials.clone(),
                         expectation(responder.identity),
                         Arc::new(RwLock::new(())),
                         MutableSourceInterests::default(),
+                        None,
                     ),
                 ),
             )
@@ -39963,7 +41848,7 @@ mod tests {
                     responder_cache,
                     CONTACT_EMISSION_GUARD.scope(
                         responder_guard,
-                        serve_ordered_event_session(
+                        serve_ordered_event_session_with_durable_work(
                             responder_store,
                             SelectedContact::from_ordered(contact(node_stream)),
                             local.credentials,
@@ -39971,6 +41856,7 @@ mod tests {
                             responder_custody_clock,
                             Arc::new(RwLock::new(())),
                             MutableSourceInterests::default(),
+                            None,
                         ),
                     ),
                 )
@@ -39988,13 +41874,14 @@ mod tests {
                 attacker_cache,
                 CONTACT_EMISSION_GUARD.scope(
                     attacker_guard,
-                    sync_ordered_event_session(
+                    sync_ordered_event_session_with_durable_work(
                         attacker_store.clone(),
                         SelectedContact::from_ordered(contact(attacker_stream)),
                         attacker.credentials,
                         expectation(local.identity),
                         Arc::new(RwLock::new(())),
                         MutableSourceInterests::default(),
+                        None,
                     ),
                 ),
             )
@@ -41320,6 +43207,34 @@ mod tests {
             _attempt = attempts.recv() => panic!("authority replay left duplicate custody queued"),
             () = tokio::task::yield_now() => {}
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_event_durable_work_signal_coalesces_latest_generation() {
+        let admission = Arc::new(TransportAdmission::open());
+        let (ordered_sender, _ordered_receiver) = mpsc::channel(ORDERED_EVENT_CONTACT_CAPACITY);
+        let automatic = RunningAutomaticEventTransportHandle::new(
+            admission.clone(),
+            [0xe1; 32],
+            test_ordered_event_contact_handle(
+                ordered_sender,
+                admission,
+                Arc::new(Semaphore::new(ORDERED_EVENT_CONTACT_CAPACITY)),
+            ),
+            true,
+        );
+        let mut durable_work = automatic.subscribe_durable_work();
+        assert_eq!(*durable_work.borrow_and_update(), 0);
+
+        automatic.note_durable_work();
+        automatic.note_durable_work();
+
+        durable_work.changed().await.expect("durable-work signal");
+        assert_eq!(*durable_work.borrow_and_update(), 2);
+        assert!(
+            durable_work.has_changed().is_ok_and(|changed| !changed),
+            "watch delivery must coalesce publications already observed"
+        );
     }
 
     #[tokio::test]
@@ -56770,6 +58685,7 @@ mod tests {
             let profiles = V7TransferProfiles {
                 negotiated,
                 digest: [0; 32],
+                btle_framed_v1: false,
             };
             assert_eq!(
                 BlobTransferMode::from_authenticated_profiles(semantic_version, Some(&profiles))
@@ -59046,6 +60962,48 @@ mod tests {
             (LaneId::State, vec![TransferProfileId::LegacyV6]),
             (LaneId::Event, vec![TransferProfileId::LegacyV6]),
         ])
+    }
+
+    #[test]
+    fn btle_framed_offer_is_limited_to_capable_ordered_contacts() {
+        let (capable_stream, _) = duplex(64);
+        let capable = BleL2capContact::new(
+            capable_stream,
+            TransientLocator::new(b"capable-profile-peer".to_vec()).unwrap(),
+            16 * 1024 + 17,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let capable_offer = local_transfer_profile_offer(&capable, SEMANTIC_PROTOCOL_V9).unwrap();
+        assert!(capable_offer.raw_lane_contains(6, 2));
+        let legacy_offer = local_transfer_profile_offer(&capable, SEMANTIC_PROTOCOL_V8).unwrap();
+        assert!(!legacy_offer.raw_lane_contains(6, 2));
+
+        let (small_stream, _) = duplex(64);
+        let small = BleL2capContact::new(
+            small_stream,
+            TransientLocator::new(b"small-profile-peer".to_vec()).unwrap(),
+            4 * 1024 + 16,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let small_offer = local_transfer_profile_offer(&small, SEMANTIC_PROTOCOL_V9).unwrap();
+        assert!(!small_offer.raw_lane_contains(6, 2));
+    }
+
+    #[test]
+    fn btle_framed_selection_requires_both_exact_authenticated_offers() {
+        let current = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9).unwrap();
+        let framed = current
+            .clone()
+            .with_raw_noncritical_lane(6, vec![2])
+            .unwrap();
+        let old_peer = TransferProfileOfferV1::decode(&current.encode().unwrap()).unwrap();
+
+        assert!(authenticated_btle_framed_v1(&framed, &framed));
+        assert!(!authenticated_btle_framed_v1(&framed, &current));
+        assert!(!authenticated_btle_framed_v1(&current, &framed));
+        assert!(!authenticated_btle_framed_v1(&old_peer, &framed));
     }
 
     async fn with_test_transfer_profile_offer<F>(
