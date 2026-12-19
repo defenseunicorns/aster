@@ -235,6 +235,44 @@ impl TransferProfileOfferV1 {
             .collect()
     }
 
+    /// Adds one unknown noncritical lane in canonical descending order.
+    pub fn with_raw_noncritical_lane(
+        mut self,
+        lane: u16,
+        values: Vec<u16>,
+    ) -> Result<Self, TransferProfileError> {
+        self.validate()?;
+        if lane & CRITICAL_ID_MASK != 0 || TransferLaneId::decode(lane).is_some() {
+            return Err(TransferProfileError::invalid(
+                "raw extension lane must be unknown and noncritical",
+            ));
+        }
+        if self.lanes.iter().any(|(candidate, _)| *candidate == lane) {
+            return Err(TransferProfileError::invalid(
+                "raw extension lane is duplicate",
+            ));
+        }
+        let position = self
+            .lanes
+            .iter()
+            .position(|(candidate, _)| *candidate < lane)
+            .unwrap_or(self.lanes.len());
+        self.lanes.insert(position, (lane, values));
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Reports whether one unknown noncritical lane contains a raw value.
+    pub fn raw_lane_contains(&self, lane: u16, value: u16) -> bool {
+        lane & CRITICAL_ID_MASK == 0
+            && TransferLaneId::decode(lane).is_none()
+            && self
+                .lanes
+                .iter()
+                .find(|(candidate, _)| *candidate == lane)
+                .is_some_and(|(_, values)| values.contains(&value))
+    }
+
     fn validate(&self) -> Result<(), TransferProfileError> {
         if self.lanes.is_empty() || self.lanes.len() > u8::MAX as usize {
             return Err(TransferProfileError::invalid(
@@ -752,5 +790,85 @@ mod tests {
             }
         }
         assert_eq!(TransferProfileId::decode(4), None);
+    }
+
+    #[test]
+    fn raw_noncritical_lane_round_trips_and_changes_the_authenticated_digest() {
+        // Mutation caught: if the raw lane is not encoded, old and extended
+        // offers have the same authenticated digest and BTLE can activate
+        // without a mutual capability.
+        let current = TransferProfileOfferV1::stream_v9();
+        let extended = current
+            .clone()
+            .with_raw_noncritical_lane(6, vec![2])
+            .expect("valid raw capability");
+
+        let encoded = extended.encode().expect("canonical offer");
+        assert_eq!(&encoded[..7], &[1, 6, 0, 6, 1, 0, 2]);
+        let decoded = TransferProfileOfferV1::decode(&encoded).expect("round trip");
+        assert_eq!(decoded, extended);
+        assert!(decoded.raw_lane_contains(6, 2));
+        assert!(!decoded.raw_lane_contains(6, 3));
+        assert!(!decoded.raw_lane_contains(TransferLaneId::Blob as u16, 2));
+
+        let negotiated = negotiate_transfer_profiles(&current, &current).expect("profiles");
+        assert_ne!(
+            transfer_profile_digest(&current, &current, &negotiated),
+            transfer_profile_digest(&extended, &current, &negotiated),
+        );
+    }
+
+    #[test]
+    fn raw_noncritical_lane_rejects_fixed_critical_empty_and_noncanonical_values() {
+        // Mutations caught: accepting a fixed lane could bypass its typed
+        // rules; accepting critical or noncanonical values makes peers parse
+        // a different authenticated offer.
+        let offer = TransferProfileOfferV1::stream_v9();
+
+        assert!(
+            offer
+                .clone()
+                .with_raw_noncritical_lane(TransferLaneId::Event as u16, vec![2])
+                .is_err()
+        );
+        assert!(
+            offer
+                .clone()
+                .with_raw_noncritical_lane(CRITICAL_ID_MASK | 6, vec![2])
+                .is_err()
+        );
+        assert!(
+            offer
+                .clone()
+                .with_raw_noncritical_lane(6, Vec::new())
+                .is_err()
+        );
+        assert!(
+            offer
+                .clone()
+                .with_raw_noncritical_lane(6, vec![1, 2])
+                .is_err()
+        );
+        assert!(
+            offer
+                .clone()
+                .with_raw_noncritical_lane(6, vec![2, 2])
+                .is_err()
+        );
+        assert!(
+            offer
+                .with_raw_noncritical_lane(6, vec![CRITICAL_ID_MASK | 2])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn raw_noncritical_lane_rejects_a_noncanonical_source_offer() {
+        // Mutation caught: inserting into an invalid source offer could hide
+        // an existing duplicate or out-of-order lane.
+        let mut offer = TransferProfileOfferV1::stream_v9();
+        offer.lanes.swap(0, 1);
+
+        assert!(offer.with_raw_noncritical_lane(6, vec![2]).is_err());
     }
 }

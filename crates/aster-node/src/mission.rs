@@ -2743,6 +2743,77 @@ pub struct HybridMissionSession {
     peer: MissionPeerObservation,
 }
 
+/// Serial access to one mission record codec after BTLE framed activation.
+#[derive(Clone)]
+pub(crate) struct SharedMissionCodec {
+    state: Arc<Mutex<SharedMissionCodecState>>,
+}
+
+struct SharedMissionCodecState {
+    session: HybridMissionSession,
+    terminal: bool,
+}
+
+/// The shared mission codec cannot accept another operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SharedMissionCodecAccessError {
+    Terminal,
+}
+
+impl SharedMissionCodec {
+    pub(crate) fn new(session: HybridMissionSession) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SharedMissionCodecState {
+                session,
+                terminal: false,
+            })),
+        }
+    }
+
+    /// Runs one synchronous codec operation while all other users wait.
+    pub(crate) fn try_with<R>(
+        &self,
+        operation: impl FnOnce(&mut HybridMissionSession) -> R,
+    ) -> Result<R, SharedMissionCodecAccessError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| SharedMissionCodecAccessError::Terminal)?;
+        if state.terminal {
+            return Err(SharedMissionCodecAccessError::Terminal);
+        }
+        Ok(operation(&mut state.session))
+    }
+
+    /// Runs one finite custody section and latches terminal before unlock on failure.
+    pub(crate) fn try_with_terminal_on_error<T, E>(
+        &self,
+        operation: impl FnOnce(&mut HybridMissionSession) -> Result<T, E>,
+    ) -> Result<Result<T, E>, SharedMissionCodecAccessError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| SharedMissionCodecAccessError::Terminal)?;
+        if state.terminal {
+            return Err(SharedMissionCodecAccessError::Terminal);
+        }
+        let result = operation(&mut state.session);
+        if result.is_err() {
+            state.terminal = true;
+        }
+        Ok(result)
+    }
+}
+
+impl fmt::Debug for SharedMissionCodec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SharedMissionCodec")
+            .field("state", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Iroh compatibility wrapper preserving the original carrier-binding API.
 pub struct MissionSession {
     inner: HybridMissionSession,
@@ -2836,6 +2907,12 @@ impl HybridMissionSession {
     /// Non-secret identifier for this completed authenticated mission session.
     pub(crate) const fn session_id(&self) -> [u8; 32] {
         self.inner.session_id()
+    }
+
+    pub(crate) fn activate_interleaved_blob_replay(&mut self) -> Result<(), MissionSessionError> {
+        self.inner
+            .activate_interleaved_blob_replay()
+            .map_err(Into::into)
     }
 
     pub(crate) fn mint_blob_custody_send_context_v2(
@@ -4850,6 +4927,102 @@ mod tests {
                 finite_page_fixture(&mut sender, finite_entries, durable_entries);
             open_finite_page_fixture(&mut receiver, &protected, &custody);
         }
+    }
+
+    fn shared_codec_fixture(seed: u8) -> (SharedMissionCodec, MissionSession) {
+        let mut provisioner = ReferenceProvisioner::from_seed([seed; 32]).expect("provisioner");
+        let initiator = issue(&mut provisioner, 1);
+        let responder = issue(&mut provisioner, 2);
+        let (sender, receiver) = establish(&initiator, &responder).expect("establish session");
+        (SharedMissionCodec::new(sender.into_hybrid()), receiver)
+    }
+
+    #[test]
+    fn shared_mission_codec_keeps_one_global_send_sequence() {
+        let (codec, mut receiver) = shared_codec_fixture(0xa1);
+        let first_owner = codec.clone();
+        let first = first_owner
+            .try_with(|session| session.seal_application_frame(b"Event record"))
+            .expect("codec available")
+            .expect("seal Event record");
+        let second = codec
+            .try_with(|session| session.seal_application_frame(b"Blob record"))
+            .expect("codec available")
+            .expect("seal Blob record");
+
+        assert_ne!(first, second);
+        assert_eq!(
+            receiver
+                .open_application_frame(&first)
+                .expect("open Event record"),
+            b"Event record"
+        );
+        assert_eq!(
+            receiver
+                .open_application_frame(&second)
+                .expect("open Blob record"),
+            b"Blob record"
+        );
+    }
+
+    #[test]
+    fn shared_mission_codec_excludes_event_during_finite_custody_section() {
+        use std::sync::mpsc;
+
+        let (codec, _receiver) = shared_codec_fixture(0xa3);
+        let (custody_entered_tx, custody_entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let custody_codec = codec.clone();
+        let custody = std::thread::spawn(move || {
+            custody_codec
+                .try_with_terminal_on_error(|_| {
+                    custody_entered_tx.send(()).expect("signal custody entry");
+                    release_rx.recv().expect("release custody section");
+                    Ok::<_, ()>(())
+                })
+                .expect("codec available")
+                .expect("custody operation")
+        });
+        custody_entered_rx.recv().expect("custody entered");
+
+        let (event_ready_tx, event_ready_rx) = mpsc::channel();
+        let (event_entered_tx, event_entered_rx) = mpsc::channel();
+        let event_codec = codec.clone();
+        let event = std::thread::spawn(move || {
+            event_ready_tx.send(()).expect("signal Event ready");
+            event_codec
+                .try_with(|_| {
+                    event_entered_tx.send(()).expect("signal Event entry");
+                    Ok::<_, ()>(())
+                })
+                .expect("codec available")
+                .expect("Event operation")
+        });
+        event_ready_rx.recv().expect("Event ready");
+        assert!(
+            event_entered_rx
+                .recv_timeout(Duration::from_millis(50))
+                .is_err()
+        );
+        release_tx.send(()).expect("release custody section");
+        event_entered_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("Event entered after custody");
+        custody.join().expect("custody thread");
+        event.join().expect("Event thread");
+    }
+
+    #[test]
+    fn shared_mission_codec_latches_terminal_before_failed_section_unlocks() {
+        let (codec, _receiver) = shared_codec_fixture(0xa4);
+        assert_eq!(
+            codec.try_with_terminal_on_error(|_| Err::<(), _>("finalization failed")),
+            Ok(Err("finalization failed"))
+        );
+        assert_eq!(
+            codec.try_with(|_| Ok::<_, ()>(())),
+            Err(SharedMissionCodecAccessError::Terminal)
+        );
     }
 
     #[test]

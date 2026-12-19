@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{error::Error, fmt, future::Future, pin::Pin};
+use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 /// Fixed byte width of a stable authenticated carrier identity.
 pub const STABLE_CARRIER_ID_BYTES: usize = 32;
@@ -190,6 +190,43 @@ pub type ContactRequestHandler<'a> =
 /// Synchronous authorization recheck executed adjacent to the first write.
 pub type ContactPreflight<'a> = Box<dyn FnOnce() -> Result<(), ContactError> + Send + 'a>;
 
+/// Validated local settings for a one-time change to framed mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramedContactCapabilities {
+    /// Maximum Blob fragment bytes offered by this contact.
+    pub offered_fragment_bytes: u32,
+}
+
+/// One physical record header read before its body is allocated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramedRecordHeader {
+    /// Physical record tag.
+    pub tag: u8,
+    /// Exact body length declared by the peer.
+    pub declared_length: u32,
+}
+
+/// Adapter-neutral full-duplex physical record contact.
+pub trait FramedContact: Send + Sync {
+    /// Reads one physical record header without allocating its body.
+    fn read_header(&self) -> ContactFuture<'_, FramedRecordHeader>;
+
+    /// Reads the exact body for the last header after caller validation.
+    fn read_body_exact(&self, declared_length: u32) -> ContactFuture<'_, Vec<u8>>;
+
+    /// Writes one complete physical record.
+    fn write_record<'a>(&'a self, tag: u8, body: &'a [u8]) -> ContactFuture<'a, ()>;
+
+    /// Returns the maximum complete physical record body size.
+    fn max_frame_bytes(&self) -> usize;
+
+    /// Returns the configured deadline for one complete physical record.
+    fn operation_timeout(&self) -> Duration;
+
+    /// Closes the transient contact synchronously.
+    fn close(&self);
+}
+
 /// Adapter-neutral bounded ordered request/response contact.
 ///
 /// A caller must serialize exchange and finish operations for one contact.
@@ -200,6 +237,19 @@ pub trait OrderedContact: Send + Sync {
 
     /// Returns the maximum protected frame accepted by this contact.
     fn max_frame_bytes(&self) -> usize;
+
+    /// Returns the validated framed-mode offer when activation is supported.
+    fn framed_capabilities(&self) -> Option<FramedContactCapabilities> {
+        None
+    }
+
+    /// Changes this contact to framed mode once.
+    fn activate_framed(self: Arc<Self>) -> Result<Arc<dyn FramedContact>, ContactError> {
+        Err(ContactError::new(
+            ContactErrorKind::Unsupported,
+            "contact does not support framed mode",
+        ))
+    }
 
     /// Sends one request and receives its response under an aggregate byte bound.
     fn request_with_total_limit<'a>(
@@ -236,6 +286,81 @@ pub trait OrderedContact: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    struct DefaultOrderedContact;
+
+    impl OrderedContact for DefaultOrderedContact {
+        fn peer_evidence(&self) -> CarrierPeerEvidence {
+            CarrierPeerEvidence::UnauthenticatedLocator {
+                transient_locator: TransientLocator::new(b"test-peer".to_vec()).unwrap(),
+            }
+        }
+
+        fn max_frame_bytes(&self) -> usize {
+            1024
+        }
+
+        fn request_with_total_limit<'a>(
+            &'a self,
+            _request: &'a [u8],
+            _total_limit: usize,
+        ) -> ContactFuture<'a, Vec<u8>> {
+            Box::pin(async {
+                Err(ContactError::new(
+                    ContactErrorKind::Unsupported,
+                    "test contact has no carrier operations",
+                ))
+            })
+        }
+
+        fn request_with_total_limit_checked<'a>(
+            &'a self,
+            _request: &'a [u8],
+            _total_limit: usize,
+            _before_write: ContactPreflight<'a>,
+        ) -> ContactFuture<'a, Vec<u8>> {
+            Box::pin(async {
+                Err(ContactError::new(
+                    ContactErrorKind::Unsupported,
+                    "test contact has no carrier operations",
+                ))
+            })
+        }
+
+        fn respond_once_with_total_limit<'a>(
+            &'a self,
+            _total_limit: usize,
+            _handler: ContactRequestHandler<'a>,
+        ) -> ContactFuture<'a, bool> {
+            Box::pin(async {
+                Err(ContactError::new(
+                    ContactErrorKind::Unsupported,
+                    "test contact has no carrier operations",
+                ))
+            })
+        }
+
+        fn finish_as_initiator(&self) -> ContactFuture<'_, ()> {
+            Box::pin(async {
+                Err(ContactError::new(
+                    ContactErrorKind::Unsupported,
+                    "test contact has no carrier operations",
+                ))
+            })
+        }
+
+        fn finish_as_responder(&self) -> ContactFuture<'_, ()> {
+            Box::pin(async {
+                Err(ContactError::new(
+                    ContactErrorKind::Unsupported,
+                    "test contact has no carrier operations",
+                ))
+            })
+        }
+
+        fn close(&self) {}
+    }
 
     #[test]
     fn transient_locator_rejects_empty_and_oversized_values() {
@@ -304,5 +429,26 @@ mod tests {
 
         let assertion: fn(&dyn OrderedContact) = accepts_trait_object;
         let _ = assertion;
+    }
+
+    #[test]
+    fn framed_contact_remains_object_safe() {
+        fn accepts_trait_object(_contact: &dyn FramedContact) {}
+
+        let assertion: fn(&dyn FramedContact) = accepts_trait_object;
+        let _ = assertion;
+    }
+
+    #[test]
+    fn ordered_contact_defaults_to_no_framed_mode() {
+        // Mutation caught: changing the default to advertise or activate
+        // framed mode could make a non-BTLE contact enter the mux protocol.
+        let contact: Arc<dyn OrderedContact> = Arc::new(DefaultOrderedContact);
+
+        assert_eq!(contact.framed_capabilities(), None);
+        let Err(error) = Arc::clone(&contact).activate_framed() else {
+            panic!("default contact must not activate framed mode");
+        };
+        assert_eq!(error.kind(), ContactErrorKind::Unsupported);
     }
 }
