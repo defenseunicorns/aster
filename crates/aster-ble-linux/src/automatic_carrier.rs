@@ -1,6 +1,8 @@
 use crate::{BtleAvailability, DriverError, DriverErrorKind, OpenCancellation, OpenedContact};
 use aster_contact::{
-    CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler, OrderedContact,
+    CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
+    ContactRequestHandler, FramedContact, FramedContactCapabilities, FramedRecordHeader,
+    OrderedContact,
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -32,12 +34,15 @@ impl AutomaticBtleCarrier {
     pub fn into_contact(mut self) -> Arc<dyn OrderedContact> {
         let contact = self.contact.take().expect("leased carrier retained");
         let lease = self.lease.take().expect("carrier lease retained");
-        Arc::new(LeasedOrderedContact { contact, lease })
+        Arc::new(LeasedOrderedContact {
+            contact,
+            lease: Mutex::new(Some(lease)),
+        })
     }
 
     fn close(&self) {
         if let (Some(contact), Some(lease)) = (&self.contact, &self.lease) {
-            lease.close(contact);
+            lease.close_ordered(contact);
         }
     }
 }
@@ -50,7 +55,7 @@ impl Drop for AutomaticBtleCarrier {
 
 struct LeasedOrderedContact {
     contact: Arc<dyn OrderedContact>,
-    lease: CarrierLease,
+    lease: Mutex<Option<CarrierLease>>,
 }
 
 impl OrderedContact for LeasedOrderedContact {
@@ -60,6 +65,45 @@ impl OrderedContact for LeasedOrderedContact {
 
     fn max_frame_bytes(&self) -> usize {
         self.contact.max_frame_bytes()
+    }
+
+    fn framed_capabilities(&self) -> Option<FramedContactCapabilities> {
+        self.contact.framed_capabilities()
+    }
+
+    fn activate_framed(self: Arc<Self>) -> Result<Arc<dyn FramedContact>, ContactError> {
+        let mut lease_slot = self.lease.lock().map_err(|_| {
+            ContactError::new(
+                ContactErrorKind::Invariant,
+                "automatic BTLE carrier lease lock is poisoned",
+            )
+        })?;
+        let lease = lease_slot.as_ref().cloned().ok_or_else(|| {
+            ContactError::new(
+                ContactErrorKind::Invariant,
+                "automatic BTLE carrier lease already moved",
+            )
+        })?;
+        let mut close = lease
+            .0
+            .close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if close.closed {
+            return Err(ContactError::new(
+                ContactErrorKind::Unavailable,
+                "automatic BTLE carrier closed before framed activation",
+            ));
+        }
+        let framed = Arc::clone(&self.contact).activate_framed()?;
+        close.framed_handoff = true;
+        let lease = lease_slot.take().expect("checked carrier lease");
+        drop(close);
+        drop(lease_slot);
+        Ok(Arc::new(LeasedFramedContact {
+            contact: framed,
+            lease,
+        }))
     }
 
     fn request_with_total_limit<'a>(
@@ -98,13 +142,64 @@ impl OrderedContact for LeasedOrderedContact {
     }
 
     fn close(&self) {
-        self.lease.close(&self.contact);
+        let lease = self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lease) = lease.as_ref() {
+            lease.close_ordered(&self.contact);
+        } else {
+            self.contact.close();
+        }
     }
 }
 
 impl Drop for LeasedOrderedContact {
     fn drop(&mut self) {
-        self.lease.close(&self.contact);
+        let lease = self
+            .lease
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(lease) = lease.as_ref() {
+            lease.close_ordered(&self.contact);
+        }
+    }
+}
+
+struct LeasedFramedContact {
+    contact: Arc<dyn FramedContact>,
+    lease: CarrierLease,
+}
+
+impl FramedContact for LeasedFramedContact {
+    fn read_header(&self) -> ContactFuture<'_, FramedRecordHeader> {
+        self.contact.read_header()
+    }
+
+    fn read_body_exact(&self, declared_length: u32) -> ContactFuture<'_, Vec<u8>> {
+        self.contact.read_body_exact(declared_length)
+    }
+
+    fn write_record<'a>(&'a self, tag: u8, body: &'a [u8]) -> ContactFuture<'a, ()> {
+        self.contact.write_record(tag, body)
+    }
+
+    fn max_frame_bytes(&self) -> usize {
+        self.contact.max_frame_bytes()
+    }
+
+    fn operation_timeout(&self) -> std::time::Duration {
+        self.contact.operation_timeout()
+    }
+
+    fn close(&self) {
+        self.lease.close_framed(&self.contact);
+    }
+}
+
+impl Drop for LeasedFramedContact {
+    fn drop(&mut self) {
+        self.lease.release_framed(&self.contact);
     }
 }
 
@@ -114,6 +209,7 @@ struct CarrierLeaseState {
 
 struct CarrierLeaseCloseState {
     closed: bool,
+    framed_handoff: bool,
     released: Option<oneshot::Sender<()>>,
 }
 
@@ -121,20 +217,50 @@ struct CarrierLeaseCloseState {
 struct CarrierLease(Arc<CarrierLeaseState>);
 
 impl CarrierLease {
-    fn close(&self, contact: &Arc<dyn OrderedContact>) {
+    fn close_ordered(&self, contact: &Arc<dyn OrderedContact>) {
         let mut close = self
             .0
             .close
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if close.closed {
-            return;
+        if !close.closed {
+            contact.close();
+            close.closed = true;
         }
-        contact.close();
-        close.closed = true;
-        if let Some(released) = close.released.take() {
-            let _ = released.send(());
+        if !close.framed_handoff {
+            release_carrier(&mut close);
         }
+    }
+
+    fn close_framed(&self, contact: &Arc<dyn FramedContact>) {
+        let mut close = self
+            .0
+            .close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !close.closed {
+            contact.close();
+            close.closed = true;
+        }
+    }
+
+    fn release_framed(&self, contact: &Arc<dyn FramedContact>) {
+        let mut close = self
+            .0
+            .close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !close.closed {
+            contact.close();
+            close.closed = true;
+        }
+        release_carrier(&mut close);
+    }
+}
+
+fn release_carrier(close: &mut CarrierLeaseCloseState) {
+    if let Some(released) = close.released.take() {
+        let _ = released.send(());
     }
 }
 
@@ -146,7 +272,7 @@ pub(crate) struct AutomaticBtleCarrierRelease {
 
 impl AutomaticBtleCarrierRelease {
     pub(crate) fn close(&self) {
-        self.lease.close(&self.contact);
+        self.lease.close_ordered(&self.contact);
     }
 
     pub(crate) async fn wait(&mut self) {
@@ -167,6 +293,7 @@ fn lease_ordered_contact(
     let lease = CarrierLease(Arc::new(CarrierLeaseState {
         close: Mutex::new(CarrierLeaseCloseState {
             closed: false,
+            framed_handoff: false,
             released: Some(released),
         }),
     }));
@@ -550,11 +677,12 @@ mod tests {
     use crate::AvailabilityReason;
     use aster_contact::{
         CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
-        ContactRequestHandler, OrderedContact, TransientLocator,
+        ContactRequestHandler, FramedContact, FramedContactCapabilities, FramedRecordHeader,
+        OrderedContact, TransientLocator,
     };
     use std::{
         future::Future,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         time::Duration,
     };
 
@@ -568,6 +696,7 @@ mod tests {
 
     struct TestOrderedContact {
         closes: Arc<AtomicUsize>,
+        framed: Option<Arc<TestFramedContact>>,
     }
 
     impl TestOrderedContact {
@@ -576,8 +705,26 @@ mod tests {
             (
                 Arc::new(Self {
                     closes: closes.clone(),
+                    framed: None,
                 }),
                 closes,
+            )
+        }
+
+        fn tracked_framed() -> (
+            Arc<dyn OrderedContact>,
+            Arc<AtomicUsize>,
+            Arc<TestFramedContact>,
+        ) {
+            let closes = Arc::new(AtomicUsize::new(0));
+            let framed = Arc::new(TestFramedContact::new());
+            (
+                Arc::new(Self {
+                    closes: Arc::clone(&closes),
+                    framed: Some(Arc::clone(&framed)),
+                }),
+                closes,
+                framed,
             )
         }
 
@@ -599,7 +746,25 @@ mod tests {
         }
 
         fn max_frame_bytes(&self) -> usize {
-            1
+            self.framed.as_ref().map_or(1, |_| 4096 + 17)
+        }
+
+        fn framed_capabilities(&self) -> Option<FramedContactCapabilities> {
+            self.framed.as_ref().map(|_| FramedContactCapabilities {
+                offered_fragment_bytes: 4096,
+            })
+        }
+
+        fn activate_framed(self: Arc<Self>) -> Result<Arc<dyn FramedContact>, ContactError> {
+            self.framed
+                .as_ref()
+                .map(|framed| Arc::clone(framed) as Arc<dyn FramedContact>)
+                .ok_or_else(|| {
+                    ContactError::new(
+                        ContactErrorKind::Unsupported,
+                        "test contact does not support framed mode",
+                    )
+                })
         }
 
         fn request_with_total_limit<'a>(
@@ -637,6 +802,68 @@ mod tests {
 
         fn close(&self) {
             self.closes.fetch_add(1, Ordering::SeqCst);
+            if let Some(framed) = &self.framed {
+                framed.close();
+            }
+        }
+    }
+
+    struct TestFramedContact {
+        closed: AtomicBool,
+        closes: Arc<AtomicUsize>,
+        signal: watch::Sender<bool>,
+    }
+
+    impl TestFramedContact {
+        fn new() -> Self {
+            let (signal, _) = watch::channel(false);
+            Self {
+                closed: AtomicBool::new(false),
+                closes: Arc::new(AtomicUsize::new(0)),
+                signal,
+            }
+        }
+
+        fn wait_for_close<T>(&self) -> ContactFuture<'_, T> {
+            Box::pin(async move {
+                let mut closed = self.signal.subscribe();
+                if !*closed.borrow() {
+                    let _ = closed.changed().await;
+                }
+                Err(ContactError::new(
+                    ContactErrorKind::Unavailable,
+                    "test framed contact closed",
+                ))
+            })
+        }
+    }
+
+    impl FramedContact for TestFramedContact {
+        fn read_header(&self) -> ContactFuture<'_, FramedRecordHeader> {
+            self.wait_for_close()
+        }
+
+        fn read_body_exact(&self, _declared_length: u32) -> ContactFuture<'_, Vec<u8>> {
+            self.wait_for_close()
+        }
+
+        fn write_record<'a>(&'a self, _tag: u8, _body: &'a [u8]) -> ContactFuture<'a, ()> {
+            self.wait_for_close()
+        }
+
+        fn max_frame_bytes(&self) -> usize {
+            4096 + 17
+        }
+
+        fn operation_timeout(&self) -> Duration {
+            TEST_WAIT
+        }
+
+        fn close(&self) {
+            if !self.closed.swap(true, Ordering::SeqCst) {
+                self.closes.fetch_add(1, Ordering::SeqCst);
+                self.signal.send_replace(true);
+            }
         }
     }
 
@@ -905,6 +1132,101 @@ mod tests {
 
         contact.close();
         drop(contact);
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn framed_handoff_releases_only_after_the_last_framed_owner_drops() {
+        // Mutations caught: keeping the lease in the ordered wrapper releases
+        // it on old-wrapper drop; releasing on framed close can let Linux open
+        // a second carrier while actor queues still hold the first one.
+        let (contact, ordered_closes, framed_probe) = TestOrderedContact::tracked_framed();
+        let (carrier, mut release) = lease_ordered_contact(contact);
+        let ordered = carrier.into_contact();
+        let framed = Arc::clone(&ordered)
+            .activate_framed()
+            .expect("framed handoff");
+        let retained = Arc::clone(&framed);
+
+        drop(ordered);
+        assert!(matches!(
+            release.released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(ordered_closes.load(Ordering::SeqCst), 0);
+
+        framed.close();
+        drop(framed);
+        assert!(matches!(
+            release.released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
+
+        drop(retained);
+        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn external_close_wakes_framed_waiters_before_the_lease_releases() {
+        // Mutation caught: external close must stop both split halves, but it
+        // must not release the Linux slot before the framed owner is gone.
+        let (contact, ordered_closes, framed_probe) = TestOrderedContact::tracked_framed();
+        let (carrier, mut release) = lease_ordered_contact(contact);
+        let ordered = carrier.into_contact();
+        let framed = ordered.activate_framed().expect("framed handoff");
+        let read = tokio::spawn({
+            let framed = Arc::clone(&framed);
+            async move { framed.read_header().await }
+        });
+        let write = tokio::spawn({
+            let framed = Arc::clone(&framed);
+            async move { framed.write_record(10, b"blocked").await }
+        });
+        tokio::task::yield_now().await;
+
+        release.close();
+        assert_eq!(
+            bounded(read).await.unwrap().unwrap_err().kind(),
+            ContactErrorKind::Unavailable
+        );
+        assert_eq!(
+            bounded(write).await.unwrap().unwrap_err().kind(),
+            ContactErrorKind::Unavailable
+        );
+        assert!(matches!(
+            release.released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(ordered_closes.load(Ordering::SeqCst), 1);
+        assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
+
+        drop(framed);
+        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(ordered_closes.load(Ordering::SeqCst), 1);
+        assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_activation_keeps_the_ordered_lease_until_ordered_drop() {
+        // Mutation caught: taking the lease before activation succeeds can
+        // leak or release it when the capability is unsupported.
+        let (contact, closes) = TestOrderedContact::tracked();
+        let (carrier, mut release) = lease_ordered_contact(contact);
+        let ordered = carrier.into_contact();
+
+        let Err(error) = Arc::clone(&ordered).activate_framed() else {
+            panic!("unsupported activation must fail");
+        };
+        assert_eq!(error.kind(), ContactErrorKind::Unsupported);
+        assert!(matches!(
+            release.released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        drop(ordered);
+        assert_eq!(release.released.try_recv(), Ok(()));
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 }

@@ -51,6 +51,7 @@
 
 pub mod application;
 pub mod bridge_runtime;
+mod btle_mux;
 mod contact;
 pub mod control_admin;
 mod demo_publication;
@@ -374,6 +375,13 @@ pub fn fuzz_decode_mechanics_frame_for_semantic_version(
 #[doc(hidden)]
 pub fn fuzz_stream_transfer_decode(input: &[u8]) {
     stream_transfer::fuzz_decode(input);
+}
+
+/// Exercises BTLE mux header and fragment parsing for hostile-input fuzzing.
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub fn fuzz_btle_mux_record(input: &[u8]) {
+    btle_mux::fuzz_record(input);
 }
 
 #[cfg(test)]

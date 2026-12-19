@@ -29,6 +29,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "btle_mux_record"
+path = "fuzz_targets/btle_mux_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ble_roster_beacon"
 path = "fuzz_targets/ble_roster_beacon.rs"
 test = false
