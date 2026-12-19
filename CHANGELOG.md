@@ -22,6 +22,8 @@ compatibility matrix format.
   Secret mounts and uses the existing credential generation checks.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
   retain the published image digest for packaging.
+- Add a Helm chart that runs one Aster agent with persistent state and
+  operator-supplied credentials.
 - Add `asteradm mission init` to generate and encrypt the root secret for a mission.
 - Manage Blob receive interests through the Rust API, agent RPC, or
   `asterctl blob interests`. The node saves interests in the mission database.

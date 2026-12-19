@@ -42,6 +42,10 @@ state or credential files to the image.
 
 ## Pod inputs
 
+The [Helm chart](../../deploy/helm/aster-agent/README.md) sets up these
+mounts and runs preflight. Supply the credential, policy, and state objects
+in the release namespace.
+
 - Use UID, GID and pod `fsGroup` **10001**. Run with a read-only root
   filesystem, no privilege escalation and all Linux capabilities dropped.
 - Put the three files from one credential generation into one immutable
