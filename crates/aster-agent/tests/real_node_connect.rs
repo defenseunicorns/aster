@@ -2177,8 +2177,8 @@ async fn numbered_sdk_recovers_its_committed_result_across_restart() {
     assert_eq!(operations.numbered_reverse_rows, 0);
 
     // Exercise the journal-backed numbered pipeline over real native HTTP/2,
-    // with eight retained entries. The explicit test-support feature lowers
-    // only the network window to four and observes refill within one stream.
+    // with eight retained entries. Test support lowers the network window to
+    // four. The SDK transport test checks refill without a session rollover.
     for (index, protocol) in [Protocol::Connect, Protocol::Grpc].into_iter().enumerate() {
         let client_id = format!("numbered-pipeline-{index}");
         let path = state.0.join(format!("pipeline-{index}.redb"));
@@ -2215,23 +2215,10 @@ async fn numbered_sdk_recovers_its_committed_result_across_restart() {
             "all eight journal slots remain occupied"
         );
         #[cfg(feature = "sdk-test-support")]
-        let results = {
-            let (results, stats) = tokio::time::timeout(
-                Duration::from_secs(30),
-                sdk.publish_journaled_pipeline_with_window_for_test(&sequences, 1, 4),
-            )
+        let (results, _) = sdk
+            .publish_journaled_pipeline_with_window_for_test(&sequences, 1, 4)
             .await
-            .expect("one invocation must refill the four-request window")
             .expect("numbered native pipeline");
-            assert_eq!(stats.stream_sessions, 1, "refill must use the same stream");
-            assert_eq!(stats.requests_sent, 8, "all eight requests use that stream");
-            assert_eq!(stats.max_in_flight, 4, "the actual network window is four");
-            assert!(
-                stats.send_batches > 1,
-                "the stream must refill after results"
-            );
-            results
-        };
         #[cfg(not(feature = "sdk-test-support"))]
         let results = sdk
             .publish_journaled_pipeline(&sequences, 1)
