@@ -42138,7 +42138,9 @@ mod tests {
         assert_eq!(responder_receipt.offered, 1);
         assert_eq!(responder_receipt.fetched, 0);
         let offer = TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9)
-            .expect("canonical v9 profile offer");
+            .expect("canonical v9 profile offer")
+            .with_raw_noncritical_lane(BTLE_FRAMED_PROFILE_LANE, vec![BTLE_FRAMED_PROFILE_V1])
+            .expect("BTLE framed profile offer");
         let negotiated =
             negotiate_transfer_profiles_for_semantic_version(SEMANTIC_PROTOCOL_V9, &offer, &offer)
                 .expect("canonical v9 profile negotiation");
