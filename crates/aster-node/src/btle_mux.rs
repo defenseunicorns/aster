@@ -43,13 +43,6 @@ pub(crate) enum LocalRole {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MuxPhase {
-    Negotiating,
-    AwaitingBeginAck,
-    Active,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StreamHalf {
     Data,
     Control,
@@ -120,12 +113,11 @@ fn valid_fragment_offer(offer: u32) -> bool {
     (BTLE_BLOB_FRAGMENT_BYTES_MIN..=BTLE_BLOB_FRAGMENT_BYTES_MAX).contains(&offer)
 }
 
-fn validate_phase(role: LocalRole, phase: MuxPhase, tag: u8) -> Result<(), ContactError> {
+fn validate_active_phase(role: LocalRole, tag: u8) -> Result<(), ContactError> {
     let valid = match tag {
-        TAG_MUX_BEGIN => role == LocalRole::Responder && phase == MuxPhase::Negotiating,
-        TAG_MUX_BEGIN_ACK => role == LocalRole::Initiator && phase == MuxPhase::AwaitingBeginAck,
-        TAG_EVENT_WAKE => role == LocalRole::Initiator && phase == MuxPhase::Active,
-        _ => phase == MuxPhase::Active,
+        TAG_MUX_BEGIN | TAG_MUX_BEGIN_ACK => false,
+        TAG_EVENT_WAKE => role == LocalRole::Initiator,
+        _ => true,
     };
     valid
         .then_some(())
@@ -529,12 +521,10 @@ struct AttemptGate {
     local_send_eof: bool,
     remote_send_eof: bool,
     facade_complete: bool,
-    data_budget: u64,
-    control_budget: u64,
 }
 
 impl AttemptGate {
-    fn begin(&mut self, data_budget: u64, control_budget: u64) -> Result<(), ContactError> {
+    fn begin(&mut self) -> Result<(), ContactError> {
         if self.active {
             return Err(protocol_error(
                 "BTLE Profile-5 attempt overlaps an active attempt",
@@ -544,8 +534,6 @@ impl AttemptGate {
         self.local_send_eof = false;
         self.remote_send_eof = false;
         self.facade_complete = false;
-        self.data_budget = data_budget;
-        self.control_budget = control_budget;
         Ok(())
     }
 
@@ -563,8 +551,6 @@ impl AttemptGate {
             ));
         }
         self.active = false;
-        self.data_budget = 0;
-        self.control_budget = 0;
         Ok(true)
     }
 }
@@ -1251,9 +1237,7 @@ impl SharedMux {
                     "BTLE sender attempt overlaps a prearmed receiver",
                 ));
             }
-            state
-                .gate
-                .begin(request.max_data_bytes, request.max_control_bytes)?;
+            state.gate.begin()?;
             state.data_receive.reset_budget(request.max_data_bytes)?;
             state
                 .control_receive
@@ -1810,7 +1794,7 @@ async fn reader_loop(shared: Arc<SharedMux>) {
                 shared.selected_fragment_bytes,
                 shared.maximum_frame_bytes,
             )?;
-            validate_phase(shared.local_role, MuxPhase::Active, header.tag)?;
+            validate_active_phase(shared.local_role, header.tag)?;
             if matches!(
                 header.tag,
                 TAG_REQUEST
@@ -2993,7 +2977,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_rejects_invalid_lane_half_role_and_phase() {
+    fn parser_rejects_invalid_lane_half_and_active_phase_records() {
         assert!(parse_ordered_lane(&[0]).is_ok());
         assert!(parse_ordered_lane(&[1]).is_ok());
         assert!(parse_ordered_lane(&[2]).is_err());
@@ -3002,19 +2986,10 @@ mod tests {
         assert!(parse_stream_half(0).is_err());
         assert!(parse_stream_half(3).is_err());
 
-        assert!(validate_phase(LocalRole::Responder, MuxPhase::Negotiating, TAG_MUX_BEGIN).is_ok());
-        assert!(
-            validate_phase(
-                LocalRole::Initiator,
-                MuxPhase::AwaitingBeginAck,
-                TAG_MUX_BEGIN_ACK
-            )
-            .is_ok()
-        );
-        assert!(validate_phase(LocalRole::Initiator, MuxPhase::Active, TAG_EVENT_WAKE).is_ok());
-        assert!(validate_phase(LocalRole::Responder, MuxPhase::Active, TAG_EVENT_WAKE).is_err());
-        assert!(validate_phase(LocalRole::Initiator, MuxPhase::Active, TAG_MUX_BEGIN).is_err());
-        assert!(validate_phase(LocalRole::Responder, MuxPhase::Active, TAG_MUX_BEGIN_ACK).is_err());
+        assert!(validate_active_phase(LocalRole::Initiator, TAG_EVENT_WAKE).is_ok());
+        assert!(validate_active_phase(LocalRole::Responder, TAG_EVENT_WAKE).is_err());
+        assert!(validate_active_phase(LocalRole::Initiator, TAG_MUX_BEGIN).is_err());
+        assert!(validate_active_phase(LocalRole::Responder, TAG_MUX_BEGIN_ACK).is_err());
     }
 
     #[test]
@@ -3315,17 +3290,15 @@ mod tests {
     }
 
     #[test]
-    fn attempt_gate_rejects_overlap_and_only_resets_attempt_budgets() {
+    fn attempt_gate_rejects_overlap_and_reopens_after_clean_finish() {
         let mut gate = AttemptGate::default();
-        gate.begin(100, 200).unwrap();
-        assert!(gate.begin(1, 1).is_err());
+        gate.begin().unwrap();
+        assert!(gate.begin().is_err());
         gate.local_send_eof = true;
         gate.remote_send_eof = true;
         gate.facade_complete = true;
         assert!(gate.finish_if_clean(true, true).unwrap());
-        assert_eq!((gate.data_budget, gate.control_budget), (0, 0));
-        gate.begin(300, 400).unwrap();
-        assert_eq!((gate.data_budget, gate.control_budget), (300, 400));
+        gate.begin().unwrap();
 
         let mut send = SendHalf {
             next_sequence: 4,
