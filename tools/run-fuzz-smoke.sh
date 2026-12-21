@@ -22,6 +22,7 @@ systemd_admin_record_corpus="$fuzz_smoke_dir/systemd-admin-record-corpus"
 systemd_backup_corpus="$fuzz_smoke_dir/systemd-backup-corpus"
 stream_transfer_corpus="$fuzz_smoke_dir/stream-transfer-corpus"
 ble_l2cap_record_corpus="$fuzz_smoke_dir/ble-l2cap-record-corpus"
+btle_mux_record_corpus="$fuzz_smoke_dir/btle-mux-record-corpus"
 ble_roster_beacon_corpus="$fuzz_smoke_dir/ble-roster-beacon-corpus"
 ble_discovery_credential_corpus="$fuzz_smoke_dir/ble-discovery-credential-corpus"
 fragment_artifacts="$fuzz_smoke_dir/fragment-artifacts"
@@ -34,6 +35,7 @@ systemd_admin_record_artifacts="$fuzz_smoke_dir/systemd-admin-record-artifacts"
 systemd_backup_artifacts="$fuzz_smoke_dir/systemd-backup-artifacts"
 stream_transfer_artifacts="$fuzz_smoke_dir/stream-transfer-artifacts"
 ble_l2cap_record_artifacts="$fuzz_smoke_dir/ble-l2cap-record-artifacts"
+btle_mux_record_artifacts="$fuzz_smoke_dir/btle-mux-record-artifacts"
 ble_roster_beacon_artifacts="$fuzz_smoke_dir/ble-roster-beacon-artifacts"
 ble_discovery_credential_artifacts="$fuzz_smoke_dir/ble-discovery-credential-artifacts"
 mkdir -p "$fragment_corpus" "$envelope_corpus" \
@@ -44,6 +46,7 @@ mkdir -p "$fragment_corpus" "$envelope_corpus" \
     "$classical_profile_artifacts" "$systemd_credential_artifacts" \
     "$systemd_admin_record_artifacts" "$systemd_backup_corpus" "$systemd_backup_artifacts" \
     "$stream_transfer_artifacts" "$ble_l2cap_record_corpus" "$ble_l2cap_record_artifacts" \
+    "$btle_mux_record_corpus" "$btle_mux_record_artifacts" \
     "$ble_roster_beacon_corpus" "$ble_roster_beacon_artifacts" \
     "$ble_discovery_credential_corpus" "$ble_discovery_credential_artifacts"
 cp -R "$project_dir/fuzz/corpus/fragment_decode/." "$fragment_corpus/"
@@ -81,6 +84,9 @@ cargo +nightly-2026-08-18 fuzz run --fuzz-dir fuzz stream_transfer_decode "$stre
 cargo +nightly-2026-08-18 fuzz run --fuzz-dir fuzz ble_l2cap_record "$ble_l2cap_record_corpus" -- \
     -runs=10000 -max_len=2097157 -seed=2026110301 \
     -artifact_prefix="$ble_l2cap_record_artifacts/" -print_final_stats=1
+cargo +nightly-2026-08-18 fuzz run --fuzz-dir fuzz btle_mux_record "$btle_mux_record_corpus" -- \
+    -runs=10000 -max_len=4118 -seed=2026122101 \
+    -artifact_prefix="$btle_mux_record_artifacts/" -print_final_stats=1
 cargo +nightly-2026-08-18 fuzz run --fuzz-dir fuzz ble_roster_beacon "$ble_roster_beacon_corpus" -- \
     -runs=10000 -max_len=256 -seed=2026110601 \
     -artifact_prefix="$ble_roster_beacon_artifacts/" -print_final_stats=1
