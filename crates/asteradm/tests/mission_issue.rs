@@ -48,8 +48,8 @@ impl Temp {
         let mut command = Command::new("sudo");
         command.args(["-n", env!("CARGO_BIN_EXE_asteradm")]);
         command
-            .args(["mission", "issue", "--authority"])
-            .arg(self.0.join("authority"))
+            .args(["mission", "issue", "--root-secret"])
+            .arg(self.0.join("authority/root-secret.cred"))
             .args(["--node", node, "--out"])
             .arg(self.0.join(out));
         for grant in grants {
@@ -120,6 +120,34 @@ fn grants_and_control_authority_match_request() {
         assert!(!service.can_route_event(&Scope::new("team/delta").unwrap(), 1));
         assert_eq!(service.seal_revocation([1; 32], 1).is_ok(), name == "admin");
     }
+}
+
+#[test]
+fn issue_uses_root_secret_file_override() {
+    let temp = Temp::new();
+    temp.init();
+    fs::rename(
+        temp.0.join("authority/root-secret.cred"),
+        temp.0.join("custom.cred"),
+    )
+    .unwrap();
+    assert_success(
+        Command::new("sudo")
+            .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
+            .current_dir(&temp.0)
+            .args(["mission", "issue", "--root-secret", "custom.cred"])
+            .args([
+                "--node",
+                "node",
+                "--grant",
+                "relay:team/alpha:1",
+                "--out",
+                "bundle",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert!(open(&temp, "bundle").can_route_event(&Scope::new("team/alpha").unwrap(), 1));
 }
 
 #[test]
@@ -245,7 +273,7 @@ fn creates_private_output() {
 }
 
 #[test]
-fn issue_resolves_default_authority() {
+fn issue_resolves_default_root_secret() {
     for data_home in [None, Some(""), Some("data")] {
         let temp = Temp::new();
         let data = match data_home {
@@ -335,8 +363,8 @@ fn non_root_issue_preserves_authority_and_output() {
     let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
     let output = temp.0.join("rejected");
     let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-        .args(["mission", "issue", "--authority"])
-        .arg(temp.0.join("authority"))
+        .args(["mission", "issue", "--root-secret"])
+        .arg(temp.0.join("authority/root-secret.cred"))
         .args(["--node", "node", "--grant", "relay:team/alpha:1", "--out"])
         .arg(&output)
         .output()

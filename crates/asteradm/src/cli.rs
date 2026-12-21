@@ -31,9 +31,9 @@ pub(crate) enum Command {
 pub(crate) enum MissionCommand {
     /// Create a fresh node bundle from the local mission authority.
     Issue {
-        /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.
+        /// Encrypted root secret file. Defaults to $XDG_DATA_HOME/aster/authority/root-secret.cred.
         #[arg(long, value_name = "PATH")]
-        authority: Option<PathBuf>,
+        root_secret: Option<PathBuf>,
         /// Node label shown in the result.
         #[arg(long)]
         node: String,

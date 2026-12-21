@@ -61,7 +61,7 @@ impl Grant {
 }
 
 pub(super) fn issue(
-    authority: &Path,
+    root_secret: &Path,
     node: &str,
     grants: &[String],
     control_authority: bool,
@@ -85,11 +85,16 @@ pub(super) fn issue(
         Err(error) => return Err(error.into()),
     }
     let directory = File::from(open(
-        authority,
+        root_secret
+            .parent()
+            .ok_or("root secret path has no parent")?,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    let mut provisioner = restore(&directory)?;
+    let name = root_secret
+        .file_name()
+        .ok_or("root secret path has no file name")?;
+    let mut provisioner = restore(&directory, Path::new(name))?;
     let accesses = grants
         .iter()
         .map(Grant::access)
@@ -111,8 +116,8 @@ pub(super) fn issue(
     Ok(serial)
 }
 
-fn restore(directory: &File) -> Result<ReferenceProvisioner, Error> {
-    let seed = decrypt(&read(directory, "root-secret.cred")?)?;
+fn restore(directory: &File, name: &Path) -> Result<ReferenceProvisioner, Error> {
+    let seed = decrypt(&read(directory, name)?)?;
     let mut seed_array = Zeroizing::new([0u8; 32]);
     if seed.len() != seed_array.len() {
         return Err("invalid mission seed length".into());
@@ -121,7 +126,7 @@ fn restore(directory: &File) -> Result<ReferenceProvisioner, Error> {
     Ok(ReferenceProvisioner::from_seed(*seed_array)?)
 }
 
-fn read(directory: &File, name: &str) -> Result<Vec<u8>, Error> {
+fn read(directory: &File, name: &Path) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     File::from(openat(
         directory,

@@ -12,12 +12,15 @@ use zeroize::Zeroizing;
 mod issue;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
-    let authority = match &command {
-        MissionCommand::Init { authority } | MissionCommand::Issue { authority, .. } => authority,
-    };
-    let path = match authority {
-        Some(path) => path.clone(),
-        None => default_authority()?,
+    let path = match &command {
+        MissionCommand::Init { authority } => match authority {
+            Some(path) => path.clone(),
+            None => default_authority()?,
+        },
+        MissionCommand::Issue { root_secret, .. } => match root_secret {
+            Some(path) => path.clone(),
+            None => default_authority()?.join("root-secret.cred"),
+        },
     };
     let path = std::path::absolute(path)?;
     match command {

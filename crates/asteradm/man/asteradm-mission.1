@@ -52,11 +52,13 @@ A backup of the authority directory alone is insufficient.
 .RS 4
 Create a node bundle using the root secret created by
 .BR "mission init" .
-Use
-.B \-\-authority PATH
-to select another authority directory.
-The default is the same as for
+The default file is
+.B root-secret.cred
+in the default authority directory described under
 .BR init .
+Use
+.B \-\-root-secret PATH
+to select another encrypted root secret file.
 .PP
 Repeat
 .B \-\-grant
