@@ -76,17 +76,16 @@ Permit content reads without routing access.
 Use
 .B \-\-control-authority
 to create an admin bundle with permission to manage the mission.
-The node can revoke access, change scope epochs, and distribute new scope keys.
+The admin node can revoke access, change scope epochs, and distribute new scope keys.
 .PP
-Each run creates new node keys and a new UUID serial, including runs with the same label and grants.
-The label appears in the result.
+Each run creates new node keys and a new UUID serial.
 .PP
 The output file contains the plaintext bundle and has permissions 0600.
-The output path must not exist.
-If the output write fails, use a new output path. The next run creates a new bundle.
 .PP
 Requires root and systemd 255 or later.
 Recovery requires the system host key and the original machine ID.
+.PP
+.B Example
 .PP
 .nf
 asteradm mission issue \e
