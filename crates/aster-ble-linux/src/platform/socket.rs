@@ -44,7 +44,9 @@ impl AcceptedSocket {
     fn from_bluez(stream: Stream) -> Self {
         Self {
             readiness: Box::pin(async move {
-                wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
+                // The initiator send MTU becomes available only after the
+                // accepted peer enters I/O on some Linux LE CoC stacks.
+                wait_for_l2cap_readiness(|| stream.as_ref().recv_mtu()).await?;
                 Ok(SocketOpen::from_bluez(stream))
             }),
         }
@@ -435,19 +437,22 @@ fn opened_contact(
     operation_timeout: Duration,
 ) -> Result<OpenedContact, DriverError> {
     let SocketOpen { stream, mtu } = opened_socket;
-    let negotiated_mtu = mtu.observation().ok_or_else(|| {
+    let receive_bytes = mtu.receive_bytes().ok_or_else(|| {
         DriverError::new(
             DriverErrorKind::Transport,
-            "negotiated LE L2CAP MTU was unavailable after socket readiness",
+            "local receive MTU was unavailable after socket readiness",
         )
     })?;
-    if negotiated_mtu.send_bytes() < BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES {
+    if mtu
+        .send_bytes()
+        .is_some_and(|bytes| bytes < BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES)
+    {
         return Err(DriverError::new(
             DriverErrorKind::PeerRejected,
             "peer receive MTU is below the Event contact minimum",
         ));
     }
-    if negotiated_mtu.receive_bytes() < BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES {
+    if receive_bytes < BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES {
         return Err(DriverError::new(
             DriverErrorKind::Transport,
             "local receive MTU is below the Event contact minimum",
@@ -529,17 +534,19 @@ async fn open_bluez(request: OpenRequest) -> Result<SocketOpen, DriverError> {
                     "listener rejected a non-provisioned Bluetooth peer",
                 ));
             }
-            wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
+            // Enter the read path before requiring the listener send MTU.
+            // Linux exposes it after the first successful carrier I/O.
+            wait_for_l2cap_readiness(|| stream.as_ref().recv_mtu()).await?;
             Ok(SocketOpen::from_bluez(stream))
         }
     }
 }
 
 async fn wait_for_l2cap_readiness(
-    mut probe_send_mtu: impl FnMut() -> io::Result<u16>,
+    mut probe_mtu: impl FnMut() -> io::Result<u16>,
 ) -> Result<(), DriverError> {
     loop {
-        match probe_send_mtu() {
+        match probe_mtu() {
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotConnected => {
                 sleep(L2CAP_READINESS_POLL_INTERVAL).await;
@@ -852,6 +859,19 @@ mod tests {
 
         assert_eq!(opened.negotiated_mtu().unwrap().send_bytes(), 23);
         assert_eq!(opened.negotiated_mtu().unwrap().receive_bytes(), 23);
+    }
+
+    #[test]
+    fn accepted_contact_can_open_before_send_mtu_is_available() {
+        let config = rostered_config();
+        let locator =
+            CanonicalLocator::new(address("02:00:00:00:00:09"), AddressType::LeRandom).unwrap();
+        let (stream, _peer) = tokio::io::duplex(4096);
+        let socket = SocketOpen::with_observed_receive_mtu(Box::new(stream), 672).unwrap();
+
+        let opened = opened_rostered_contact(&config, locator, socket).unwrap();
+
+        assert!(opened.negotiated_mtu().is_none());
     }
 
     #[test]
