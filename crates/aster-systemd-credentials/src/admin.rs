@@ -15,10 +15,9 @@ pub(super) static TEST_PROCESS_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mut
 
 use crate::{PROVIDER_REFERENCE_ID_BYTES, encode_credential_envelope, provisioning_secret_ref};
 use aster_mesh::{
-    ProfileProvisioningBundle, ProvisioningDestroyId, ProvisioningDestroyReceipt,
-    ProvisioningInstallId, ProvisioningInstallReceipt, ProvisioningLoadId,
-    ProvisioningSecretDestroyer, ProvisioningSecretRef, ProvisioningSecretStoreError,
-    UnprotectedProvisioning,
+    ProvisioningBundle, ProvisioningDestroyId, ProvisioningDestroyReceipt, ProvisioningInstallId,
+    ProvisioningInstallReceipt, ProvisioningLoadId, ProvisioningSecretDestroyer,
+    ProvisioningSecretRef, ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
 use encrypt::SystemdCredsEncryptor;
 #[cfg(test)]
@@ -363,7 +362,7 @@ impl SystemdCredentialAdmin {
         load: ProvisioningLoadId,
         plaintext: UnprotectedProvisioning,
     ) -> Result<ProvisioningInstallReceipt, ProvisioningSecretStoreError> {
-        ProfileProvisioningBundle::from_bytes(plaintext.expose())
+        ProvisioningBundle::from_bytes(plaintext.expose())
             .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
 
         if let Some(ledger) = self.read_completed_ledger(false)? {
@@ -440,7 +439,7 @@ impl SystemdCredentialAdmin {
         load: ProvisioningLoadId,
         plaintext: UnprotectedProvisioning,
     ) -> Result<ProvisioningInstallReceipt, ProvisioningSecretStoreError> {
-        ProfileProvisioningBundle::from_bytes(plaintext.expose())
+        ProvisioningBundle::from_bytes(plaintext.expose())
             .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
 
         let ledger = self
