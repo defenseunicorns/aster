@@ -13,7 +13,7 @@ compatibility matrix format.
 
 ### Removed
 
-- Removed the classical-profile bundle issuance API.
+- Removed the separate P-256-only security profile, its bundle format, and its runtime APIs.
 - Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 

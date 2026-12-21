@@ -99,15 +99,10 @@ pub use bridge_adapter::{
 #[doc(hidden)]
 pub use crypto::fuzz_reference_v9_session_pair;
 pub use crypto::{
-    ApplicationProtection, AuthenticatedChannelBinding, CLASSICAL_SECURITY_PROFILE_ID,
-    CLASSICAL_SUITE_ID, ClassicalAuthenticatedSession, ClassicalEnvelopeSealer,
-    ClassicalProvisioningBundle, ClassicalSessionAwaitingFinished, ClassicalSessionInitiator,
-    ClassicalSessionResponder, ClassicalSessionResponderPending, HYBRID_SECURITY_PROFILE_ID,
-    ProfileEnvelopeSealer, ProfileProvisioningBundle, ProvisioningAccess, ProvisioningBundle,
-    REFERENCE_SESSION_FRAME_OVERHEAD_BYTES, ReferenceAuthenticatedSession, ReferenceEnvelopeSealer,
-    ReferenceProvisioner, ReferenceSessionAwaitingFinished, ReferenceSessionInitiator,
-    ReferenceSessionResponder, ReferenceSessionResponderPending, ScopeRekeyPlan,
-    ScopeRekeyRecipient, SecurityProfile, SecurityProfileId, VerifiedSecurityProfile,
+    ProvisioningAccess, ProvisioningBundle, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES,
+    ReferenceAuthenticatedSession, ReferenceEnvelopeSealer, ReferenceProvisioner,
+    ReferenceSessionAwaitingFinished, ReferenceSessionInitiator, ReferenceSessionResponder,
+    ReferenceSessionResponderPending, ScopeRekeyPlan, ScopeRekeyRecipient,
 };
 pub use custody::{
     CUSTODY_CLAIMS_ENCODED_LEN, CustodyAge, CustodyClaims, CustodyContinuity, CustodyDisposition,

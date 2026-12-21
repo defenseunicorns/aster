@@ -4,7 +4,7 @@ use aster_compose_credentials::{
     encode_provisioning_envelope, provisioning_secret_ref,
 };
 use aster_mesh::{
-    ProfileProvisioningBundle, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
+    ProvisioningBundle, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
     UnprotectedProvisioning,
 };
 use zeroize::Zeroizing;
@@ -31,7 +31,7 @@ fn fixture() -> Fixture {
     let secret_ref = provisioning_secret_ref(GENERATION, REFERENCE_ID).expect("provider ref");
     let activation = encode_activation(GENERATION, OPERATION, &secret_ref).expect("activation");
     let bundle = include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle");
-    ProfileProvisioningBundle::from_bytes(bundle).expect("canonical fixture");
+    ProvisioningBundle::from_bytes(bundle).expect("canonical fixture");
     let plaintext = UnprotectedProvisioning::new(bundle.to_vec()).expect("owned fixture");
     let envelope = encode_provisioning_envelope(GENERATION, OPERATION, &secret_ref, &plaintext)
         .expect("envelope");
