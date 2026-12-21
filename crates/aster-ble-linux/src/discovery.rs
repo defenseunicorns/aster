@@ -271,6 +271,11 @@ impl DiscoveryAdmission {
         self.inner_mut().attempt_retry_at(kind, now)
     }
 
+    /// Empties one attempt bucket and starts its refill interval now.
+    pub fn begin_attempt_cooldown(&mut self, kind: AttemptKind, now: Instant) -> Instant {
+        self.inner_mut().begin_attempt_cooldown(kind, now)
+    }
+
     /// Admits an inbound pre-authentication contact only for a recent locator.
     pub fn admit_inbound(&mut self, locator: CanonicalLocator, now: Instant) -> bool {
         self.inner_mut()
