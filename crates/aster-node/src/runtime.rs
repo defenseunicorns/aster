@@ -28577,17 +28577,16 @@ where
 }
 
 async fn drive_event_turn_with_blob_progress<E, B>(
-    event: E,
+    mut event: Pin<Box<E>>,
     mut blob: Pin<&mut B>,
 ) -> (E::Output, Option<B::Output>)
 where
-    E: Future,
+    E: Future + ?Sized,
     B: Future,
 {
-    tokio::pin!(event);
     tokio::select! {
         biased;
-        blob_result = blob.as_mut() => (event.await, Some(blob_result)),
+        blob_result = blob.as_mut() => (event.as_mut().await, Some(blob_result)),
         event_result = event.as_mut() => {
             let blob_result = poll_btle_blob_once(blob.as_mut()).await;
             (event_result, blob_result)
@@ -28619,13 +28618,13 @@ where
                     wake = context.mux.wait_event_wake() => wake?,
                     report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
                 }
-                let event = run_incremental_event_turn(
+                let event = Box::pin(run_incremental_event_turn(
                     BtleMuxRole::Initiator,
                     context,
                     verifier,
                     retained,
                     receipt,
-                );
+                ));
                 let (event_progress, report) =
                     drive_event_turn_with_blob_progress(event, blob.as_mut()).await;
                 if !event_progress? {
@@ -28648,13 +28647,13 @@ where
                 if local_work {
                     context.mux.send_event_wake().await?;
                 }
-                let event = run_incremental_event_turn(
+                let event = Box::pin(run_incremental_event_turn(
                     BtleMuxRole::Responder,
                     context,
                     verifier,
                     retained,
                     receipt,
-                );
+                ));
                 let (event_progress, report) =
                     drive_event_turn_with_blob_progress(event, blob.as_mut()).await;
                 if !event_progress? {
@@ -41567,7 +41566,7 @@ mod tests {
         });
         let task = tokio::spawn(async move {
             let mut blob = Box::pin(blob);
-            drive_event_turn_with_blob_progress(event, blob.as_mut()).await
+            drive_event_turn_with_blob_progress(Box::pin(event), blob.as_mut()).await
         });
 
         timeout(Duration::from_secs(1), async {
