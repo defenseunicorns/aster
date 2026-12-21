@@ -2114,11 +2114,22 @@ fn handle_ordered_inbound(
 
 struct OrderedOperationGuard<'a> {
     active: &'a AtomicBool,
+    shared: &'a SharedMux,
+    completed: bool,
+}
+
+impl OrderedOperationGuard<'_> {
+    fn complete(&mut self) {
+        self.completed = true;
+    }
 }
 
 impl Drop for OrderedOperationGuard<'_> {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
+        if !self.completed {
+            self.shared.close();
+        }
     }
 }
 
@@ -2165,8 +2176,10 @@ impl BtleOrderedLane {
                 "BTLE ordered lane already has an active operation",
             ));
         }
-        let _guard = OrderedOperationGuard {
+        let mut guard = OrderedOperationGuard {
             active: &self.operation_active,
+            shared: &self.shared,
+            completed: false,
         };
         self.shared.ensure_open()?;
         let result = timeout(self.shared.contact.operation_timeout(), operation)
@@ -2177,8 +2190,8 @@ impl BtleOrderedLane {
                     "BTLE ordered lane operation timed out",
                 ))
             });
-        if result.is_err() {
-            self.shared.close();
+        if result.is_ok() {
+            guard.complete();
         }
         result
     }
@@ -4118,6 +4131,45 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ContactErrorKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn cancelling_ordered_operation_closes_retained_mux() {
+        let (initiator_mux, responder_mux) = mux_pair(4096).await;
+        let initiator_event = initiator_mux.open_event_contact().unwrap();
+        let request_contact = Arc::clone(&initiator_event);
+        let request = tokio::spawn(async move {
+            request_contact
+                .request_with_total_limit(b"cancelled Event", 64)
+                .await
+        });
+
+        timeout(Duration::from_secs(1), responder_mux.wait_event_request())
+            .await
+            .expect("peer must observe the ordered request")
+            .expect("ordered request signal");
+        request.abort();
+        assert!(
+            request
+                .await
+                .expect_err("request task must be cancelled")
+                .is_cancelled(),
+            "request task ended for a reason other than cancellation"
+        );
+
+        let mut closed = initiator_mux.shared.closed.subscribe();
+        timeout(Duration::from_secs(1), async {
+            if !*closed.borrow() {
+                closed
+                    .changed()
+                    .await
+                    .expect("mux close signal must remain available");
+            }
+        })
+        .await
+        .expect("cancelling an ordered operation must close the retained mux");
+        assert!(*closed.borrow());
+        drop(initiator_event);
     }
 
     #[tokio::test]
