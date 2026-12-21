@@ -42,7 +42,7 @@ pub(crate) enum MissionCommand {
         /// Types: member, relay, content-only. Epochs and topics use comma-separated lists.
         #[arg(long = "grant", required = true, value_name = "GRANT")]
         grants: Vec<String>,
-        /// Permit the node to issue control notices.
+        /// Create an admin bundle with permission to manage the mission.
         #[arg(long)]
         control_authority: bool,
         /// New plaintext bundle file, created with mode 0600. Defaults to ./<LABEL>.bundle.
