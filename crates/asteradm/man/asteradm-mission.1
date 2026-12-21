@@ -48,23 +48,23 @@ Recovery requires this key and the original machine ID.
 A backup of the authority directory alone is insufficient.
 .RE
 .PP
-.B issue \-\-node LABEL \-\-grant GRANT... \-\-out PATH
+.B issue \-\-node LABEL \-\-grant GRANT... [\-\-root-secret PATH] \%[\-\-control-authority] [\-\-out PATH]
 .RS 4
 Create a node bundle using the root secret created by
 .BR "mission init" .
-The default file is
-.B root-secret.cred
-in the default authority directory described under
-.BR init .
-Use
-.B \-\-root-secret PATH
-to select another encrypted root secret file.
+Each run creates new node keys and a new UUID serial.
 .PP
-Repeat
-.B \-\-grant
-for each access grant. The format is
+Requires root and systemd 255 or later.
+Recovery requires the system host key and the original machine ID.
+.TP 4
+.B \-\-node LABEL
+Node label shown in the result and used for the default output filename.
+.TP 4
+.B \-\-grant GRANT
+Repeat for each access grant. The format is
 .BR type:scope:epochs[:topics] .
 Epochs and topics are comma-separated lists.
+.RS 4
 .TP 4
 .B member:scope:epochs:topics
 Permit routing and content reads for the specified topics.
@@ -74,18 +74,23 @@ Permit routing without content reads.
 .TP 4
 .B content-only:scope:epochs:topics
 Permit content reads without routing access.
-.PP
-Use
+.RE
+.TP 4
+.B \-\-root-secret PATH
+Encrypted root secret file. The default is
+.B root-secret.cred
+in the default authority directory described under
+.BR init .
+.TP 4
 .B \-\-control-authority
-to create an admin bundle with permission to manage the mission.
+Create an admin bundle with permission to manage the mission.
 The admin node can revoke access, change scope epochs, and distribute new scope keys.
-.PP
-Each run creates new node keys and a new UUID serial.
-.PP
-The output file contains the plaintext bundle and has permissions 0600.
-.PP
-Requires root and systemd 255 or later.
-Recovery requires the system host key and the original machine ID.
+.TP 4
+.B \-\-out PATH
+Write the plaintext bundle to this file with permissions 0600.
+The default is
+.B ./<LABEL>.bundle
+in the current directory. The output file must not exist.
 .PP
 .B Example
 .PP
@@ -93,8 +98,7 @@ Recovery requires the system host key and the original machine ID.
 asteradm mission issue \e
   \-\-node node-1 \e
   \-\-grant 'member:team/alpha:1:telemetry,messages' \e
-  \-\-grant 'relay:team/bravo:1' \e
-  \-\-out ./node-1.bundle
+  \-\-grant 'relay:team/bravo:1'
 .fi
 .RE
 .SH SEE ALSO

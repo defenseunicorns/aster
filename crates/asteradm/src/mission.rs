@@ -40,6 +40,7 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
             out,
             ..
         } => {
+            let out = issue_output_path(&node, out);
             let serial = issue::issue(&path, &node, &grants, control_authority, &out)?;
             let display = out.to_string_lossy();
             if json {
@@ -54,6 +55,10 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
             }
         }
     }
+}
+
+fn issue_output_path(node: &str, out: Option<PathBuf>) -> PathBuf {
+    out.unwrap_or_else(|| PathBuf::from(format!("./{node}.bundle")))
 }
 
 fn default_authority() -> Result<PathBuf, Error> {
@@ -141,4 +146,52 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         return Err("systemd-creds returned no encrypted credential".into());
     }
     Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    #[test]
+    fn issue_output_defaults_to_label_and_preserves_explicit_paths() {
+        for output in [
+            None,
+            Some("../custom name.bundle"),
+            Some("/var/tmp/custom.bundle"),
+        ] {
+            let mut args = vec![
+                "asteradm",
+                "mission",
+                "issue",
+                "--node",
+                "Node-1.example",
+                "--grant",
+                "relay:team:1",
+            ];
+            if let Some(path) = output {
+                args.extend(["--out", path]);
+            }
+            let Command::Mission {
+                command: MissionCommand::Issue { node, out, .. },
+            } = Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected mission issue")
+            };
+            let path = issue_output_path(&node, out);
+            assert_eq!(
+                path.as_os_str(),
+                output.unwrap_or("./Node-1.example.bundle")
+            );
+            if output.is_none() {
+                assert_eq!(
+                    std::path::absolute(path).unwrap(),
+                    std::env::current_dir()
+                        .unwrap()
+                        .join("Node-1.example.bundle")
+                );
+            }
+        }
+    }
 }
