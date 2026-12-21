@@ -3,13 +3,19 @@
 .\" Clean Room - Privileged
 .TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
 .SH NAME
-asteradm-mission \- manage a mission authority
+asteradm-mission \- create mission secrets and node bundles
 .SH SYNOPSIS
 .SY "asteradm mission"
 .I COMMAND
 .YS
 .SH DESCRIPTION
-Manage the root secret and bundle issuance records for a mission.
+Use
+.B mission init
+to create and save the root secret for a mission.
+Then use
+.B mission issue
+to create node bundles with the required permissions.
+The authority directory stores the root secret and bundle issuance records.
 .SH COMMANDS
 .PP
 .B init [\-\-authority PATH]
@@ -45,7 +51,8 @@ A backup of the authority directory alone is insufficient.
 .PP
 .B issue \-\-node LABEL \-\-grant GRANT... \-\-out PATH
 .RS 4
-Issue a node bundle from the mission authority. The authority must already exist.
+Create a node bundle with the root secret created by
+.BR "mission init" .
 Use
 .B \-\-authority PATH
 to select another authority directory.
