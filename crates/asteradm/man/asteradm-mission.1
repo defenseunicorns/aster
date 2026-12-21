@@ -74,12 +74,10 @@ Permit routing without content reads.
 .B content-only:scope:epochs:topics
 Permit content reads without routing access.
 .PP
-Scope and topic names use letters, digits, periods, underscores, and hyphens.
-Scopes also use slashes between path segments. The command rejects wildcards.
-.PP
 Use
 .B \-\-control-authority
-to permit the node to issue control notices.
+to create an admin bundle with permission to manage the mission.
+The node can revoke access, change scope epochs, and distribute new scope keys.
 .PP
 Use the same node label and grants to retrieve the saved bundle.
 The order of grants, epochs, and topics does not matter. Duplicate entries do not matter.
