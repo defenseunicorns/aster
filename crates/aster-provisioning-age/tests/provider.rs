@@ -506,7 +506,7 @@ fn real_bundle_roundtrips_and_opens_an_application_node() {
     let topic = Topic::new("provisioning.age").unwrap();
     let access = ProvisioningAccess::member(scope, vec![0, 1], vec![topic]).unwrap();
     let mut provisioner = ReferenceProvisioner::from_seed([0xa6; 32]).unwrap();
-    let bundle = provisioner.issue_node(1, &[access]).unwrap();
+    let bundle = provisioner.issue_node(&[access]).unwrap();
 
     let identity = AgeIdentity::generate();
     let mut protector = protector_for(&identity);

@@ -29,12 +29,12 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum MissionCommand {
-    /// Issue a node bundle from the local mission authority.
+    /// Create a fresh node bundle from the local mission authority.
     Issue {
         /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.
         #[arg(long, value_name = "PATH")]
         authority: Option<PathBuf>,
-        /// Issuance label. Reuse it with the same grants to recover the same bundle.
+        /// Node label shown in the result.
         #[arg(long)]
         node: String,
         /// Access grant: type:scope:epochs[:topics]. Repeat for each grant.
@@ -49,7 +49,7 @@ pub(crate) enum MissionCommand {
         #[arg(long, value_name = "PATH")]
         out: PathBuf,
     },
-    /// Create an encrypted mission seed and initial issuance state.
+    /// Create an encrypted mission root secret.
     Init {
         /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.
         #[arg(long, value_name = "PATH")]

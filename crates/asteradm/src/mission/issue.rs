@@ -1,12 +1,7 @@
 use crate::Error;
-use aster_mesh::{
-    ProvisioningAccess, ProvisioningBundle, ReferenceEnvelopeSealer, ReferenceProvisioner, Scope,
-    Topic,
-};
-use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
-use serde::{Deserialize, Serialize};
+use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
+use rustix::fs::{Mode, OFlags, open, openat};
 use std::{
-    collections::BTreeSet,
     fs::{File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -15,8 +10,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Grant {
     kind: String,
     scope: String,
@@ -66,38 +60,13 @@ impl Grant {
     }
 }
 
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    grants: Vec<Grant>,
-    control_authority: bool,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Issued {
-    node: String,
-    serial: u64,
-    identity: [u8; 32],
-    request: Request,
-    encrypted_bundle: Vec<u8>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct State {
-    version: u32,
-    next_serial: u64,
-    issued: Vec<Issued>,
-    #[serde(default)]
-    registry: Vec<u8>,
-}
-
 pub(super) fn issue(
     authority: &Path,
     node: &str,
     grants: &[String],
     control_authority: bool,
     out: &Path,
-) -> Result<u64, Error> {
+) -> Result<String, Error> {
     if !rustix::process::geteuid().is_root() {
         return Err("mission issue requires root".into());
     }
@@ -110,65 +79,28 @@ pub(super) fn issue(
         .collect::<Result<Vec<_>, _>>()?;
     grants.sort();
     grants.dedup();
-    let request = Request {
-        grants,
-        control_authority,
-    };
-    // The authority directory is stable while state.json is atomically replaced.
-    let directory = File::from(open(
-        authority,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    directory.lock()?;
-    let mut state: State = serde_json::from_slice(&read(&directory, "state.json")?)?;
-    let mut provisioner = restore(&directory, &state)?;
     match std::fs::symlink_metadata(out) {
         Ok(_) => return Err("output path already exists".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
-    let (serial, bytes) = if let Some(saved) = state.issued.iter().find(|saved| saved.node == node)
-    {
-        if saved.request != request {
-            return Err("node label already has a different issuance request".into());
-        }
-        let bytes = credential("decrypt", "issued-bundle.cred", &saved.encrypted_bundle)?;
-        let service = ReferenceEnvelopeSealer::open(ProvisioningBundle::from_bytes(&bytes)?)?;
-        if service.identity() != saved.identity {
-            return Err("saved bundle does not match its issuance record".into());
-        }
-        (saved.serial, bytes)
+    let directory = File::from(open(
+        authority,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let mut provisioner = restore(&directory)?;
+    let accesses = grants
+        .iter()
+        .map(Grant::access)
+        .collect::<Result<Vec<_>, _>>()?;
+    let bundle = if control_authority {
+        provisioner.issue_control_authority(&accesses)?
     } else {
-        let serial = state.next_serial;
-        let next_serial = serial.checked_add(1).ok_or("issuance serial exhausted")?;
-        let accesses = request
-            .grants
-            .iter()
-            .map(Grant::access)
-            .collect::<Result<Vec<_>, _>>()?;
-        let bundle = if control_authority {
-            provisioner.issue_control_authority(serial, &accesses)?
-        } else {
-            provisioner.issue_node(serial, &accesses)?
-        };
-        let bytes = Zeroizing::new(bundle.to_bytes()?);
-        let identity = ReferenceEnvelopeSealer::open(bundle)?.identity();
-        let encrypted_bundle = credential("encrypt", "issued-bundle.cred", &bytes)?.to_vec();
-        state.registry = provisioner.export_rekey_registry()?;
-        state.next_serial = next_serial;
-        state.issued.push(Issued {
-            node: node.into(),
-            serial,
-            identity,
-            request,
-            encrypted_bundle,
-        });
-        save(&directory, &state)?;
-        (serial, bytes)
+        provisioner.issue_node(&accesses)?
     };
-    // Also completes a directory sync after a prior rename whose sync failed.
-    directory.sync_all()?;
+    let serial = bundle.serial().to_string();
+    let bytes = Zeroizing::new(bundle.to_bytes()?);
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -179,50 +111,14 @@ pub(super) fn issue(
     Ok(serial)
 }
 
-fn restore(directory: &File, state: &State) -> Result<ReferenceProvisioner, Error> {
-    let count = u64::try_from(state.issued.len())?;
-    if state.version != 1
-        || state.next_serial != count.checked_add(1).ok_or("invalid issuance count")?
-    {
-        return Err("invalid authority issuance state".into());
-    }
-    let mut labels = BTreeSet::new();
-    let mut identities = BTreeSet::new();
-    for (index, saved) in state.issued.iter().enumerate() {
-        if saved.serial != u64::try_from(index)? + 1
-            || !labels.insert(&saved.node)
-            || !identities.insert(saved.identity)
-        {
-            return Err("inconsistent authority issuance records".into());
-        }
-    }
-    let seed = credential(
-        "decrypt",
-        "root-secret.cred",
-        &read(directory, "root-secret.cred")?,
-    )?;
+fn restore(directory: &File) -> Result<ReferenceProvisioner, Error> {
+    let seed = decrypt(&read(directory, "root-secret.cred")?)?;
     let mut seed_array = Zeroizing::new([0u8; 32]);
     if seed.len() != seed_array.len() {
         return Err("invalid mission seed length".into());
     }
     seed_array.copy_from_slice(&seed);
-    let mut provisioner = ReferenceProvisioner::from_seed(*seed_array)?;
-    if count == 0 {
-        if !state.registry.is_empty() {
-            return Err("unexpected registry in empty issuance state".into());
-        }
-    } else {
-        provisioner.import_rekey_registry_at_least(&state.registry, count)?;
-        if provisioner.rekey_registry_generation() != count
-            || provisioner
-                .rekey_registry_recipient_nodes()
-                .collect::<BTreeSet<_>>()
-                != identities
-        {
-            return Err("registry does not match issuance state".into());
-        }
-    }
-    Ok(provisioner)
+    Ok(ReferenceProvisioner::from_seed(*seed_array)?)
 }
 
 fn read(directory: &File, name: &str) -> Result<Vec<u8>, Error> {
@@ -237,38 +133,9 @@ fn read(directory: &File, name: &str) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-fn save(directory: &File, state: &State) -> Result<(), Error> {
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce)?;
-    let name = format!(".state-{:x?}.tmp", nonce);
-    let mut file = File::from(openat(
-        directory,
-        name.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?);
-    let result = (|| {
-        serde_json::to_writer(&mut file, state)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        renameat(directory, name.as_str(), directory, "state.json")?;
-        directory.sync_all()?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = unlinkat(directory, name.as_str(), AtFlags::empty());
-    }
-    result
-}
-
-fn credential(operation: &str, name: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let mut command = Command::new("systemd-creds");
-    command.arg(format!("--name={name}"));
-    if operation == "encrypt" {
-        command.arg("--with-key=host");
-    }
-    let mut child = command
-        .args([operation, "-", "-"])
+fn decrypt(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut child = Command::new("systemd-creds")
+        .args(["--name=root-secret.cred", "decrypt", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -283,7 +150,7 @@ fn credential(operation: &str, name: &str, bytes: &[u8]) -> Result<Zeroizing<Vec
     let stdout = Zeroizing::new(output.stdout);
     if !output.status.success() {
         return Err(format!(
-            "systemd-creds {operation} failed ({}): {}",
+            "systemd-creds decrypt failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim_end()
         )

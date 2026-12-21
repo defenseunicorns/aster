@@ -57,10 +57,6 @@ impl Temp {
         }
         command
     }
-    fn state(&self) -> Vec<u8> {
-        self.reclaim();
-        fs::read(self.0.join("authority/state.json")).unwrap()
-    }
     fn limited(&self, command: &Command) -> Command {
         let mut limited = Command::new("sudo");
         limited
@@ -127,59 +123,22 @@ fn grants_and_control_authority_match_request() {
 }
 
 #[test]
-fn normalizes_lists_and_rejects_conflicts_without_mutation() {
+fn repeated_labels_accept_different_grants() {
     let temp = Temp::new();
     temp.init();
-    let grants = [
-        "relay:team/bravo:1",
-        "member:team/alpha:2,1:messages,telemetry",
-    ];
-    assert_success(
-        temp.issue_grants("node", "first", &grants)
-            .output()
-            .unwrap(),
-    );
-    let before = temp.state();
-    let normalized = [
-        "member:team/alpha:1,2,1:telemetry,messages,telemetry",
-        "relay:team/bravo:1",
-        "relay:team/bravo:1",
-    ];
-    assert_success(
-        temp.issue_grants("node", "second", &normalized)
-            .output()
-            .unwrap(),
-    );
-    temp.reclaim();
-    assert!(fs::read(temp.0.join("first")).unwrap() == fs::read(temp.0.join("second")).unwrap());
-    assert!(
-        !temp
-            .issue("node", "conflict")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(
-        !temp
-            .issue_grants("node", "conflict", &grants)
-            .arg("--control-authority")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(!temp.0.join("conflict").exists());
-    assert!(before == temp.state());
+    for (out, grant) in [("one", "relay:team/alpha:1"), ("two", "relay:team/bravo:2")] {
+        assert_success(temp.issue_grants("node", out, &[grant]).output().unwrap());
+    }
+    assert!(open(&temp, "one").can_route_event(&Scope::new("team/alpha").unwrap(), 1));
+    let two = open(&temp, "two");
+    assert!(two.can_route_event(&Scope::new("team/bravo").unwrap(), 2));
+    assert!(!two.can_route_event(&Scope::new("team/alpha").unwrap(), 1));
 }
 
 #[test]
-fn concurrent_processes_serialize_new_and_repeated_labels() {
+fn concurrent_processes_create_distinct_bundles() {
     let temp = Temp::new();
     temp.init();
-    // Hold the same OS lock so every child is launched before issuance starts.
-    let directory = fs::File::open(temp.0.join("authority")).unwrap();
-    directory.lock().unwrap();
     let mut children = Vec::new();
     for (node, out) in [("same", "a"), ("same", "b"), ("other", "c"), ("third", "d")] {
         children.push(
@@ -190,7 +149,6 @@ fn concurrent_processes_serialize_new_and_repeated_labels() {
                 .unwrap(),
         );
     }
-    directory.unlock().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let succeeded = loop {
         let statuses = children
@@ -211,52 +169,21 @@ fn concurrent_processes_serialize_new_and_repeated_labels() {
     }
     assert!(succeeded);
     temp.reclaim();
-    assert!(fs::read(temp.0.join("a")).unwrap() == fs::read(temp.0.join("b")).unwrap());
-    let identities = ["a", "c", "d"].map(|name| open(&temp, name).identity());
+    let identities = ["a", "b", "c", "d"].map(|name| open(&temp, name).identity());
     assert_eq!(
         identities
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        3
-    );
-    let state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
-    assert_eq!(state["next_serial"], 4);
-    assert_eq!(
-        state["issued"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["serial"].as_u64().unwrap())
-            .collect::<Vec<_>>(),
-        vec![1, 2, 3]
+        4
     );
 }
 
 #[test]
-fn failed_state_write_does_not_expose_bundle_or_consume_serial() {
+fn output_failure_and_existing_output_leave_authority_unchanged() {
     let temp = Temp::new();
     temp.init();
-    let before = temp.state();
-    assert!(
-        !temp
-            .limited(&temp.issue("node", "failed"))
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(before == temp.state());
-    assert!(!temp.0.join("failed").exists());
-    assert_success(temp.issue("node", "success").output().unwrap());
-    let state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
-    assert_eq!(state["issued"][0]["serial"], 1);
-}
-
-#[test]
-fn output_failure_keeps_saved_identity_and_never_overwrites() {
-    let temp = Temp::new();
-    temp.init();
+    let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
     assert!(
         !temp
             .issue("node", "missing/out")
@@ -265,9 +192,6 @@ fn output_failure_keeps_saved_identity_and_never_overwrites() {
             .status
             .success()
     );
-    let committed = temp.state();
-    let state: serde_json::Value = serde_json::from_slice(&committed).unwrap();
-    assert_eq!(state["issued"].as_array().unwrap().len(), 1);
     assert!(
         !temp
             .limited(&temp.issue("node", "partial"))
@@ -287,28 +211,24 @@ fn output_failure_keeps_saved_identity_and_never_overwrites() {
             .status
             .success()
     );
-    assert_success(temp.issue("node", "recovered").output().unwrap());
-    let service = open(&temp, "recovered");
-    let identity: [u8; 32] =
-        serde_json::from_value(state["issued"][0]["identity"].clone()).unwrap();
-    assert_eq!(identity, service.identity());
-    let before = fs::read(temp.0.join("recovered")).unwrap();
+    assert_success(temp.issue("node", "success").output().unwrap());
+    open(&temp, "success");
+    let before = Zeroizing::new(fs::read(temp.0.join("success")).unwrap());
     assert!(
         !temp
-            .issue("different-node", "recovered")
+            .issue("different-node", "success")
             .output()
             .unwrap()
             .status
             .success()
     );
-    assert!(before == fs::read(temp.0.join("recovered")).unwrap());
-    assert!(committed == temp.state());
+    assert!(before.as_slice() == fs::read(temp.0.join("success")).unwrap());
+    assert!(seed == fs::read(temp.0.join("authority/root-secret.cred")).unwrap());
+    assert_eq!(fs::read_dir(temp.0.join("authority")).unwrap().count(), 1);
 }
 
 #[test]
-fn creates_private_output_and_encrypted_saved_bundle() {
-    use std::io::Write;
-    use std::process::Stdio;
+fn creates_private_output() {
     let temp = Temp::new();
     temp.init();
     let command = temp.issue("node", "bundle");
@@ -321,54 +241,7 @@ fn creates_private_output_and_encrypted_saved_bundle() {
     );
     temp.reclaim();
     private(&temp.0.join("bundle"));
-    private(&temp.0.join("authority/state.json"));
-    let state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
-    let encrypted: Vec<u8> =
-        serde_json::from_value(state["issued"][0]["encrypted_bundle"].clone()).unwrap();
-    let bytes = fs::read(temp.0.join("bundle")).unwrap();
-    assert!(encrypted != bytes);
-    let mut child = Command::new("sudo")
-        .args([
-            "-n",
-            "systemd-creds",
-            "--name=issued-bundle.cred",
-            "decrypt",
-            "-",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(&encrypted).unwrap();
-    let output = child.wait_with_output().unwrap();
-    let output = assert_success(output);
-    let decrypted = Zeroizing::new(output.stdout);
-    assert!(decrypted.as_slice() == bytes);
-}
-
-#[test]
-fn rejects_damaged_registry_without_replacing_state() {
-    let temp = Temp::new();
-    temp.init();
-    assert_success(temp.issue("node", "bundle").output().unwrap());
-    let mut state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
-    let registry = state["registry"].as_array_mut().unwrap();
-    let last = registry.last_mut().unwrap();
-    *last = serde_json::json!(last.as_u64().unwrap() ^ 1);
-    let damaged = serde_json::to_vec(&state).unwrap();
-    fs::write(temp.0.join("authority/state.json"), &damaged).unwrap();
-    assert!(
-        !temp
-            .issue("new", "rejected")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(!temp.0.join("rejected").exists());
-    assert!(temp.state() == damaged);
+    open(&temp, "bundle");
 }
 
 #[test]
@@ -423,21 +296,24 @@ fn open(temp: &Temp, name: &str) -> ReferenceEnvelopeSealer {
 }
 
 #[test]
-fn issues_distinct_identities_and_retries_exact_bundle() {
+fn repeated_label_creates_fresh_bundle_and_uuid() {
     let temp = Temp::new();
     temp.init();
-    assert_success(temp.issue("node-1", "one.bundle").output().unwrap());
-    assert_success(temp.issue("node-2", "two.bundle").output().unwrap());
-    let one = open(&temp, "one.bundle");
-    let two = open(&temp, "two.bundle");
-    assert_ne!(one.identity(), two.identity());
-    assert_eq!(one.mission_authority_id(), two.mission_authority_id());
-    assert_success(temp.issue("node-1", "retry.bundle").output().unwrap());
-    temp.reclaim();
-    assert!(
-        fs::read(temp.0.join("one.bundle")).unwrap()
-            == fs::read(temp.0.join("retry.bundle")).unwrap()
-    );
+    let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
+    let mut serials = std::collections::BTreeSet::new();
+    let mut identities = std::collections::BTreeSet::new();
+    for out in ["one.bundle", "two.bundle", "three.bundle"] {
+        assert_success(temp.issue("same-node", out).output().unwrap());
+        temp.reclaim();
+        let bytes = Zeroizing::new(fs::read(temp.0.join(out)).unwrap());
+        let bundle = ProvisioningBundle::from_bytes(&bytes).unwrap();
+        let serial = bundle.serial();
+        assert_eq!(serial.get_version_num(), 4);
+        assert!(serials.insert(serial));
+        assert!(identities.insert(ReferenceEnvelopeSealer::open(bundle).unwrap().identity()));
+    }
+    assert!(seed == fs::read(temp.0.join("authority/root-secret.cred")).unwrap());
+    assert_eq!(fs::read_dir(temp.0.join("authority")).unwrap().count(), 1);
 }
 
 fn assert_success(output: std::process::Output) -> std::process::Output {
@@ -454,8 +330,8 @@ fn assert_success(output: std::process::Output) -> std::process::Output {
 fn non_root_issue_preserves_authority_and_output() {
     assert!(!rustix::process::geteuid().is_root());
     let temp = Temp::new();
-    temp.init();
-    let before = temp.state();
+    fs::create_dir(temp.0.join("authority")).unwrap();
+    fs::write(temp.0.join("authority/root-secret.cred"), b"unchanged").unwrap();
     let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
     let output = temp.0.join("rejected");
     let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
@@ -467,6 +343,5 @@ fn non_root_issue_preserves_authority_and_output() {
         .unwrap();
     assert!(!result.status.success());
     assert!(!output.exists());
-    assert!(before == temp.state());
     assert!(seed == fs::read(temp.0.join("authority/root-secret.cred")).unwrap());
 }

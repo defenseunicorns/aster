@@ -77,34 +77,30 @@ fn init(path: &Path) -> Result<(), Error> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    for name in ["root-secret.cred", "state.json"] {
-        match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Err(format!("{name} already exists").into()),
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
-        }
+    match statat(&directory, "root-secret.cred", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Err("root-secret.cred already exists".into()),
+        Err(rustix::io::Errno::NOENT) => (),
+        Err(error) => return Err(error.into()),
     }
     rustix::fs::fchmod(&directory, Mode::from_raw_mode(0o700))?;
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *seed)?;
     let encrypted = encrypt(&seed)?;
-    let mut created = Vec::new();
+    let mut file = File::from(openat(
+        &directory,
+        "root-secret.cred",
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )?);
     let result = (|| {
-        create(&directory, "root-secret.cred", &encrypted, &mut created)?;
-        create(
-            &directory,
-            "state.json",
-            b"{\"version\":1,\"next_serial\":1,\"issued\":[]}\n",
-            &mut created,
-        )?;
+        file.write_all(&encrypted)?;
+        file.sync_all()?;
         directory.sync_all()?;
         Ok(())
     })();
     if result.is_err() {
-        for name in created.into_iter().rev() {
-            rustix::fs::unlinkat(&directory, name, AtFlags::empty())
-                .map_err(|_| "initialization failed and partial files could not be removed")?;
-        }
+        rustix::fs::unlinkat(&directory, "root-secret.cred", AtFlags::empty())
+            .map_err(|_| "initialization failed and the partial file could not be removed")?;
         directory.sync_all()?;
     }
     result
@@ -142,22 +138,4 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         return Err("systemd-creds returned no encrypted credential".into());
     }
     Ok(output.stdout)
-}
-
-fn create(
-    directory: &File,
-    name: &'static str,
-    bytes: &[u8],
-    created: &mut Vec<&'static str>,
-) -> Result<(), Error> {
-    let mut file = File::from(openat(
-        directory,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?);
-    created.push(name);
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    Ok(())
 }

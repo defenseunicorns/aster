@@ -82,7 +82,7 @@ fn committed_inbox_result_is_reused_after_interrupted_acknowledgment() {
     .expect("provision inbox topic access");
     let bundle = ReferenceProvisioner::from_seed([0x42; 32])
         .unwrap()
-        .issue_node(1, &[access])
+        .issue_node(&[access])
         .unwrap()
         .to_bytes()
         .unwrap();

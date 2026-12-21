@@ -18,7 +18,7 @@ compatibility matrix format.
 
 ### Added
 
-- Add `asteradm mission issue` to issue node bundles with explicit grants and recover the same bundle on retry.
+- Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and

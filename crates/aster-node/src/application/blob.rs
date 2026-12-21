@@ -6992,7 +6992,7 @@ pub(crate) mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb1; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue node")
             .to_bytes()
             .expect("encode mission");
@@ -7006,7 +7006,7 @@ pub(crate) mod tests {
         let access = ProvisioningAccess::relay(blob_scope(), vec![1]).expect("relay access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb2; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue relay")
             .to_bytes()
             .expect("encode relay mission");
@@ -7021,7 +7021,7 @@ pub(crate) mod tests {
             .expect("future-only member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb4; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue future-only node")
             .to_bytes()
             .expect("encode future-only mission");
@@ -7044,15 +7044,15 @@ pub(crate) mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb3; 32]).expect("provisioner");
         let control_authority = provisioner
-            .issue_control_authority(60, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control authority");
         let reader = provisioner
-            .issue_node(51, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control reader");
         let selected_bundle = provisioner
-            .issue_node(52, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("selected node bundle");
         let selected_bytes = selected_bundle
             .to_bytes()
@@ -12429,7 +12429,7 @@ pub(crate) mod tests {
         .unwrap();
         let mut provisioner = ReferenceProvisioner::from_seed([0xf1; 32]).unwrap();
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .unwrap()
             .to_bytes()
             .unwrap();
@@ -12476,11 +12476,7 @@ pub(crate) mod tests {
             ProvisioningAccess::member(other_scope.clone(), vec![1], vec![blob_topic()]).unwrap(),
         ];
         let mut provisioner = ReferenceProvisioner::from_seed([0xf2; 32]).unwrap();
-        let mission = provisioner
-            .issue_node(1, &access)
-            .unwrap()
-            .to_bytes()
-            .unwrap();
+        let mission = provisioner.issue_node(&access).unwrap().to_bytes().unwrap();
         drop(UnprotectedReferenceMission::persist(root.mission_path(), mission).unwrap());
         let mut node = selected_node(&root);
         node.custody_clock = NodeCustodyClock::injected([0xd7; 16], 1000, 0);
