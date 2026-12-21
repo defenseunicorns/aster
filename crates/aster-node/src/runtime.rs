@@ -27734,6 +27734,13 @@ async fn send_btle_profile5_blob_direction(
         return Ok(());
     };
     guard.check(&store)?;
+    let event_context = BtleIncrementalEventContext {
+        store: &store,
+        mux,
+        mission,
+        profiles,
+        guard,
+    };
     let report = await_btle_blob_with_events(
         Box::pin(blob_stream::send_canonical_blob_profile5_shared(
             transport.as_ref(),
@@ -27746,11 +27753,7 @@ async fn send_btle_profile5_blob_direction(
             prepared.nonce,
         )),
         role,
-        &store,
-        mux,
-        mission,
-        profiles,
-        guard,
+        &event_context,
         event_verifier,
         retained,
         durable_work,
@@ -27799,6 +27802,13 @@ async fn receive_btle_profile5_blob_direction(
         return Ok(());
     };
     guard.check(&store)?;
+    let event_context = BtleIncrementalEventContext {
+        store: &store,
+        mux,
+        mission,
+        profiles,
+        guard,
+    };
     let report = await_btle_blob_with_events(
         Box::pin(blob_stream::receive_canonical_blob_profile5_shared(
             transport.as_ref(),
@@ -27812,11 +27822,7 @@ async fn receive_btle_profile5_blob_direction(
             &accepted.source,
         )),
         role,
-        &store,
-        mux,
-        mission,
-        profiles,
-        guard,
+        &event_context,
         event_verifier,
         retained,
         durable_work,
@@ -28221,18 +28227,28 @@ async fn receive_incremental_event_page(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct BtleIncrementalEventContext<'a> {
+    store: &'a Arc<Store>,
+    mux: &'a BtleMux,
+    mission: &'a SharedMissionCodec,
+    profiles: &'a V7TransferProfiles,
+    guard: &'a EventLaneGuard,
+}
+
 async fn run_incremental_event_turn(
     role: BtleMuxRole,
-    store: &Arc<Store>,
-    mux: &BtleMux,
-    mission: &SharedMissionCodec,
-    profiles: &V7TransferProfiles,
-    guard: &EventLaneGuard,
+    context: &BtleIncrementalEventContext<'_>,
     verifier: &mut ReferenceEnvelopeSealer,
     retained: &mut RetainedIncrementalEvent,
     receipt: &mut PeerReceipt,
 ) -> Result<bool, NodeError> {
+    let BtleIncrementalEventContext {
+        store,
+        mux,
+        mission,
+        profiles,
+        guard,
+    } = *context;
     if !incremental_event_budget_available(receipt) {
         return Ok(false);
     }
@@ -28579,15 +28595,10 @@ where
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn await_btle_blob_with_events<F>(
     mut blob: Pin<Box<F>>,
     role: BtleMuxRole,
-    store: &Arc<Store>,
-    mux: &BtleMux,
-    mission: &SharedMissionCodec,
-    profiles: &V7TransferProfiles,
-    guard: &EventLaneGuard,
+    context: &BtleIncrementalEventContext<'_>,
     verifier: &mut ReferenceEnvelopeSealer,
     retained: &mut RetainedIncrementalEvent,
     durable_work: &mut Option<watch::Receiver<u64>>,
@@ -28605,16 +28616,12 @@ where
                 tokio::select! {
                     biased;
                     _ = wait_for_durable_event_work(durable_work) => {}
-                    wake = mux.wait_event_wake() => wake?,
+                    wake = context.mux.wait_event_wake() => wake?,
                     report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
                 }
                 let event = run_incremental_event_turn(
                     BtleMuxRole::Initiator,
-                    store,
-                    mux,
-                    mission,
-                    profiles,
-                    guard,
+                    context,
                     verifier,
                     retained,
                     receipt,
@@ -28632,22 +28639,18 @@ where
                 let local_work = tokio::select! {
                     biased;
                     _ = wait_for_durable_event_work(durable_work) => true,
-                    request = mux.wait_event_request() => {
+                    request = context.mux.wait_event_request() => {
                         request?;
                         false
                     },
                     report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
                 };
                 if local_work {
-                    mux.send_event_wake().await?;
+                    context.mux.send_event_wake().await?;
                 }
                 let event = run_incremental_event_turn(
                     BtleMuxRole::Responder,
-                    store,
-                    mux,
-                    mission,
-                    profiles,
-                    guard,
+                    context,
                     verifier,
                     retained,
                     receipt,
@@ -28771,10 +28774,7 @@ fn sync_post_event(
                 let profiles = profiles.as_ref().ok_or_else(|| {
                     NodeError::Protocol("BTLE Blob lane has no authenticated profiles".into())
                 })?;
-                let transport = blob_stream::select_production_stream_transport_for_adapter(
-                    mux.stream_adapter(),
-                )
-                .map_err(profile5_blob_network_error)?;
+                let transport = mux.stream_adapter();
                 let mission = SharedMissionCodec::new(mission);
                 sync_btle_profile5_blob_lane(
                     Arc::clone(&store),
@@ -28888,10 +28888,7 @@ fn serve_post_event(
                 let profiles = profiles.as_ref().ok_or_else(|| {
                     NodeError::Protocol("BTLE Blob lane has no authenticated profiles".into())
                 })?;
-                let transport = blob_stream::select_production_stream_transport_for_adapter(
-                    mux.stream_adapter(),
-                )
-                .map_err(profile5_blob_network_error)?;
+                let transport = mux.stream_adapter();
                 let mission = SharedMissionCodec::new(mission);
                 serve_btle_profile5_blob_lane(
                     Arc::clone(&store),
