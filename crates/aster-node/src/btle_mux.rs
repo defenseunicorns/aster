@@ -4111,58 +4111,118 @@ mod tests {
 
     #[tokio::test]
     async fn outer_lane_queues_finish_received_while_response_completes() {
-        let (_initiator_mux, responder_mux) = mux_pair(4096).await;
-        {
-            let mut state = responder_mux.shared.state.lock().unwrap();
-            state.ordered_phase[0] = OrderedPhase::Processing;
-        }
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Responder).await;
+        let initiator_outer = initiator_mux.outer_contact();
+        let responder_outer = responder_mux.outer_contact();
+        writes.block_after_next.store(true, Ordering::Release);
 
-        responder_mux
-            .shared
-            .validate_ordered_header(FramedRecordHeader {
-                tag: TAG_FINISH,
-                declared_length: 1,
-            })
-            .expect("final FIN can follow its response on the wire");
-        handle_ordered_inbound(&responder_mux.shared, TAG_FINISH, vec![0])
-            .expect("final FIN must queue while the response completes");
+        let response = tokio::spawn({
+            let responder_outer = Arc::clone(&responder_outer);
+            async move {
+                responder_outer
+                    .respond_once_with_total_limit(
+                        32,
+                        Box::new(|request| Ok((request.to_vec(), true))),
+                    )
+                    .await
+            }
+        });
+        assert_eq!(
+            initiator_outer
+                .request_with_total_limit(b"request", 32)
+                .await
+                .unwrap(),
+            b"request"
+        );
+        timeout(Duration::from_secs(1), writes.entered.acquire())
+            .await
+            .expect("response must reach the peer before local completion")
+            .unwrap()
+            .forget();
 
-        responder_mux.shared.complete_ordered_write(0).unwrap();
-        responder_mux
-            .shared
-            .begin_ordered_wait(0, OrderedPhase::AwaitingFinish)
-            .unwrap();
-        let finish = responder_mux.shared.receive_ordered(0).await.unwrap();
-        assert_eq!(finish.tag, TAG_FINISH);
-        assert!(finish.payload.is_empty());
+        let finish_initiator = tokio::spawn({
+            let initiator_outer = Arc::clone(&initiator_outer);
+            async move { initiator_outer.finish_as_initiator().await }
+        });
+        timeout(Duration::from_secs(1), async {
+            while responder_mux.shared.state.lock().unwrap().ordered_phase[0]
+                != OrderedPhase::ProcessingAndQueuedFinish
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("final FIN must queue while the response completes");
+
+        writes.release.add_permits(1);
+        assert!(response.await.unwrap().unwrap());
+        let finish_responder =
+            tokio::spawn(async move { responder_outer.finish_as_responder().await });
+        finish_initiator.await.unwrap().unwrap();
+        finish_responder.await.unwrap().unwrap();
     }
 
     #[tokio::test]
     async fn outer_lane_queues_finish_while_event_response_completes() {
-        let (_initiator_mux, responder_mux) = mux_pair(4096).await;
-        {
-            let mut state = responder_mux.shared.state.lock().unwrap();
-            state.ordered_phase[1] = OrderedPhase::Processing;
-        }
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Responder).await;
+        let initiator_outer = initiator_mux.outer_contact();
+        let responder_outer = responder_mux.outer_contact();
+        let initiator_event = initiator_mux.open_event_contact().unwrap();
+        let responder_event = responder_mux.open_event_contact().unwrap();
+        writes.block_after_next.store(true, Ordering::Release);
 
-        responder_mux
-            .shared
-            .validate_ordered_header(FramedRecordHeader {
-                tag: TAG_FINISH,
-                declared_length: 1,
-            })
-            .expect("outer FIN can follow the completed Event turn on the wire");
-        handle_ordered_inbound(&responder_mux.shared, TAG_FINISH, vec![0])
-            .expect("outer FIN must queue while the Event response completes");
+        let response = tokio::spawn({
+            let responder_event = Arc::clone(&responder_event);
+            async move {
+                responder_event
+                    .respond_once_with_total_limit(
+                        32,
+                        Box::new(|request| Ok((request.to_vec(), true))),
+                    )
+                    .await
+            }
+        });
+        assert_eq!(
+            initiator_event
+                .request_with_total_limit(b"event", 32)
+                .await
+                .unwrap(),
+            b"event"
+        );
+        timeout(Duration::from_secs(1), writes.entered.acquire())
+            .await
+            .expect("Event response must reach the peer before local completion")
+            .unwrap()
+            .forget();
 
-        responder_mux.shared.state.lock().unwrap().ordered_phase[1] = OrderedPhase::Disabled;
-        responder_mux
-            .shared
-            .begin_ordered_wait(0, OrderedPhase::AwaitingFinish)
-            .unwrap();
-        let finish = responder_mux.shared.receive_ordered(0).await.unwrap();
-        assert_eq!(finish.tag, TAG_FINISH);
-        assert!(finish.payload.is_empty());
+        let finish_outer_initiator = tokio::spawn({
+            let initiator_outer = Arc::clone(&initiator_outer);
+            async move { initiator_outer.finish_as_initiator().await }
+        });
+        timeout(Duration::from_secs(1), async {
+            while responder_mux.shared.state.lock().unwrap().ordered_phase[0]
+                != OrderedPhase::ProcessingAndQueuedFinish
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("outer FIN must queue while the Event response completes");
+
+        writes.release.add_permits(1);
+        assert!(response.await.unwrap().unwrap());
+        let finish_event = tokio::join!(
+            initiator_event.finish_as_initiator(),
+            responder_event.finish_as_responder()
+        );
+        finish_event.0.unwrap();
+        finish_event.1.unwrap();
+        let finish_outer_responder =
+            tokio::spawn(async move { responder_outer.finish_as_responder().await });
+        finish_outer_initiator.await.unwrap().unwrap();
+        finish_outer_responder.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -4677,6 +4737,7 @@ mod tests {
     struct WriteGate {
         records: Mutex<Vec<(u8, Option<u8>)>>,
         block_next: AtomicBool,
+        block_after_next: AtomicBool,
         entered: tokio::sync::Semaphore,
         release: tokio::sync::Semaphore,
     }
@@ -4686,6 +4747,7 @@ mod tests {
             Self {
                 records: Mutex::new(Vec::new()),
                 block_next: AtomicBool::new(false),
+                block_after_next: AtomicBool::new(false),
                 entered: tokio::sync::Semaphore::new(0),
                 release: tokio::sync::Semaphore::new(0),
             }
@@ -4722,7 +4784,17 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((tag, body.first().copied()));
-                self.inner.write_record(tag, body).await
+                self.inner.write_record(tag, body).await?;
+                if self.writes.block_after_next.swap(false, Ordering::AcqRel) {
+                    self.writes.entered.add_permits(1);
+                    self.writes
+                        .release
+                        .acquire()
+                        .await
+                        .map_err(|_| protocol_error("BTLE test post-write gate closed"))?
+                        .forget();
+                }
+                Ok(())
             })
         }
 
