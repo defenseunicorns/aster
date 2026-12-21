@@ -28560,6 +28560,25 @@ where
     .await
 }
 
+async fn drive_event_turn_with_blob_progress<E, B>(
+    event: E,
+    mut blob: Pin<&mut B>,
+) -> (E::Output, Option<B::Output>)
+where
+    E: Future,
+    B: Future,
+{
+    tokio::pin!(event);
+    tokio::select! {
+        biased;
+        blob_result = blob.as_mut() => (event.await, Some(blob_result)),
+        event_result = event.as_mut() => {
+            let blob_result = poll_btle_blob_once(blob.as_mut()).await;
+            (event_result, blob_result)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn await_btle_blob_with_events<F>(
     mut blob: Pin<Box<F>>,
@@ -28589,7 +28608,7 @@ where
                     wake = mux.wait_event_wake() => wake?,
                     report = blob.as_mut() => return report.map_err(profile5_blob_network_error),
                 }
-                if !run_incremental_event_turn(
+                let event = run_incremental_event_turn(
                     BtleMuxRole::Initiator,
                     store,
                     mux,
@@ -28599,10 +28618,14 @@ where
                     verifier,
                     retained,
                     receipt,
-                )
-                .await?
-                {
+                );
+                let (event_progress, report) =
+                    drive_event_turn_with_blob_progress(event, blob.as_mut()).await;
+                if !event_progress? {
                     return blob.await.map_err(profile5_blob_network_error);
+                }
+                if let Some(report) = report {
+                    return report.map_err(profile5_blob_network_error);
                 }
             }
             BtleMuxRole::Responder => {
@@ -28618,7 +28641,7 @@ where
                 if local_work {
                     mux.send_event_wake().await?;
                 }
-                if !run_incremental_event_turn(
+                let event = run_incremental_event_turn(
                     BtleMuxRole::Responder,
                     store,
                     mux,
@@ -28628,15 +28651,16 @@ where
                     verifier,
                     retained,
                     receipt,
-                )
-                .await?
-                {
+                );
+                let (event_progress, report) =
+                    drive_event_turn_with_blob_progress(event, blob.as_mut()).await;
+                if !event_progress? {
                     return blob.await.map_err(profile5_blob_network_error);
                 }
+                if let Some(report) = report {
+                    return report.map_err(profile5_blob_network_error);
+                }
             }
-        }
-        if let Some(report) = poll_btle_blob_once(blob.as_mut()).await {
-            return report.map_err(profile5_blob_network_error);
         }
     }
 }
@@ -41527,6 +41551,44 @@ mod tests {
 
         assert!(poll_btle_blob_once(operation.as_mut()).await.is_none());
         assert_eq!(polls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn blob_progress_continues_while_event_turn_is_pending() {
+        let release_event = Arc::new(Notify::new());
+        let event_release = Arc::clone(&release_event);
+        let blob_polled = Arc::new(AtomicBool::new(false));
+        let observed_blob_poll = Arc::clone(&blob_polled);
+
+        let event = async move {
+            event_release.notified().await;
+            7_u8
+        };
+        let blob = std::future::poll_fn(move |_| {
+            observed_blob_poll.store(true, Ordering::Release);
+            std::task::Poll::Ready(11_u8)
+        });
+        let task = tokio::spawn(async move {
+            let mut blob = Box::pin(blob);
+            drive_event_turn_with_blob_progress(event, blob.as_mut()).await
+        });
+
+        timeout(Duration::from_secs(1), async {
+            while !blob_polled.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Blob operation must be polled while the Event turn is pending");
+        assert!(
+            !task.is_finished(),
+            "Blob completion must not cancel the active Event turn"
+        );
+
+        release_event.notify_one();
+        let (event_result, blob_result) = task.await.expect("concurrent driver task");
+        assert_eq!(event_result, 7);
+        assert_eq!(blob_result, Some(11));
     }
 
     #[tokio::test]
