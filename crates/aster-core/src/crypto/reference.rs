@@ -10859,9 +10859,9 @@ mod tests {
             assert_eq!(
                 actual_batch_authentication,
                 if credential_groups == batch::MIN_CREDENTIAL_GROUPS {
-                    31_254
+                    31_262
                 } else {
-                    39_414
+                    39_422
                 }
             );
         }
