@@ -1278,6 +1278,32 @@ fn blob_operation_owner_for_request(request: &BlobOperationRequest<'_>) -> BlobO
     BlobOperationOwner::new(request.intent.publisher(), request.operation.clone())
 }
 
+fn cache_blob_operation_publication_key(
+    store: &Store,
+    owner_key: &[u8],
+    owner: &BlobOperationOwner,
+) {
+    let publication_id =
+        local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+    let mut cache = store
+        .blob_operation_publication_keys
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(keys) = cache.as_mut() else {
+        return;
+    };
+    if keys
+        .get(publication_id.as_bytes())
+        .is_some_and(|existing| existing != owner_key)
+        || (keys.len() >= MAX_BLOB_OPERATIONS as usize
+            && !keys.contains_key(publication_id.as_bytes()))
+    {
+        *cache = None;
+        return;
+    }
+    keys.insert(*publication_id.as_bytes(), owner_key.to_vec());
+}
+
 fn local_import_staging_target(operation: &BlobOperationKey) -> Result<BlobTransferId, StoreError> {
     let mut digest = Sha256::new();
     digest.update(BLOB_LOCAL_IMPORT_LEASE_DOMAIN);
@@ -3977,30 +4003,69 @@ impl Store {
     ) -> Result<Option<StoredBlob>, StoreError> {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
+        let mut cache = self
+            .blob_operation_publication_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let read = self.database.begin_read()?;
         require_control_policy_read(&read, authority, policy)?;
         let operations = read.open_table(BLOB_OPERATIONS)?;
-        let publications = read.open_table(BLOB_PUBLICATIONS)?;
-        let mut matched = None;
-        for row in operations.iter()? {
-            let (key, value) = row?;
-            let owner = decode_blob_operation_owner_key(key.value())?;
+        let publication_key = *publication_id.as_bytes();
+        let matched = if let Some(keys) = cache.as_mut() {
+            let Some(owner_key) = keys.get(&publication_key).cloned() else {
+                return Ok(None);
+            };
+            let encoded = operations
+                .get(owner_key.as_slice())?
+                .map(|value| value.value().to_vec());
+            let Some(encoded) = encoded else {
+                keys.remove(&publication_key);
+                return Ok(None);
+            };
+            let owner = decode_blob_operation_owner_key(&owner_key)?;
             if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
                 != publication_id
             {
-                continue;
+                return Err(blob_error(BlobStoreError::SchemaInvariant(
+                    "cached Blob operation publication ID is invalid",
+                )));
             }
-            if matched.is_some() {
-                return Err(blob_error(BlobStoreError::OperationConflict));
+            Some((owner, encoded))
+        } else {
+            #[cfg(test)]
+            self.blob_operation_publication_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut keys = BTreeMap::new();
+            let mut matched = None;
+            for row in operations.iter()? {
+                let (key, value) = row?;
+                let owner = decode_blob_operation_owner_key(key.value())?;
+                let row_publication_id =
+                    local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+                if keys
+                    .insert(*row_publication_id.as_bytes(), key.value().to_vec())
+                    .is_some()
+                {
+                    return Err(blob_error(BlobStoreError::OperationConflict));
+                }
+                if row_publication_id == publication_id {
+                    matched = Some((owner, value.value().to_vec()));
+                }
             }
-            let retired =
-                lifecycle::operation_record_is_retired(value.value()).map_err(blob_error)?;
+            *cache = Some(keys);
+            matched
+        };
+        drop(operations);
+        drop(cache);
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        if let Some((owner, encoded)) = matched {
+            let retired = lifecycle::operation_record_is_retired(&encoded).map_err(blob_error)?;
             let metadata = if retired {
                 let Some(metadata) = retired_blob_operation_metadata(
                     &publications,
                     lifecycle::publication_encoding_read(&read)?,
                     &owner,
-                    value.value(),
+                    &encoded,
                 )?
                 else {
                     // Operation and publication retention expire independently.
@@ -4009,7 +4074,7 @@ impl Store {
                 };
                 metadata
             } else {
-                let operation = decode_blob_operation_record(value.value())?;
+                let operation = decode_blob_operation_record(&encoded)?;
                 let publication = publications
                     .get(operation.transfer_id.as_bytes().as_slice())?
                     .ok_or_else(|| {
@@ -4030,12 +4095,9 @@ impl Store {
             if retired {
                 return Err(blob_error(BlobStoreError::ExpiredOrRetired));
             }
-            matched = Some(metadata.transfer_id);
+            return load_blob_from_read(&read, metadata.transfer_id);
         }
-        matched
-            .map(|transfer| load_blob_from_read(&read, transfer))
-            .transpose()
-            .map(Option::flatten)
+        Ok(None)
     }
 
     pub(crate) fn blob_operation_retry_with_policy(
@@ -4144,6 +4206,36 @@ impl Store {
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
         load_blob_from_read(&read, transfer_id)
+    }
+
+    /// Returns the current finite life of one exact live Blob publication.
+    /// `None` means that the publication is durable.
+    #[doc(hidden)]
+    pub fn blob_remaining_life(
+        &self,
+        transfer_id: BlobTransferId,
+        sample: aster_mesh::CustodySample,
+    ) -> Result<Option<u64>, StoreError> {
+        self.require_live()?;
+        self.require_bound_mission()?;
+        let read = self.database.begin_read()?;
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        let publication = publications
+            .get(transfer_id.as_bytes().as_slice())?
+            .ok_or_else(|| blob_error(BlobStoreError::NotFound))?;
+        if decode_retired_blob_metadata(publication.value())?.is_some() {
+            return Err(blob_error(BlobStoreError::ExpiredOrRetired));
+        }
+        let metadata = decode_blob_metadata(publication.value())?;
+        let continuity = custody::lower_bound_continuity_read(&read)?;
+        match evaluate_blob_lifetime(metadata.lifetime, continuity, Some(sample))? {
+            BlobLifetimeEvaluation::Durable => Ok(None),
+            BlobLifetimeEvaluation::FiniteLive { remaining_ms, .. } => Ok(Some(remaining_ms)),
+            BlobLifetimeEvaluation::FiniteIndeterminate { .. }
+            | BlobLifetimeEvaluation::FiniteExpired { .. } => {
+                Err(blob_error(BlobStoreError::ExpiredOrRetired))
+            }
+        }
     }
 
     /// Resolves one exact transfer only when its authenticated selector matches.
@@ -8688,6 +8780,11 @@ impl Store {
                 upload::finish_profile5_promotion_write(&write, operation_owner_key.as_slice())?;
             }
             write.commit()?;
+            cache_blob_operation_publication_key(
+                self,
+                &operation_owner_key,
+                &blob_operation_owner_for_request(request),
+            );
             return Ok(BlobOnceOutcome::BoundExisting { blob: stored });
         }
         if replay_status == lifecycle::ReplayFenceStatus::Exact {
@@ -8948,6 +9045,11 @@ impl Store {
             )));
         }
         write.commit()?;
+        cache_blob_operation_publication_key(
+            self,
+            &operation_owner_key,
+            &blob_operation_owner_for_request(request),
+        );
 
         Ok(BlobOnceOutcome::Inserted {
             blob: StoredBlob {
@@ -21074,6 +21176,81 @@ mod tests {
             .expect("commit Blob publication");
         assert!(outcome.inserted());
         (outcome.blob().clone(), operation, intent)
+    }
+
+    fn local_publication_lookup(
+        store: &Store,
+        policy: &ControlPolicySnapshot,
+        publication_id: BlobPublicationStreamId,
+    ) -> Option<StoredBlob> {
+        store
+            .blob_for_local_publication_with_policy(
+                policy,
+                publication_id,
+                &blob_topic(),
+                &blob_scope(),
+            )
+            .expect("local publication lookup")
+    }
+
+    #[test]
+    fn local_publication_lookup_scans_operations_once() {
+        let root = BlobTestRoot::new("local-publication-lookup-cache");
+        let mut services = blob_services(0xe0);
+        let store = Store::open_for_mission(&root.database, services.authority).unwrap();
+        let plaintext = b"cached local publication".to_vec();
+        let prepared = prepared_blob(&plaintext);
+        let (_, operation, _) = publish_blob(
+            &store,
+            &mut services,
+            &prepared,
+            &plaintext,
+            1,
+            b"cached-local-publication",
+        );
+        let publication_id =
+            local_blob_publication_stream_id(services.publisher.identity(), operation.as_bytes());
+        let policy = store.control_policy_snapshot().unwrap();
+
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert_eq!(
+            store
+                .blob_operation_publication_scans
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn new_operation_updates_an_initialized_publication_lookup() {
+        let root = BlobTestRoot::new("new-local-publication-lookup");
+        let mut services = blob_services(0xdf);
+        let store = Store::open_for_mission(&root.database, services.authority).unwrap();
+        let policy = store.control_policy_snapshot().unwrap();
+        let missing = BlobPublicationStreamId::from_bytes([0x91; 32]).unwrap();
+        assert!(local_publication_lookup(&store, &policy, missing).is_none());
+
+        let plaintext = b"new cached local publication".to_vec();
+        let prepared = prepared_blob(&plaintext);
+        let (_, operation, _) = publish_blob(
+            &store,
+            &mut services,
+            &prepared,
+            &plaintext,
+            1,
+            b"new-cached-local-publication",
+        );
+        let publication_id =
+            local_blob_publication_stream_id(services.publisher.identity(), operation.as_bytes());
+
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert_eq!(
+            store
+                .blob_operation_publication_scans
+                .load(Ordering::Relaxed),
+            1
+        );
     }
 
     fn verified_blob_for_reservation(

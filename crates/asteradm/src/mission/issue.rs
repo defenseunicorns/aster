@@ -16,7 +16,6 @@ use std::{
 use zeroize::Zeroizing;
 
 #[cfg(test)]
-#[path = "../../tests/unit/mission_issue.rs"]
 mod tests;
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -102,6 +101,9 @@ pub(super) fn issue(
     control_authority: bool,
     out: &Path,
 ) -> Result<u64, Error> {
+    if !rustix::process::geteuid().is_root() {
+        return Err("mission issue requires root".into());
+    }
     if node.is_empty() || grants.is_empty() {
         return Err("a node label and at least one grant are required".into());
     }
@@ -264,9 +266,7 @@ fn save(directory: &File, state: &State) -> Result<(), Error> {
 
 fn credential(operation: &str, name: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut command = Command::new("systemd-creds");
-    command
-        .args(["--user", "--no-ask-password"])
-        .arg(format!("--name={name}"));
+    command.arg(format!("--name={name}"));
     if operation == "encrypt" {
         command.arg("--with-key=host");
     }
@@ -285,7 +285,12 @@ fn credential(operation: &str, name: &str, bytes: &[u8]) -> Result<Zeroizing<Vec
     let output = output?;
     let stdout = Zeroizing::new(output.stdout);
     if !output.status.success() {
-        return Err("systemd-creds failed; check the system credential service".into());
+        return Err(format!(
+            "systemd-creds {operation} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )
+        .into());
     }
     written.map_err(|_| "credential input writer failed")??;
     if stdout.is_empty() {

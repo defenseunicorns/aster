@@ -3,6 +3,7 @@
 use aster_mesh::{ProvisioningBundle, ReferenceEnvelopeSealer, Scope, Topic};
 use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::PathBuf, process::Command};
+use zeroize::Zeroizing;
 
 struct Temp(PathBuf);
 impl Temp {
@@ -14,21 +15,38 @@ impl Temp {
         Self(path)
     }
     fn init(&self) {
-        assert!(
-            Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        assert_success(
+            Command::new("sudo")
+                .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
                 .args(["mission", "init", "--authority"])
                 .arg(self.0.join("authority"))
                 .output()
-                .unwrap()
-                .status
-                .success()
+                .unwrap(),
+        );
+        self.reclaim();
+    }
+    fn reclaim(&self) {
+        assert_success(
+            Command::new("sudo")
+                .args(["-n", "chown", "-R"])
+                .arg(format!(
+                    "{}:{}",
+                    rustix::process::geteuid().as_raw(),
+                    rustix::process::getegid().as_raw()
+                ))
+                .arg("--")
+                .arg(&self.0)
+                .output()
+                .unwrap(),
         );
     }
+
     fn issue(&self, node: &str, out: &str) -> Command {
         self.issue_grants(node, out, &["member:team/alpha:1:telemetry,messages"])
     }
     fn issue_grants(&self, node: &str, out: &str, grants: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
+        let mut command = Command::new("sudo");
+        command.args(["-n", env!("CARGO_BIN_EXE_asteradm")]);
         command
             .args(["mission", "issue", "--authority"])
             .arg(self.0.join("authority"))
@@ -40,20 +58,29 @@ impl Temp {
         command
     }
     fn state(&self) -> Vec<u8> {
+        self.reclaim();
         fs::read(self.0.join("authority/state.json")).unwrap()
     }
     fn limited(&self, command: &Command) -> Command {
-        let mut limited = Command::new("sh");
+        let mut limited = Command::new("sudo");
         limited
-            .args(["-c", "ulimit -f 0; trap '' XFSZ; exec \"$@\"", "sh"])
-            .arg(command.get_program())
-            .args(command.get_args());
+            .args([
+                "-n",
+                "sh",
+                "-c",
+                "ulimit -f 0; trap '' XFSZ; exec \"$@\"",
+                "sh",
+            ])
+            .args(command.get_args().skip(1));
         limited
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if fs::remove_dir_all(&self.0).is_err() {
+            self.reclaim();
+            fs::remove_dir_all(&self.0).unwrap();
+        }
     }
 }
 fn private(path: &std::path::Path) {
@@ -64,7 +91,6 @@ fn private(path: &std::path::Path) {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn grants_and_control_authority_match_request() {
     let temp = Temp::new();
     temp.init();
@@ -73,20 +99,16 @@ fn grants_and_control_authority_match_request() {
         "relay:team/bravo:1",
         "content-only:team/charlie:3:telemetry",
     ];
-    assert!(
+    assert_success(
         temp.issue_grants("member", "member", &grants)
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap(),
     );
-    assert!(
+    assert_success(
         temp.issue_grants("admin", "admin", &grants)
             .arg("--control-authority")
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap(),
     );
     let a = Scope::new("team/alpha").unwrap();
     let b = Scope::new("team/bravo").unwrap();
@@ -105,7 +127,6 @@ fn grants_and_control_authority_match_request() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn normalizes_lists_and_rejects_conflicts_without_mutation() {
     let temp = Temp::new();
     temp.init();
@@ -113,12 +134,10 @@ fn normalizes_lists_and_rejects_conflicts_without_mutation() {
         "relay:team/bravo:1",
         "member:team/alpha:2,1:messages,telemetry",
     ];
-    assert!(
+    assert_success(
         temp.issue_grants("node", "first", &grants)
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap(),
     );
     let before = temp.state();
     let normalized = [
@@ -126,13 +145,12 @@ fn normalizes_lists_and_rejects_conflicts_without_mutation() {
         "relay:team/bravo:1",
         "relay:team/bravo:1",
     ];
-    assert!(
+    assert_success(
         temp.issue_grants("node", "second", &normalized)
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap(),
     );
+    temp.reclaim();
     assert!(fs::read(temp.0.join("first")).unwrap() == fs::read(temp.0.join("second")).unwrap());
     assert!(
         !temp
@@ -156,7 +174,6 @@ fn normalizes_lists_and_rejects_conflicts_without_mutation() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn concurrent_processes_serialize_new_and_repeated_labels() {
     let temp = Temp::new();
     temp.init();
@@ -168,7 +185,7 @@ fn concurrent_processes_serialize_new_and_repeated_labels() {
         children.push(
             temp.issue(node, out)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::inherit())
                 .spawn()
                 .unwrap(),
         );
@@ -193,6 +210,7 @@ fn concurrent_processes_serialize_new_and_repeated_labels() {
         let _ = child.wait();
     }
     assert!(succeeded);
+    temp.reclaim();
     assert!(fs::read(temp.0.join("a")).unwrap() == fs::read(temp.0.join("b")).unwrap());
     let identities = ["a", "c", "d"].map(|name| open(&temp, name).identity());
     assert_eq!(
@@ -216,7 +234,6 @@ fn concurrent_processes_serialize_new_and_repeated_labels() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn failed_state_write_does_not_expose_bundle_or_consume_serial() {
     let temp = Temp::new();
     temp.init();
@@ -231,19 +248,12 @@ fn failed_state_write_does_not_expose_bundle_or_consume_serial() {
     );
     assert!(before == temp.state());
     assert!(!temp.0.join("failed").exists());
-    assert!(
-        temp.issue("node", "success")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert_success(temp.issue("node", "success").output().unwrap());
     let state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
     assert_eq!(state["issued"][0]["serial"], 1);
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn output_failure_keeps_saved_identity_and_never_overwrites() {
     let temp = Temp::new();
     temp.init();
@@ -266,6 +276,7 @@ fn output_failure_keeps_saved_identity_and_never_overwrites() {
             .status
             .success()
     );
+    temp.reclaim();
     private(&temp.0.join("partial"));
     assert_eq!(fs::metadata(temp.0.join("partial")).unwrap().len(), 0);
     assert!(
@@ -276,13 +287,7 @@ fn output_failure_keeps_saved_identity_and_never_overwrites() {
             .status
             .success()
     );
-    assert!(
-        temp.issue("node", "recovered")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert_success(temp.issue("node", "recovered").output().unwrap());
     let service = open(&temp, "recovered");
     let identity: [u8; 32] =
         serde_json::from_value(state["issued"][0]["identity"].clone()).unwrap();
@@ -301,23 +306,20 @@ fn output_failure_keeps_saved_identity_and_never_overwrites() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn creates_private_output_and_encrypted_saved_bundle() {
     use std::io::Write;
     use std::process::Stdio;
     let temp = Temp::new();
     temp.init();
     let command = temp.issue("node", "bundle");
-    assert!(
-        Command::new("sh")
-            .args(["-c", "umask 000; exec \"$@\"", "sh"])
-            .arg(command.get_program())
-            .args(command.get_args())
+    assert_success(
+        Command::new("sudo")
+            .args(["-n", "sh", "-c", "umask 000; exec \"$@\"", "sh"])
+            .args(command.get_args().skip(1))
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap(),
     );
+    temp.reclaim();
     private(&temp.0.join("bundle"));
     private(&temp.0.join("authority/state.json"));
     let state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
@@ -325,10 +327,10 @@ fn creates_private_output_and_encrypted_saved_bundle() {
         serde_json::from_value(state["issued"][0]["encrypted_bundle"].clone()).unwrap();
     let bytes = fs::read(temp.0.join("bundle")).unwrap();
     assert!(encrypted != bytes);
-    let mut child = Command::new("systemd-creds")
+    let mut child = Command::new("sudo")
         .args([
-            "--user",
-            "--no-ask-password",
+            "-n",
+            "systemd-creds",
             "--name=issued-bundle.cred",
             "decrypt",
             "-",
@@ -341,22 +343,16 @@ fn creates_private_output_and_encrypted_saved_bundle() {
         .unwrap();
     child.stdin.take().unwrap().write_all(&encrypted).unwrap();
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    assert!(output.stdout == bytes);
+    let output = assert_success(output);
+    let decrypted = Zeroizing::new(output.stdout);
+    assert!(decrypted.as_slice() == bytes);
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn rejects_damaged_registry_without_replacing_state() {
     let temp = Temp::new();
     temp.init();
-    assert!(
-        temp.issue("node", "bundle")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert_success(temp.issue("node", "bundle").output().unwrap());
     let mut state: serde_json::Value = serde_json::from_slice(&temp.state()).unwrap();
     let registry = state["registry"].as_array_mut().unwrap();
     let last = registry.last_mut().unwrap();
@@ -376,7 +372,6 @@ fn rejects_damaged_registry_without_replacing_state() {
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn issue_resolves_default_authority() {
     for data_home in [None, Some(""), Some("data")] {
         let temp = Temp::new();
@@ -384,17 +379,28 @@ fn issue_resolves_default_authority() {
             Some("data") => temp.0.join("data"),
             _ => temp.0.join(".local/share"),
         };
-        assert!(
-            Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        assert_success(
+            Command::new("sudo")
+                .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
                 .args(["mission", "init", "--authority"])
                 .arg(data.join("aster/authority"))
                 .output()
-                .unwrap()
-                .status
-                .success()
+                .unwrap(),
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
+        let mut command = Command::new("sudo");
+        command.args(["-n", "env", "-u", "XDG_DATA_HOME"]);
+        command.arg(format!("HOME={}", temp.0.display()));
+        match data_home {
+            None => (),
+            Some("") => {
+                command.arg("XDG_DATA_HOME=");
+            }
+            _ => {
+                command.arg(format!("XDG_DATA_HOME={}", data.display()));
+            }
+        }
         command
+            .arg(env!("CARGO_BIN_EXE_asteradm"))
             .args([
                 "mission",
                 "issue",
@@ -404,61 +410,63 @@ fn issue_resolves_default_authority() {
                 "relay:team/alpha:1",
                 "--out",
             ])
-            .arg(temp.0.join("bundle"))
-            .env("HOME", &temp.0);
-        match data_home {
-            None => {
-                command.env_remove("XDG_DATA_HOME");
-            }
-            Some("") => {
-                command.env("XDG_DATA_HOME", "");
-            }
-            _ => {
-                command.env("XDG_DATA_HOME", &data);
-            }
-        }
-        assert!(command.output().unwrap().status.success());
+            .arg(temp.0.join("bundle"));
+        assert_success(command.output().unwrap());
         assert!(open(&temp, "bundle").can_route_event(&Scope::new("team/alpha").unwrap(), 1));
     }
 }
 
 fn open(temp: &Temp, name: &str) -> ReferenceEnvelopeSealer {
-    let bytes = fs::read(temp.0.join(name)).unwrap();
+    temp.reclaim();
+    let bytes = Zeroizing::new(fs::read(temp.0.join(name)).unwrap());
     ReferenceEnvelopeSealer::open(ProvisioningBundle::from_bytes(&bytes).unwrap()).unwrap()
 }
 
 #[test]
-#[ignore = "requires systemd-creds user-scoped host encryption"]
 fn issues_distinct_identities_and_retries_exact_bundle() {
     let temp = Temp::new();
     temp.init();
-    assert!(
-        temp.issue("node-1", "one.bundle")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(
-        temp.issue("node-2", "two.bundle")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert_success(temp.issue("node-1", "one.bundle").output().unwrap());
+    assert_success(temp.issue("node-2", "two.bundle").output().unwrap());
     let one = open(&temp, "one.bundle");
     let two = open(&temp, "two.bundle");
     assert_ne!(one.identity(), two.identity());
     assert_eq!(one.mission_authority_id(), two.mission_authority_id());
-    assert!(
-        temp.issue("node-1", "retry.bundle")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert_success(temp.issue("node-1", "retry.bundle").output().unwrap());
+    temp.reclaim();
     assert!(
         fs::read(temp.0.join("one.bundle")).unwrap()
             == fs::read(temp.0.join("retry.bundle")).unwrap()
     );
+}
+
+fn assert_success(output: std::process::Output) -> std::process::Output {
+    assert!(
+        output.status.success(),
+        "command failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn non_root_issue_preserves_authority_and_output() {
+    assert!(!rustix::process::geteuid().is_root());
+    let temp = Temp::new();
+    temp.init();
+    let before = temp.state();
+    let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
+    let output = temp.0.join("rejected");
+    let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["mission", "issue", "--authority"])
+        .arg(temp.0.join("authority"))
+        .args(["--node", "node", "--grant", "relay:team/alpha:1", "--out"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!output.exists());
+    assert!(before == temp.state());
+    assert!(seed == fs::read(temp.0.join("authority/root-secret.cred")).unwrap());
 }

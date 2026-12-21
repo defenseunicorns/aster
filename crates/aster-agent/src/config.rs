@@ -21,7 +21,13 @@ use aster_redb_store::{
 };
 use serde::Deserialize;
 
-use crate::MAX_AGENT_MESSAGE_BYTES;
+use crate::{
+    MAX_AGENT_MESSAGE_BYTES,
+    blob_progress::{
+        DEFAULT_INTERVAL_MS, DEFAULT_MAXIMUM_ACTIVE_REQUESTS, DEFAULT_MAXIMUM_LEASE_MS,
+        MAX_INTERVAL_MS, MAX_LEASE_MS, MAXIMUM_ACTIVE_REQUESTS, MIN_INTERVAL_MS, MIN_LEASE_MS,
+    },
+};
 
 const SYSTEMD_SCHEMA_VERSION: u32 = 1;
 const COMPOSE_SCHEMA_VERSION: u32 = 2;
@@ -223,6 +229,8 @@ pub struct ValidatedRuntimeConfig {
     limits: AgentLimits,
     sync_interval: Duration,
     btle: Option<ValidatedBtlePolicy>,
+    #[cfg(feature = "server")]
+    blob_progress: BlobProgressConfig,
 }
 
 impl ValidatedRuntimeConfig {
@@ -260,6 +268,11 @@ impl ValidatedRuntimeConfig {
         self.btle.as_ref()
     }
 
+    #[cfg(feature = "server")]
+    pub(crate) fn blob_progress(&self) -> BlobProgressConfig {
+        self.blob_progress.clone()
+    }
+
     pub(crate) fn automatic_iroh_event_peer(&self) -> Option<NodeId> {
         self.btle.as_ref().and_then(|policy| {
             self.peers
@@ -267,6 +280,43 @@ impl ValidatedRuntimeConfig {
                 .any(|peer| peer.mission == policy.peer())
                 .then_some(policy.peer())
         })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct BlobProgressConfig {
+    default_request_interval_ms: u32,
+    minimum_report_interval_ms: u32,
+    maximum_lease_ms: u64,
+    maximum_active_requests: usize,
+}
+
+impl Default for BlobProgressConfig {
+    fn default() -> Self {
+        Self {
+            default_request_interval_ms: DEFAULT_INTERVAL_MS,
+            minimum_report_interval_ms: DEFAULT_INTERVAL_MS,
+            maximum_lease_ms: DEFAULT_MAXIMUM_LEASE_MS,
+            maximum_active_requests: DEFAULT_MAXIMUM_ACTIVE_REQUESTS,
+        }
+    }
+}
+
+impl BlobProgressConfig {
+    pub(crate) const fn default_request_interval_ms(&self) -> u32 {
+        self.default_request_interval_ms
+    }
+
+    pub(crate) const fn minimum_report_interval_ms(&self) -> u32 {
+        self.minimum_report_interval_ms
+    }
+
+    pub(crate) const fn maximum_lease_ms(&self) -> u64 {
+        self.maximum_lease_ms
+    }
+
+    pub(crate) const fn maximum_active_requests(&self) -> usize {
+        self.maximum_active_requests
     }
 }
 
@@ -362,6 +412,21 @@ struct RawAgentConfig<C> {
     limits: RawLimits,
     #[serde(default)]
     btle: Option<RawBtlePolicy>,
+    #[serde(default)]
+    blob_progress: RawBlobProgressConfig,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBlobProgressConfig {
+    #[serde(default)]
+    default_request_interval_ms: Option<u32>,
+    #[serde(default)]
+    minimum_report_interval_ms: Option<u32>,
+    #[serde(default)]
+    maximum_lease_ms: Option<u64>,
+    #[serde(default)]
+    maximum_active_requests: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -646,6 +711,9 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     }
     let forwarding = validate_forwarding(raw.storage, emission_policy, raw.mesh.relay)?;
     let limits = validate_limits(raw.limits)?;
+    let blob_progress = validate_blob_progress(raw.blob_progress)?;
+    #[cfg(not(feature = "server"))]
+    let _ = blob_progress;
 
     Ok(ValidatedRuntimeConfig {
         state: raw.state.directory,
@@ -658,6 +726,34 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
         limits,
         sync_interval,
         btle,
+        #[cfg(feature = "server")]
+        blob_progress,
+    })
+}
+
+fn validate_blob_progress(raw: RawBlobProgressConfig) -> Result<BlobProgressConfig, ConfigError> {
+    let default_request_interval_ms = raw
+        .default_request_interval_ms
+        .unwrap_or(DEFAULT_INTERVAL_MS);
+    let minimum_report_interval_ms = raw
+        .minimum_report_interval_ms
+        .unwrap_or(DEFAULT_INTERVAL_MS);
+    let maximum_lease_ms = raw.maximum_lease_ms.unwrap_or(DEFAULT_MAXIMUM_LEASE_MS);
+    let maximum_active_requests = raw
+        .maximum_active_requests
+        .unwrap_or(DEFAULT_MAXIMUM_ACTIVE_REQUESTS);
+    if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&default_request_interval_ms)
+        || !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&minimum_report_interval_ms)
+        || !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&maximum_lease_ms)
+        || !(1..=MAXIMUM_ACTIVE_REQUESTS).contains(&maximum_active_requests)
+    {
+        return Err(ConfigError::new(ConfigReason::LimitOutOfRange));
+    }
+    Ok(BlobProgressConfig {
+        default_request_interval_ms,
+        minimum_report_interval_ms,
+        maximum_lease_ms,
+        maximum_active_requests,
     })
 }
 
@@ -995,7 +1091,9 @@ mod tests {
         MAX_CONTROL_ITEMS,
     };
 
-    use super::{ConfigReason, MAX_CONFIGURED_PEERS, load_and_validate_config};
+    use super::{
+        ConfigReason, MAX_CONFIGURED_PEERS, MAXIMUM_ACTIVE_REQUESTS, load_and_validate_config,
+    };
     use crate::MAX_AGENT_MESSAGE_BYTES;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -1032,6 +1130,89 @@ mod tests {
             17_891_328
         );
         let _options = config.node_options();
+    }
+
+    #[test]
+    fn blob_progress_defaults_and_valid_values_reach_runtime_config() {
+        let default = validate_json(config_with_storage(4_161, 17_891_328))
+            .expect("configuration with progress defaults");
+        assert_eq!(
+            default
+                .runtime()
+                .blob_progress()
+                .default_request_interval_ms(),
+            1_000
+        );
+        assert_eq!(
+            default
+                .runtime()
+                .blob_progress()
+                .minimum_report_interval_ms(),
+            1_000
+        );
+        assert_eq!(
+            default.runtime().blob_progress().maximum_lease_ms(),
+            86_400_000
+        );
+
+        let mut configured: serde_json::Value =
+            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+        configured["blob_progress"] = serde_json::json!({
+            "default_request_interval_ms": 250,
+            "minimum_report_interval_ms": 500,
+            "maximum_lease_ms": 60_000,
+            "maximum_active_requests": 64
+        });
+        let configured = validate_json(configured.to_string()).expect("valid progress limits");
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .default_request_interval_ms(),
+            250
+        );
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .minimum_report_interval_ms(),
+            500
+        );
+        assert_eq!(
+            configured.runtime().blob_progress().maximum_lease_ms(),
+            60_000
+        );
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .maximum_active_requests(),
+            64
+        );
+    }
+
+    #[test]
+    fn blob_progress_rejects_out_of_range_and_unknown_values() {
+        for (field, value) in [
+            ("default_request_interval_ms", 99),
+            ("default_request_interval_ms", 60_001),
+            ("minimum_report_interval_ms", 99),
+            ("minimum_report_interval_ms", 60_001),
+            ("maximum_lease_ms", 99),
+            ("maximum_lease_ms", 86_400_001),
+            ("maximum_active_requests", 0),
+            ("maximum_active_requests", MAXIMUM_ACTIVE_REQUESTS + 1),
+        ] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+            config["blob_progress"] = serde_json::json!({field: value});
+            assert_reason(config.to_string(), ConfigReason::LimitOutOfRange);
+        }
+
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+        config["blob_progress"] = serde_json::json!({"unknown": 1});
+        assert_reason(config.to_string(), ConfigReason::UnknownField);
     }
 
     #[test]

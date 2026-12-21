@@ -36,11 +36,11 @@ root-secret.cred|Encrypted root secret
 state.json|Issuance records and next serial number
 .TE
 .PP
-Requires systemd 256 or later with user-scoped credential encryption
-and an available system credential service.
+Requires root and systemd 255 or later.
 .PP
-The encryption key depends on the host secret, machine ID, user ID, and user name.
-Recovery requires these values. A backup of this directory alone is insufficient.
+Encryption uses the system host key.
+Recovery requires this key and the original machine ID.
+A backup of the authority directory alone is insufficient.
 .RE
 .PP
 .B issue \-\-node LABEL \-\-grant GRANT... \-\-out PATH
@@ -85,7 +85,8 @@ Concurrent commands use distinct serial numbers for distinct node labels.
 The output file must not exist and receives mode 0600.
 If an output write fails, retry with the same request and a new output path.
 .PP
-The encrypted saved bundle uses the same host and user binding as the root secret.
+Requires root and systemd 255 or later.
+The encrypted saved bundle uses the system host key and the original machine ID.
 Keep the authority directory on a local filesystem with file-lock and atomic-rename support.
 Restoring an older copy of the entire directory can reuse serial numbers.
 .PP

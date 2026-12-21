@@ -12,6 +12,9 @@ version. All Aster workspace crates inherit it, including the libraries,
   the Debian revision independently.
 - **Compose** identifies the images for a release by source revision and image
   digests in the [release manifest](docker-compose.md#download-and-verify-a-release-bundle).
+- **UDS agent images** use the Cargo workspace version as the registry tag.
+  The [publish workflow](kubernetes-image.md#publish-from-github-actions) records
+  the image digest and source revision.
 
 ## Version changes
 

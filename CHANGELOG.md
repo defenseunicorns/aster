@@ -19,6 +19,12 @@ compatibility matrix format.
 ### Added
 
 - Add `asteradm mission issue` to issue node bundles with explicit grants and recover the same bundle on retry.
+- Add an opt-in Kubernetes build of the agent image that accepts read-only
+  Secret mounts and uses the existing credential generation checks.
+- Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
+  retain the published image digest for packaging.
+- Add a Helm chart that runs one Aster agent with persistent state and
+  operator-supplied credentials.
 - Add `asteradm mission init` to generate and encrypt the root secret for a mission.
 - Manage Blob receive interests through the Rust API, agent RPC, or
   `asterctl blob interests`. The node saves interests in the mission database.
@@ -111,6 +117,7 @@ compatibility matrix format.
 - Fixed unused-field warnings in `aster-node` builds.
 
 ### Security
+
 - Fixed RUSTSEC-2026-0649 and RUSTSEC-2026-0650 by updating serde_json to 1.0.157 in the workspace and fuzz lockfiles.
 - Fixed RUSTSEC-2026-0592 by updating url to 2.5.9 in the workspace and fuzz lockfiles; replaced yanked chacha20 and wnaf releases with 0.10.2 and 0.14.1.
 - Fixed RUSTSEC-2026-0459 by updating rusqlite to 0.41.1 and libsqlite3-sys to 0.39.1.

@@ -9,10 +9,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-#[cfg(test)]
-#[path = "../tests/unit/mission.rs"]
-mod tests;
-
 mod issue;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
@@ -72,6 +68,9 @@ fn default_authority() -> Result<PathBuf, Error> {
 }
 
 fn init(path: &Path) -> Result<(), Error> {
+    if !rustix::process::geteuid().is_root() {
+        return Err("mission init requires root".into());
+    }
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let directory = File::from(open(
         path,
@@ -114,9 +113,7 @@ fn init(path: &Path) -> Result<(), Error> {
 fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
     let mut child = Command::new("systemd-creds")
         .args([
-            "--user",
             "--with-key=host",
-            "--no-ask-password",
             "--name=root-secret.cred",
             "encrypt",
             "-",
@@ -133,7 +130,12 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         .write_all(seed);
     let output = child.wait_with_output()?;
     if !output.status.success() {
-        return Err("systemd-creds user-scoped host encryption failed; check systemd-creds and the system credential service".into());
+        return Err(format!(
+            "systemd-creds host encryption failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )
+        .into());
     }
     written?;
     if output.stdout.is_empty() {

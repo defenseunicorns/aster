@@ -92,13 +92,14 @@ async fn blob_interests_rpc_replaces_validates_clears_and_reopens() {
         connectrpc::Protocol::GrpcWeb,
     ] {
         let (_shutdown, stop) = tokio::sync::watch::channel(false);
-        let router = crate::event_service::application_service_with_blobs(
+        let router = crate::event_service::application_service_with_blobs_and_progress(
             node.selected_events(),
             node.selected_blobs(),
             fixture.0.clone(),
             aster_node::EventEmissionPolicy::Normal,
             None,
             stop,
+            None,
         )
         .unwrap();
         let client = api::AsterApplicationServiceClient::new(

@@ -11,6 +11,7 @@ mod output;
 mod progress;
 mod publish;
 mod query;
+mod remote_progress;
 mod subscribe;
 mod validation;
 
@@ -26,7 +27,9 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
-            let _ = writeln!(io::stderr().lock(), "asterctl: {message}");
+            if !message.is_empty() {
+                let _ = writeln!(io::stderr().lock(), "asterctl: {message}");
+            }
             ExitCode::from(code)
         }
     }
@@ -203,6 +206,9 @@ fn run() -> Result<(), (u8, String)> {
             let upload = publication
                 .prepare()
                 .map_err(|error| (1, error.to_owned()))?;
+            let remote = upload.remote_progress;
+            let remote_topic = upload.metadata.topic.clone();
+            let remote_scope = upload.metadata.scope.clone();
             announce_key(&upload.key)?;
             let stderr = io::stderr();
             let progress = std::cell::RefCell::new(progress::ProgressReporter::new(
@@ -223,8 +229,76 @@ fn run() -> Result<(), (u8, String)> {
                     &progress,
                 ))
                 .map_err(|error| (1, error.describe(&upload.key)))?;
-            output::publish_blob(&response, &upload.key.value, rpc.json)
-                .map_err(|_| (1, "cannot format PublishBlob response".to_owned()))?
+            let Some(remote) = remote else {
+                return write_output(
+                    &output::publish_blob(&response, &upload.key.value, rpc.json)
+                        .map_err(|_| (1, "cannot format PublishBlob response".to_owned()))?,
+                );
+            };
+            let local = output::publish_blob_record(&response, &upload.key.value, rpc.json)
+                .map_err(|_| (1, "cannot format PublishBlob response".to_owned()))?;
+            write_output(&local)?;
+            let request = api::InspectBlobPublicationRequest {
+                publication_id: response.publication_id.clone(),
+                topic: remote_topic,
+                scope: remote_scope,
+                remote_progress_request: buffa::MessageField::some(
+                    api::BlobRemoteProgressRequest {
+                        interval_ms: remote.interval_ms,
+                        ttl_ms: remote.ttl_ms,
+                        ..Default::default()
+                    },
+                ),
+                include_remote_progress: true,
+                ..Default::default()
+            };
+            let json = rpc.json;
+            let show_live = remote.wait || !json;
+            let result = rpc.runtime.block_on(remote_progress::run_with_updates(
+                rpc.address,
+                &rpc.token,
+                request,
+                remote_progress::Options {
+                    wait: remote.wait,
+                    poll: Duration::from_millis(u64::from(remote.interval_ms)),
+                    per_rpc_timeout: rpc.timeout,
+                    timeout: remote.timeout,
+                },
+                move |response| {
+                    if show_live {
+                        write_live_remote(response, json)
+                    } else {
+                        Ok(())
+                    }
+                },
+            ));
+            let (progress, state, stopped, request_failed) = match result {
+                Ok(result) => {
+                    let stopped = result.outcome == remote_progress::Outcome::Stopped;
+                    let state = outcome_state(result.outcome, &result.response);
+                    (result.response.remote_progress, state, stopped, false)
+                }
+                Err(error) => {
+                    if error.is_stopped() {
+                        return write_initial_stop_record(json);
+                    }
+                    (
+                        buffa::MessageField::none(),
+                        output::RemoteCollectionState::Unavailable,
+                        false,
+                        true,
+                    )
+                }
+            };
+            let reason = remote_collection_reason(progress.as_option(), state, request_failed);
+            let final_record =
+                output::remote_progress_record(progress.as_option(), state, reason, json)
+                    .map_err(|_| (1, "cannot format remote Blob progress".to_owned()))?;
+            write_output(&final_record)?;
+            if stopped {
+                return Err((130, String::new()));
+            }
+            return Ok(());
         }
         args::Command::BlobRead(options, read) => {
             let rpc = RpcContext::new(options)?;
@@ -267,7 +341,64 @@ fn run() -> Result<(), (u8, String)> {
         }
         args::Command::BlobStatus(options, status) => {
             let rpc = RpcContext::new(options)?;
-            let (request, wait, poll) = status.into_parts();
+            let (request, wait, poll, remote_timeout) = status.into_parts();
+            if request.remote_progress_request.is_set() {
+                let json = rpc.json;
+                let mut wrote_local = false;
+                let result = rpc.runtime.block_on(remote_progress::run_with_updates(
+                    rpc.address,
+                    &rpc.token,
+                    request,
+                    remote_progress::Options {
+                        wait,
+                        poll,
+                        per_rpc_timeout: rpc.timeout,
+                        timeout: remote_timeout,
+                    },
+                    |response| {
+                        if !wrote_local {
+                            let local = output::blob_status_record(response, json)
+                                .map_err(|_| "cannot format Blob status".to_owned())?;
+                            write_output(&local).map_err(|(_, message)| message)?;
+                            wrote_local = true;
+                        }
+                        if wait || !json {
+                            write_live_remote(response, json)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                ));
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) if error.is_stopped() => return write_initial_stop_record(json),
+                    Err(error) => return Err((1, error.message().to_owned())),
+                };
+                if !wrote_local {
+                    let local = output::blob_status_record(&result.response, json)
+                        .map_err(|_| (1, "cannot format Blob status".to_owned()))?;
+                    write_output(&local)?;
+                }
+                let stopped = result.outcome == remote_progress::Outcome::Stopped;
+                let state = outcome_state(result.outcome, &result.response);
+                let reason = remote_collection_reason(
+                    result.response.remote_progress.as_option(),
+                    state,
+                    false,
+                );
+                let final_record = output::remote_progress_record(
+                    result.response.remote_progress.as_option(),
+                    state,
+                    reason,
+                    json,
+                )
+                .map_err(|_| (1, "cannot format remote Blob progress".to_owned()))?;
+                write_output(&final_record)?;
+                if stopped {
+                    return Err((130, String::new()));
+                }
+                return Ok(());
+            }
             let result = rpc.runtime.block_on(blob_status::run(
                 rpc.address,
                 &rpc.token,
@@ -386,9 +517,143 @@ fn announce_key(key: &operation_key::Key) -> Result<(), (u8, String)> {
 }
 
 fn write_output(text: &str) -> Result<(), (u8, String)> {
-    match io::stdout().lock().write_all(text.as_bytes()) {
+    let mut output = io::stdout().lock();
+    match output
+        .write_all(text.as_bytes())
+        .and_then(|()| output.flush())
+    {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(_) => Err((1, "cannot write output".to_owned())),
+    }
+}
+
+fn write_initial_stop_record(json: bool) -> Result<(), (u8, String)> {
+    let state = output::RemoteCollectionState::Unavailable;
+    let reason = remote_collection_reason(None, state, true);
+    let record = output::remote_progress_record(None, state, reason, json)
+        .map_err(|_| (1, "cannot format remote Blob progress".to_owned()))?;
+    write_output(&record)?;
+    Err((130, String::new()))
+}
+
+fn write_live_remote(
+    response: &api::InspectBlobPublicationResponse,
+    json: bool,
+) -> Result<(), String> {
+    let Some(progress) = response.remote_progress.as_option() else {
+        return Ok(());
+    };
+    let state = view_state(progress);
+    let text = output::remote_progress_summary_record(Some(progress), state, None, json)
+        .map_err(|_| "cannot format remote Blob progress".to_owned())?;
+    let mut error = io::stderr().lock();
+    error
+        .write_all(text.as_bytes())
+        .and_then(|()| error.flush())
+        .map_err(|_| "cannot write remote Blob progress".to_owned())
+}
+
+fn outcome_state(
+    outcome: remote_progress::Outcome,
+    response: &api::InspectBlobPublicationResponse,
+) -> output::RemoteCollectionState {
+    match outcome {
+        remote_progress::Outcome::Complete => output::RemoteCollectionState::Complete,
+        remote_progress::Outcome::TimedOut => output::RemoteCollectionState::TimedOut,
+        remote_progress::Outcome::Expired => output::RemoteCollectionState::Expired,
+        remote_progress::Outcome::Unavailable => output::RemoteCollectionState::Unavailable,
+        remote_progress::Outcome::Stopped => response
+            .remote_progress
+            .as_option()
+            .map_or(output::RemoteCollectionState::Unavailable, view_state),
+    }
+}
+
+fn remote_collection_reason(
+    progress: Option<&api::BlobRemoteProgressView>,
+    state: output::RemoteCollectionState,
+    request_failed: bool,
+) -> Option<output::RemoteCollectionReason> {
+    if state == output::RemoteCollectionState::TimedOut
+        && progress.is_some_and(|progress| {
+            !progress.reporters.is_empty()
+                && progress.reporters.iter().all(|reporter| {
+                    reporter.percent == 100
+                        && reporter.state.as_known()
+                            == Some(api::BlobRemoteProgressReporterState::Complete)
+                })
+        })
+    {
+        return Some(output::RemoteCollectionReason::CollectionIncomplete);
+    }
+    if state != output::RemoteCollectionState::Unavailable {
+        return None;
+    }
+    match progress {
+        None => Some(output::RemoteCollectionReason::for_absent_view(
+            request_failed,
+        )),
+        Some(progress) if progress.reason.is_none() => {
+            Some(output::RemoteCollectionReason::ProgressUnavailable)
+        }
+        Some(_) => None,
+    }
+}
+
+fn view_state(progress: &api::BlobRemoteProgressView) -> output::RemoteCollectionState {
+    match progress.state.as_known() {
+        Some(api::BlobRemoteProgressState::Complete) => output::RemoteCollectionState::Complete,
+        Some(api::BlobRemoteProgressState::Expired) => output::RemoteCollectionState::Expired,
+        Some(api::BlobRemoteProgressState::Unavailable) | None => {
+            output::RemoteCollectionState::Unavailable
+        }
+        Some(api::BlobRemoteProgressState::Active) => output::RemoteCollectionState::Active,
+        Some(api::BlobRemoteProgressState::Unspecified) => {
+            output::RemoteCollectionState::Unavailable
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_collection_with_a_prior_view_has_a_safe_reason() {
+        let progress = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Active.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            remote_collection_reason(
+                Some(&progress),
+                output::RemoteCollectionState::Unavailable,
+                false,
+            ),
+            Some(output::RemoteCollectionReason::ProgressUnavailable)
+        );
+    }
+
+    #[test]
+    fn timed_out_complete_rows_report_an_incomplete_collection() {
+        let progress = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Active.into(),
+            reporters: vec![api::BlobRemoteProgressReporter {
+                receiver_id: vec![1; 32],
+                percent: 100,
+                state: api::BlobRemoteProgressReporterState::Complete.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            remote_collection_reason(
+                Some(&progress),
+                output::RemoteCollectionState::TimedOut,
+                false,
+            ),
+            Some(output::RemoteCollectionReason::CollectionIncomplete)
+        );
     }
 }
