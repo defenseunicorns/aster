@@ -567,24 +567,6 @@ pub(crate) fn select_production_stream_transport(
     select_stream_transport(&registry)
 }
 
-pub(crate) fn select_production_stream_transport_for_adapter<T>(
-    adapter: Arc<T>,
-) -> Result<Arc<T>, BlobNetworkError>
-where
-    T: StreamTransportAdapter + 'static,
-{
-    let erased: Arc<dyn StreamTransportAdapter> = adapter.clone();
-    let registry = production_stream_transport_registry_for_adapter(erased.clone())?;
-    let selected = select_stream_transport(&registry)?;
-    if !Arc::ptr_eq(&selected, &erased) {
-        return Err(transport_failure(
-            "select production stream transport",
-            "the selected adapter does not match the active contact",
-        ));
-    }
-    Ok(adapter)
-}
-
 #[cfg(any(test, feature = "device-validation"))]
 fn encoded(frame: StreamFrame) -> Result<Vec<u8>, BlobNetworkError> {
     frame.encode_for_context(9, 5).map_err(|error| {
