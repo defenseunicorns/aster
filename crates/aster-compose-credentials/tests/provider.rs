@@ -4,8 +4,7 @@ use aster_compose_credentials::{
     encode_provisioning_envelope, provisioning_secret_ref,
 };
 use aster_mesh::{
-    ClassicalProvisioner, ClassicalProvisioningAccess, ProfileProvisioningBundle,
-    ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef, Scope, Topic,
+    ProfileProvisioningBundle, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
     UnprotectedProvisioning,
 };
 use zeroize::Zeroizing;
@@ -45,21 +44,9 @@ fn fixture() -> Fixture {
 }
 
 fn classical_bundle() -> Vec<u8> {
-    let access = ClassicalProvisioningAccess::member(
-        Scope::new("mission/compose-review").expect("scope"),
-        vec![1],
-        vec![Topic::new("credential.boundary").expect("topic")],
-    )
-    .expect("classical access");
-    let mut provisioner = ClassicalProvisioner::from_seed([0x91; 32], 1).expect("provisioner");
-    let bytes = provisioner
-        .issue_node(1, &[access])
-        .expect("classical bundle")
-        .to_bytes()
-        .expect("encode classical bundle");
-    assert_eq!(&bytes[..8], b"ASTRPB04");
-    ProfileProvisioningBundle::from_bytes(&bytes).expect("valid profile bundle");
-    bytes
+    let bytes = include_bytes!("../../aster-core/tests/fixtures/classical/member-1.bundle");
+    ProfileProvisioningBundle::from_bytes(bytes).expect("valid profile bundle");
+    bytes.to_vec()
 }
 
 #[test]

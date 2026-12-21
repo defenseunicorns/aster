@@ -3249,9 +3249,9 @@ mod tests {
     use aster_contact::{ContactFuture, ContactRequestHandler, TransientLocator};
     use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
     use aster_mesh::{
-        ClassicalProvisioner, ClassicalProvisioningAccess, CustodyHop, CustodySample,
-        CustodyTransferClaims, CustodyTransferId, Priority, ProvisioningAccess,
-        ProvisioningLoadReceipt, ReferenceEnvelopeSealer, ReferenceProvisioner, Scope, Topic,
+        CustodyHop, CustodySample, CustodyTransferClaims, CustodyTransferId, Priority,
+        ProvisioningAccess, ProvisioningLoadReceipt, ReferenceEnvelopeSealer, ReferenceProvisioner,
+        Scope, Topic,
     };
     use aster_redb_store::EventTransferId;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -3680,24 +3680,15 @@ mod tests {
             .expect("IPv4 loopback binding")
     }
 
-    fn classical_access() -> ClassicalProvisioningAccess {
-        ClassicalProvisioningAccess::member(
-            Scope::new("test/classical-mission").expect("scope"),
-            vec![1],
-            vec![Topic::new("mesh").expect("topic")],
-        )
-        .expect("classical access")
-    }
+    const CLASSICAL_MEMBER_1: &[u8] =
+        include_bytes!("../../aster-core/tests/fixtures/classical/member-1.bundle");
+    const CLASSICAL_MEMBER_2: &[u8] =
+        include_bytes!("../../aster-core/tests/fixtures/classical/member-2.bundle");
+    const CLASSICAL_GENERATION_8: &[u8] =
+        include_bytes!("../../aster-core/tests/fixtures/classical/generation-8.bundle");
 
-    fn issue_classical(
-        provisioner: &mut ClassicalProvisioner,
-        serial: u64,
-    ) -> UnprotectedClassicalMission {
-        let bundle = provisioner
-            .issue_node(serial, &[classical_access()])
-            .expect("issue classical node");
-        UnprotectedClassicalMission::from_bytes(bundle.to_bytes().expect("encode classical bundle"))
-            .expect("parse classical mission")
+    fn classical_mission(bytes: &[u8]) -> UnprotectedClassicalMission {
+        UnprotectedClassicalMission::from_bytes(bytes.to_vec()).expect("classical mission fixture")
     }
 
     async fn bind_carrier(profile: CarrierSecurityProfile) -> Endpoint {
@@ -3712,8 +3703,7 @@ mod tests {
 
     #[test]
     fn classical_channel_binding_context_is_exact_role_ordered_and_redacted() {
-        let provisioner = ClassicalProvisioner::from_seed([0x81; 32], 17).expect("provisioner");
-        let profile = provisioner.verified_security_profile();
+        let profile = classical_mission(CLASSICAL_MEMBER_1).verified_security_profile();
         let initiator = MissionPeerBinding::new(SecretKey::generate().public(), [0x11; 32]);
         let responder = MissionPeerBinding::new(SecretKey::generate().public(), [0x22; 32]);
         let context =
@@ -3729,7 +3719,7 @@ mod tests {
                 .as_u16()
                 .to_be_bytes()
         );
-        assert_eq!(&context.as_bytes()[10..18], &17u64.to_be_bytes());
+        assert_eq!(&context.as_bytes()[10..18], &7u64.to_be_bytes());
         assert_eq!(&context.as_bytes()[18..50], &profile.policy_authority_id());
         assert_eq!(&context.as_bytes()[50..82], &profile.mission_principal());
         assert_eq!(
@@ -3783,9 +3773,8 @@ mod tests {
                 .expect("receive third")
         }
 
-        let mut provisioner = ClassicalProvisioner::from_seed([0x92; 32], 51).expect("provisioner");
-        let initiator = issue_classical(&mut provisioner, 1);
-        let responder = issue_classical(&mut provisioner, 2);
+        let initiator = classical_mission(CLASSICAL_MEMBER_1);
+        let responder = classical_mission(CLASSICAL_MEMBER_2);
         let exact_profile = responder.verified_security_profile();
         let correct_peer =
             MissionPeerBinding::new(SecretKey::generate().public(), initiator.identity());
@@ -3803,9 +3792,7 @@ mod tests {
         ));
         assert!(wrong_peer_session.is_zeroized());
 
-        let wrong_profile = ClassicalProvisioner::from_seed([0x92; 32], 52)
-            .expect("new generation")
-            .verified_security_profile();
+        let wrong_profile = classical_mission(CLASSICAL_GENERATION_8).verified_security_profile();
         let (mut wrong_profile_session, fourth) = responder_session(&initiator, &responder);
         assert!(!fourth.is_empty());
         assert!(matches!(
@@ -3823,10 +3810,9 @@ mod tests {
     async fn real_iroh_classical_mission_binds_both_identities_and_raw_exchange() {
         let server = bind_carrier(CarrierSecurityProfile::IrohQuicV1).await;
         let client = bind_carrier(CarrierSecurityProfile::IrohQuicV1).await;
-        let mut provisioner = ClassicalProvisioner::from_seed([0x82; 32], 23).expect("provisioner");
-        let initiator = issue_classical(&mut provisioner, 1);
-        let responder = issue_classical(&mut provisioner, 2);
-        let profile = provisioner.verified_security_profile();
+        let initiator = classical_mission(CLASSICAL_MEMBER_1);
+        let responder = classical_mission(CLASSICAL_MEMBER_2);
+        let profile = responder.verified_security_profile();
         let initiator_peer = MissionPeerBinding::new(server.id(), responder.identity());
         let responder_peer = MissionPeerBinding::new(client.id(), initiator.identity());
         let allowed = BTreeSet::from([client.id()]);
@@ -3842,7 +3828,7 @@ mod tests {
                 assert_eq!(session.local_identity(), responder.identity());
                 assert_eq!(session.peer(), responder_peer);
                 assert_eq!(session.verified_security_profile(), profile);
-                assert_eq!(session.verified_security_profile().policy_generation(), 23);
+                assert_eq!(session.verified_security_profile().policy_generation(), 7);
                 assert_eq!(
                     session.connection().security_profile(),
                     CarrierSecurityProfile::IrohQuicV1
@@ -3943,12 +3929,8 @@ mod tests {
 
     #[tokio::test]
     async fn classical_channel_binding_rejects_policy_generation_and_peer_context_tamper() {
-        let mut generation_31 =
-            ClassicalProvisioner::from_seed([0x83; 32], 31).expect("generation 31");
-        let mut generation_32 =
-            ClassicalProvisioner::from_seed([0x83; 32], 32).expect("generation 32");
-        let initiator = issue_classical(&mut generation_31, 1);
-        let responder_wrong_generation = issue_classical(&mut generation_32, 2);
+        let initiator = classical_mission(CLASSICAL_MEMBER_1);
+        let responder_wrong_generation = classical_mission(CLASSICAL_GENERATION_8);
         let wrong_generation_identity = responder_wrong_generation.identity();
         assert_classical_handshake_fails(
             initiator.clone(),
@@ -3957,7 +3939,7 @@ mod tests {
         )
         .await;
 
-        let responder = issue_classical(&mut generation_31, 2);
+        let responder = classical_mission(CLASSICAL_MEMBER_2);
         assert_classical_handshake_fails(initiator, responder, [0x56; 32]).await;
     }
 
@@ -3965,9 +3947,8 @@ mod tests {
     async fn classical_mission_refuses_legacy_carrier_without_mixed_fallback() {
         let server = bind_carrier(CarrierSecurityProfile::HybridAsterRecordV1).await;
         let client = bind_carrier(CarrierSecurityProfile::HybridAsterRecordV1).await;
-        let mut provisioner = ClassicalProvisioner::from_seed([0x84; 32], 41).expect("provisioner");
-        let initiator = issue_classical(&mut provisioner, 1);
-        let responder = issue_classical(&mut provisioner, 2);
+        let initiator = classical_mission(CLASSICAL_MEMBER_1);
+        let responder = classical_mission(CLASSICAL_MEMBER_2);
         let initiator_peer = MissionPeerBinding::new(server.id(), responder.identity());
         let allowed = BTreeSet::from([client.id()]);
         let responder_peer = MissionPeerBinding::new(client.id(), initiator.identity());

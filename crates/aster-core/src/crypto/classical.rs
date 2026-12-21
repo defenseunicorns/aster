@@ -37,7 +37,7 @@ use p256::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fmt};
+use std::fmt;
 use zeroize::Zeroize;
 
 const PROTOCOL_VERSION: u16 = super::PROTOCOL_VERSION;
@@ -48,15 +48,11 @@ const BUNDLE_VERSION: u16 = 4;
 const BUNDLE_CHECKSUM_DOMAIN: &[u8] = b"aster/classical/provisioning-check/v1";
 const KDF_SALT: &[u8] = b"aster/classical-profile/v1";
 const PROFILE_POLICY_DOMAIN: &[u8] = b"aster/classical/profile-policy/v1";
-const MISSION_PRINCIPAL_LABEL: &[u8] = b"mission-principal";
-const NODE_PRINCIPAL_LABEL: &[u8] = b"node-principal";
 const POLICY_AUTHORITY_ID_DOMAIN: &[u8] = b"aster/policy-authority/v1";
 const CREDENTIAL_SIGNATURE_DOMAIN: &[u8] = b"aster/classical/credential-signature/v1";
 const LOCAL_ACCESS_COMMITMENT_DOMAIN: &[u8] = b"aster/classical/local-access-commitment/v1";
 const ROUTE_GRANT_COMMITMENT_DOMAIN: &[u8] = b"aster/classical/route-grant-commitment/v1";
 const MAX_GRANTS: usize = 256;
-const MAX_ACCESS_EPOCHS: usize = 32;
-const MAX_ACCESS_TOPICS: usize = 128;
 const MAX_CREDENTIAL_LEN: usize = 16 * 1024;
 
 const ROLE_RELAY: u32 = 1;
@@ -110,15 +106,11 @@ const HANDSHAKE_SCHEDULE_LABEL: &[u8] = b"aster/classical/handshake-schedule/v1"
 mod primitive_audit {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    pub(super) static P256_SIGNATURES: AtomicUsize = AtomicUsize::new(0);
-    pub(super) static P256_VERIFICATIONS: AtomicUsize = AtomicUsize::new(0);
     pub(super) static P256_AGREEMENTS: AtomicUsize = AtomicUsize::new(0);
     pub(super) static ML_DSA_OPERATIONS: AtomicUsize = AtomicUsize::new(0);
     pub(super) static ML_KEM_OPERATIONS: AtomicUsize = AtomicUsize::new(0);
 
     pub(super) fn reset() {
-        P256_SIGNATURES.store(0, Ordering::Relaxed);
-        P256_VERIFICATIONS.store(0, Ordering::Relaxed);
         P256_AGREEMENTS.store(0, Ordering::Relaxed);
         ML_DSA_OPERATIONS.store(0, Ordering::Relaxed);
         ML_KEM_OPERATIONS.store(0, Ordering::Relaxed);
@@ -264,61 +256,6 @@ impl fmt::Debug for AuthenticatedChannelBinding {
 impl Drop for AuthenticatedChannelBinding {
     fn drop(&mut self) {
         self.0.zeroize();
-    }
-}
-
-/// High-level route/content access used by the classical provisioner.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClassicalProvisioningAccess {
-    scope: Scope,
-    epochs: Vec<u64>,
-    readable_topics: Vec<Topic>,
-    route_access: bool,
-}
-
-impl ClassicalProvisioningAccess {
-    pub fn relay(scope: Scope, epochs: Vec<u64>) -> Result<Self, EnvelopeError> {
-        Self::new(scope, epochs, Vec::new(), true)
-    }
-
-    pub fn member(
-        scope: Scope,
-        epochs: Vec<u64>,
-        readable_topics: Vec<Topic>,
-    ) -> Result<Self, EnvelopeError> {
-        if readable_topics.is_empty() {
-            return Err(EnvelopeError(
-                "a member access grant must contain at least one topic".into(),
-            ));
-        }
-        Self::new(scope, epochs, readable_topics, true)
-    }
-
-    fn new(
-        scope: Scope,
-        mut epochs: Vec<u64>,
-        mut readable_topics: Vec<Topic>,
-        route_access: bool,
-    ) -> Result<Self, EnvelopeError> {
-        if epochs.is_empty()
-            || epochs.len() > MAX_ACCESS_EPOCHS
-            || readable_topics.len() > MAX_ACCESS_TOPICS
-        {
-            return Err(EnvelopeError("invalid provisioning access bounds".into()));
-        }
-        epochs.sort_unstable();
-        readable_topics.sort();
-        if epochs.windows(2).any(|pair| pair[0] == pair[1])
-            || readable_topics.windows(2).any(|pair| pair[0] == pair[1])
-        {
-            return Err(EnvelopeError("duplicate provisioning access".into()));
-        }
-        Ok(Self {
-            scope,
-            epochs,
-            readable_topics,
-            route_access,
-        })
     }
 }
 
@@ -653,233 +590,6 @@ impl ClassicalProvisioningBundle {
 }
 
 impl Drop for ClassicalProvisioningBundle {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
-/// Provisioning authority for the exact classical profile.
-pub struct ClassicalProvisioner {
-    root: Option<Secret32>,
-    provider: ClassicalCryptoProvider,
-    policy_authority_signing_key: Option<P256SigningKey>,
-    policy_authority_verifying_key: [u8; P256_PUBLIC_LEN],
-    receipt: VerifiedSecurityProfile,
-    policy_digest: [u8; 32],
-    issued_serials: BTreeSet<u64>,
-}
-
-impl fmt::Debug for ClassicalProvisioner {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ClassicalProvisioner")
-            .field("profile", &self.receipt.profile_id())
-            .field("policy_generation", &self.receipt.policy_generation())
-            .field("mission_principal", &self.receipt.mission_principal())
-            .field("secret_material", &"[REDACTED]")
-            .finish()
-    }
-}
-
-impl ClassicalProvisioner {
-    pub fn from_seed(seed: [u8; 32], policy_generation: u64) -> Result<Self, EnvelopeError> {
-        if seed.iter().all(|byte| *byte == 0) || policy_generation == 0 {
-            return Err(EnvelopeError(
-                "provisioning seed and policy generation must be nonzero".into(),
-            ));
-        }
-        let root = Secret32::new(seed);
-        let provider = ClassicalCryptoProvider::try_new().map_err(crypto_error)?;
-        let authority_seed =
-            derive_material::<32>(root.expose(), b"policy-authority-signing-seed", &[])?;
-        let policy_authority_signing_key = derive_p256_signing_key(&authority_seed)?;
-        let policy_authority_verifying_key: [u8; P256_PUBLIC_LEN] = policy_authority_signing_key
-            .verifying_key()
-            .to_sec1_point(true)
-            .as_ref()
-            .try_into()
-            .map_err(|_| invalid_bundle())?;
-        let mission_principal = derive_material::<32>(root.expose(), MISSION_PRINCIPAL_LABEL, &[])?;
-        let policy_authority_id =
-            derive_policy_authority_id(&mission_principal, &policy_authority_verifying_key);
-        let receipt = VerifiedSecurityProfile::new_classical(
-            policy_generation,
-            mission_principal,
-            policy_authority_id,
-        );
-        let policy_digest =
-            derive_policy_digest(policy_generation, mission_principal, policy_authority_id);
-        Ok(Self {
-            root: Some(root),
-            provider,
-            policy_authority_signing_key: Some(policy_authority_signing_key),
-            policy_authority_verifying_key,
-            receipt,
-            policy_digest,
-            issued_serials: BTreeSet::new(),
-        })
-    }
-
-    pub fn issue_node(
-        &mut self,
-        serial: u64,
-        accesses: &[ClassicalProvisioningAccess],
-    ) -> Result<ClassicalProvisioningBundle, EnvelopeError> {
-        self.issue(serial, accesses, false)
-    }
-
-    pub fn issue_control_authority(
-        &mut self,
-        serial: u64,
-        accesses: &[ClassicalProvisioningAccess],
-    ) -> Result<ClassicalProvisioningBundle, EnvelopeError> {
-        self.issue(serial, accesses, true)
-    }
-
-    pub const fn verified_security_profile(&self) -> VerifiedSecurityProfile {
-        self.receipt
-    }
-
-    fn issue(
-        &mut self,
-        serial: u64,
-        accesses: &[ClassicalProvisioningAccess],
-        control_authority: bool,
-    ) -> Result<ClassicalProvisioningBundle, EnvelopeError> {
-        if serial == 0 || accesses.is_empty() || !self.issued_serials.insert(serial) {
-            return Err(EnvelopeError(
-                "invalid or duplicate node provisioning request".into(),
-            ));
-        }
-        let root = self.root.as_ref().ok_or_else(zeroized_service)?;
-        let authority_signing_key = self
-            .policy_authority_signing_key
-            .as_ref()
-            .ok_or_else(zeroized_service)?;
-        let mut identity_seed_bytes = [0u8; 32];
-        self.provider
-            .fill_random(&mut identity_seed_bytes)
-            .map_err(crypto_error)?;
-        let identity_seed = Secret32::new(identity_seed_bytes);
-        let signing_key = derive_p256_signing_key(identity_seed.expose())?;
-        let verifying_key: [u8; P256_PUBLIC_LEN] = signing_key
-            .verifying_key()
-            .to_sec1_point(true)
-            .as_ref()
-            .try_into()
-            .map_err(|_| invalid_bundle())?;
-        let node_principal =
-            derive_material::<32>(root.expose(), NODE_PRINCIPAL_LABEL, &serial.to_be_bytes())?;
-
-        let mut route_names = BTreeSet::new();
-        let mut content_names = BTreeSet::new();
-        let mut route_grants = Vec::new();
-        let mut content_grants = Vec::new();
-        for access in accesses {
-            if access.route_access {
-                for &epoch in &access.epochs {
-                    if route_names.insert((access.scope.clone(), epoch)) {
-                        let context = grant_context(&access.scope, None, epoch)?;
-                        route_grants.push(RouteGrant {
-                            scope: access.scope.clone(),
-                            epoch,
-                            key: Secret32::new(derive_material::<32>(
-                                root.expose(),
-                                b"scope-routing-epoch",
-                                &context,
-                            )?),
-                        });
-                    }
-                }
-            }
-            for topic in &access.readable_topics {
-                for &epoch in &access.epochs {
-                    if content_names.insert((access.scope.clone(), topic.clone(), epoch)) {
-                        let context = grant_context(&access.scope, Some(topic), epoch)?;
-                        content_grants.push(ContentGrant {
-                            scope: access.scope.clone(),
-                            topic: topic.clone(),
-                            epoch,
-                            key: Secret32::new(derive_material::<32>(
-                                root.expose(),
-                                b"topic-content-epoch",
-                                &context,
-                            )?),
-                        });
-                    }
-                }
-            }
-        }
-        if route_grants.len() > MAX_GRANTS || content_grants.len() > MAX_GRANTS {
-            return Err(EnvelopeError("too many provisioning grants".into()));
-        }
-        route_grants
-            .sort_by(|left, right| (&left.scope, left.epoch).cmp(&(&right.scope, right.epoch)));
-        content_grants.sort_by(|left, right| {
-            (&left.scope, &left.topic, left.epoch).cmp(&(&right.scope, &right.topic, right.epoch))
-        });
-        let mut roles = 0;
-        if !route_grants.is_empty() {
-            roles |= ROLE_RELAY;
-        }
-        if !content_grants.is_empty() {
-            roles |= ROLE_READER;
-        }
-        if control_authority {
-            roles |= ROLE_CONTROL_AUTHORITY;
-        }
-        let control_route_key = Secret32::new(derive_material::<32>(
-            root.expose(),
-            b"mission-control-route",
-            &self.receipt.mission_principal(),
-        )?);
-        let commitments = route_grant_commitments(self.receipt.mission_principal(), &route_grants)?;
-        let local_access_commitment = local_access_commitment(
-            self.receipt,
-            self.policy_digest,
-            node_principal,
-            &control_route_key,
-            &route_grants,
-            &content_grants,
-        )?;
-        let credential_body = encode_credential_body(
-            self.receipt,
-            self.policy_digest,
-            CredentialClaims {
-                node_principal,
-                serial,
-                roles,
-                verifying_key,
-                local_access_commitment,
-            },
-            &commitments,
-        )?;
-        let credential_signature = sign_digest(
-            authority_signing_key,
-            &hash_domain(CREDENTIAL_SIGNATURE_DOMAIN, &credential_body),
-        )?;
-        Ok(ClassicalProvisioningBundle {
-            receipt: self.receipt,
-            policy_digest: self.policy_digest,
-            policy_authority_verifying_key: self.policy_authority_verifying_key,
-            identity_seed: Some(identity_seed),
-            node_principal,
-            serial,
-            roles,
-            credential_signature,
-            control_route_key: Some(control_route_key),
-            route_grants,
-            content_grants,
-        })
-    }
-
-    pub fn zeroize(&mut self) {
-        self.root = None;
-        self.policy_authority_signing_key = None;
-    }
-}
-
-impl Drop for ClassicalProvisioner {
     fn drop(&mut self) {
         self.zeroize();
     }
@@ -2581,24 +2291,6 @@ fn decode_credential(
     })
 }
 
-fn grant_context(
-    scope: &Scope,
-    topic: Option<&Topic>,
-    epoch: u64,
-) -> Result<Vec<u8>, EnvelopeError> {
-    let mut context = Vec::new();
-    push_u16_bytes(&mut context, scope.as_str().as_bytes())?;
-    match topic {
-        Some(topic) => {
-            context.push(1);
-            push_u16_bytes(&mut context, topic.as_str().as_bytes())?;
-        }
-        None => context.push(0),
-    }
-    context.extend_from_slice(&epoch.to_be_bytes());
-    Ok(context)
-}
-
 fn grants_are_strictly_canonical(
     route_grants: &[RouteGrant],
     content_grants: &[ContentGrant],
@@ -3317,8 +3009,6 @@ fn sign_digest(
     key: &P256SigningKey,
     digest: &[u8; 32],
 ) -> Result<[u8; P256_SIGNATURE_LEN], EnvelopeError> {
-    #[cfg(test)]
-    primitive_audit::P256_SIGNATURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let signature: P256Signature = P256Signer::try_sign(key, digest)
         .map_err(|_| EnvelopeError("classical profile signature failed".into()))?;
     Ok(signature.to_bytes().into())
@@ -3329,8 +3019,6 @@ fn verify_digest(
     digest: &[u8; 32],
     signature: &[u8; P256_SIGNATURE_LEN],
 ) -> Result<(), EnvelopeError> {
-    #[cfg(test)]
-    primitive_audit::P256_VERIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let key = P256VerifyingKey::from_sec1_bytes(key).map_err(|_| authentication_failed())?;
     let signature = P256Signature::from_slice(signature).map_err(|_| authentication_failed())?;
     P256Verifier::verify(&key, digest, &signature).map_err(|_| authentication_failed())
@@ -3681,12 +3369,11 @@ mod tests {
         Topic::new("events").expect("topic")
     }
 
-    fn member() -> ClassicalProvisioningAccess {
-        ClassicalProvisioningAccess::member(scope(), vec![1], vec![topic()]).expect("member")
-    }
+    const MEMBER_1: &[u8] = include_bytes!("../../tests/fixtures/classical/member-1.bundle");
+    const MEMBER_2: &[u8] = include_bytes!("../../tests/fixtures/classical/member-2.bundle");
 
-    fn relay() -> ClassicalProvisioningAccess {
-        ClassicalProvisioningAccess::relay(scope(), vec![1]).expect("relay")
+    fn bundle(bytes: &[u8]) -> ClassicalProvisioningBundle {
+        ClassicalProvisioningBundle::from_bytes(bytes).expect("classical fixture")
     }
 
     fn event_header(publisher: NodeId, payload: &[u8]) -> EnvelopeHeader {
@@ -3780,22 +3467,13 @@ mod tests {
     }
 
     #[test]
-    fn ast_rpb04_authenticates_exact_policy_and_suite_independent_principals() {
-        primitive_audit::reset();
-        let seed = [0x41; 32];
-        let mut provisioner = ClassicalProvisioner::from_seed(seed, 7).expect("provisioner");
-        let bundle = provisioner.issue_node(9, &[member()]).expect("bundle");
-        let expected_node = derive_material::<32>(&seed, NODE_PRINCIPAL_LABEL, &9u64.to_be_bytes())
-            .expect("node principal");
-        assert_eq!(bundle.node_principal(), expected_node);
+    fn ast_rpb04_authenticates_exact_policy_and_round_trips() {
+        let bundle = bundle(MEMBER_1);
+        let expected_node = bundle.node_principal();
         let receipt = bundle.verified_security_profile();
         assert_eq!(receipt.profile_id_u16(), CLASSICAL_SECURITY_PROFILE_ID);
         assert_eq!(receipt.required_profile_id(), receipt.profile_id());
         assert_eq!(receipt.policy_generation(), 7);
-        assert_eq!(
-            receipt.mission_principal(),
-            provisioner.verified_security_profile().mission_principal()
-        );
         assert_eq!(receipt.profile().maximum_semantic_version(), 1);
         assert_eq!(
             receipt.profile().receipt_label(),
@@ -3822,29 +3500,11 @@ mod tests {
         );
         changed_generation[checksum_start..].copy_from_slice(&checksum);
         assert!(ClassicalProvisioningBundle::from_bytes(&changed_generation).is_err());
-
-        assert_eq!(
-            primitive_audit::ML_DSA_OPERATIONS.load(Ordering::Relaxed),
-            0
-        );
-        assert_eq!(
-            primitive_audit::ML_KEM_OPERATIONS.load(Ordering::Relaxed),
-            0
-        );
-        assert!(primitive_audit::P256_SIGNATURES.load(Ordering::Relaxed) > 0);
-        assert!(primitive_audit::P256_VERIFICATIONS.load(Ordering::Relaxed) > 0);
     }
 
     #[test]
     fn ast_rpb04_signed_local_access_commitment_rejects_key_substitution() {
-        let mut provisioner = ClassicalProvisioner::from_seed([0x51; 32], 12).expect("authority");
-        let access =
-            ClassicalProvisioningAccess::member(scope(), vec![1], vec![topic()]).expect("access");
-        let encoded = provisioner
-            .issue_node(1, &[access])
-            .expect("bundle")
-            .to_bytes()
-            .expect("encode");
+        let encoded = MEMBER_1.to_vec();
         let offsets = bundle_access_offsets(&encoded);
         assert_eq!(offsets.route_keys.len(), 1);
         assert_eq!(offsets.content_keys.len(), 1);
@@ -3867,14 +3527,7 @@ mod tests {
 
     #[test]
     fn ast_rpb04_rejects_noncanonical_grant_row_ordering() {
-        let mut provisioner = ClassicalProvisioner::from_seed([0x52; 32], 13).expect("authority");
-        let access = ClassicalProvisioningAccess::member(scope(), vec![1, 2], vec![topic()])
-            .expect("access");
-        let encoded = provisioner
-            .issue_node(1, &[access])
-            .expect("bundle")
-            .to_bytes()
-            .expect("encode");
+        let encoded = include_bytes!("../../tests/fixtures/classical/two-epochs.bundle").to_vec();
         let offsets = bundle_access_offsets(&encoded);
         assert_eq!(offsets.route_rows.len(), 2);
         assert_eq!(offsets.content_rows.len(), 2);
@@ -3916,13 +3569,14 @@ mod tests {
 
     #[test]
     fn classical_event_and_chained_control_round_trip_and_unsupported_forms_fail() {
-        let mut provisioner = ClassicalProvisioner::from_seed([0x43; 32], 11).expect("authority");
-        let publisher_bundle = provisioner.issue_node(1, &[member()]).expect("publisher");
-        let reader_bundle = provisioner.issue_node(2, &[member()]).expect("reader");
-        let relay_bundle = provisioner.issue_node(3, &[relay()]).expect("relay");
-        let authority_bundle = provisioner
-            .issue_control_authority(4, &[member()])
-            .expect("control authority");
+        let publisher_bundle = bundle(MEMBER_1);
+        let reader_bundle = bundle(MEMBER_2);
+        let relay_bundle = bundle(include_bytes!(
+            "../../tests/fixtures/classical/relay.bundle"
+        ));
+        let authority_bundle = bundle(include_bytes!(
+            "../../tests/fixtures/classical/control-authority.bundle"
+        ));
         let mut publisher = ClassicalEnvelopeSealer::open(publisher_bundle).expect("open");
         let mut reader = ClassicalEnvelopeSealer::open(reader_bundle).expect("open");
         let mut relay = ClassicalEnvelopeSealer::open(relay_bundle).expect("open");
@@ -4004,10 +3658,9 @@ mod tests {
     #[test]
     fn four_flights_bind_exact_policy_and_iroh_exporter_without_pq_or_record_layer() {
         primitive_audit::reset();
-        let mut provisioner = ClassicalProvisioner::from_seed([0x44; 32], 19).expect("authority");
-        let initiator_bundle = provisioner.issue_node(1, &[member()]).expect("initiator");
+        let initiator_bundle = bundle(MEMBER_1);
         let initiator_identity = initiator_bundle.node_principal();
-        let responder_bundle = provisioner.issue_node(2, &[member()]).expect("responder");
+        let responder_bundle = bundle(MEMBER_2);
         let responder_identity = responder_bundle.node_principal();
         let exporter = b"iroh TLS exporter for exact QUIC connection".to_vec();
         let (initiator, flight1) = ClassicalSessionInitiator::start(
@@ -4036,7 +3689,7 @@ mod tests {
             initiator_session
                 .verified_security_profile()
                 .policy_generation(),
-            19
+            7
         );
         assert_eq!(
             initiator_session.application_protection(),
@@ -4057,9 +3710,8 @@ mod tests {
 
     #[test]
     fn channel_binding_mismatch_and_hybrid_flight_fail_without_fallback() {
-        let mut provisioner = ClassicalProvisioner::from_seed([0x45; 32], 3).expect("authority");
-        let initiator_bundle = provisioner.issue_node(1, &[member()]).expect("initiator");
-        let responder_bundle = provisioner.issue_node(2, &[member()]).expect("responder");
+        let initiator_bundle = bundle(MEMBER_1);
+        let responder_bundle = bundle(MEMBER_2);
         let (_, flight1) = ClassicalSessionInitiator::start(
             initiator_bundle,
             AuthenticatedChannelBinding::new(b"exporter-a".to_vec()).expect("binding"),
@@ -4080,7 +3732,7 @@ mod tests {
             .expect("bundle");
         let (_, hybrid_flight1) = ReferenceSessionInitiator::start(hybrid_bundle).expect("start");
 
-        let classical_bundle = provisioner.issue_node(3, &[member()]).expect("classical");
+        let classical_bundle = bundle(MEMBER_2);
         let classical_responder = ClassicalSessionResponder::open(
             classical_bundle,
             AuthenticatedChannelBinding::new(b"exporter-c".to_vec()).expect("binding"),
@@ -4091,14 +3743,8 @@ mod tests {
 
     #[test]
     fn classical_four_flights_are_materially_smaller_than_legacy_hybrid_flights() {
-        let mut classical_provisioner =
-            ClassicalProvisioner::from_seed([0x48; 32], 1).expect("classical authority");
-        let classical_initiator = classical_provisioner
-            .issue_node(1, &[member()])
-            .expect("classical initiator");
-        let classical_responder = classical_provisioner
-            .issue_node(2, &[member()])
-            .expect("classical responder");
+        let classical_initiator = bundle(MEMBER_1);
+        let classical_responder = bundle(MEMBER_2);
         let binding = b"byte-accounting exporter".to_vec();
         let (classical_initiator, c1) = ClassicalSessionInitiator::start(
             classical_initiator,
@@ -4167,8 +3813,7 @@ mod tests {
 
     #[test]
     fn profile_bundle_facade_dispatches_only_exact_magic() {
-        let mut provisioner = ClassicalProvisioner::from_seed([0x47; 32], 5).expect("authority");
-        let bundle = provisioner.issue_node(1, &[member()]).expect("bundle");
+        let bundle = bundle(MEMBER_1);
         let bytes = bundle.to_bytes().expect("bytes");
         let parsed = super::super::ProfileProvisioningBundle::from_bytes(&bytes).expect("parse");
         assert_eq!(

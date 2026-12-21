@@ -19,9 +19,8 @@ mod reference;
 
 pub use classical::{
     AuthenticatedChannelBinding, ClassicalAuthenticatedSession, ClassicalEnvelopeSealer,
-    ClassicalProvisioner, ClassicalProvisioningAccess, ClassicalProvisioningBundle,
-    ClassicalSessionAwaitingFinished, ClassicalSessionInitiator, ClassicalSessionResponder,
-    ClassicalSessionResponderPending,
+    ClassicalProvisioningBundle, ClassicalSessionAwaitingFinished, ClassicalSessionInitiator,
+    ClassicalSessionResponder, ClassicalSessionResponderPending,
 };
 pub use facade::{ProfileEnvelopeSealer, ProfileProvisioningBundle};
 pub use profile::{

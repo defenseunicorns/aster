@@ -13,6 +13,7 @@ compatibility matrix format.
 
 ### Removed
 
+- Removed the classical-profile bundle issuance API.
 - Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 

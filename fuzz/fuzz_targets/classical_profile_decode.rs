@@ -3,9 +3,8 @@
 use aster_mesh::engine::{EnvelopeHeader, EnvelopeSealer, SealRequest};
 use aster_mesh::model::{CausalStamp, DataClass, Dot, Priority, Scope, Topic, VersionVector};
 use aster_mesh::{
-    AuthenticatedChannelBinding, ClassicalEnvelopeSealer, ClassicalProvisioningAccess,
-    ClassicalProvisioningBundle, ClassicalProvisioner, ClassicalSessionInitiator,
-    ClassicalSessionResponder, ProfileProvisioningBundle,
+    AuthenticatedChannelBinding, ClassicalEnvelopeSealer, ClassicalProvisioningBundle,
+    ClassicalSessionInitiator, ClassicalSessionResponder, ProfileProvisioningBundle,
 };
 use libfuzzer_sys::fuzz_target;
 use std::cell::RefCell;
@@ -20,31 +19,20 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let scope = Scope::new("fuzz/classical").expect("fixed scope");
+        let scope = Scope::new("test/classical-profile").expect("fixed scope");
         let topic = Topic::new("events").expect("fixed topic");
-        let access = ClassicalProvisioningAccess::member(
-            scope.clone(),
-            vec![1],
-            vec![topic.clone()],
-        )
-        .expect("fixed access");
-        let mut provisioner =
-            ClassicalProvisioner::from_seed([0x6c; 32], 7).expect("fixed provisioner");
-        let publisher_bundle = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
-            .expect("publisher");
-        let valid_bundle = publisher_bundle.to_bytes().expect("bundle bytes");
-        let reader_bundle = provisioner
-            .issue_node(2, std::slice::from_ref(&access))
-            .expect("reader");
-        let responder_bundle = provisioner
-            .issue_node(3, std::slice::from_ref(&access))
-            .expect("responder")
-            .to_bytes()
-            .expect("responder bytes");
-        let initiator_bundle = provisioner
-            .issue_node(4, std::slice::from_ref(&access))
-            .expect("initiator");
+        let valid_bundle =
+            include_bytes!("../../crates/aster-core/tests/fixtures/classical/member-1.bundle")
+                .to_vec();
+        let responder_bundle =
+            include_bytes!("../../crates/aster-core/tests/fixtures/classical/member-2.bundle")
+                .to_vec();
+        let publisher_bundle =
+            ClassicalProvisioningBundle::from_bytes(&valid_bundle).expect("publisher fixture");
+        let reader_bundle =
+            ClassicalProvisioningBundle::from_bytes(&responder_bundle).expect("reader fixture");
+        let initiator_bundle =
+            ClassicalProvisioningBundle::from_bytes(&valid_bundle).expect("initiator fixture");
 
         let mut publisher =
             ClassicalEnvelopeSealer::open(publisher_bundle).expect("publisher sealer");
