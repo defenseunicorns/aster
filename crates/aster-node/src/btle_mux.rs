@@ -731,6 +731,7 @@ enum OrderedPhase {
     AwaitingFinishAck,
     Processing,
     ProcessingAndQueuedRequest,
+    ProcessingAndQueuedFinish,
     Finished,
 }
 
@@ -759,6 +760,7 @@ impl OrderedPhase {
             | Self::Idle
             | Self::Processing
             | Self::ProcessingAndQueuedRequest
+            | Self::ProcessingAndQueuedFinish
             | Self::Finished => false,
         }
     }
@@ -994,6 +996,11 @@ impl SharedMux {
             .ordered_phase
             .get_mut(usize::from(lane))
             .ok_or_else(|| protocol_error("BTLE ordered lane is invalid"))?;
+        if *slot == OrderedPhase::ProcessingAndQueuedFinish && phase == OrderedPhase::AwaitingFinish
+        {
+            *slot = OrderedPhase::Processing;
+            return Ok(());
+        }
         if *slot != OrderedPhase::Idle {
             return Err(protocol_error("BTLE ordered lane is not idle"));
         }
@@ -1036,6 +1043,7 @@ impl SharedMux {
         match *slot {
             OrderedPhase::Processing => *slot = OrderedPhase::Idle,
             OrderedPhase::ProcessingAndQueuedRequest => *slot = OrderedPhase::Processing,
+            OrderedPhase::ProcessingAndQueuedFinish => {}
             _ => return Err(protocol_error("BTLE ordered lane is not processing")),
         }
         Ok(())
@@ -1174,6 +1182,11 @@ impl SharedMux {
             )
             && header.declared_length >= 1
             && header.declared_length <= self.maximum_frame_bytes;
+        let queued_outer_finish = header.tag == TAG_FINISH
+            && (state.ordered_phase[0] == OrderedPhase::Processing
+                || (state.ordered_phase[0] == OrderedPhase::Idle
+                    && state.ordered_phase[1] == OrderedPhase::Processing))
+            && header.declared_length == 1;
         let starts_event_turn = header.tag == TAG_REQUEST
             && self.local_role == LocalRole::Responder
             && state.ordered_phase[1] == OrderedPhase::Disabled
@@ -1184,6 +1197,7 @@ impl SharedMux {
             && header.declared_length >= 1
             && header.declared_length <= self.maximum_frame_bytes;
         if queued_outer_request
+            || queued_outer_finish
             || starts_event_turn
             || queued_event_request
             || state
@@ -2043,6 +2057,12 @@ fn handle_ordered_inbound(
             && matches!(phase, OrderedPhase::Idle | OrderedPhase::Processing)
             && tag == TAG_REQUEST
             && body.len() <= shared.maximum_frame_bytes as usize;
+        let queued_outer_finish = lane == 0
+            && (phase == OrderedPhase::Processing
+                || (phase == OrderedPhase::Idle
+                    && state.ordered_phase[1] == OrderedPhase::Processing))
+            && tag == TAG_FINISH
+            && payload.is_empty();
         let starts_event_turn = lane == 1
             && shared.local_role == LocalRole::Responder
             && phase == OrderedPhase::Disabled
@@ -2053,6 +2073,7 @@ fn handle_ordered_inbound(
             && tag == TAG_REQUEST
             && body.len() <= shared.maximum_frame_bytes as usize;
         if !queued_outer_request
+            && !queued_outer_finish
             && !starts_event_turn
             && !queued_event_request
             && !phase.permits_header(
@@ -2065,7 +2086,9 @@ fn handle_ordered_inbound(
                 "BTLE ordered record differs from its lane operation",
             ));
         }
-        state.ordered_phase[lane_index] = if (queued_outer_request || queued_event_request)
+        state.ordered_phase[lane_index] = if queued_outer_finish {
+            OrderedPhase::ProcessingAndQueuedFinish
+        } else if (queued_outer_request || queued_event_request)
             && phase == OrderedPhase::Processing
         {
             OrderedPhase::ProcessingAndQueuedRequest
@@ -4084,6 +4107,62 @@ mod tests {
         );
         finish.0.unwrap();
         finish.1.unwrap();
+    }
+
+    #[tokio::test]
+    async fn outer_lane_queues_finish_received_while_response_completes() {
+        let (_initiator_mux, responder_mux) = mux_pair(4096).await;
+        {
+            let mut state = responder_mux.shared.state.lock().unwrap();
+            state.ordered_phase[0] = OrderedPhase::Processing;
+        }
+
+        responder_mux
+            .shared
+            .validate_ordered_header(FramedRecordHeader {
+                tag: TAG_FINISH,
+                declared_length: 1,
+            })
+            .expect("final FIN can follow its response on the wire");
+        handle_ordered_inbound(&responder_mux.shared, TAG_FINISH, vec![0])
+            .expect("final FIN must queue while the response completes");
+
+        responder_mux.shared.complete_ordered_write(0).unwrap();
+        responder_mux
+            .shared
+            .begin_ordered_wait(0, OrderedPhase::AwaitingFinish)
+            .unwrap();
+        let finish = responder_mux.shared.receive_ordered(0).await.unwrap();
+        assert_eq!(finish.tag, TAG_FINISH);
+        assert!(finish.payload.is_empty());
+    }
+
+    #[tokio::test]
+    async fn outer_lane_queues_finish_while_event_response_completes() {
+        let (_initiator_mux, responder_mux) = mux_pair(4096).await;
+        {
+            let mut state = responder_mux.shared.state.lock().unwrap();
+            state.ordered_phase[1] = OrderedPhase::Processing;
+        }
+
+        responder_mux
+            .shared
+            .validate_ordered_header(FramedRecordHeader {
+                tag: TAG_FINISH,
+                declared_length: 1,
+            })
+            .expect("outer FIN can follow the completed Event turn on the wire");
+        handle_ordered_inbound(&responder_mux.shared, TAG_FINISH, vec![0])
+            .expect("outer FIN must queue while the Event response completes");
+
+        responder_mux.shared.state.lock().unwrap().ordered_phase[1] = OrderedPhase::Disabled;
+        responder_mux
+            .shared
+            .begin_ordered_wait(0, OrderedPhase::AwaitingFinish)
+            .unwrap();
+        let finish = responder_mux.shared.receive_ordered(0).await.unwrap();
+        assert_eq!(finish.tag, TAG_FINISH);
+        assert!(finish.payload.is_empty());
     }
 
     #[tokio::test]
