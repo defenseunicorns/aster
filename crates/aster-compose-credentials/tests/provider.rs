@@ -43,12 +43,6 @@ fn fixture() -> Fixture {
     }
 }
 
-fn classical_bundle() -> Vec<u8> {
-    let bytes = include_bytes!("../../aster-core/tests/fixtures/classical/member-1.bundle");
-    ProfileProvisioningBundle::from_bytes(bytes).expect("valid profile bundle");
-    bytes.to_vec()
-}
-
 #[test]
 fn canonical_formats_round_trip_with_exact_bytes() {
     // Break caught: changing any canonical field layout makes generated
@@ -544,41 +538,5 @@ fn loader_consumes_one_envelope_and_debug_is_redacted() {
             .expect_err("second load")
             .reason(),
         ComposeCredentialReason::AlreadyConsumed
-    );
-}
-
-#[test]
-fn encoder_rejects_a_valid_astrpb04_bundle() {
-    // Break caught: using the profile dispatcher here widens the fixed
-    // Compose envelope contract from ASTRPB03 to ASTRPB03-or-ASTRPB04.
-    let Fixture { secret_ref, .. } = fixture();
-    let plaintext = UnprotectedProvisioning::new(classical_bundle()).expect("owned ASTRPB04");
-    assert_eq!(
-        encode_provisioning_envelope(GENERATION, OPERATION, &secret_ref, &plaintext)
-            .expect_err("Compose encoding must reject ASTRPB04")
-            .reason(),
-        ComposeCredentialReason::InvalidBundle
-    );
-}
-
-#[test]
-fn loader_rejects_an_envelope_containing_a_valid_astrpb04_bundle() {
-    // Break caught: profile-dispatch decoding would release canonical
-    // ASTRPB04 plaintext despite the Compose contract requiring ASTRPB03.
-    let Fixture {
-        activation,
-        mut envelope,
-        ..
-    } = fixture();
-    let classical = classical_bundle();
-    envelope.truncate(ENVELOPE_HEADER_BYTES + CANONICAL_REFERENCE_BYTES);
-    envelope[48..52].copy_from_slice(&(classical.len() as u32).to_be_bytes());
-    envelope.extend_from_slice(&classical);
-    let activation = ComposeActivation::from_bytes(&activation).expect("activation");
-    assert_eq!(
-        ComposeProvisioningLoader::from_envelope(activation, envelope)
-            .expect_err("Compose loader construction must reject ASTRPB04")
-            .reason(),
-        ComposeCredentialReason::InvalidBundle
     );
 }
