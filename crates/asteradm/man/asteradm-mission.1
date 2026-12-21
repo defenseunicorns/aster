@@ -48,7 +48,8 @@ A backup of the authority directory alone is insufficient.
 Issue a node bundle from the mission authority. The authority must already exist.
 Use
 .B \-\-authority PATH
-to override the same default directory as
+to select another authority directory.
+The default is the same as for
 .BR init .
 .PP
 Repeat
@@ -67,28 +68,26 @@ Permit routing without content reads.
 Permit content reads without routing access.
 .PP
 Scope and topic names use letters, digits, periods, underscores, and hyphens.
-Scopes also use slashes between path segments. Wildcards are not accepted.
+Scopes also use slashes between path segments. The command rejects wildcards.
 .PP
 Use
 .B \-\-control-authority
 to permit the node to issue control notices.
 .PP
-The node label identifies an issuance request.
-Grant order, list order, and duplicate entries do not change the request.
-The same label and request return the exact saved bundle.
-Different grants or a different control-authority setting conflict with that label.
+Use the same node label and grants to retrieve the saved bundle.
+The order of grants, epochs, and topics does not matter. Duplicate entries do not matter.
+For an existing label, the grants and control-authority setting must match the original request.
 .PP
-The command saves issuance records, the signed registry, and an encrypted bundle in
-.B state.json
-before it creates the plaintext output file.
-Concurrent commands use distinct serial numbers for distinct node labels.
-The output file must not exist and receives mode 0600.
-If an output write fails, retry with the same request and a new output path.
+The command saves an encrypted copy of each bundle in
+.BR state.json .
+The output file contains the plaintext bundle and has permissions 0600.
+The output path must not exist.
+If the output write fails, repeat the request with a new output path.
 .PP
 Requires root and systemd 255 or later.
-The encrypted saved bundle uses the system host key and the original machine ID.
+Recovery requires the system host key and the original machine ID.
 Keep the authority directory on a local filesystem with file-lock and atomic-rename support.
-Restoring an older copy of the entire directory can reuse serial numbers.
+If you restore an older backup, later commands can reuse serial numbers issued after that backup.
 .PP
 .nf
 asteradm mission issue \e
