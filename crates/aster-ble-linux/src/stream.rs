@@ -52,6 +52,16 @@ impl MtuProbe {
         }
     }
 
+    pub(crate) fn send_bytes(&self) -> Option<usize> {
+        let bytes = self.0.send_bytes.load(Ordering::Acquire);
+        (bytes > 0).then_some(bytes)
+    }
+
+    pub(crate) fn receive_bytes(&self) -> Option<usize> {
+        let bytes = self.0.receive_bytes.load(Ordering::Acquire);
+        (bytes > 0).then_some(bytes)
+    }
+
     pub(crate) fn observation(&self) -> Option<NegotiatedMtu> {
         let send_bytes = self.0.send_bytes.load(Ordering::Acquire);
         let receive_bytes = self.0.receive_bytes.load(Ordering::Acquire);
@@ -84,6 +94,19 @@ impl SocketOpen {
         }
         let mtu = MtuProbe::default();
         mtu.record_send(send_bytes);
+        mtu.record_receive(receive_bytes);
+        Ok(Self { stream, mtu })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_observed_receive_mtu(
+        stream: BoxedStream,
+        receive_bytes: usize,
+    ) -> Result<Self, DriverError> {
+        if receive_bytes == 0 || receive_bytes > usize::from(u16::MAX) {
+            return Err(configuration("observed L2CAP receive MTU is invalid"));
+        }
+        let mtu = MtuProbe::default();
         mtu.record_receive(receive_bytes);
         Ok(Self { stream, mtu })
     }
@@ -144,6 +167,9 @@ impl AsyncWrite for MtuBoundedStream {
         let send_bytes = self.mtu.0.send_bytes.load(Ordering::Acquire);
         if send_bytes == 0 {
             return Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected)));
+        }
+        if send_bytes < crate::BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES {
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::InvalidData)));
         }
         let write_bytes = send_bytes.min(self.maximum_write_bytes);
         let buffer = &buffer[..buffer.len().min(write_bytes)];
@@ -409,6 +435,32 @@ mod tests {
         stream.write_all(&[0x5a; 129]).await.unwrap();
 
         assert_eq!(*writes.lock().unwrap(), vec![64, 64, 1]);
+    }
+
+    #[tokio::test]
+    async fn delayed_send_mtu_still_enforces_the_directional_floor() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mtu = MtuProbe::default();
+        mtu.record_receive(672);
+        mtu.record_send(crate::BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES - 1);
+        let mut stream = MtuBoundedStream {
+            stream: Box::new(RecordingWriteStream {
+                writes: writes.clone(),
+            }),
+            mtu: mtu.clone(),
+            maximum_write_bytes: usize::MAX,
+            largest_successful_write_bytes: 0,
+        };
+
+        let error = stream.write(&[0x5a; 23]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(writes.lock().unwrap().is_empty());
+
+        mtu.record_send(crate::BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES);
+        stream.write_all(&[0x5a; 23]).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), vec![23]);
     }
 
     #[tokio::test]
