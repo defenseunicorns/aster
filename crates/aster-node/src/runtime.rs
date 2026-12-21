@@ -4852,7 +4852,8 @@ fn ordered_contact_failure(
             NodeError::Mission(MissionSessionError::Carrier(error)) | NodeError::Carrier(error) => {
                 ordered_iroh_carrier_outcome(error, false)
             }
-            NodeError::SourceEnvelope(_)
+            NodeError::Mission(MissionSessionError::CarrierSecurityProfileMismatch { .. })
+            | NodeError::SourceEnvelope(_)
             | NodeError::Reconciliation(_)
             | NodeError::Protocol(_) => {
                 ContactOutcome::pre_auth_remote(ContactReason::ProtocolViolation)

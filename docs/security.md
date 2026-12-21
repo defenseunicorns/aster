@@ -4,7 +4,11 @@
 - Status: reference design; production security and integration gates unsatisfied
 - Profile policy: [Security applicability amendment](#security-applicability-amendment)
 
-This document describes the hybrid suite/profile `0x0001` and the node runtime.
+This document primarily describes suite/profile `0x0001` and the stock selected
+runtime. The additive, evaluation-only profile `0x0002` boundary is documented
+separately in [Classical P-256 / Iroh-QUIC security profile](classical-iroh-security-profile.md).
+Mission policy selects metadata exposure and classical versus hybrid-PQ use;
+neither profile reinterprets the other's bytes or evidence.
 
 ## Find a section
 
@@ -46,8 +50,13 @@ A suite ID alone is not a profile. Every supported profile must preserve:
   missing PQ capability never permits a weaker retry; rollback requires explicit
   authenticated policy.
 
-The runtime requires the hybrid profile. Contacts fail before inventory if
-the peer does not support it.
+Mission policy permits exact classical or hybrid-PQ profiles and sets the minimum
+for contacts, stored objects, and releases. A hybrid-required mission must fail
+before inventory if no permitted hybrid profile overlaps. Classical operation
+requires explicit policy, applicable NIST/FIPS algorithm rules, end-to-end source
+protection, versioned agility, and downgrade protection. Hybrid-PQ remains the
+recommended choice for long confidentiality or authenticity lifetimes,
+harvest-now-decrypt-later exposure, and high-assurance policies.
 
 Metadata protection is best effort within that declared profile. Source-stable
 routing and authorization descriptors retain independent protection where
@@ -61,7 +70,10 @@ direction, packet sizes, and RF energy remain observable unless a named carrier
 mechanism demonstrably hides them. Packet-capture acceptance must establish no
 payload plaintext exposure and metadata exposure within the declared budget.
 
-Release profiles must declare idle lifetime and reconnection policy and measure compute,
+Profile `0x0002` uses QUIC protection without a duplicate classical record layer.
+If policy requires PQ confidentiality for contact metadata, a contact instead
+needs a suitable hybrid record layer or an admitted PQ carrier profile. Release
+profiles must declare idle lifetime and reconnection policy and measure compute,
 memory, bytes, and energy on their targets. Retained capture, hostile-peer,
 independent interoperability, restart/stored-object compatibility, and
 snapshot-resistant rollback evidence remain release gates, alongside applicable
@@ -70,9 +82,22 @@ do not imply an implemented stock runtime profile selector.
 
 ## Implemented profile boundary
 
-The node uses suite/profile `0x0001` for hybrid source and control objects,
-the four-flight mission session, and `ASTRFR01` application records through
-semantic version 9.
+Two versioned profile implementations have different
+supported surfaces and integration maturity. Profile `0x0002` is a bounded
+Event/control evaluation slice, not a complete MVP/product profile:
+
+| Profile | Implemented boundary | Runtime status |
+|---|---|---|
+| `0x0001` `hybrid-pq-aster-record-v1` | Hybrid source/control objects, four-flight mission session, and `ASTRFR01` application records through semantic v8 | Stock selected node/runtime |
+| `0x0002` `classical-p256-iroh-quic-v1` | Provisioned singleton policy, P-256 semantic-v1 Event/control objects, Iroh TLS-exporter-bound mission session, and raw QUIC application exchanges | Additive library/two-node mission path; not selected by stock `run_node` or CLI |
+
+Profile `0x0002` has no ML-DSA or ML-KEM operation in its runtime path and adds
+no Aster application-record layer over QUIC. It still performs P-256 mission
+authorization and separately protects sealed source Event bytes at rest.
+Combined builds retain the profile-`0x0001` code and PQ dependencies. Its exact
+metadata budget, five-second open-connection keepalive behavior, persistent
+policy-binding limitations, unsupported forms, and remaining release gates are
+declared in the profile boundary document.
 
 ## Assets and adversary
 

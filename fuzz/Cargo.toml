@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "classical_profile_decode"
+path = "fuzz_targets/classical_profile_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "systemd_credential_decode"
 path = "fuzz_targets/systemd_credential_decode.rs"
 test = false

@@ -92,8 +92,11 @@ pub use event_transport::{
 };
 pub use identity::{IdentityError, NodeIdentity};
 pub use mission::{
-    HybridMissionSession, MissionPeerBinding, MissionPeerExpectation, MissionPeerObservation,
-    MissionProvisioningOrigin, MissionSessionError, initiate_over_contact, respond_over_contact,
+    CLASSICAL_CHANNEL_BINDING_CONTEXT_BYTES, CarrierBoundClassicalMissionSession,
+    ClassicalChannelBindingContext, HybridMissionSession, MissionPeerBinding,
+    MissionPeerExpectation, MissionPeerObservation, MissionProvisioningOrigin, MissionSessionError,
+    UnprotectedClassicalMission, initiate_classical_over_iroh, initiate_over_contact,
+    respond_classical_over_iroh, respond_over_contact,
 };
 pub use runtime::{
     AuthorizedEventAdapterPort, AutomaticEventAttemptOutcome, AutomaticEventRosterStatus,
