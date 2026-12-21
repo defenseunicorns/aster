@@ -6575,17 +6575,15 @@ mod tests {
         )
         .await
         .unwrap();
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(Duration::from_secs(30) - Duration::from_nanos(1)).await;
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
-        {
-            let mut second_receive = Box::pin(inbound.recv());
-            assert!(futures::poll!(second_receive.as_mut()).is_pending());
-        }
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(30) - Duration::from_nanos(1),
+                inbound.recv(),
+            )
+            .await
+            .is_err(),
+            "a second inbound contact must remain blocked until the cooldown expires"
+        );
 
         tokio::time::advance(Duration::from_nanos(1)).await;
         let second = bounded(inbound.recv()).await.unwrap().into_contact();
