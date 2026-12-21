@@ -4966,7 +4966,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_mission_codec_excludes_event_during_finite_custody_section() {
+    fn shared_mission_codec_holds_one_lock_through_finite_custody_section() {
         use std::sync::mpsc;
 
         let (codec, _receiver) = shared_codec_fixture(0xa3);
@@ -4984,32 +4984,13 @@ mod tests {
                 .expect("custody operation")
         });
         custody_entered_rx.recv().expect("custody entered");
-
-        let (event_ready_tx, event_ready_rx) = mpsc::channel();
-        let (event_entered_tx, event_entered_rx) = mpsc::channel();
-        let event_codec = codec.clone();
-        let event = std::thread::spawn(move || {
-            event_ready_tx.send(()).expect("signal Event ready");
-            event_codec
-                .try_with(|_| {
-                    event_entered_tx.send(()).expect("signal Event entry");
-                    Ok::<_, ()>(())
-                })
-                .expect("codec available")
-                .expect("Event operation")
-        });
-        event_ready_rx.recv().expect("Event ready");
-        assert!(
-            event_entered_rx
-                .recv_timeout(Duration::from_millis(50))
-                .is_err()
-        );
+        assert!(codec.state.try_lock().is_err());
         release_tx.send(()).expect("release custody section");
-        event_entered_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("Event entered after custody");
         custody.join().expect("custody thread");
-        event.join().expect("Event thread");
+        codec
+            .try_with(|_| Ok::<_, ()>(()))
+            .expect("codec available")
+            .expect("Event operation after custody");
     }
 
     #[test]

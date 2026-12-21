@@ -2102,6 +2102,32 @@ struct OrderedOperationGuard<'a> {
     completed: bool,
 }
 
+struct CloseOnDrop {
+    shared: Arc<SharedMux>,
+    armed: bool,
+}
+
+impl CloseOnDrop {
+    fn new(shared: &Arc<SharedMux>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.close();
+        }
+    }
+}
+
 impl OrderedOperationGuard<'_> {
     fn complete(&mut self) {
         self.completed = true;
@@ -2328,11 +2354,14 @@ impl BtleOrderedLane {
         if self.lane == 1 {
             return Ok(());
         }
+        let mut close_on_drop = CloseOnDrop::new(&self.shared);
         let mut closed = self.shared.closed.subscribe();
         if *closed.borrow() {
+            close_on_drop.disarm();
             return Ok(());
         }
-        match timeout(self.shared.contact.operation_timeout(), closed.changed()).await {
+        let result = match timeout(self.shared.contact.operation_timeout(), closed.changed()).await
+        {
             Ok(Ok(())) if *closed.borrow() => Ok(()),
             _ => {
                 self.shared.close();
@@ -2341,7 +2370,11 @@ impl BtleOrderedLane {
                     "BTLE responder did not observe final peer close",
                 ))
             }
+        };
+        if result.is_ok() {
+            close_on_drop.disarm();
         }
+        result
     }
 }
 
@@ -2503,6 +2536,7 @@ impl BtleMux {
         {
             return Ok(());
         }
+        let mut close_on_drop = CloseOnDrop::new(&self.shared);
         let result = self
             .shared
             .write(
@@ -2516,6 +2550,8 @@ impl BtleMux {
             self.shared
                 .outbound_wake_pending
                 .store(false, Ordering::Release);
+        } else {
+            close_on_drop.disarm();
         }
         result
     }
@@ -2737,14 +2773,17 @@ impl StreamTransportAdapter for BleL2capStreamV1Adapter {
                 .shared
                 .begin_attempt(AttemptRole::Receiver, request)
                 .map_err(stream_error)?;
+            let mut close_on_drop = CloseOnDrop::new(&self.shared);
             if let Some(acknowledgement) = prearmed_ack {
                 self.shared
                     .send_fragment_ack(acknowledgement)
                     .await
                     .map_err(stream_error)?;
             }
-            Ok(Arc::new(BtleReceiverAttempt::new(Arc::clone(&self.shared)))
-                as Arc<dyn StreamReceiveAttempt>)
+            let attempt = Arc::new(BtleReceiverAttempt::new(Arc::clone(&self.shared)))
+                as Arc<dyn StreamReceiveAttempt>;
+            close_on_drop.disarm();
+            Ok(attempt)
         })
     }
 }
@@ -3334,7 +3373,8 @@ mod tests {
 
     #[tokio::test]
     async fn btle_stream_adapter_accepts_first_fragment_before_receiver_arms_attempt() {
-        let (initiator_mux, responder_mux, writes) = mux_pair_with_write_gate(4096).await;
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Initiator).await;
         let initiator = initiator_mux.stream_adapter();
         let responder = responder_mux.stream_adapter();
         let request = AttemptOpenRequest {
@@ -3361,6 +3401,56 @@ mod tests {
         let (finished, eof) = tokio::join!(receiver.finish_control(), sender.receive_control());
         finished.unwrap();
         assert_eq!(eof.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_prearmed_ack_closes_the_active_attempt() {
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Responder).await;
+        let responder_mux = Arc::new(responder_mux);
+        let initiator = initiator_mux.stream_adapter();
+        let responder = responder_mux.stream_adapter();
+        let request = AttemptOpenRequest {
+            deadline: Instant::now() + Duration::from_secs(10),
+            max_data_bytes: 32 * 1024,
+            max_control_bytes: 16 * 1024,
+        };
+        responder.prearm_receive_attempt().unwrap();
+        let sender = initiator.open_attempt(request).await.unwrap();
+        let send = tokio::spawn({
+            let sender = Arc::clone(&sender);
+            async move { sender.send_data(&[0x41; 8192]).await }
+        });
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if responder_mux
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .prearmed_data_fragment
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first fragment must arrive before receiver activation");
+
+        writes.block_next.store(true, Ordering::Release);
+        let accept = tokio::spawn({
+            let responder = Arc::clone(&responder);
+            async move { responder.accept_attempt(request).await }
+        });
+        writes.entered.acquire().await.unwrap().forget();
+        accept.abort();
+        assert!(matches!(accept.await, Err(error) if error.is_cancelled()));
+        writes.release.add_permits(1);
+
+        assert_eq!(responder.health(), CandidateHealth::Unavailable);
+        assert!(send.await.unwrap().is_err());
     }
 
     #[tokio::test]
@@ -3548,7 +3638,8 @@ mod tests {
 
     #[tokio::test]
     async fn completed_event_turn_yields_one_blob_fragment_before_the_next_turn() {
-        let (initiator_mux, responder_mux, writes) = mux_pair_with_write_gate(4096).await;
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Initiator).await;
         let initiator_event = initiator_mux.open_event_contact().unwrap();
         let responder_event = responder_mux.open_event_contact().unwrap();
         let finished = tokio::join!(
@@ -3730,6 +3821,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_blocked_event_wake_closes_the_mux() {
+        let (_initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Responder).await;
+        let responder_mux = Arc::new(responder_mux);
+        writes.block_next.store(true, Ordering::Release);
+        let wake = tokio::spawn({
+            let responder_mux = Arc::clone(&responder_mux);
+            async move { responder_mux.send_event_wake().await }
+        });
+
+        writes.entered.acquire().await.unwrap().forget();
+        wake.abort();
+        assert!(wake.await.unwrap_err().is_cancelled());
+
+        assert_eq!(
+            responder_mux.stream_adapter().health(),
+            CandidateHealth::Unavailable
+        );
+        writes.release.add_permits(1);
+    }
+
+    #[tokio::test]
     async fn responder_observes_pending_event_request_without_opening_a_turn() {
         let (initiator_mux, responder_mux) = mux_pair(4096).await;
         let initiator_event = initiator_mux.open_event_contact().unwrap();
@@ -3848,7 +3961,8 @@ mod tests {
 
     #[tokio::test]
     async fn queued_request_above_exact_limit_is_rejected_before_handler() {
-        let (initiator_mux, responder_mux, writes) = mux_pair_with_write_gate(4096).await;
+        let (initiator_mux, responder_mux, writes) =
+            mux_pair_with_write_gate(4096, LocalRole::Initiator).await;
         writes.records.lock().unwrap().clear();
         let initiator_event = initiator_mux.open_event_contact().unwrap();
         let responder_event = responder_mux.open_event_contact().unwrap();
@@ -3999,6 +4113,56 @@ mod tests {
         })
         .await
         .expect("finished BTLE muxes must release their physical contacts");
+    }
+
+    #[tokio::test]
+    async fn cancelling_responder_final_close_wait_closes_the_mux() {
+        let (initiator_mux, responder_mux) = mux_pair(4096).await;
+        let responder_mux = Arc::new(responder_mux);
+        let responder_outer = responder_mux.outer_contact();
+        initiator_mux
+            .shared
+            .begin_ordered_wait(0, OrderedPhase::AwaitingFinishAck)
+            .unwrap();
+        let finish = tokio::spawn(async move { responder_outer.finish_as_responder().await });
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if responder_mux.shared.state.lock().unwrap().ordered_phase[0]
+                    == OrderedPhase::AwaitingFinish
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("responder must wait for the final finish request");
+
+        initiator_mux
+            .shared
+            .write_ordered(0, TAG_FINISH, &[])
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if responder_mux.shared.state.lock().unwrap().ordered_phase[0]
+                    == OrderedPhase::Finished
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("responder must send the final acknowledgement");
+        assert!(!finish.is_finished());
+
+        finish.abort();
+        assert!(matches!(finish.await, Err(error) if error.is_cancelled()));
+        assert_eq!(
+            responder_mux.stream_adapter().health(),
+            CandidateHealth::Unavailable
+        );
     }
 
     #[tokio::test]
@@ -4398,16 +4562,32 @@ mod tests {
         (left.unwrap(), right.unwrap(), left_dropped, right_dropped)
     }
 
-    async fn mux_pair_with_write_gate(fragment: u32) -> (BtleMux, BtleMux, Arc<WriteGate>) {
+    async fn mux_pair_with_write_gate(
+        fragment: u32,
+        gated_role: LocalRole,
+    ) -> (BtleMux, BtleMux, Arc<WriteGate>) {
         let (left, right) = ordered_pair(fragment);
         let left_evidence = left.peer_evidence();
         let right_evidence = right.peer_evidence();
         let writes = Arc::new(WriteGate::default());
-        let left = Arc::new(WriteGatedFramedContact {
-            inner: left.activate_framed().unwrap(),
-            writes: Arc::clone(&writes),
-        }) as Arc<dyn FramedContact>;
+        let left = left.activate_framed().unwrap();
         let right = right.activate_framed().unwrap();
+        let (left, right): (Arc<dyn FramedContact>, Arc<dyn FramedContact>) = match gated_role {
+            LocalRole::Initiator => (
+                Arc::new(WriteGatedFramedContact {
+                    inner: left,
+                    writes: Arc::clone(&writes),
+                }),
+                right,
+            ),
+            LocalRole::Responder => (
+                left,
+                Arc::new(WriteGatedFramedContact {
+                    inner: right,
+                    writes: Arc::clone(&writes),
+                }),
+            ),
+        };
         let (left, right) = tokio::join!(
             BtleMux::activate(left, LocalRole::Initiator, fragment, left_evidence),
             BtleMux::activate(right, LocalRole::Responder, fragment, right_evidence),
