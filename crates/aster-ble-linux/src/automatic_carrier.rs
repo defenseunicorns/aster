@@ -129,8 +129,22 @@ impl OrderedContact for LeasedOrderedContact {
         total_limit: usize,
         handler: ContactRequestHandler<'a>,
     ) -> ContactFuture<'a, bool> {
-        self.contact
-            .respond_once_with_total_limit(total_limit, handler)
+        let lease = self
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .cloned();
+        let response = self
+            .contact
+            .respond_once_with_total_limit(total_limit, handler);
+        Box::pin(async move {
+            let complete = response.await?;
+            if complete && let Some(lease) = lease {
+                lease.mark_responder_exchange_completed();
+            }
+            Ok(complete)
+        })
     }
 
     fn finish_as_initiator(&self) -> ContactFuture<'_, ()> {
@@ -210,13 +224,23 @@ struct CarrierLeaseState {
 struct CarrierLeaseCloseState {
     closed: bool,
     framed_handoff: bool,
-    released: Option<oneshot::Sender<()>>,
+    responder_exchange_completed: bool,
+    released: Option<oneshot::Sender<bool>>,
 }
 
 #[derive(Clone)]
 struct CarrierLease(Arc<CarrierLeaseState>);
 
 impl CarrierLease {
+    fn mark_responder_exchange_completed(&self) {
+        let mut close = self
+            .0
+            .close
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        close.responder_exchange_completed = true;
+    }
+
     fn close_ordered(&self, contact: &Arc<dyn OrderedContact>) {
         let mut close = self
             .0
@@ -260,14 +284,14 @@ impl CarrierLease {
 
 fn release_carrier(close: &mut CarrierLeaseCloseState) {
     if let Some(released) = close.released.take() {
-        let _ = released.send(());
+        let _ = released.send(close.responder_exchange_completed);
     }
 }
 
 pub(crate) struct AutomaticBtleCarrierRelease {
     contact: Arc<dyn OrderedContact>,
     lease: CarrierLease,
-    released: oneshot::Receiver<()>,
+    released: oneshot::Receiver<bool>,
 }
 
 impl AutomaticBtleCarrierRelease {
@@ -275,8 +299,8 @@ impl AutomaticBtleCarrierRelease {
         self.lease.close_ordered(&self.contact);
     }
 
-    pub(crate) async fn wait(&mut self) {
-        let _ = (&mut self.released).await;
+    pub(crate) async fn wait(&mut self) -> bool {
+        (&mut self.released).await.unwrap_or(false)
     }
 }
 
@@ -294,6 +318,7 @@ fn lease_ordered_contact(
         close: Mutex::new(CarrierLeaseCloseState {
             closed: false,
             framed_handoff: false,
+            responder_exchange_completed: false,
             released: Some(released),
         }),
     }));
@@ -697,6 +722,7 @@ mod tests {
     struct TestOrderedContact {
         closes: Arc<AtomicUsize>,
         framed: Option<Arc<TestFramedContact>>,
+        responds: bool,
     }
 
     impl TestOrderedContact {
@@ -706,6 +732,7 @@ mod tests {
                 Arc::new(Self {
                     closes: closes.clone(),
                     framed: None,
+                    responds: false,
                 }),
                 closes,
             )
@@ -722,9 +749,22 @@ mod tests {
                 Arc::new(Self {
                     closes: Arc::clone(&closes),
                     framed: Some(Arc::clone(&framed)),
+                    responds: false,
                 }),
                 closes,
                 framed,
+            )
+        }
+
+        fn responding() -> (Arc<dyn OrderedContact>, Arc<AtomicUsize>) {
+            let closes = Arc::new(AtomicUsize::new(0));
+            (
+                Arc::new(Self {
+                    closes: Arc::clone(&closes),
+                    framed: None,
+                    responds: true,
+                }),
+                closes,
             )
         }
 
@@ -787,9 +827,15 @@ mod tests {
         fn respond_once_with_total_limit<'a>(
             &'a self,
             _total_limit: usize,
-            _handler: ContactRequestHandler<'a>,
+            handler: ContactRequestHandler<'a>,
         ) -> ContactFuture<'a, bool> {
-            Self::unsupported()
+            if !self.responds {
+                return Self::unsupported();
+            }
+            Box::pin(async move {
+                let (_, complete) = handler(&[])?;
+                Ok(complete)
+            })
         }
 
         fn finish_as_initiator(&self) -> ContactFuture<'_, ()> {
@@ -1050,7 +1096,7 @@ mod tests {
         assert!(deliver_carrier(&delivery, carrier));
 
         drop(receiver);
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
@@ -1068,7 +1114,7 @@ mod tests {
             first_release.released.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        assert_eq!(second_release.released.try_recv(), Ok(()));
+        assert_eq!(second_release.released.try_recv(), Ok(false));
         assert_eq!(first_closes.load(Ordering::SeqCst), 0);
         assert_eq!(second_closes.load(Ordering::SeqCst), 1);
     }
@@ -1081,7 +1127,7 @@ mod tests {
         assert!(complete_carrier(completion, Ok(carrier)));
 
         drop(receiver);
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
@@ -1102,9 +1148,35 @@ mod tests {
                 drop(contact);
             }
 
-            assert_eq!(release.released.try_recv(), Ok(()));
+            assert_eq!(release.released.try_recv(), Ok(false));
             assert_eq!(closes.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn release_distinguishes_completed_responder_exchange() {
+        let (contact, _closes) = TestOrderedContact::responding();
+        let (carrier, mut release) = lease_ordered_contact(contact);
+        let contact = carrier.into_contact();
+
+        assert!(
+            contact
+                .respond_once_with_total_limit(1, Box::new(|_| Ok((Vec::new(), true))))
+                .await
+                .unwrap()
+        );
+        drop(contact);
+
+        assert!(release.wait().await);
+    }
+
+    #[tokio::test]
+    async fn release_reports_close_before_completed_responder_exchange() {
+        let (contact, _closes) = TestOrderedContact::tracked();
+        let (carrier, mut release) = lease_ordered_contact(contact);
+        drop(carrier.into_contact());
+
+        assert!(!release.wait().await);
     }
 
     #[test]
@@ -1117,7 +1189,7 @@ mod tests {
         contact.close();
         drop(contact);
 
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 
@@ -1164,7 +1236,7 @@ mod tests {
         assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
 
         drop(retained);
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
     }
 
@@ -1203,7 +1275,7 @@ mod tests {
         assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
 
         drop(framed);
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(ordered_closes.load(Ordering::SeqCst), 1);
         assert_eq!(framed_probe.closes.load(Ordering::SeqCst), 1);
     }
@@ -1226,7 +1298,7 @@ mod tests {
         ));
 
         drop(ordered);
-        assert_eq!(release.released.try_recv(), Ok(()));
+        assert_eq!(release.released.try_recv(), Ok(false));
         assert_eq!(closes.load(Ordering::SeqCst), 1);
     }
 }

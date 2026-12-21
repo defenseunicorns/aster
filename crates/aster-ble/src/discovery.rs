@@ -657,6 +657,12 @@ impl TokenBucket {
             .and_then(|last| last.checked_add(ATTEMPT_TOKEN_REFILL))
             .unwrap_or(now)
     }
+
+    fn begin_cooldown(&mut self, now: Instant) -> Instant {
+        self.available = 0;
+        self.last_refill = Some(now);
+        now + ATTEMPT_TOKEN_REFILL
+    }
 }
 
 /// Fixed-capacity roster observation, replay, retry, and scan policy state.
@@ -860,6 +866,11 @@ impl DiscoveryAdmission {
     /// Earliest time at which the attempt bucket can provide a token.
     pub fn attempt_retry_at(&mut self, kind: AttemptKind, now: Instant) -> Instant {
         self.attempts[kind.index()].retry_at(now)
+    }
+
+    /// Empties one attempt bucket and starts its refill interval now.
+    pub fn begin_attempt_cooldown(&mut self, kind: AttemptKind, now: Instant) -> Instant {
+        self.attempts[kind.index()].begin_cooldown(now)
     }
 
     /// Admits an inbound pre-authentication contact only for the exact recent
@@ -1206,6 +1217,27 @@ mod tests {
             );
             assert!(admission.try_consume_attempt(kind, now + ATTEMPT_TOKEN_REFILL));
         }
+    }
+
+    #[test]
+    fn attempt_cooldown_starts_when_failed_work_completes() {
+        let started = Instant::now();
+        let completed = started + ATTEMPT_TOKEN_REFILL + Duration::from_secs(5);
+        let mut admission = DiscoveryAdmission::new();
+
+        assert!(admission.try_consume_attempt(AttemptKind::InboundAccept, started));
+        assert_eq!(
+            admission.begin_attempt_cooldown(AttemptKind::InboundAccept, completed),
+            completed + ATTEMPT_TOKEN_REFILL
+        );
+        assert!(!admission.try_consume_attempt(
+            AttemptKind::InboundAccept,
+            completed + ATTEMPT_TOKEN_REFILL - Duration::from_nanos(1)
+        ));
+        assert!(
+            admission
+                .try_consume_attempt(AttemptKind::InboundAccept, completed + ATTEMPT_TOKEN_REFILL)
+        );
     }
 
     #[test]
