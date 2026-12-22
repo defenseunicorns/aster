@@ -671,10 +671,12 @@ fn require_finalization_within_charge(
     authenticated_age_ms: u64,
 ) -> Result<(), NodeError> {
     if observed_age_ms > authenticated_age_ms {
-        return Err(NodeError::Protocol(
-            "custody send finalization exceeded its authenticated age charge; sealed frame was abandoned"
-                .into(),
-        ));
+        bounded_node_diagnostic!(
+            "custody_finalization_overrun observed_age_ms={} authenticated_age_ms={} sealed_frame=abandoned",
+            observed_age_ms,
+            authenticated_age_ms
+        );
+        return Err(NodeError::CustodySendSkipped);
     }
     Ok(())
 }
@@ -6471,7 +6473,7 @@ pub enum NodeError {
     EmissionPolicyChanged,
     /// A composed BTLE owner requires a controlled restart for policy changes.
     EmissionPolicyRestartRequired,
-    /// A custody item became routinely unsendable before carrier acquisition.
+    /// A custody item became routinely unsendable before carrier I/O.
     CustodySendSkipped,
     /// Strict mechanics-frame failure.
     Protocol(String),
@@ -6513,7 +6515,7 @@ impl fmt::Display for NodeError {
             Self::EmissionPolicyRestartRequired => formatter
                 .write_str("BTLE emission policy changes require a controlled node restart"),
             Self::CustodySendSkipped => {
-                formatter.write_str("custody Event became unsendable before carrier acquisition")
+                formatter.write_str("custody Event became unsendable before carrier I/O")
             }
             Self::Protocol(message) => write!(formatter, "mechanics protocol: {message}"),
             Self::FatalBlobCoherence(message) => {
@@ -37042,6 +37044,50 @@ mod tests {
     }
 
     #[test]
+    fn custody_finalization_overrun_is_retryable() {
+        // Break caught: classifying a local carrier-queue delay as an
+        // authenticated peer protocol violation suppresses every later contact.
+        let error = require_finalization_within_charge(41, 40)
+            .expect_err("finalization overrun must abandon the sealed frame");
+        assert!(matches!(error, NodeError::CustodySendSkipped));
+
+        let failure = ordered_contact_failure(error, true);
+        assert_eq!(failure.outcome.stage(), ContactStage::AuthenticatedSession);
+        assert_eq!(failure.outcome.scope(), ContactScope::Policy);
+        assert_eq!(
+            failure.outcome.provenance(),
+            ContactProvenance::AuthenticatedMission
+        );
+        assert_eq!(
+            failure.outcome.disposition(),
+            ContactDisposition::RetryLater
+        );
+        assert_eq!(failure.outcome.reason(), ContactReason::PolicyRejected);
+    }
+
+    #[tokio::test]
+    async fn custody_finalization_overrun_emits_bounded_diagnostic() {
+        // Break caught: losing the internal overrun reason would require a
+        // diagnostic source edit before the next hardware investigation.
+        let (output, captured) = captured_node_output(NodeOperatorOutputPolicy::CustomerSafe);
+        let _ = NODE_OPERATOR_OUTPUT
+            .scope(output, async {
+                require_finalization_within_charge(41, 40)
+                    .expect_err("finalization overrun must abandon the sealed frame")
+            })
+            .await;
+
+        assert_eq!(
+            captured.records(),
+            vec![(
+                NodeOutputStream::Stderr,
+                "custody_finalization_overrun observed_age_ms=41 authenticated_age_ms=40 sealed_frame=abandoned"
+                    .to_owned(),
+            )]
+        );
+    }
+
+    #[test]
     fn custody_offer_age_uses_fresh_sample_from_the_lease_checkpoint() {
         let clock_id = [0x55; 16];
         let checkpoint = CustodySample {
@@ -62220,7 +62266,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v7_event_page_final_send_overrun_leaks_no_entry_to_the_peer() {
+    async fn v7_event_page_final_send_overrun_is_retryable_and_leaks_no_entry() {
         let services = control_test_services([0x6f; 32]);
         let server_state = root("v7-final-send-overrun-server");
         let client_state = root("v7-final-send-overrun-client");
@@ -62292,11 +62338,7 @@ mod tests {
         )
         .await;
         let client_error = client.expect_err("carrier-adjacent custody check must reject overrun");
-        assert!(
-            matches!(client_error, NodeError::Protocol(message) if message.contains(
-                "finalization exceeded its authenticated age charge"
-            ))
-        );
+        assert!(matches!(client_error, NodeError::CustodySendSkipped));
         assert_eq!(
             authorization_count.load(Ordering::Relaxed),
             1,
@@ -62314,6 +62356,13 @@ mod tests {
                 .expect("peer Event lookup")
                 .is_none(),
             "carrier-adjacent rejection must occur before any page entry reaches the peer"
+        );
+        assert!(
+            client_store
+                .get_event(source.transfer_id)
+                .expect("source Event lookup")
+                .is_some(),
+            "the source Event must remain durable for the retry"
         );
         drop(server_store);
         drop(client_store);
@@ -62642,11 +62691,7 @@ mod tests {
         )
         .await;
         let source_error = source.expect_err("page-wide final sample must reject the early entry");
-        assert!(
-            matches!(source_error, NodeError::Protocol(message) if message.contains(
-                "finalization exceeded its authenticated age charge"
-            ))
-        );
+        assert!(matches!(source_error, NodeError::CustodySendSkipped));
         if let Ok(completed) = receiver {
             assert_eq!(completed.receipt.inserted, 0);
             assert_eq!(completed.receipt.event_page_entries_received, 0);
