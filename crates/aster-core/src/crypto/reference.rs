@@ -10035,12 +10035,8 @@ mod tests {
         [u8; 32],
     ) {
         let mut provisioner = ReferenceProvisioner::from_seed([0x86; 32]).unwrap();
-        let initiator = provisioner
-            .issue_node(1, &[member_access(vec![0])])
-            .unwrap();
-        let responder = provisioner
-            .issue_node(2, &[member_access(vec![0])])
-            .unwrap();
+        let initiator = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
+        let responder = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
         let (mut sender, mut receiver) =
             complete_sessions_with_versions(initiator, responder, vec![SEMANTIC_PROTOCOL_V9]);
         let offer =
