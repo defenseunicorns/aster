@@ -40,24 +40,11 @@ PATH/api-token|API access token
 .PP
 .BI "inspect \-\-state " PATH
 .RS 4
-Show a read-only summary of the local store.
-Stop the node before inspection.
-The command fails if the database needs recovery after an unclean shutdown.
+Show statistics from the node database.
+The node must be stopped.
 .PP
 .BI \-\-state " PATH"
-specifies the node directory that contains
-.BR mesh.redb .
-.PP
-The summary shows stored counts and byte usage for Events, State, Record,
-Blob publications, and incomplete Blob transfers.
-It also shows Event clients, retained publication results, Event client
-admission limits, zeroization status, and applied or pending controls.
-Event client limits use the stored values, or defaults if no values are stored.
-Other runtime limits are not available from this inspection.
-.PP
-Use the shared
-.B \-\-json
-option for structured output.
+Path to the node directory.
 .RE
 .SH OPTIONS
 See
