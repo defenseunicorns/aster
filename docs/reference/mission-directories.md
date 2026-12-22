@@ -102,7 +102,10 @@ and confirms cleanup before rebuilding it in the same process. The API returns
 503 during recovery. Retryable source and startup failures use the existing
 backoff: a 250 ms base delay that doubles to 30 seconds, with jitter and no
 attempt limit. Unconfirmed cleanup or exhausted cleanup capacity stops the
-agent. SIGTERM cancels recovery. During normal shutdown, the agent closes Event
+agent. SIGTERM cancels recovery. Removing the bundle and sending SIGHUP also
+cancels recovery after confirmed cleanup, leaving the status API ready with no
+mission. An empty directory without SIGHUP, or a missing or unreadable source,
+does not unload the mission. During normal shutdown, the agent closes Event
 streams before waiting for HTTP requests.
 
 `mission list` uses the existing authenticated `GetStatus` RPC. JSON output is
@@ -167,6 +170,5 @@ a valid credential directory and adjust credential delivery deliberately if it
 needs to start without a mission. The agent never treats a missing directory
 as an empty one.
 
-The directory runner exits with failure if its mission runtime fails; the
-packaged service uses `Restart=on-failure`. This path does not implement the
-legacy runner's in-process transport reconstruction.
+The packaged service uses `Restart=on-failure` if the directory runner exits
+because cleanup could not be confirmed or a terminal startup failure occurs.

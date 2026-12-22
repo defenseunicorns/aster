@@ -1465,7 +1465,7 @@ pub(crate) fn reconstruction_jitter_seed() -> u64 {
     (elapsed.as_nanos() as u64) ^ sequence.rotate_left(17)
 }
 
-fn reconstruction_retry_delay(attempt: u32, jitter_seed: u64) -> Duration {
+pub(crate) fn reconstruction_retry_delay(attempt: u32, jitter_seed: u64) -> Duration {
     let shift = attempt.min(31);
     let base = RECONSTRUCTION_RETRY_INITIAL
         .checked_mul(1_u32 << shift)

@@ -237,6 +237,45 @@ async fn start_mission(
     }))
 }
 
+enum Reconstruction {
+    Active(Box<ActiveMission>),
+    Unloaded,
+    Terminated,
+}
+
+fn reconstruction_signal(
+    signal: Option<runtime::AgentSignal>,
+    source: &MissionDirectory,
+) -> Option<Reconstruction> {
+    match signal {
+        Some(runtime::AgentSignal::Terminate) | None => Some(Reconstruction::Terminated),
+        Some(runtime::AgentSignal::Hangup) if matches!(source.load(), Ok(None)) => {
+            Some(Reconstruction::Unloaded)
+        }
+        Some(runtime::AgentSignal::Hangup) => None,
+    }
+}
+
+fn pending_reconstruction_signal(
+    signals: &mut tokio::sync::mpsc::Receiver<runtime::AgentSignal>,
+    source: &MissionDirectory,
+) -> Option<Reconstruction> {
+    let mut pending = None;
+    loop {
+        match signals.try_recv() {
+            Ok(signal) => match reconstruction_signal(Some(signal), source) {
+                Some(Reconstruction::Terminated) => return Some(Reconstruction::Terminated),
+                Some(outcome) => pending = Some(outcome),
+                None => {}
+            },
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => return pending,
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                return Some(Reconstruction::Terminated);
+            }
+        }
+    }
+}
+
 async fn reconstruct_mission(
     config: &crate::config::ValidatedRuntimeConfig,
     source: &MissionDirectory,
@@ -244,11 +283,11 @@ async fn reconstruct_mission(
     token_path: &Path,
     token: &crate::credentials::ReloadableClientToken,
     signals: &mut tokio::sync::mpsc::Receiver<runtime::AgentSignal>,
-) -> Result<Option<ActiveMission>, AgentRuntimeError> {
+) -> Result<Reconstruction, AgentRuntimeError> {
     let mut attempt = 0_u32;
     loop {
-        if runtime::termination_is_pending(signals) {
-            return Ok(None);
+        if let Some(outcome) = pending_reconstruction_signal(signals, source) {
+            return Ok(outcome);
         }
         // Revalidate the source on every attempt. Recovery must not install an
         // active replacement that a SIGHUP would reject.
@@ -260,27 +299,28 @@ async fn reconstruct_mission(
         if let Some(candidate) = candidate
             && token.reload_from(token_path).is_ok()
         {
-            if runtime::termination_is_pending(signals) {
-                return Ok(None);
+            if let Some(outcome) = pending_reconstruction_signal(signals, source) {
+                return Ok(outcome);
             }
             let cancellation = StartupCancellation::new();
             let mut startup =
                 Box::pin(start_mission(config, candidate, Some(cancellation.clone())));
-            let (terminated, result) = loop {
+            let (interrupted, result) = loop {
                 tokio::select! {
                     biased;
-                    signal = signals.recv() => match signal {
-                        Some(runtime::AgentSignal::Terminate) | None => {
+                    signal = signals.recv() => {
+                        if let Some(outcome) = reconstruction_signal(signal, source) {
                             cancellation.cancel();
-                            break (true, startup.as_mut().await);
+                            break (Some(outcome), startup.as_mut().await);
                         }
-                        Some(runtime::AgentSignal::Hangup) => {}
                     },
-                    result = &mut startup => break (false, result),
+                    result = &mut startup => break (None, result),
                 }
             };
             drop(startup);
-            if terminated || runtime::termination_is_pending(signals) {
+            if let Some(outcome) =
+                interrupted.or_else(|| pending_reconstruction_signal(signals, source))
+            {
                 match result {
                     Ok(Some(mission)) => {
                         if mission
@@ -296,24 +336,30 @@ async fn reconstruct_mission(
                     }
                     Ok(None) | Err(_) => {}
                 }
-                return Ok(None);
+                return Ok(outcome);
             }
             match result {
-                Ok(Some(mission)) => return Ok(Some(mission)),
+                Ok(Some(mission)) => return Ok(Reconstruction::Active(Box::new(mission))),
                 Ok(None) | Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)) => {
                     return Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime));
                 }
                 Err(_) => {}
             }
         }
-        if runtime::wait_for_reconstruction_retry(
-            signals,
+        let retry = tokio::time::sleep(runtime::reconstruction_retry_delay(
             attempt,
             runtime::reconstruction_jitter_seed(),
-        )
-        .await
-        {
-            return Ok(None);
+        ));
+        tokio::pin!(retry);
+        loop {
+            tokio::select! {
+                signal = signals.recv() => {
+                    if let Some(outcome) = reconstruction_signal(signal, source) {
+                        return Ok(outcome);
+                    }
+                },
+                () = &mut retry => break,
+            }
         }
         attempt = attempt.saturating_add(1);
     }
@@ -435,13 +481,17 @@ async fn run_inner(
                     break AgentExit::Failed(FailureReason::Runtime);
                 }
                 match reconstruct_mission(&config, &source, &expected_bytes, &token_path, &token, &mut signals).await {
-                    Ok(Some(mission)) => {
+                    Ok(Reconstruction::Active(mission)) => {
                         mission.publish(&service);
                         status.transition(LifecycleState::Ready)?;
                         observer.started(&mission.runtime);
-                        active = Some(mission);
+                        active = Some(*mission);
                     }
-                    Ok(None) => break AgentExit::Clean,
+                    Ok(Reconstruction::Unloaded) => {
+                        if token.reload_from(&token_path).is_err() { eprintln!("ERROR API token reload failed"); }
+                        status.transition(LifecycleState::Ready)?;
+                    }
+                    Ok(Reconstruction::Terminated) => break AgentExit::Clean,
                     Err(_) => break AgentExit::Failed(FailureReason::Runtime),
                 }
             },
@@ -494,6 +544,51 @@ async fn run_inner(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn recovery_requires_hangup_and_successful_empty_scan() {
+        let root =
+            std::env::temp_dir().join(format!("aster-recovery-unload-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = MissionDirectory::plain(root.join("missions"));
+        let result = std::panic::catch_unwind(|| {
+            let (send, mut signals) = tokio::sync::mpsc::channel(4);
+            // A missing source is not an operator-requested unload.
+            send.try_send(runtime::AgentSignal::Hangup).unwrap();
+            assert!(pending_reconstruction_signal(&mut signals, &source).is_none());
+            fs::create_dir(&source.path).unwrap();
+            fs::set_permissions(&source.path, fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(source.load().is_err());
+            send.try_send(runtime::AgentSignal::Hangup).unwrap();
+            assert!(pending_reconstruction_signal(&mut signals, &source).is_none());
+            fs::set_permissions(&source.path, fs::Permissions::from_mode(0o700)).unwrap();
+
+            // Neither a transient empty directory nor an earlier rejected HUP
+            // may implicitly abandon recovery.
+            assert!(pending_reconstruction_signal(&mut signals, &source).is_none());
+            let bundle = source.path.join("member.bundle");
+            fs::write(&bundle, b"invalid bundle").unwrap();
+            send.try_send(runtime::AgentSignal::Hangup).unwrap();
+            assert!(pending_reconstruction_signal(&mut signals, &source).is_none());
+            fs::remove_file(bundle).unwrap();
+            send.try_send(runtime::AgentSignal::Hangup).unwrap();
+            assert!(matches!(
+                pending_reconstruction_signal(&mut signals, &source),
+                Some(Reconstruction::Unloaded)
+            ));
+            send.try_send(runtime::AgentSignal::Hangup).unwrap();
+            send.try_send(runtime::AgentSignal::Terminate).unwrap();
+            assert!(matches!(
+                pending_reconstruction_signal(&mut signals, &source),
+                Some(Reconstruction::Terminated)
+            ));
+        });
+        if source.path.exists() {
+            fs::set_permissions(&source.path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
 
     #[test]
     fn loads_issued_bundle_and_ignores_other_credentials() {

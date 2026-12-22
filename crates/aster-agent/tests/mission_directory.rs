@@ -429,6 +429,62 @@ mod recovery {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hangup_unloads_during_recovery_and_allows_loading_again() {
+        let mut running = Running::start();
+        let first = running.next().await;
+        let client = running.client();
+        let before = client
+            .get_status(api::GetStatusRequest::default())
+            .await
+            .unwrap()
+            .into_owned();
+        let bundle = running.fixture.root.join("missions/member.bundle");
+        fs::write(running.fixture.root.join("token"), b"invalid").unwrap();
+        first.inject_software_fault();
+        wait_unavailable(&running).await;
+        fs::remove_file(&bundle).unwrap();
+        running.signals.send(AgentSignal::Hangup).await.unwrap();
+        let empty = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                assert!(
+                    !running.task.is_finished(),
+                    "unload must keep the agent running"
+                );
+                if let Ok(status) = client.get_status(api::GetStatusRequest::default()).await {
+                    break status.into_owned();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("explicit unload must restore API readiness");
+        assert!(empty.identity.is_empty());
+        assert!(running.generations.try_recv().is_err());
+
+        fs::write(
+            running.fixture.root.join("token"),
+            running.fixture.token.as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            &bundle,
+            include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle"),
+        )
+        .unwrap();
+        fs::set_permissions(bundle, fs::Permissions::from_mode(0o600)).unwrap();
+        running.signals.send(AgentSignal::Hangup).await.unwrap();
+        let _replacement = running.next().await;
+        let after = client
+            .get_status(api::GetStatusRequest::default())
+            .await
+            .unwrap()
+            .into_owned();
+        assert_eq!(before.identity, after.identity);
+        running.signals.send(AgentSignal::Terminate).await.unwrap();
+        assert_eq!(running.join().await, AgentExit::Clean);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn confirmed_fault_reconstructs_and_keeps_subscriptions() {
         let mut running = Running::start();
         let first = running.next().await;

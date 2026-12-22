@@ -117,6 +117,8 @@ compatibility matrix format.
 
 ### Fixed
 
+- Fixed SIGHUP unloading of a failed mission during recovery after confirmed cleanup.
+
 - Fixed unintended database file changes when opening with provisioning for a
   different mission was rejected.
 - Fixed Store inspection, Event-operation audits, and compatibility checks to
