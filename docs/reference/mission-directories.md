@@ -97,6 +97,14 @@ To change missions, remove the old bundle and send SIGHUP. Wait until
 SIGHUP also reloads the API token. A failed token reload keeps the previous
 token. Mission errors do not prevent token reload.
 
+If a node or transport task stops unexpectedly, the agent stops that mission
+and confirms cleanup before rebuilding it in the same process. The API returns
+503 during recovery. Retryable source and startup failures use the existing
+backoff: a 250 ms base delay that doubles to 30 seconds, with jitter and no
+attempt limit. Unconfirmed cleanup or exhausted cleanup capacity stops the
+agent. SIGTERM cancels recovery. During normal shutdown, the agent closes Event
+streams before waiting for HTTP requests.
+
 `mission list` uses the existing authenticated `GetStatus` RPC. JSON output is
 an array of zero or one object with Base64 `mission_authority` and `identity`
 fields. It reports the loaded mission, not every file on disk. It does not

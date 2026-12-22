@@ -1,6 +1,11 @@
 //! Single-mission directory reconciliation.
 
+use crate::{
+    lifecycle::FailureReason,
+    runtime::{self, AgentRuntimeError},
+};
 use aster_node::mission::UnprotectedReferenceMission;
+use aster_transport_startup::agent_startup_internal::StartupCancellation;
 use std::path::Path;
 
 /// The operator-selected source of decrypted mission bundles.
@@ -150,30 +155,36 @@ struct ActiveMission {
     progress: crate::blob_progress::RunningBlobProgress,
     stream_stop: tokio::sync::watch::Sender<bool>,
     bytes: zeroize::Zeroizing<Vec<u8>>,
+    service: connectrpc::ConnectRpcService<connectrpc::Router>,
 }
 
 impl ActiveMission {
-    async fn stop(self) -> Result<(), BoxError> {
+    fn publish(&self, slot: &ServiceSlot) {
+        *slot
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.service.clone();
+    }
+
+    async fn stop(self) -> Result<(), aster_transport_startup::AsterRuntimeShutdownError> {
         self.stream_stop.send_replace(true);
         self.progress.shutdown().await;
-        self.runtime
-            .shutdown()
-            .await
-            .map_err(|_| "mission shutdown failed".into())
+        self.runtime.shutdown().await
     }
 }
 
 async fn start_mission(
     config: &crate::config::ValidatedRuntimeConfig,
     candidate: Candidate,
-    slot: &ServiceSlot,
-) -> Result<ActiveMission, BoxError> {
+    cancellation: Option<StartupCancellation>,
+) -> Result<Option<ActiveMission>, AgentRuntimeError> {
     // Never silently replace the legacy root store with a new empty store.
-    if config.state().join("mesh.redb").try_exists()? {
-        return Err(
-            "legacy database exists at state.directory; migrate state before using directory mode"
-                .into(),
-        );
+    if config
+        .state()
+        .join("mesh.redb")
+        .try_exists()
+        .map_err(|_| AgentRuntimeError::Configuration(crate::config::ConfigReason::FileAccess))?
+    {
+        return Err(AgentRuntimeError::Lifecycle(FailureReason::Startup));
     }
     let mut node = config.directory_node(candidate.mission);
     if let Some(receipt) = candidate.receipt {
@@ -185,14 +196,15 @@ async fn start_mission(
             operation,
             config.node_options(),
             &mut RetainedReceipt(Some(receipt)),
-        )?;
+        )
+        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
     }
     let (runtime_config, forwarding) =
         crate::runtime::compose_directory_runtime_config(config, node)?;
-    let runtime =
-        aster_transport_startup::start_aster_runtime_with_forwarding(runtime_config, forwarding)
-            .await
-            .map_err(|_| "mission startup failed")?;
+    let Some(runtime) = runtime::start_runtime(runtime_config, forwarding, cancellation).await?
+    else {
+        return Ok(None);
+    };
     let progress = crate::blob_progress::spawn_progress(
         runtime.node().selected_events(),
         runtime.node().selected_blobs(),
@@ -212,26 +224,135 @@ async fn start_mission(
         Ok(service) => service,
         Err(_) => {
             progress.shutdown().await;
-            let _ = runtime.shutdown().await;
-            return Err("mission API startup failed".into());
+            runtime::rollback_runtime(runtime).await?;
+            return Err(AgentRuntimeError::Listener(FailureReason::Startup));
         }
     };
-    *slot
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = service;
-    Ok(ActiveMission {
+    Ok(Some(ActiveMission {
         runtime,
         progress,
         stream_stop,
         bytes: candidate.bytes,
-    })
+        service,
+    }))
+}
+
+async fn reconstruct_mission(
+    config: &crate::config::ValidatedRuntimeConfig,
+    source: &MissionDirectory,
+    expected_bytes: &[u8],
+    token_path: &Path,
+    token: &crate::credentials::ReloadableClientToken,
+    signals: &mut tokio::sync::mpsc::Receiver<runtime::AgentSignal>,
+) -> Result<Option<ActiveMission>, AgentRuntimeError> {
+    let mut attempt = 0_u32;
+    loop {
+        if runtime::termination_is_pending(signals) {
+            return Ok(None);
+        }
+        // Revalidate the source on every attempt. Recovery must not install an
+        // active replacement that a SIGHUP would reject.
+        let candidate = source
+            .load()
+            .ok()
+            .flatten()
+            .filter(|candidate| candidate.bytes.as_slice() == expected_bytes);
+        if let Some(candidate) = candidate
+            && token.reload_from(token_path).is_ok()
+        {
+            if runtime::termination_is_pending(signals) {
+                return Ok(None);
+            }
+            let cancellation = StartupCancellation::new();
+            let mut startup =
+                Box::pin(start_mission(config, candidate, Some(cancellation.clone())));
+            let (terminated, result) = loop {
+                tokio::select! {
+                    biased;
+                    signal = signals.recv() => match signal {
+                        Some(runtime::AgentSignal::Terminate) | None => {
+                            cancellation.cancel();
+                            break (true, startup.as_mut().await);
+                        }
+                        Some(runtime::AgentSignal::Hangup) => {}
+                    },
+                    result = &mut startup => break (false, result),
+                }
+            };
+            drop(startup);
+            if terminated || runtime::termination_is_pending(signals) {
+                match result {
+                    Ok(Some(mission)) => {
+                        if mission
+                            .stop()
+                            .await
+                            .is_err_and(|error| !error.retirement_is_confirmed())
+                        {
+                            return Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime));
+                        }
+                    }
+                    Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)) => {
+                        return Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime));
+                    }
+                    Ok(None) | Err(_) => {}
+                }
+                return Ok(None);
+            }
+            match result {
+                Ok(Some(mission)) => return Ok(Some(mission)),
+                Ok(None) | Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime)) => {
+                    return Err(AgentRuntimeError::Lifecycle(FailureReason::Runtime));
+                }
+                Err(_) => {}
+            }
+        }
+        if runtime::wait_for_reconstruction_retry(
+            signals,
+            attempt,
+            runtime::reconstruction_jitter_seed(),
+        )
+        .await
+        {
+            return Ok(None);
+        }
+        attempt = attempt.saturating_add(1);
+    }
 }
 
 pub async fn run(
     config: crate::config::ValidatedRuntimeConfig,
     token_path: std::path::PathBuf,
     source: MissionDirectory,
+    signals: tokio::sync::mpsc::Receiver<crate::runtime::AgentSignal>,
+) -> Result<crate::runtime::AgentExit, BoxError> {
+    run_inner(config, token_path, source, signals, Default::default()).await
+}
+
+#[cfg(feature = "sdk-test-support")]
+#[doc(hidden)]
+pub async fn run_with_runtime_observer(
+    config: crate::config::ValidatedRuntimeConfig,
+    token_path: std::path::PathBuf,
+    source: MissionDirectory,
+    signals: tokio::sync::mpsc::Receiver<crate::runtime::AgentSignal>,
+    started: tokio::sync::mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
+) -> Result<crate::runtime::AgentExit, BoxError> {
+    run_inner(
+        config,
+        token_path,
+        source,
+        signals,
+        crate::runtime::GenerationObserver::for_test(started),
+    )
+    .await
+}
+
+async fn run_inner(
+    config: crate::config::ValidatedRuntimeConfig,
+    token_path: std::path::PathBuf,
+    source: MissionDirectory,
     mut signals: tokio::sync::mpsc::Receiver<crate::runtime::AgentSignal>,
+    observer: crate::runtime::GenerationObserver,
 ) -> Result<crate::runtime::AgentExit, BoxError> {
     use crate::{
         credentials::{ClientToken, ReloadableClientToken},
@@ -250,7 +371,12 @@ pub async fn run(
     let service = std::sync::Arc::new(std::sync::RwLock::new(empty_service()));
     let mut active = None;
     if let Some(candidate) = initial {
-        active = Some(start_mission(&config, candidate, &service).await?);
+        let mission = start_mission(&config, candidate, None)
+            .await?
+            .ok_or("mission startup cancelled")?;
+        mission.publish(&service);
+        observer.started(&mission.runtime);
+        active = Some(mission);
     }
     let mut server = tokio::spawn(application.serve_replaceable(
         empty_service(),
@@ -263,12 +389,17 @@ pub async fn run(
     let mut health_task = tokio::spawn(health.serve(status.clone(), health_stopped));
     let mut result = loop {
         tokio::select! {
+            biased;
             signal = signals.recv() => match signal {
                 Some(AgentSignal::Hangup) => {
                     match source.load() {
-                        Ok(Some(candidate)) if active.is_none() => match start_mission(&config, candidate, &service).await {
-                            Ok(mission) => active = Some(mission),
-                            Err(_) => eprintln!("ERROR mission could not start"),
+                        Ok(Some(candidate)) if active.is_none() => match start_mission(&config, candidate, None).await {
+                            Ok(Some(mission)) => {
+                                mission.publish(&service);
+                                observer.started(&mission.runtime);
+                                active = Some(mission);
+                            },
+                            Ok(None) | Err(_) => eprintln!("ERROR mission could not start"),
                         },
                         Ok(None) => {
                             if let Some(mission) = active.take() {
@@ -295,12 +426,33 @@ pub async fn run(
                     Some(mission) => { mission.runtime.wait_for_software_fault().await; }
                     None => std::future::pending::<()>().await,
                 }
-            } => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
+            } => {
+                status.transition(LifecycleState::Starting)?;
+                let mission = active.take().expect("fault requires an active mission");
+                let expected_bytes = mission.bytes.clone();
+                *service.write().unwrap_or_else(std::sync::PoisonError::into_inner) = empty_service();
+                if mission.stop().await.is_err_and(|error| !error.retirement_is_confirmed()) {
+                    break AgentExit::Failed(FailureReason::Runtime);
+                }
+                match reconstruct_mission(&config, &source, &expected_bytes, &token_path, &token, &mut signals).await {
+                    Ok(Some(mission)) => {
+                        mission.publish(&service);
+                        status.transition(LifecycleState::Ready)?;
+                        observer.started(&mission.runtime);
+                        active = Some(mission);
+                    }
+                    Ok(None) => break AgentExit::Clean,
+                    Err(_) => break AgentExit::Failed(FailureReason::Runtime),
+                }
+            },
             _ = &mut server => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
             _ = &mut health_task => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
         }
     };
     status.transition(LifecycleState::Draining)?;
+    if let Some(mission) = &active {
+        mission.stream_stop.send_replace(true);
+    }
     stop.send_replace(ServerStop::Drain);
     let deadline = tokio::time::sleep(config.limits().shutdown_grace());
     tokio::pin!(deadline);

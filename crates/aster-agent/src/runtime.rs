@@ -96,7 +96,7 @@ impl TokenReloadObserver {
 }
 
 #[derive(Default)]
-struct GenerationObserver {
+pub(crate) struct GenerationObserver {
     #[cfg(feature = "sdk-test-support")]
     started: Option<mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>>,
 }
@@ -153,7 +153,7 @@ struct RuntimeControls {
 
 impl GenerationObserver {
     #[cfg(feature = "sdk-test-support")]
-    fn for_test(
+    pub(crate) fn for_test(
         started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     ) -> Self {
         Self {
@@ -161,7 +161,7 @@ impl GenerationObserver {
         }
     }
 
-    fn started(&self, runtime: &RunningAsterRuntime) {
+    pub(crate) fn started(&self, runtime: &RunningAsterRuntime) {
         #[cfg(feature = "sdk-test-support")]
         if let Some(started) = &self.started {
             let _ = started.send(runtime.test_control());
@@ -794,7 +794,7 @@ where
     }
 }
 
-fn termination_is_pending(signals: &mut mpsc::Receiver<AgentSignal>) -> bool {
+pub(crate) fn termination_is_pending(signals: &mut mpsc::Receiver<AgentSignal>) -> bool {
     loop {
         match signals.try_recv() {
             Ok(AgentSignal::Terminate) | Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -863,18 +863,11 @@ fn commit_ready_publication(
     }))
 }
 
-async fn start_prepared_generation(
-    config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    status: ServiceStatus,
+pub(crate) async fn start_runtime(
     runtime_config: AsterRuntimeConfig,
     forwarding: aster_node::SelectedForwardingConfig,
     cancellation: Option<StartupCancellation>,
-    #[cfg(feature = "sdk-test-support")] replacement_gate: Option<&mut ReplacementGate>,
-) -> Result<GenerationStartup, AgentRuntimeError> {
-    let application = BoundAgent::bind(config.application())
-        .await
-        .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
+) -> Result<Option<RunningAsterRuntime>, AgentRuntimeError> {
     let runtime_result = match cancellation.clone() {
         Some(cancellation) => {
             start_aster_runtime_with_cancellation_and_forwarding(
@@ -888,13 +881,32 @@ async fn start_prepared_generation(
     };
     let runtime = match runtime_result {
         Ok(runtime) => runtime,
-        Err(AsterRuntimeStartupError::Cancelled) => return Ok(GenerationStartup::Cancelled),
+        Err(AsterRuntimeStartupError::Cancelled) => return Ok(None),
         Err(error) => return Err(classify_runtime_startup(error)),
     };
     if cancellation_requested(&cancellation) {
         rollback_runtime(runtime).await?;
-        return Ok(GenerationStartup::Cancelled);
+        return Ok(None);
     }
+    Ok(Some(runtime))
+}
+
+async fn start_prepared_generation(
+    config: &ValidatedRuntimeConfig,
+    credentials: &StartupCredentials,
+    status: ServiceStatus,
+    runtime_config: AsterRuntimeConfig,
+    forwarding: aster_node::SelectedForwardingConfig,
+    cancellation: Option<StartupCancellation>,
+    #[cfg(feature = "sdk-test-support")] replacement_gate: Option<&mut ReplacementGate>,
+) -> Result<GenerationStartup, AgentRuntimeError> {
+    let application = BoundAgent::bind(config.application())
+        .await
+        .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
+    let Some(runtime) = start_runtime(runtime_config, forwarding, cancellation.clone()).await?
+    else {
+        return Ok(GenerationStartup::Cancelled);
+    };
     let state_root = runtime.node().state_root().to_path_buf();
     let (stream_stop, stream_stop_receive) = tokio::sync::watch::channel(false);
     let progress = spawn_progress(
@@ -993,7 +1005,9 @@ async fn cancel_generation(generation: Generation) -> Result<GenerationStartup, 
     }
 }
 
-async fn rollback_runtime(runtime: RunningAsterRuntime) -> Result<(), AgentRuntimeError> {
+pub(crate) async fn rollback_runtime(
+    runtime: RunningAsterRuntime,
+) -> Result<(), AgentRuntimeError> {
     tokio::spawn(async move { runtime.shutdown().await })
         .await
         .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))?
@@ -1422,7 +1436,7 @@ async fn fail_runtime(
     Ok(AgentExit::Failed(FailureReason::Runtime))
 }
 
-async fn wait_for_reconstruction_retry(
+pub(crate) async fn wait_for_reconstruction_retry(
     signals: &mut mpsc::Receiver<AgentSignal>,
     attempt: u32,
     jitter_seed: u64,
@@ -1441,7 +1455,7 @@ async fn wait_for_reconstruction_retry(
     }
 }
 
-fn reconstruction_jitter_seed() -> u64 {
+pub(crate) fn reconstruction_jitter_seed() -> u64 {
     static SEQUENCE: std::sync::atomic::AtomicU64 =
         std::sync::atomic::AtomicU64::new(0x9e37_79b9_7f4a_7c15);
     let elapsed = std::time::SystemTime::now()
