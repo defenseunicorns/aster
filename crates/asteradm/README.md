@@ -6,6 +6,7 @@
 
 - `node` — manage local node state.
   - `init` — create node identity keys and an API token.
+  - `inspect` — show a stopped node's store summary.
 - `mission` — manage a mission authority.
   - `init` — generate and encrypt the mission root secret.
   - `issue` — create a fresh node bundle with explicit grants.
