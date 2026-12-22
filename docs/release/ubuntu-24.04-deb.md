@@ -6,6 +6,10 @@ Status: package implementation under validation; no runtime qualification
 or production authorization is claimed. Base: `feature/P0-3-SBOM` at `757e22a`.
 Development branch: `feature/P0-3-deb-package`.
 
+The compatibility findings and recorded runs below describe earlier packages.
+Current package instructions use raw bundles through `--mission-dir`; those
+earlier results do not validate this workflow.
+
 ## Agreed target and first exit
 
 One `aster` Debian binary package, built natively for Ubuntu 24.04 `amd64`
@@ -128,25 +132,29 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
 
 ## Package composition
 
-- `/usr/bin/aster`, `/usr/bin/aster-agent`, and `/usr/bin/asterctl` use
+- `/usr/bin/aster`, `/usr/bin/aster-agent`, `/usr/bin/asterctl`, and `/usr/bin/asteradm` use
   package-default features; no automatic discovery or acceptance-fixture
   binary. `asterctl` supplies the loopback Event and Blob operator client.
-- `/usr/sbin/aster-credential-admin` is the stopped-service root admin tool.
+- `/usr/bin/asteradm mission install --store=systemd-creds` installs raw bundles
+  for the packaged service. `/usr/sbin/aster-credential-admin` remains available
+  for separate non-directory provider consumers.
 - `aster-agent.service` runs as a dedicated static `aster` user, with
   restrictive umask and no automatic activation on install or upgrade.
 - Configuration is `/etc/aster/agent.json`. The example remains in the source
   checkout at `debian/agent.example.json`; no documentation, example, operational
   configuration or test provisioning is installed by the package.
-- `/etc/aster/provisioning` and `/var/lib/aster/provisioning-systemd` are
-  root-owned `0700` directories on local ext4, as required by the provider.
+- `/etc/aster/provisioning` and `/var/lib/aster/provisioning-systemd` remain
+  available for the separate provider. The raw-bundle installer needs a
+  root-owned mode-`0700` output directory on ext4 at `/etc/credstore.encrypted`.
 - `/var/lib/aster-agent` holds service-owned persistent node state.
-- The encrypted input remains the provider's fixed
-  `/etc/aster/provisioning/active/credential.cred`, delivered by PID 1 as
-  `aster-provisioning.bundle`.
-- The operator procedure for atomic reference handoff must decode the complete success
-  output of an admin invocation that exited zero. It must set the final
-  service UID and `0600`, and bind the configured load-operation ID. Never
-  make provider-internal `active/reference` service-readable.
+- The encrypted bundle is `/etc/credstore.encrypted/aster-provisioning.bundle`.
+  The unit looks up `aster-provisioning.bundle` in systemd's encrypted credential
+  search path and passes `${CREDENTIALS_DIRECTORY}` to `--mission-dir`.
+  With configuration and an API token, the service can start without a mission.
+  A non-secret marker keeps the credential directory present.
+- The example's `credentials` object contains only `client_token_file`.
+  systemd decrypts the raw bundle at startup. Encrypted bundle changes require
+  a service restart. See [mission directories](../reference/mission-directories.md).
 - Per-executable CycloneDX SBOMs include the administration executable too;
   preserve the existing overinclusive-Cargo qualification. Include project
   license and build records alongside the package, outside the `.deb`; complete
@@ -162,13 +170,12 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
    maintainer scripts and operator documentation. Use debhelper 13 and native
    `dpkg-buildpackage`; calculate shared-library dependencies from the actual
    binaries. Use the repository Rust toolchain and locked offline Cargo inputs.
-3. Document and test the existing admin CLI and manual reference handoff: reject nonzero admin exit,
-   partial/invalid output and insecure paths; make replacement atomic;
-   leave the service stopped on failure. Avoid a new provisioning backend.
+3. Test raw-bundle installation through `asteradm`, systemd delivery, and
+   directory-mode startup. Keep independent provider lifecycle tests separate.
 4. Add native Ubuntu 24.04 CI jobs for amd64 and arm64, including SBOM
    validation and package payload checks. Provision tools separately from the
    offline build, using the approved dependency source and corporate CA.
-5. On disposable booted targets, test install, missing-provisioning rejection,
+5. On disposable booted targets, test install, missing-configuration rejection,
    protected startup, health/readiness, local Event operation, restart, and
    removal with state preservation. Record package hash, exact systemd/kernel
    versions and architecture. Test privilege-bound operations on the target,
@@ -194,9 +201,9 @@ python3 tools/test_deb_package.py ../aster_*_$(dpkg --print-architecture).deb "$
 sha256sum ../aster_*.deb
 ```
 
-The build produces four schema-validated Cargo SBOMs in
+The build produces five schema-validated Cargo SBOMs in
 `target/deb-metadata`, outside the `.deb`, together with license/build records.
-`BINARY-SHA256SUMS` hashes the four packaged executables after stripping;
+`BINARY-SHA256SUMS` hashes the five packaged executables after stripping;
 verify these paths from `/` on an installed target. Preserve this metadata and
 external `.buildinfo` and `.changes` alongside the package. The CI artifact
 includes the metadata directory and an external checksum manifest.
@@ -218,10 +225,10 @@ preserved test state after package removal. Never run it on a deployed node.
 Follow the existing [provider operations procedure, Ubuntu 24.04 amd64
 package annex](../mvp/raspberry-pi-provider-v2-operations.md#ubuntu-2404-amd64-package-annex).
 Documentation stays in the repository and is not installed by the package.
-The existing procedure supplies package paths, service account, first installation, host-key
-setup, direct `aster-credential-admin` invocation, atomic reference/configuration
-handoff and startup/readiness commands. Provider lifecycle and retry semantics
-remain in that procedure. Native ARM64 evaluation results are recorded above; final device and production qualification remain open.
+The annex links to the operator runbook for host-key setup, raw-bundle installation,
+configuration, and authenticated checks. The earlier results above apply to
+the packages tested there. They do not validate the raw-bundle workflow.
+Final device and production qualification remain open.
 
 ## Upgrade, removal, and remaining qualification
 

@@ -56,9 +56,9 @@ test -z "$(sudo find /var/lib/aster-agent -mindepth 1 -maxdepth 1 -print -quit)"
 for path in \
   /etc/aster/agent.json \
   /etc/aster/agent-credentials/client-token \
-  /etc/aster/agent-credentials/mission-reference \
-  /etc/aster/btle-evaluation-provider-operations \
-  /etc/aster/btle-evaluation-provider-reference \
+  /etc/credstore.encrypted/aster-provisioning.bundle \
+  /run/credstore.encrypted/aster-provisioning.bundle \
+  /usr/lib/credstore.encrypted/aster-provisioning.bundle \
   /etc/credstore.encrypted/aster-btle-roster \
   /var/lib/aster-btle-evaluation \
   /usr/local/libexec/aster-btle-evaluation-receiver.py; do
@@ -78,20 +78,14 @@ refuse_stage_residue() {
     fi
   }
 }
-refuse_stage_residue /var/lib/aster-agent '.identity.key.*'
-refuse_stage_residue /etc/aster '.btle-provider-operations.*'
-refuse_stage_residue /etc/aster '.btle-install-result.*'
-refuse_stage_residue /etc/aster '.btle-provider-reference.*'
 refuse_stage_residue /etc/aster '.agent.json.*'
-refuse_stage_residue /etc/aster/agent-credentials '.mission-reference.*'
 refuse_stage_residue /etc/credstore.encrypted '.aster-btle-roster.*'
 refuse_stage_residue /usr/local/libexec '.aster-btle-receiver.*'
 unset -f refuse_stage_residue
 ```
 
-Also require that the protected provider has no live reference from an earlier
-run. If any check fails, inspect and dispose of the prior run through its
-authorized procedure; do not overwrite, rename, or reuse its files.
+If any check fails, inspect and dispose of the prior run through its
+authorized procedure. Do not overwrite, rename, or reuse its files.
 
 ## Provision two clean nodes
 
@@ -114,181 +108,35 @@ authorized procedure; do not overwrite, rename, or reuse its files.
    Recheck that the final token path is absent immediately before that
    root-only first-install recipe. Do not use the historical fixed-IP
    provisioning script from the earlier two-Pi lab.
-4. Install and hand off the protected mission reference with the exact Debian
-   arm64 sequence below.
-5. Before the state is opened for the first time, install that node's carrier
-   identity in its final state directory:
-
-   ```console
-   set -euo pipefail
-   identity_stage=''
-   cleanup_identity_stage() {
-     test -z "$identity_stage" || {
-       sudo rm -f -- "$identity_stage"
-       sudo sync -f /var/lib/aster-agent || true
-     }
-   }
-   abort_identity_stage() {
-     trap - EXIT INT TERM HUP
-     cleanup_identity_stage || true
-     exit "$1"
-   }
-   trap cleanup_identity_stage EXIT
-   trap 'abort_identity_stage 130' INT
-   trap 'abort_identity_stage 143' TERM
-   trap 'abort_identity_stage 129' HUP
-   identity_stage=$(sudo mktemp /var/lib/aster-agent/.identity.key.XXXXXX)
-   sudo install -o aster -g aster -m 0600 \
-     /owner-only/node-N/identity.key "$identity_stage"
-   sudo sync -f "$identity_stage"
-   sudo test ! -e /var/lib/aster-agent/identity.key
-   sudo ln "$identity_stage" /var/lib/aster-agent/identity.key
-   sudo rm -- "$identity_stage"
-   sudo sync -f /var/lib/aster-agent
-   identity_stage=''
-   trap - EXIT INT TERM HUP
-   unset -f cleanup_identity_stage abort_identity_stage
-   ```
+4. Install the raw mission bundle with the sequence below. The agent creates
+   its carrier identity in the mission's state directory on first startup.
+   This no-IP procedure identifies the BTLE peer by its mission `NodeId`.
 
 Do not copy an initialized Aster state directory between nodes. Each node must
 create its database on its final filesystem path.
 
-### Install and hand off the protected mission reference
+### Install the protected mission bundle
 
-This is the concrete Debian 13 arm64 package handoff for this profile. It
-applies the shared provider
-[install contract](../mvp/raspberry-pi-provider-v2-operations.md#1-install-a-protected-reference)
-without relying on the separate Ubuntu annex. Enter one root maintenance shell
-with `sudo -i`, run every block in this subsection in that same shell, and
-substitute that node's owner-only bundle path. Direct root execution preserves
-descriptor 3 for the administration command.
-
-Initialize the host credential key before opening the provider. Never replace
-an existing key:
+Requires root, systemd 255 or later, and an output directory on ext4.
+Enter a root maintenance shell with `sudo -i`. Keep the service stopped.
+Initialize the host key only if it does not exist, then install this node's bundle:
 
 ```console
 set -euo pipefail
 umask 077
 test -e /var/lib/systemd/credential.secret || systemd-creds setup
 test -s /var/lib/systemd/credential.secret
-stat --format='%U:%G %a %n' /var/lib/systemd/credential.secret
-```
-
-Allocate and durably retain fresh operation IDs before invoking the provider.
-The record is root-only and must not be copied into logs or tickets:
-
-```console
-operations_stage=''
-cleanup_operations_stage() {
-  test -z "$operations_stage" || {
-    rm -f -- "$operations_stage"
-    sync -f /etc/aster || true
-  }
-}
-abort_operations_stage() {
-  trap - EXIT INT TERM HUP
-  cleanup_operations_stage || true
-  exit "$1"
-}
-trap cleanup_operations_stage EXIT
-trap 'abort_operations_stage 130' INT
-trap 'abort_operations_stage 143' TERM
-trap 'abort_operations_stage 129' HUP
-install_operation=$(openssl rand -hex 32)
-load_operation=$(openssl rand -hex 32)
-operations_stage=$(mktemp /etc/aster/.btle-provider-operations.XXXXXX)
-printf 'INSTALL_OPERATION=%s\nLOAD_OPERATION=%s\n' \
-  "$install_operation" "$load_operation" | tee "$operations_stage" >/dev/null
-chown root:root "$operations_stage"
-chmod 0600 "$operations_stage"
-sync -f "$operations_stage"
-test ! -e /etc/aster/btle-evaluation-provider-operations
-ln "$operations_stage" /etc/aster/btle-evaluation-provider-operations
-rm -- "$operations_stage"
-sync -f /etc/aster
-operations_stage=''
-trap - EXIT INT TERM HUP
-unset -f cleanup_operations_stage abort_operations_stage
-```
-
-Open the exact bundle on descriptor 3, capture the private result, and validate
-the complete success line before decoding anything. A nonzero result may have
-committed; retain the operation IDs and exact bundle for an exact retry.
-
-```console
+install -d -o root -g root -m 0700 /etc/credstore.encrypted
 bundle=/owner-only/node-N/mission.unprotected-reference.bundle
 test -f "$bundle" && test ! -L "$bundle" && test "$(stat -c %a "$bundle")" = 600
-admin_result=''
-reference_stage=''
-reference_record_stage=''
-cleanup_provider_stage() {
-  exec 3<&- 2>/dev/null || true
-  for stage in "$admin_result" "$reference_stage" "$reference_record_stage"; do
-    test -z "$stage" || rm -f -- "$stage"
-  done
-  sync -f /etc/aster || true
-  sync -f /etc/aster/agent-credentials || true
-}
-abort_provider_stage() {
-  trap - EXIT INT TERM HUP
-  cleanup_provider_stage || true
-  exit "$1"
-}
-trap cleanup_provider_stage EXIT
-trap 'abort_provider_stage 130' INT
-trap 'abort_provider_stage 143' TERM
-trap 'abort_provider_stage 129' HUP
-admin_result=$(mktemp /etc/aster/.btle-install-result.XXXXXX)
-exec 3< "$bundle"
-/usr/sbin/aster-credential-admin install \
-  --operation "$install_operation" --load-operation "$load_operation" \
-  <&3 > "$admin_result"
-exec 3<&-
-test "$(wc -l < "$admin_result")" -eq 1
-grep -Eq '^INSTALL disposition=(installed|existing) generation=[1-9][0-9]* reference=([0-9a-f]{2})+$' \
-  "$admin_result"
-reference_hex=$(sed -n 's/^.* reference=//p' "$admin_result")
+/usr/bin/asteradm mission install --store=systemd-creds < "$bundle"
+test "$(stat -c '%U:%G:%a' /etc/credstore.encrypted/aster-provisioning.bundle)" = root:root:600
 ```
 
-Retain the exact future destruction input in a separate root-only record, then
-publish the decoded service reference without replacing an existing file:
-
-```console
-reference_record_stage=$(mktemp /etc/aster/.btle-provider-reference.XXXXXX)
-printf 'REFERENCE=%s\n' "$reference_hex" | \
-  tee "$reference_record_stage" >/dev/null
-chown root:root "$reference_record_stage"
-chmod 0600 "$reference_record_stage"
-sync -f "$reference_record_stage"
-test ! -e /etc/aster/btle-evaluation-provider-reference
-ln "$reference_record_stage" /etc/aster/btle-evaluation-provider-reference
-rm -- "$reference_record_stage"
-sync -f /etc/aster
-reference_record_stage=''
-
-reference_stage=$(mktemp \
-  /etc/aster/agent-credentials/.mission-reference.XXXXXX)
-printf '%s' "$reference_hex" | tr 'a-f' 'A-F' | \
-  basenc --base16 --decode | tee "$reference_stage" >/dev/null
-chown aster:aster "$reference_stage"
-chmod 0600 "$reference_stage"
-sync -f "$reference_stage"
-test ! -e /etc/aster/agent-credentials/mission-reference
-ln "$reference_stage" /etc/aster/agent-credentials/mission-reference
-rm -- "$reference_stage"
-reference_stage=''
-sync -f /etc/aster/agent-credentials
-
-rm -- "$admin_result"
-sync -f /etc/aster
-admin_result=''
-unset reference_hex
-trap - EXIT INT TERM HUP
-unset -f cleanup_provider_stage abort_provider_stage
-```
-
-Keep `install_operation` and `load_operation` in the root shell. Substitute the
-exact `load_operation` value into the configuration below without printing it.
+The installer encrypts the raw bundle with the systemd host key and refuses
+an existing output. The unit supplies its decrypted bytes through
+`${CREDENTIALS_DIRECTORY}`. See [mission directories](../reference/mission-directories.md#systemd-credential-store)
+for replacement, custom output paths, and recovery limits.
 
 ## Create the disposable roster credential
 
@@ -389,10 +237,9 @@ substitution.
 
 ## Install the complete no-IP configuration
 
-Install this complete configuration on each node. Substitute that node's
-retained provider load operation, the other node's mission `NodeId`, and the
-shared roster deployment scope. There is no controller name, Bluetooth
-address, address type, or PSM in production configuration.
+Install this complete configuration on each node. Substitute the other node's
+mission `NodeId` and the shared roster deployment scope. There is no controller
+name, Bluetooth address, address type, or PSM in production configuration.
 
 ```json
 {
@@ -417,9 +264,7 @@ address, address type, or PSM in production configuration.
     "credential": "aster-btle-roster"
   },
   "credentials": {
-    "client_token_file": "/etc/aster/agent-credentials/client-token",
-    "mission_secret_ref_file": "/etc/aster/agent-credentials/mission-reference",
-    "mission_load_id": "LOAD_OPERATION_ID_HEX64"
+    "client_token_file": "/etc/aster/agent-credentials/client-token"
   },
   "storage": {
     "max_items": 10000,
@@ -472,7 +317,8 @@ trap 'abort_config_stage 143' TERM
 trap 'abort_config_stage 129' HUP
 config_stage=$(sudo mktemp /etc/aster/.agent.json.XXXXXX)
 sudo install -o root -g aster -m 0640 /owner-only/agent.json "$config_stage"
-sudo -u aster /usr/bin/aster-agent --check-config "$config_stage"
+sudo -u aster /usr/bin/aster-agent --check-config "$config_stage" \
+  --mission-dir /run/credentials/aster-agent.service
 sudo sync -f "$config_stage"
 sudo test ! -e /etc/aster/agent.json
 sudo ln "$config_stage" /etc/aster/agent.json
@@ -481,7 +327,8 @@ sudo sync -f /etc/aster
 config_stage=''
 trap - EXIT INT TERM HUP
 unset -f cleanup_config_stage abort_config_stage
-sudo -u aster /usr/bin/aster-agent --check-config /etc/aster/agent.json
+sudo -u aster /usr/bin/aster-agent --check-config /etc/aster/agent.json \
+  --mission-dir /run/credentials/aster-agent.service
 ```
 
 ## Install bounded observation helpers
@@ -905,27 +752,18 @@ host.
 
 For cleanup, first stop and disable `aster-agent.service` on both nodes and
 confirm `ActiveState=inactive`, `SubState=dead`, `MainPID=0`, and `ControlPID=0`.
-For every live provider reference, follow
-[Logically destroy a provider reference](../mvp/raspberry-pi-provider-v2-operations.md#7-logically-destroy-a-provider-reference)
-with a fresh retained operation ID and keep its destruction receipt. After a
-valid receipt, remove the service handoff
-`/etc/aster/agent-credentials/mission-reference` and the root-only
-`/etc/aster/btle-evaluation-provider-reference`. Add the destroy operation ID
-and receipt to `/etc/aster/btle-evaluation-provider-operations`; retain those
-install, load, and destroy records so an interrupted operation can be retried
-exactly. The provider ledger and its tombstone remain until a separate
-authorized provider-ledger cleanup procedure; do not delete that ledger as
-lab-file cleanup. Logical destruction does not prove erasure from media,
-backups, snapshots, swap, or copied filesystems.
+Remove the run's encrypted mission bundle at
+`/etc/credstore.encrypted/aster-provisioning.bundle`. Removal does not prove
+erasure from media, backups, snapshots, swap, or copied filesystems.
 
 Inspect the exact run-owned paths before deleting them. Remove only the
 disposable source inputs, `/etc/credstore.encrypted/aster-btle-roster`, the
 exact retained roster staging directory if encryption failed, the evaluation
 configuration and token, `/usr/local/libexec/aster-btle-evaluation-receiver.py`,
 exported evidence, and the exact state and evaluation directories created on
-that node. Remove a failed identity, configuration, or helper stage only by its
-exact retained path. Never delete by wildcard, remove the host journal, replace
-or remove the systemd host key, or delete the provider ledger as cleanup.
+that node. Remove a failed configuration or helper stage only by its exact
+retained path. Never delete by wildcard, remove the host journal, or replace
+or remove the systemd host key.
 Record any cleanup failure as a failed run.
 
 A complete run closes the repeatable-setup gap only for its exact package and

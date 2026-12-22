@@ -38,7 +38,7 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         assert member.isfile(), path
         return tar.extractfile(member).read()
     for name, directory in (("aster", "usr/bin"), ("aster-agent", "usr/bin"), ("asterctl", "usr/bin"),
-                            ("aster-credential-admin", "usr/sbin")):
+                            ("asteradm", "usr/bin"), ("aster-credential-admin", "usr/sbin")):
         path = directory + "/" + name
         binary = read(path)
         assert binary[:6] == b"\x7fELF\x02\x01", path
@@ -54,10 +54,10 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         digest, name = line.split("  ", 1)
         assert hashlib.sha256(read(name)).hexdigest() == digest, name
         checked.add(name)
-    assert {"usr/bin/aster", "usr/bin/aster-agent", "usr/bin/asterctl", "usr/sbin/aster-credential-admin"} <= checked
-    for page in ("asterctl", "asterctl-publish", "asterctl-query", "asterctl-subscribe",
-                 "asterctl-subscriptions", "asterctl-unsubscribe", "asterctl-blob-publish",
-                 "asterctl-blob-read"):
+    assert {"usr/bin/aster", "usr/bin/aster-agent", "usr/bin/asterctl", "usr/bin/asteradm", "usr/sbin/aster-credential-admin"} <= checked
+    for page in ("asteradm", "asteradm-mission", "asteradm-node", "asterctl", "asterctl-publish", "asterctl-query", "asterctl-subscribe",
+                 "asterctl-subscriptions", "asterctl-unsubscribe", "asterctl-blob",
+                 "asterctl-mission"):
         assert gzip.decompress(read(f"usr/share/man/man1/{page}.1.gz"))
     assert members["etc/aster/provisioning"].mode == 0o700
     assert members["var/lib/aster/provisioning-systemd"].mode == 0o700
@@ -77,6 +77,11 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
     ) == 1
     assert service.count("systemcallarchitectures=native") == 1
     assert service.count("loadcredentialencrypted=aster-btle-roster") == 1
+    assert service.count("loadcredentialencrypted=aster-provisioning.bundle") == 1
+    assert service.count("setcredential=aster-mission-directory:1") == 1
+    for directive in ("execstart=", "execstartpre="):
+        command, = [line for line in service if line.startswith(directive)]
+        assert shlex.split(command)[-2:] == ["--mission-dir", "${credentials_directory}"]
     assert not any(
         value in "\n".join(service)
         for value in ("cap_net_admin", "cap_net_raw")

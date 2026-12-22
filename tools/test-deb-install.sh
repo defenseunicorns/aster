@@ -8,7 +8,11 @@ set -euo pipefail
 . /etc/os-release
 [[ $ID:$VERSION_ID == ubuntu:24.04 ]]
 [[ $(cat /proc/1/comm) == systemd ]]
-for path in /etc/aster /var/lib/aster /var/lib/aster-agent; do
+for path in /etc/aster /var/lib/aster /var/lib/aster-agent \
+    /etc/credstore.encrypted/aster-provisioning.bundle \
+    /run/credstore.encrypted/aster-provisioning.bundle \
+    /usr/lib/credstore.encrypted/aster-provisioning.bundle \
+    /etc/credstore.encrypted/aster-btle-roster; do
     [[ ! -e $path && ! -L $path ]] || { echo 'Refusing an existing Aster deployment' >&2; exit 1; }
 done
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -357,9 +361,9 @@ recreate_btle_authority_lock
 
 ! systemctl is-active --quiet aster-agent.service
 ! systemctl is-enabled --quiet aster-agent.service
-# Missing configuration/provisioning must never produce a running service.
+# Missing configuration must never produce a running service.
 if systemctl start aster-agent.service; then
-    echo 'Unexpected startup without provisioning' >&2
+    echo 'Unexpected startup without configuration' >&2
     exit 1
 fi
 systemctl reset-failed aster-agent.service
@@ -373,54 +377,17 @@ with os.fdopen(fd, "w") as stream:
     stream.write(secrets.token_hex(32) + "\n")
     os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
 PY
-# These public test identifiers and fixture are exclusively for this disposable test.
-operation=$(printf '%064d' 1)
-load=$(printf '%064d' 2)
-# The provider binds its ledger to the existing systemd host key.
-# This harness has already refused any existing Aster deployment.
+# This public fixture is only for this disposable test.
+# The harness has already refused any existing Aster deployment.
 systemd-creds setup >/dev/null
-# Follow the existing operations playbook's shell handoff. Only the input
-# fixture and automated edit of the staged configuration are test-specific.
-INSTALL_OPERATION=$operation
-LOAD_OPERATION=$load
-exec 3< "$root/bindings/testdata/non-production-provisioning.bundle"
-test "$(systemctl show aster-agent.service --property=ActiveState --value)" = inactive
-test "$(systemctl show aster-agent.service --property=SubState --value)" = dead
-test "$(systemctl show aster-agent.service --property=MainPID --value)" = 0
-test "$(systemctl show aster-agent.service --property=ControlPID --value)" = 0
+install -d -o root -g root -m 0700 /etc/credstore.encrypted
 umask 077
-admin_result=$(mktemp /etc/aster/.install-result.XXXXXX)
-/usr/sbin/aster-credential-admin install \
-  --operation "$INSTALL_OPERATION" --load-operation "$LOAD_OPERATION" \
-  <&3 > "$admin_result"
-exec 3<&-
-test "$(wc -l < "$admin_result")" -eq 1
-grep -Eq '^INSTALL disposition=(installed|existing) generation=[1-9][0-9]* reference=([0-9a-f]{2})+$' "$admin_result"
-reference_stage=$(mktemp /etc/aster/agent-credentials/.mission-reference.XXXXXX)
-sed -n 's/^.* reference=//p' "$admin_result" | tr 'a-f' 'A-F' | \
-  basenc --base16 --decode > "$reference_stage"
-chown aster:aster "$reference_stage"
-chmod 0600 "$reference_stage"
-sync -f "$reference_stage"
-mv -T "$reference_stage" /etc/aster/agent-credentials/mission-reference
-sync -f /etc/aster/agent-credentials
-rm -- "$admin_result"
-config_stage=$(mktemp /etc/aster/.agent.json.XXXXXX)
-cp --preserve=mode,ownership /etc/aster/agent.json "$config_stage"
-# Automate only the operator's editor step against the staged configuration.
-python3 - "$config_stage" "$LOAD_OPERATION" <<'PYTEST'
-import json, sys
-from pathlib import Path
-path = Path(sys.argv[1])
-config = json.loads(path.read_text())
-config["credentials"]["mission_load_id"] = sys.argv[2]
-path.write_text(json.dumps(config, indent=2) + "\n")
-PYTEST
-runuser -u aster -- /usr/bin/aster-agent --check-config "$config_stage"
-sync -f "$config_stage"
-mv -T "$config_stage" /etc/aster/agent.json
-sync -f /etc/aster
-runuser -u aster -- /usr/bin/aster-agent --check-config /etc/aster/agent.json
+/usr/bin/asteradm mission install --store=systemd-creds \
+    < "$root/bindings/testdata/non-production-provisioning.bundle"
+[[ $(stat -c '%u:%g:%a' /etc/credstore.encrypted/aster-provisioning.bundle) == 0:0:600 ]]
+# Static validation selects directory mode without reading its contents.
+runuser -u aster -- /usr/bin/aster-agent --check-config /etc/aster/agent.json \
+    --mission-dir /run/credentials/aster-agent.service
 systemctl start aster-agent.service
 wait_ready() {
     python3 - <<'PY'
@@ -633,8 +600,7 @@ printf 'preserve\n' > /var/lib/aster-agent/package-test-marker
 dpkg --remove aster
 ! systemctl is-active --quiet aster-agent.service
 test "$(cat /var/lib/aster-agent/package-test-marker)" = preserve
-test -f /etc/aster/provisioning/active/credential.cred
-test -f /var/lib/aster/provisioning-systemd/ledger
+test -f /etc/credstore.encrypted/aster-provisioning.bundle
 cleanup
 trap - EXIT
 printf 'Installation, protected service, restart, removal and state preservation: OK\n'

@@ -23,7 +23,12 @@ automatic discovery, or bridges.
 
 ## Choose the correct runtime boundary
 
-The repository's stock binary has two deliberately different modes:
+The packaged service reads raw bundles through `--mission-dir`. Use the
+[mission-directory guide](../reference/mission-directories.md) for that mode.
+Its `--check-config` invocation also needs `--mission-dir` and does not read
+the directory contents or API token.
+
+Without `--mission-dir`, the following modes remain available:
 
 - strict `--check-config` validates the customer JSON and credential files;
 - the legacy individual flags run a development-only unprotected reference

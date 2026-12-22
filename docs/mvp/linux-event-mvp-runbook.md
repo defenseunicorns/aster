@@ -66,8 +66,10 @@ release evidence.
 
 ## Operate a provider-composed candidate
 
-Use this section only after the OS engineer supplies the exact binary,
-configuration, service identity, and supervisor procedure.
+Use this section for a non-directory provider consumer after the OS engineer
+supplies its binary, configuration, service identity, and supervisor procedure.
+For the packaged `--mission-dir` service, use the
+[Debian operator runbook](../operator-guide.md#2-debian-package-runbook).
 
 1. Validate configuration as the final service user:
 

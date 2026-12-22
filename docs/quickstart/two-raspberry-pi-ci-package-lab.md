@@ -2,6 +2,13 @@
 
 # Two Raspberry Pis: install a CI package and exchange Aster Events
 
+> Historical package run: the commands and results below belong to the pinned
+> package used for this lab. They use the separate provider/reference workflow
+> and do not apply to the current packaged service. For a current installation,
+> use the [Debian operator runbook](../operator-guide.md#2-debian-package-runbook)
+> and [mission-directory guide](../reference/mission-directories.md).
+> These recorded results do not validate the raw-bundle package workflow.
+
 This is a worked example of the lab run on 23 September 2026. It starts with two clean Raspberry Pi 4B systems running 64-bit Raspberry Pi OS (Debian 13), with systemd 257, local ext4 storage, working network access between the boards, and an account that can use sudo. Raspberry Pi #1 was called skyhold at 192.168.1.100; Raspberry Pi #2 was wyvern at 192.168.1.101. Substitute your own addresses for a new lab.
 
 The goal is simple: install the same CI-built arm64 package on both boards, give them one shared **disposable test mission** with distinct identities, start the packaged protected service, and send an Event each way. This procedure is for a clean evaluation lab. The generated mission bundles are unprotected source material until imported; they are not production-issued credentials.

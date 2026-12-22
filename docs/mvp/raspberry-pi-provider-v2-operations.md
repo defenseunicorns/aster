@@ -5,23 +5,20 @@
 - Provider: `aster-systemd-credential-store/v2`
 - Status: code-level integration manually validated; packaged qualification blocked
 
-This procedure describes the intended seven provider and Event-agent
-operations. The five `aster-credential-admin` command forms and statically
-composed runtime loader are exact and executable. A 2026-09-09 engineering
-spike exercised the code-level integration on the selected physical hardware.
-The original Raspberry Pi packaged qualification remains open. The
-[two-node BTLE Event procedure](../quickstart/btle-linux-two-node.md#install-and-hand-off-the-protected-mission-reference)
-supplies the concrete Debian 13 arm64 first-install reference handoff for that
-bounded evaluation; physical execution and qualification remain open. The
-[Ubuntu 24.04 amd64 candidate annex](#ubuntu-2404-amd64-package-annex) below
-supplies concrete package paths, service identity, reference handoff and
-supervisor commands for that separate evaluation target.
+This procedure covers the separate `aster-systemd-credential-store/v2`
+consumer without `--mission-dir`. Its five `aster-credential-admin` commands
+use provider references and load-operation IDs. A 2026-09-09 engineering spike
+ran this integration on the selected Raspberry Pi hardware.
 
-This is an evaluation-only procedure for the exact Raspberry Pi reference
+The packaged service uses raw bundles through `--mission-dir`. Use the
+[package annex](#ubuntu-2404-amd64-package-annex) for that service. Do not use
+these provider install, rotate, or reference-handoff steps with the packaged
+mission directory.
+
+The provider procedure applies only to the Raspberry Pi reference
 2026-06-18 / Debian 13 / CM4 Rev 1.1 / `aarch64` / kernel
-`6.18.39+rpt-rpi-v8` / systemd `257.13-1~deb13u1` / local ext4 profile. It is
-not a general Debian, Raspberry Pi, or systemd procedure. The Ubuntu annex
-reuses the lifecycle rules below; it does not extend Raspberry Pi qualification.
+`6.18.39+rpt-rpi-v8` / systemd `257.13-1~deb13u1` / local ext4 profile.
+Packaged and production qualification remain separate.
 
 ## Rules shared by every operation
 
@@ -52,10 +49,8 @@ handoff file. After a successful INSTALL or ROTATE, the deployment procedure mus
 parse the exact complete `reference=HEX` success field, decode that canonical
 hex to the serialized `ProvisioningSecretRef` bytes expected by the agent, and
 atomically replace the handoff file. The file must be owned exactly by the
-final service UID with mode `0600`. The two-node BTLE Event procedure specifies
-the initial Debian 13 arm64 path and manual handoff; its physical qualification
-remains open. The Ubuntu candidate annex specifies the separate Ubuntu path and
-handoff. The agent's `mission_secret_ref_file` must name that handoff file, and
+final service UID with mode `0600`. For this non-directory consumer, the
+agent's `mission_secret_ref_file` must name that handoff file, and
 its configured `mission_load_id` must equal the load-operation ID used for the
 Active generation.
 
@@ -470,139 +465,37 @@ does not qualify a candidate. All of the following remain open:
 
 ## Ubuntu 24.04 amd64 package annex
 
-This annex supplies installation details for the existing operations 1 and 2,
-using the Ubuntu `.deb` candidate. Follow the shared rules and existing
-operations above for retries, rotation, backup/recovery and destruction.
-Arm64 qualification is deferred. Build instructions and the scope of existing
-runtime evidence are in the [package candidate document](../release/ubuntu-24.04-deb.md).
-
-### Package paths and identity
+The packaged service reads raw bundles from systemd's credential directory.
+Follow the [Debian operator runbook](../operator-guide.md#2-debian-package-runbook)
+for package installation, token creation, bundle installation, configuration,
+and authenticated checks. Build instructions and recorded platform results
+remain in the [package document](../release/ubuntu-24.04-deb.md).
 
 | Purpose | Installed value |
 | --- | --- |
-| Service / account | `aster-agent.service` / `aster:aster` (system-assigned UID/GID) |
-| Agent / administration CLI | `/usr/bin/aster-agent` / `/usr/sbin/aster-credential-admin` |
+| Service / account | `aster-agent.service` / `aster:aster` |
+| Agent / bundle installer | `/usr/bin/aster-agent` / `/usr/bin/asteradm` |
 | Event/Blob operator client | `/usr/bin/asterctl` |
 | Configuration | `/etc/aster/agent.json`, `root:aster`, `0640` |
 | Bearer token | `/etc/aster/agent-credentials/client-token`, `aster:aster`, `0600` |
-| Service reference | `/etc/aster/agent-credentials/mission-reference`, `aster:aster`, `0600` |
-| Agent state | `/var/lib/aster-agent`, `aster:aster`, `0700` |
-| Provider / ledger directories | `/etc/aster/provisioning`, `/var/lib/aster/provisioning-systemd`, `root:root`, `0700` |
+| Encrypted bundle | `/etc/credstore.encrypted/aster-provisioning.bundle`, `root:root`, `0600` |
+| Mission state | `/var/lib/aster-agent/missions/<mission-authority-hex>`, service-owned |
 
-The example configuration comes from the
-[configuration reference](../reference/aster-agent-config-v1.md), with these
-package credential paths. It remains in the source checkout at `debian/agent.example.json`; the package
-contains no documentation or configuration examples.
+The source example is `debian/agent.example.json`. Its `credentials` object
+contains only `client_token_file`. The unit passes `${CREDENTIALS_DIRECTORY}`
+to `--mission-dir` for startup and configuration validation.
 
-### Prepare a first installation
-
-Use Ubuntu 24.04 amd64 and local ext4 for provider storage. Run the following
-commands from the reviewed source checkout matching the package.
+Bundle installation requires root, systemd 255 or later, an existing host key,
+and a root-owned mode-`0700` output directory on ext4:
 
 ```sh
-sudo apt install ./aster_VERSION_amd64.deb
-sudo install -o root -g aster -m 0640 \
-  debian/agent.example.json /etc/aster/agent.json
-sudo systemd-creds setup
+sudo install -d -o root -g root -m 0700 /etc/credstore.encrypted
+sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo systemctl restart aster-agent.service
 ```
 
-These are first-install commands: do not overwrite an existing configuration
-or replace a lost host key on an existing deployment. Existing-key loss uses
-operation 5's recovery requirements. The package leaves the service disabled
-and stopped; provisioning is an explicit operator step.
-
-Configure approved peers and limits. Supply the bearer-token file through the
-existing owner-only credential procedure, using the path and permissions in
-the table. Do not use the repository test bundle for deployment.
-
-### Operation 1: install and hand off the reference
-
-Use a root Bash maintenance session with `set -euo pipefail`. As required by
-operation 1, descriptor 3 must already supply the authorized bundle, and
-`INSTALL_OPERATION` and `LOAD_OPERATION` must contain the retained operation
-IDs. Keep the service stopped and prevent concurrent administration or starts.
-
-```sh
-set -euo pipefail
-systemctl stop aster-agent.service
-systemctl show aster-agent.service \
-  --property=ActiveState,SubState,MainPID,ControlPID
-```
-
-Proceed only with `ActiveState=inactive`, `SubState=dead`, `MainPID=0` and
-`ControlPID=0`. The unit uses `KillMode=control-group` and a 40-second stop
-timeout; the configured agent shutdown grace is at most 30 seconds.
-
-Capture the existing install command's success output privately. A failed
-command ends the sequence; use the shared retry procedure, not a new ID.
-
-```sh
-umask 077
-admin_result=$(mktemp /etc/aster/.install-result.XXXXXX)
-/usr/sbin/aster-credential-admin install \
-  --operation "$INSTALL_OPERATION" --load-operation "$LOAD_OPERATION" \
-  <&3 > "$admin_result"
-test "$(wc -l < "$admin_result")" -eq 1
-grep -Eq '^INSTALL disposition=(installed|existing) generation=[1-9][0-9]* reference=([0-9a-f]{2})+$' "$admin_result"
-```
-
-Decode only that successful result, set ownership before publishing it, and
-atomically rename within the protected destination directory. `basenc`,
-`mktemp`, `sync`, `mv`, and the other commands are standard system utilities;
-no additional administration wrapper is installed.
-
-```sh
-reference_stage=$(mktemp /etc/aster/agent-credentials/.mission-reference.XXXXXX)
-sed -n 's/^.* reference=//p' "$admin_result" | tr 'a-f' 'A-F' | \
-  basenc --base16 --decode > "$reference_stage"
-chown aster:aster "$reference_stage"
-chmod 0600 "$reference_stage"
-sync -f "$reference_stage"
-mv -T "$reference_stage" /etc/aster/agent-credentials/mission-reference
-sync -f /etc/aster/agent-credentials
-rm -- "$admin_result"
-```
-
-Prepare a configuration copy in `/etc/aster`, preserving ownership and mode:
-
-```sh
-config_stage=$(mktemp /etc/aster/.agent.json.XXXXXX)
-cp --preserve=mode,ownership /etc/aster/agent.json "$config_stage"
-```
-
-Edit that copy with your editor: set `credentials.mission_load_id` to the
-retained `LOAD_OPERATION`, and confirm the credential paths in the table.
-Then validate and atomically publish it:
-
-```sh
-runuser -u aster -- /usr/bin/aster-agent --check-config "$config_stage"
-sync -f "$config_stage"
-mv -T "$config_stage" /etc/aster/agent.json
-sync -f /etc/aster
-```
-
-The two file replacements are individually atomic, not a transaction; keep
-the service stopped if either fails. This is the handoff required by
-operation 1, not an additional provider operation. For operation 4's rotation,
-use its existing `rotate` command and exact `ROTATE` success format, then
-apply the same file ownership and atomic replacement requirements.
-
-### Operation 2: start and check readiness
-
-```sh
-sudo -u aster /usr/bin/aster-agent --check-config /etc/aster/agent.json
-sudo systemctl start aster-agent.service
-curl --fail --silent --output /dev/null http://127.0.0.1:8182/livez
-curl --fail --silent --output /dev/null http://127.0.0.1:8182/readyz
-```
-
-Readiness may take time after `systemctl start`; require HTTP 200 before
-application traffic. Continue with the authenticated `GetStatus` and Event
-checks in the [operator runbook](linux-event-mvp-runbook.md#operate-a-provider-composed-candidate).
-Enable boot startup only after those checks succeed:
-`sudo systemctl enable aster-agent.service`.
-
-For operation 3's bearer-token reload, the package command is
-`sudo systemctl reload aster-agent.service`; it sends SIGHUP and does not
-reload mesh configuration. Package upgrade/removal behavior is documented
-[separately](../release/ubuntu-24.04-deb.md#upgrade-removal-and-remaining-qualification).
+Installation refuses an existing output. For replacement or removal, follow
+[the mission-directory procedure](../reference/mission-directories.md#systemd-credential-store).
+Encrypted credential changes require a restart. `systemctl reload` rereads
+the API token and current credential snapshot but does not refresh that snapshot.
+The seven provider operations above do not manage this raw-bundle installation.

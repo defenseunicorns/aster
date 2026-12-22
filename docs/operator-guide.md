@@ -47,11 +47,10 @@ correct architecture and retain its checksum and source revision.
 
 - One mission bundle issued for this node.
 - The approved topic and scope.
-- For Debian, the retained install and load operation IDs.
 - For each peer: carrier ID, reachable `IP:PORT`, and mission node ID.
 - For Blob receipt: the exact approved `TOPIC@SCOPE` selector and depot limits.
 
-Each node needs its own identity, bundle, state, and operation IDs.
+Each node needs its own identity, bundle, and state.
 
 ### Understand the two credentials
 
@@ -63,7 +62,7 @@ Each node needs its own identity, bundle, state, and operation IDs.
 The token does not grant mission membership. The mission bundle does not grant
 local API access.
 
-`aster-credential-admin install` and
+`asteradm mission install --store=systemd-creds` and
 `aster-compose-credential-admin create` install an existing bundle; they do
 not issue one. Production authority-side issuance is not yet provided. See
 [issue #96](https://github.com/defenseunicorns/aster/issues/96).
@@ -80,7 +79,8 @@ Each `node-N` directory contains `identity.key` and
 `mesh.messages@demo/playground`; it does not authorize the Event and Blob
 examples below. See the
 [two-Raspberry-Pi lab](quickstart/two-raspberry-pi-ci-package-lab.md) for the
-complete evaluation import procedure.
+recorded evaluation import procedure for its historical package. For the
+current package, use the raw-bundle procedure below.
 
 ## 2. Debian package runbook
 
@@ -128,21 +128,23 @@ new host, initialize the systemd credential key once:
 sudo systemd-creds setup
 ```
 
-Do not replace an existing host key. Follow
-[Install and hand off the reference](mvp/raspberry-pi-provider-v2-operations.md#operation-1-install-and-hand-off-the-reference)
-using this node's bundle and retained operation IDs. Then confirm the reference
-permissions without printing its contents:
+Do not replace an existing host key. Prepare a root-owned directory on ext4
+and install this node's issued raw bundle:
 
 ```sh
-sudo stat --format='%U:%G %a %n' \
-  /etc/aster/agent-credentials/mission-reference
+sudo install -d -o root -g root -m 0700 /etc/credstore.encrypted
+sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo stat --format='%U:%G %a %n' /etc/credstore.encrypted/aster-provisioning.bundle
 ```
 
-Expected owner and mode: `aster:aster 600`.
+Expected owner and mode: `root:root 600`. Installation refuses an existing file.
+The packaged service decrypts this file into its mission directory at startup.
+For replacement, removal, custom output paths, and host-key recovery limits,
+see [systemd credential storage](reference/mission-directories.md#systemd-credential-store).
 
 ### Step 4: configure the node
 
-Write `/etc/aster/agent.json` and replace the load-operation placeholder:
+Write `/etc/aster/agent.json`:
 
 ```json
 {
@@ -158,9 +160,7 @@ Write `/etc/aster/agent.json` and replace the load-operation placeholder:
     "peers": []
   },
   "credentials": {
-    "client_token_file": "/etc/aster/agent-credentials/client-token",
-    "mission_secret_ref_file": "/etc/aster/agent-credentials/mission-reference",
-    "mission_load_id": "<LOAD_OPERATION_AS_64_HEX_CHARACTERS>"
+    "client_token_file": "/etc/aster/agent-credentials/client-token"
   },
   "storage": {
     "max_items": 10000,
@@ -192,10 +192,11 @@ Set permissions and validate:
 sudo chown root:aster /etc/aster/agent.json
 sudo chmod 0640 /etc/aster/agent.json
 sudo -u aster /usr/bin/aster-agent \
-  --check-config /etc/aster/agent.json
+  --check-config /etc/aster/agent.json --mission-dir /run/credentials/aster-agent.service
 ```
 
-Exit status `0` with no output means static validation passed.
+Exit status `0` with no output means configuration validation passed. This command
+does not read the mission directory or token. systemd supplies the directory at startup.
 
 ### Step 5: add peers and Blob interests
 
