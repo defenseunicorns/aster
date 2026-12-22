@@ -146,7 +146,7 @@ fn blob_mission() -> UnprotectedReferenceMission {
         ReferenceProvisioner::from_seed([0xb7; 32]).expect("reference provisioner");
     UnprotectedReferenceMission::from_bytes(
         provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue Blob mission")
             .to_bytes()
             .expect("encode Blob mission"),

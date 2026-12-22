@@ -660,7 +660,7 @@ fn provision_participant(
     let provisioner = ReferenceProvisioner::from_seed(seed);
     seed.zeroize();
     let mut provisioner = provisioner?;
-    let bundle = provisioner.issue_node(1, &[root_access])?;
+    let bundle = provisioner.issue_node(&[root_access])?;
     let root = participants_root.join(PARTICIPANT);
     let state = root.join("state");
     let mission_path = root.join("mission.bundle");
