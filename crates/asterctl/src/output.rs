@@ -43,6 +43,28 @@ struct Bytes<'a>(#[serde(with = "buffa::json_helpers::bytes")] &'a [u8]);
 #[derive(Serialize)]
 struct Double(#[serde(with = "buffa::json_helpers::double")] f64);
 
+pub fn missions(
+    response: &api::GetStatusResponse,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    if response.mission_authority.is_empty() {
+        return Ok(if json { "[]\n".into() } else { String::new() });
+    }
+    let authority = serde_json::to_value(Bytes(&response.mission_authority))?;
+    let identity = serde_json::to_value(Bytes(&response.identity))?;
+    if json {
+        Ok(serde_json::to_string_pretty(
+            &serde_json::json!([{"mission_authority": authority, "identity": identity}]),
+        )? + "\n")
+    } else {
+        Ok(format!(
+            "Mission authority (Base64): {}\nNode identity (Base64): {}\n",
+            authority.as_str().expect("encoded bytes"),
+            identity.as_str().expect("encoded bytes")
+        ))
+    }
+}
+
 pub fn status(response: &api::GetStatusResponse, json: bool) -> Result<String, serde_json::Error> {
     if json {
         Ok(serde_json::to_string_pretty(&Output::Object(status_fields(response)))? + "\n")

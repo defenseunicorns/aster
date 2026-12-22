@@ -22,6 +22,12 @@ use aster_systemd_credentials::SystemdCredentialLoader;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 enum Invocation {
+    DirectoryConfig {
+        config: PathBuf,
+        directory: PathBuf,
+        systemd: bool,
+        check: bool,
+    },
     CheckConfig(PathBuf),
     CustomerConfig(PathBuf),
     LegacyDevelopment(Arguments),
@@ -31,6 +37,27 @@ impl Invocation {
     fn parse(mut arguments: Arguments) -> Result<Self, BoxError> {
         let config = arguments.optional("--config")?;
         let check_config = arguments.optional("--check-config")?;
+        if let Some(directory) = arguments.optional("--mission-dir")? {
+            let systemd = match arguments.optional("--mission-provider")?.as_deref() {
+                None | Some("plain") => false,
+                Some("systemd-creds") => true,
+                Some(_) => return Err("--mission-provider must be plain or systemd-creds".into()),
+            };
+            let check = check_config.is_some();
+            if config.is_some() && check {
+                return Err("--config cannot be combined with --check-config".into());
+            }
+            let config = config
+                .or(check_config)
+                .ok_or("--mission-dir requires --config or --check-config")?;
+            arguments.finish()?;
+            return Ok(Self::DirectoryConfig {
+                config: config.into(),
+                directory: directory.into(),
+                systemd,
+                check,
+            });
+        }
         match (config, check_config) {
             (Some(_), Some(_)) => Err("--config cannot be combined with --check-config".into()),
             (Some(path), None) => {
@@ -75,6 +102,37 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<Option<AgentExit>, BoxError> {
     match Invocation::parse(Arguments::new(env::args().skip(1)))? {
+        Invocation::DirectoryConfig {
+            config,
+            directory,
+            systemd,
+            check,
+        } => {
+            let (config, token, source) = if systemd {
+                let (config, paths) = load_and_validate_config(&config)?.into_parts();
+                let token = paths.client_token_file().to_path_buf();
+                (
+                    config,
+                    token,
+                    aster_agent::mission_directory::MissionDirectory::systemd(directory, paths),
+                )
+            } else {
+                let (config, token) =
+                    aster_agent::config::load_and_validate_directory_config(&config)?;
+                (
+                    config,
+                    token,
+                    aster_agent::mission_directory::MissionDirectory::plain(directory),
+                )
+            };
+            if check {
+                return Ok(None);
+            }
+            Ok(Some(
+                aster_agent::mission_directory::run(config, token, source, translated_signals()?)
+                    .await?,
+            ))
+        }
         Invocation::CheckConfig(path) => {
             check_config(&path)?;
             Ok(None)
@@ -322,6 +380,8 @@ fn apply_nearby_cli(
 const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
+  aster-agent --config FILE --mission-dir DIR [--mission-provider plain|systemd-creds]
+  aster-agent --check-config FILE [--mission-dir DIR] [--mission-provider plain|systemd-creds]
   aster-agent --state DIR --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
     --client-token-file FILE \
@@ -332,6 +392,15 @@ Usage:
     [--state-interest TOPIC@SCOPE ...] \
     [--record-interest TOPIC@SCOPE ...] \
     [--sync-ms N]
+
+Directory mode selects one *.bundle file, or keeps the API running with no
+mission when the directory is empty. Plain files must be owner-only. SIGHUP
+refreshes the mission and API token. Remove and reload before adding a different
+mission; old mission databases remain on disk. Other files are ignored. Invalid,
+unreadable, or multiple bundles preserve the active mission and report an error.
+The default directory provider is plain. systemd-creds requires a build with
+systemd-provider and retains its credential reference and load-ID checks.
+Restart the systemd service to apply encrypted credential changes.
 
 The plaintext application listener is restricted to loopback and every RPC
 requires an owner-provisioned bearer token from an owner-only regular file.

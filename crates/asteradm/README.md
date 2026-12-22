@@ -8,6 +8,11 @@
   - `init` — create node identity keys and an API token.
 - `mission` — manage a mission authority.
   - `init` — generate and encrypt the mission root secret and initialize issuance records.
+  - `install --store=systemd-creds` — pass a bundle from stdin to the existing
+    `aster-credential-admin install` command. Requires `--operation` and
+    `--load-operation`, the installed helper, and root privileges. This wrapper
+    does not change agent configuration or restart the service. See
+    [mission directories](../../docs/reference/mission-directories.md).
 
 ## Build
 

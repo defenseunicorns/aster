@@ -104,9 +104,9 @@ fn systemd_binary_accepts_only_schema_v1_and_has_no_compose_contract() {
 }
 
 #[test]
-fn systemd_binary_has_no_runtime_provider_selector() {
-    // Break caught: a CLI or environment selector could switch the packaged
-    // binary away from its statically linked provider.
+fn systemd_binary_rejects_compose_provider_selector() {
+    // Directory providers are explicit; they do not enable the separate
+    // Compose provider through a CLI or environment override.
     let fixture = BinaryFixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
         .args(["--provider", "compose", "--config"])

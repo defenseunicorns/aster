@@ -234,6 +234,24 @@ pub struct ValidatedRuntimeConfig {
 }
 
 impl ValidatedRuntimeConfig {
+    #[cfg(feature = "server")]
+    pub(crate) fn directory_node(
+        &self,
+        mission: aster_node::mission::UnprotectedReferenceMission,
+    ) -> aster_node::NodeConfig {
+        let authority = aster_node::format_node_id(mission.mission_authority_id());
+        aster_node::NodeConfig {
+            state: self.state.join("missions").join(authority),
+            bind: self.mesh_bind,
+            mission,
+            peers: self.peers.clone(),
+            mutable_interests: self.mutable_interests.clone(),
+            sync_interval: self.sync_interval,
+            run_for: None,
+            application: aster_node::NodeApplication::Relay,
+        }
+    }
+
     pub fn node_options(&self) -> NodeConfigOptions {
         NodeConfigOptions::new(self.mesh_bind, self.sync_interval)
             .with_peers(self.peers.clone())
@@ -590,6 +608,26 @@ pub fn load_and_validate_config(path: &Path) -> Result<ValidatedSystemdAgentConf
     let raw: RawAgentConfig<RawSystemdCredentials> =
         serde_json::from_slice(&bytes).map_err(classify_json_error)?;
     validate_systemd(raw)
+}
+
+/// Validates the schema-v1 configuration for a plain mission directory.
+pub fn load_and_validate_directory_config(
+    path: &Path,
+) -> Result<(ValidatedRuntimeConfig, PathBuf), ConfigError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DirectoryCredentials {
+        client_token_file: PathBuf,
+    }
+    let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    let raw: RawAgentConfig<DirectoryCredentials> =
+        serde_json::from_slice(&bytes).map_err(classify_json_error)?;
+    if raw.schema_version != SYSTEMD_SCHEMA_VERSION {
+        return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
+    }
+    require_absolute(&raw.credentials.client_token_file)?;
+    let token = raw.credentials.client_token_file.clone();
+    Ok((validate_runtime(raw)?, token))
 }
 
 pub fn load_and_validate_compose_config(

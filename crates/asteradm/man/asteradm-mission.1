@@ -42,6 +42,22 @@ Encryption uses the system host key.
 Recovery requires this key and the original machine ID.
 A backup of the authority directory alone is insufficient.
 .RE
+.PP
+.B install --store=systemd-creds --operation ID --load-operation ID
+.RS 4
+Read a bundle from stdin and invoke the existing
+.B aster-credential-admin install
+command. Both IDs must use its 64-hexadecimal-character format. The helper must
+be on the administrator's command search path. Its root checks, encryption,
+protected store, and operation ledger remain in effect.
+.PP
+This command passes through installer output and does not support
+.BR --json .
+It does not update agent configuration or restart the service. Set the agent's
+reference path and load ID to the installed values, then restart the service.
+SIGHUP cannot update systemd's credential mount. Rotation and removal remain
+available through aster-credential-admin.
+.RE
 .SH SEE ALSO
 .BR asteradm (1),
 .BR systemd-creds (1)

@@ -57,6 +57,24 @@ fn run() -> Result<(), (u8, String)> {
         args::Command::BlobStatusHelp => return write_output(blob_status::HELP),
         args::Command::QueryHelp => return write_output(query::HELP),
         args::Command::SubscribeHelp => return write_output(subscribe::HELP),
+        args::Command::MissionHelp => {
+            return write_output(
+                "Usage: asterctl [OPTIONS] mission list
+
+List the loaded mission and its node identity.
+Global options: see asterctl --help.
+",
+            );
+        }
+        args::Command::MissionList(options) => {
+            let rpc = RpcContext::new(options)?;
+            let response = rpc
+                .runtime
+                .block_on(client::status(rpc.address, &rpc.token, rpc.timeout))
+                .map_err(|e| (1, e))?;
+            output::missions(&response, rpc.json)
+                .map_err(|_| (1, "cannot format mission list".into()))?
+        }
         args::Command::Status(options) => {
             let rpc = RpcContext::new(options)?;
             let response = rpc

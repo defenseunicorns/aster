@@ -27,8 +27,24 @@ pub(crate) enum Command {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum MissionStore {
+    SystemdCreds,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum MissionCommand {
+    /// Install a bundle from stdin through the existing systemd credential installer.
+    Install {
+        #[arg(long, value_enum)]
+        store: MissionStore,
+        /// Existing installer operation ID (64 hexadecimal characters).
+        #[arg(long)]
+        operation: String,
+        /// Existing load operation ID; also set this in the agent configuration.
+        #[arg(long)]
+        load_operation: String,
+    },
     /// Create an encrypted mission seed and initial issuance state.
     Init {
         /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.

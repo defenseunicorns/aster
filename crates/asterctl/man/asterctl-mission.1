@@ -1,0 +1,29 @@
+.TH ASTERCTL-MISSION 1 "" "Aster" "User Commands"
+.SH NAME
+asterctl-mission \- list loaded missions
+.SH SYNOPSIS
+.SY asterctl
+.RI [ OPTIONS ]
+.B mission list
+.YS
+.SH DESCRIPTION
+Read the loaded mission through the existing authenticated status API.
+The result contains zero or one mission. This command does not list files in
+the mission directory or read provisioning material.
+.PP
+Use the same endpoint and bearer-token options as other asterctl commands.
+With
+.BR --json ,
+the result is an array of objects with Base64
+.B mission_authority
+and
+.B identity
+fields. An agent with no mission returns an empty array. Text output is empty
+when no mission is loaded.
+.SH EXAMPLES
+.nf
+asterctl --token-file ./client.token mission list
+asterctl --token-file ./client.token --json mission list
+.fi
+.SH SEE ALSO
+.BR asterctl (1)

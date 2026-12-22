@@ -10,7 +10,37 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
-    let MissionCommand::Init { authority } = command;
+    let authority = match command {
+        MissionCommand::Init { authority } => authority,
+        MissionCommand::Install {
+            store: crate::cli::MissionStore::SystemdCreds,
+            operation,
+            load_operation,
+        } => {
+            if json {
+                return Err(
+                    "mission install does not support --json; installer output is passed through"
+                        .into(),
+                );
+            }
+            let status = Command::new("aster-credential-admin")
+                .args([
+                    "install",
+                    "--operation",
+                    &operation,
+                    "--load-operation",
+                    &load_operation,
+                ])
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()?;
+            if !status.success() {
+                return Err("systemd credential installation failed".into());
+            }
+            return Ok(String::new());
+        }
+    };
     let path = match authority {
         Some(path) => path,
         None => default_authority()?,

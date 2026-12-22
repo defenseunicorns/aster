@@ -1009,6 +1009,23 @@ fn compose_runtime_config<L>(
 where
     L: ProvisioningSecretLoader + ?Sized,
 {
+    let node = open_node_config(config, credentials, loader)
+        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
+    compose_node_runtime_config(config, node, _generation_options)
+}
+
+pub(crate) fn compose_directory_runtime_config(
+    config: &ValidatedRuntimeConfig,
+    node: NodeConfig,
+) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError> {
+    compose_node_runtime_config(config, node, &mut GenerationOptions::default())
+}
+
+fn compose_node_runtime_config(
+    config: &ValidatedRuntimeConfig,
+    node: NodeConfig,
+    _generation_options: &mut GenerationOptions,
+) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError> {
     let NodeConfig {
         state,
         bind,
@@ -1018,8 +1035,7 @@ where
         sync_interval,
         run_for,
         application,
-    } = open_node_config(config, credentials, loader)
-        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
+    } = node;
     let node = TransportNeutralNodeConfig {
         state: state.clone(),
         mission,

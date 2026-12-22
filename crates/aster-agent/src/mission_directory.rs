@@ -1,0 +1,378 @@
+//! Single-mission directory reconciliation.
+
+use aster_node::mission::UnprotectedReferenceMission;
+use std::path::Path;
+
+/// The operator-selected source of decrypted mission bundles.
+pub struct MissionDirectory {
+    path: std::path::PathBuf,
+    #[cfg(feature = "systemd-provider")]
+    systemd: Option<crate::config::CredentialPaths>,
+}
+
+impl MissionDirectory {
+    pub fn plain(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            #[cfg(feature = "systemd-provider")]
+            systemd: None,
+        }
+    }
+
+    #[cfg(feature = "systemd-provider")]
+    pub fn systemd(path: std::path::PathBuf, credentials: crate::config::CredentialPaths) -> Self {
+        Self {
+            path,
+            systemd: Some(credentials),
+        }
+    }
+
+    fn load(&self) -> Result<Option<Candidate>, &'static str> {
+        #[cfg(feature = "systemd-provider")]
+        if let Some(paths) = &self.systemd {
+            if std::env::var_os("CREDENTIALS_DIRECTORY").as_deref() != Some(self.path.as_os_str()) {
+                return Err("mission directory does not match the systemd credential directory");
+            }
+            let mut loader = aster_systemd_credentials::SystemdCredentialLoader::from_environment()
+                .map_err(|_| "systemd credential directory is unavailable")?;
+            let Some(path) = bundle_path(&self.path)? else {
+                return Ok(None);
+            };
+            if path.file_name()
+                != Some(std::ffi::OsStr::new(
+                    aster_systemd_credentials::CREDENTIAL_NAME,
+                ))
+            {
+                return Err("systemd mission credential has an unexpected name");
+            }
+            let reference =
+                crate::credentials::load_mission_reference(paths.mission_secret_ref_file())
+                    .map_err(|_| "mission reference is invalid or unreadable")?;
+            let receipt = aster_mesh::load_provisioning_secret(
+                paths.mission_load_id(),
+                &reference,
+                &mut loader,
+            )
+            .map_err(|_| "systemd mission credential was rejected")?;
+            let bytes = zeroize::Zeroizing::new(receipt.plaintext().expose().to_vec());
+            let mission = UnprotectedReferenceMission::from_bytes(bytes.to_vec())
+                .map_err(|_| "mission bundle is invalid")?;
+            return Ok(Some(Candidate {
+                mission,
+                bytes,
+                receipt: Some(receipt),
+            }));
+        }
+        load_plain(&self.path)
+    }
+}
+
+// Transfers an already validated provider receipt through the node's existing
+// reference/load-ID checks without reopening or weakening the provider.
+struct RetainedReceipt(Option<aster_mesh::ProvisioningLoadReceipt>);
+impl aster_mesh::ProvisioningSecretLoader for RetainedReceipt {
+    fn load(
+        &mut self,
+        operation: aster_mesh::ProvisioningLoadId,
+        reference: &aster_mesh::ProvisioningSecretRef,
+    ) -> Result<aster_mesh::ProvisioningLoadReceipt, aster_mesh::ProvisioningSecretStoreError> {
+        let receipt = self
+            .0
+            .take()
+            .ok_or(aster_mesh::ProvisioningSecretStoreError::OperationConflict)?;
+        if receipt.operation() != operation || receipt.secret_ref() != reference {
+            return Err(aster_mesh::ProvisioningSecretStoreError::Rejected);
+        }
+        Ok(receipt)
+    }
+}
+
+struct Candidate {
+    mission: UnprotectedReferenceMission,
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    receipt: Option<aster_mesh::ProvisioningLoadReceipt>,
+}
+
+fn load_plain(directory: &Path) -> Result<Option<Candidate>, &'static str> {
+    let selected = bundle_path(directory)?;
+    selected
+        .map(|path| {
+            let bytes = crate::credentials::read_mission_bundle(&path)
+                .map_err(|_| "mission bundle is invalid or unreadable")?;
+            let mission = UnprotectedReferenceMission::from_bytes(bytes.to_vec())
+                .map_err(|_| "mission bundle is invalid or unreadable")?;
+            Ok(Candidate {
+                mission,
+                bytes,
+                receipt: None,
+            })
+        })
+        .transpose()
+}
+
+fn bundle_path(directory: &Path) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let mut selected = None;
+    for entry in std::fs::read_dir(directory).map_err(|_| "mission directory cannot be read")? {
+        let entry = entry.map_err(|_| "mission directory cannot be read")?;
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "bundle")
+        {
+            if selected.is_some() {
+                return Err("mission directory contains multiple bundles");
+            }
+            selected = Some(entry.path());
+        }
+    }
+    Ok(selected)
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+fn empty_service() -> connectrpc::ConnectRpcService<connectrpc::Router> {
+    crate::event_service::configured_service(connectrpc::Router::new().route(
+        crate::api::ASTER_APPLICATION_SERVICE_SERVICE_NAME,
+        "GetStatus",
+        connectrpc::handler_fn(|_, _: crate::api::GetStatusRequest| async {
+            Ok(connectrpc::Response::new(
+                crate::api::GetStatusResponse::default(),
+            ))
+        }),
+    ))
+}
+
+type ServiceSlot =
+    std::sync::Arc<std::sync::RwLock<connectrpc::ConnectRpcService<connectrpc::Router>>>;
+
+struct ActiveMission {
+    runtime: aster_transport_startup::RunningAsterRuntime,
+    progress: crate::blob_progress::RunningBlobProgress,
+    stream_stop: tokio::sync::watch::Sender<bool>,
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+}
+
+impl ActiveMission {
+    async fn stop(self) -> Result<(), BoxError> {
+        self.stream_stop.send_replace(true);
+        self.progress.shutdown().await;
+        self.runtime
+            .shutdown()
+            .await
+            .map_err(|_| "mission shutdown failed".into())
+    }
+}
+
+async fn start_mission(
+    config: &crate::config::ValidatedRuntimeConfig,
+    candidate: Candidate,
+    slot: &ServiceSlot,
+) -> Result<ActiveMission, BoxError> {
+    // Never silently replace the legacy root store with a new empty store.
+    if config.state().join("mesh.redb").try_exists()? {
+        return Err(
+            "legacy database exists at state.directory; migrate state before using directory mode"
+                .into(),
+        );
+    }
+    let mut node = config.directory_node(candidate.mission);
+    if let Some(receipt) = candidate.receipt {
+        let operation = receipt.operation();
+        let reference = receipt.secret_ref().clone();
+        node = aster_node::NodeConfig::open_secret_ref(
+            &node.state,
+            &reference,
+            operation,
+            config.node_options(),
+            &mut RetainedReceipt(Some(receipt)),
+        )?;
+    }
+    let (runtime_config, forwarding) =
+        crate::runtime::compose_directory_runtime_config(config, node)?;
+    let runtime =
+        aster_transport_startup::start_aster_runtime_with_forwarding(runtime_config, forwarding)
+            .await
+            .map_err(|_| "mission startup failed")?;
+    let progress = crate::blob_progress::spawn_progress(
+        runtime.node().selected_events(),
+        runtime.node().selected_blobs(),
+        config.blob_progress(),
+    );
+    let (stream_stop, stopped) = tokio::sync::watch::channel(false);
+    let service = crate::event_service::application_service_with_blobs_and_progress(
+        runtime.node().selected_events(),
+        runtime.node().selected_blobs(),
+        runtime.node().state_root().to_path_buf(),
+        config.emission_policy(),
+        None,
+        stopped,
+        Some(progress.handle()),
+    );
+    let service = match service {
+        Ok(service) => service,
+        Err(_) => {
+            progress.shutdown().await;
+            let _ = runtime.shutdown().await;
+            return Err("mission API startup failed".into());
+        }
+    };
+    *slot
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = service;
+    Ok(ActiveMission {
+        runtime,
+        progress,
+        stream_stop,
+        bytes: candidate.bytes,
+    })
+}
+
+pub async fn run(
+    config: crate::config::ValidatedRuntimeConfig,
+    token_path: std::path::PathBuf,
+    source: MissionDirectory,
+    mut signals: tokio::sync::mpsc::Receiver<crate::runtime::AgentSignal>,
+) -> Result<crate::runtime::AgentExit, BoxError> {
+    use crate::{
+        credentials::{ClientToken, ReloadableClientToken},
+        lifecycle::{LifecycleState, ServiceStatus},
+        runtime::{AgentExit, AgentSignal},
+        server::{BoundAgent, ServerStop},
+    };
+    let initial = source.load()?;
+    let token = ReloadableClientToken::new(ClientToken::load(&token_path)?);
+    let status = ServiceStatus::starting();
+    let application = BoundAgent::bind(config.application()).await?;
+    let health = crate::health::BoundHealth::bind(config.health()).await?;
+    let (stop, stopped) = tokio::sync::watch::channel(ServerStop::Run);
+    let (health_stop, health_stopped) = tokio::sync::watch::channel(false);
+    status.transition(LifecycleState::Ready)?;
+    let service = std::sync::Arc::new(std::sync::RwLock::new(empty_service()));
+    let mut active = None;
+    if let Some(candidate) = initial {
+        active = Some(start_mission(&config, candidate, &service).await?);
+    }
+    let mut server = tokio::spawn(application.serve_replaceable(
+        empty_service(),
+        Some(service.clone()),
+        token.clone(),
+        status.clone(),
+        *config.limits(),
+        stopped,
+    ));
+    let mut health_task = tokio::spawn(health.serve(status.clone(), health_stopped));
+    let mut result = loop {
+        tokio::select! {
+            signal = signals.recv() => match signal {
+                Some(AgentSignal::Hangup) => {
+                    match source.load() {
+                        Ok(Some(candidate)) if active.is_none() => match start_mission(&config, candidate, &service).await {
+                            Ok(mission) => active = Some(mission),
+                            Err(_) => eprintln!("ERROR mission could not start"),
+                        },
+                        Ok(None) => {
+                            if let Some(mission) = active.take() {
+                                *service.write().unwrap_or_else(std::sync::PoisonError::into_inner) = empty_service();
+                                if mission.stop().await.is_err() {
+                                    break AgentExit::Failed(crate::lifecycle::FailureReason::Shutdown);
+                                }
+                            }
+                        },
+                        Ok(Some(candidate)) => {
+                            if active.as_ref().is_some_and(|mission| mission.bytes.as_slice() != candidate.bytes.as_slice()) {
+                                eprintln!("ERROR active mission replacement requires removal and reload first");
+                            }
+                        },
+                        Err(error) => eprintln!("ERROR {error}"),
+                    }
+                    if token.reload_from(&token_path).is_err() { eprintln!("ERROR API token reload failed"); }
+                }
+                Some(AgentSignal::Terminate) => break AgentExit::Clean,
+                None => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
+            },
+            _ = async {
+                match active.as_mut() {
+                    Some(mission) => { mission.runtime.wait_for_software_fault().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
+            _ = &mut server => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
+            _ = &mut health_task => break AgentExit::Failed(crate::lifecycle::FailureReason::Runtime),
+        }
+    };
+    status.transition(LifecycleState::Draining)?;
+    stop.send_replace(ServerStop::Drain);
+    let deadline = tokio::time::sleep(config.limits().shutdown_grace());
+    tokio::pin!(deadline);
+    while !server.is_finished() {
+        tokio::select! {
+            _ = &mut server => break,
+            _ = &mut deadline => {
+                stop.send_replace(ServerStop::Force);
+                result = AgentExit::Forced;
+                break;
+            }
+            signal = signals.recv() => match signal {
+                Some(AgentSignal::Hangup) => (),
+                _ => {
+                    stop.send_replace(ServerStop::Force);
+                    result = AgentExit::Forced;
+                    break;
+                }
+            }
+        }
+    }
+    if !server.is_finished() {
+        let _ = server.await;
+    }
+    if let Some(active) = active
+        && active.stop().await.is_err()
+    {
+        result = AgentExit::Failed(crate::lifecycle::FailureReason::Shutdown);
+    }
+    health_stop.send_replace(true);
+    if !health_task.is_finished() {
+        let _ = health_task.await;
+    }
+    status.transition(LifecycleState::Stopped)?;
+    Ok(result)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn loads_issued_bundle_and_ignores_other_credentials() {
+        let root =
+            std::env::temp_dir().join(format!("aster-mission-directory-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            fs::write(root.join("api-token"), b"unrelated").unwrap();
+            fs::write(
+                root.join("member.bundle"),
+                include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle"),
+            )
+            .unwrap();
+            fs::set_permissions(
+                root.join("member.bundle"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            assert!(load_plain(&root).unwrap().is_some());
+            fs::remove_file(root.join("member.bundle")).unwrap();
+            assert!(load_plain(&root).unwrap().is_none());
+            fs::create_dir(root.join("directory.bundle")).unwrap();
+            assert!(load_plain(&root).is_err());
+            fs::remove_dir(root.join("directory.bundle")).unwrap();
+            std::os::unix::fs::symlink(root.join("api-token"), root.join("symlink.bundle"))
+                .unwrap();
+            assert!(load_plain(&root).is_err());
+            fs::remove_file(root.join("symlink.bundle")).unwrap();
+            assert!(load_plain(&root.join("missing")).is_err());
+        });
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap();
+    }
+}
