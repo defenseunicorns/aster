@@ -3802,15 +3802,15 @@ mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([seed; 32]).expect("provisioner");
         let publisher = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let other = provisioner
-            .issue_node(3, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("other publisher");
         let reader = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let root = TestRoot::new(label);

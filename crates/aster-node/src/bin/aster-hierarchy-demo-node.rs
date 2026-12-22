@@ -422,28 +422,25 @@ fn provision(root: &Path) -> DemoResult<()> {
     let mut provisioner = ReferenceProvisioner::from_seed([0x91; 32])?;
 
     let authority_bundle =
-        provisioner.issue_control_authority(1, &[alpha.clone(), parent.clone(), bravo.clone()])?;
+        provisioner.issue_control_authority(&[alpha.clone(), parent.clone(), bravo.clone()])?;
     let mut authority = ReferenceEnvelopeSealer::open(authority_bundle)?;
 
-    let publisher_bundle = provisioner.issue_node(2, &[member(ALPHA_SCOPE, 1, &topics)?])?;
+    let publisher_bundle = provisioner.issue_node(&[member(ALPHA_SCOPE, 1, &topics)?])?;
     let publisher_bytes = publisher_bundle.to_bytes()?;
 
-    let first_bridge_bundle = provisioner.issue_node(3, &[alpha.clone(), parent.clone()])?;
+    let first_bridge_bundle = provisioner.issue_node(&[alpha.clone(), parent.clone()])?;
     let first_bridge_bytes = first_bridge_bundle.to_bytes()?;
     let first_bridge = ReferenceEnvelopeSealer::open(first_bridge_bundle)?;
 
     let second_bridge_bundle =
-        provisioner.issue_node(4, &[alpha.clone(), parent.clone(), bravo.clone()])?;
+        provisioner.issue_node(&[alpha.clone(), parent.clone(), bravo.clone()])?;
     let second_bridge_bytes = second_bridge_bundle.to_bytes()?;
     let second_bridge = ReferenceEnvelopeSealer::open(second_bridge_bundle)?;
 
-    let consumer_bundle = provisioner.issue_node(
-        5,
-        &[
-            member(BRAVO_SCOPE, 3, &topics)?,
-            content_only(ALPHA_SCOPE, 1, &topics)?,
-        ],
-    )?;
+    let consumer_bundle = provisioner.issue_node(&[
+        member(BRAVO_SCOPE, 3, &topics)?,
+        content_only(ALPHA_SCOPE, 1, &topics)?,
+    ])?;
     let consumer_bytes = consumer_bundle.to_bytes()?;
 
     let enrollment_one = SelectedEventBridgeAdapter::create_enrollment(
@@ -481,7 +478,7 @@ fn provision(root: &Path) -> DemoResult<()> {
     )?;
 
     let mut outsider_provisioner = ReferenceProvisioner::from_seed([0xd2; 32])?;
-    let outsider_bundle = outsider_provisioner.issue_node(1, &[relay(PARENT_SCOPE, 2)?])?;
+    let outsider_bundle = outsider_provisioner.issue_node(&[relay(PARENT_SCOPE, 2)?])?;
     let outsider_bytes = outsider_bundle.to_bytes()?;
 
     write_owner_only(&root.join("publisher").join(MISSION_FILE), &publisher_bytes)?;
@@ -622,43 +619,30 @@ fn provision_scale(root: &Path, publishers_per_leaf: u8) -> DemoResult<()> {
     authority_accesses.push(root_access.clone());
 
     let mut provisioner = ReferenceProvisioner::from_seed([0xa6; 32])?;
-    let authority_bundle = provisioner.issue_control_authority(1, &authority_accesses)?;
+    let authority_bundle = provisioner.issue_control_authority(&authority_accesses)?;
     let mut authority = ReferenceEnvelopeSealer::open(authority_bundle)?;
-    let mut next_serial = 2u64;
 
     let mut publisher_missions = Vec::with_capacity(scale_publisher_count(publishers_per_leaf));
     for publisher_index in 0..scale_publisher_count(publishers_per_leaf) {
         let leaf_index = u8::try_from(publisher_index)? / publishers_per_leaf;
-        let bundle = provisioner.issue_node(
-            next_serial,
-            &[member(
-                &scale_leaf_scope(leaf_index),
-                scale_leaf_epoch(leaf_index),
-                &topics,
-            )?],
-        )?;
+        let bundle = provisioner.issue_node(&[member(
+            &scale_leaf_scope(leaf_index),
+            scale_leaf_epoch(leaf_index),
+            &topics,
+        )?])?;
         publisher_missions.push((format!("p{publisher_index:03}"), bundle.to_bytes()?));
-        next_serial = next_serial
-            .checked_add(1)
-            .ok_or("scale node serial exhausted")?;
     }
 
     let mut leaf_bridges = Vec::with_capacity(usize::from(SCALE_LEAF_COUNT));
     for leaf_index in 0..SCALE_LEAF_COUNT {
         let regional_index = scale_region_for_leaf(leaf_index);
-        let bundle = provisioner.issue_node(
-            next_serial,
-            &[
-                leaf_accesses[usize::from(leaf_index)].clone(),
-                regional_accesses[usize::from(regional_index)].clone(),
-            ],
-        )?;
+        let bundle = provisioner.issue_node(&[
+            leaf_accesses[usize::from(leaf_index)].clone(),
+            regional_accesses[usize::from(regional_index)].clone(),
+        ])?;
         let bytes = bundle.to_bytes()?;
         let sealer = ReferenceEnvelopeSealer::open(bundle)?;
         leaf_bridges.push((format!("l{leaf_index:02}"), bytes, sealer));
-        next_serial = next_serial
-            .checked_add(1)
-            .ok_or("scale node serial exhausted")?;
     }
 
     let mut regional_bridges = Vec::with_capacity(usize::from(SCALE_REGIONAL_COUNT));
@@ -669,13 +653,10 @@ fn provision_scale(root: &Path, publishers_per_leaf: u8) -> DemoResult<()> {
             .collect::<Vec<_>>();
         accesses.push(regional_accesses[usize::from(regional_index)].clone());
         accesses.push(root_access.clone());
-        let bundle = provisioner.issue_node(next_serial, &accesses)?;
+        let bundle = provisioner.issue_node(&accesses)?;
         let bytes = bundle.to_bytes()?;
         let sealer = ReferenceEnvelopeSealer::open(bundle)?;
         regional_bridges.push((format!("r{regional_index:02}"), bytes, sealer));
-        next_serial = next_serial
-            .checked_add(1)
-            .ok_or("scale node serial exhausted")?;
     }
 
     let mut root_accesses = vec![member(SCALE_ROOT_SCOPE, scale_root_epoch(), &topics)?];
@@ -686,12 +667,12 @@ fn provision_scale(root: &Path, publishers_per_leaf: u8) -> DemoResult<()> {
             &topics,
         )?);
     }
-    let root_bundle = provisioner.issue_node(next_serial, &root_accesses)?;
+    let root_bundle = provisioner.issue_node(&root_accesses)?;
     let root_bytes = root_bundle.to_bytes()?;
 
     let mut outsider_provisioner = ReferenceProvisioner::from_seed([0xe7; 32])?;
     let outsider_bundle =
-        outsider_provisioner.issue_node(1, &[relay(SCALE_ROOT_SCOPE, scale_root_epoch())?])?;
+        outsider_provisioner.issue_node(&[relay(SCALE_ROOT_SCOPE, scale_root_epoch())?])?;
     let outsider_bytes = outsider_bundle.to_bytes()?;
 
     let policy = SelectedBridgeAuthorizationPolicy::new(
