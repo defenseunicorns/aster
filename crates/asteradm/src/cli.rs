@@ -13,7 +13,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Manage the local mission authority.
+    /// Manage mission secrets and install node bundles.
     #[command(disable_help_subcommand = true)]
     Mission {
         #[command(subcommand)]
@@ -34,16 +34,14 @@ pub(crate) enum MissionStore {
 
 #[derive(Subcommand)]
 pub(crate) enum MissionCommand {
-    /// Install a bundle from stdin through the existing systemd credential installer.
+    /// Encrypt a bundle from stdin for the systemd service. Requires root.
+    /// Existing output files are not replaced.
     Install {
         #[arg(long, value_enum)]
         store: MissionStore,
-        /// Existing installer operation ID (64 hexadecimal characters).
-        #[arg(long)]
-        operation: String,
-        /// Existing load operation ID; also set this in the agent configuration.
-        #[arg(long)]
-        load_operation: String,
+        /// Encrypted output file. Defaults to /etc/credstore.encrypted/aster-provisioning.bundle.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
     },
     /// Create an encrypted mission seed and initial issuance state.
     Init {

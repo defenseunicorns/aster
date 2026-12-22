@@ -11,11 +11,13 @@ User=aster
 Group=aster
 UMask=0077
 WorkingDirectory=/var/lib/aster-agent
-ExecStartPre=/usr/bin/aster-agent --check-config /etc/aster/agent.json --mission-dir ${CREDENTIALS_DIRECTORY} --mission-provider systemd-creds
-ExecStart=/usr/bin/aster-agent --config /etc/aster/agent.json --mission-dir ${CREDENTIALS_DIRECTORY} --mission-provider systemd-creds
+ExecStartPre=/usr/bin/aster-agent --check-config /etc/aster/agent.json --mission-dir ${CREDENTIALS_DIRECTORY}
+ExecStart=/usr/bin/aster-agent --config /etc/aster/agent.json --mission-dir ${CREDENTIALS_DIRECTORY}
 ExecReload=/bin/kill -HUP $MAINPID
 StandardOutput=journal
-LoadCredentialEncrypted=aster-provisioning.bundle:/etc/aster/provisioning/active/credential.cred
+# Keep the directory present even when no mission credential is installed.
+SetCredential=aster-mission-directory:1
+LoadCredentialEncrypted=aster-provisioning.bundle
 LoadCredentialEncrypted=aster-btle-roster
 StateDirectory=aster-agent
 StateDirectoryMode=0700

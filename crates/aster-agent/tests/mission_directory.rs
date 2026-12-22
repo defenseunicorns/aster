@@ -318,7 +318,7 @@ mod recovery {
                 &fixture.root.join("agent.json"),
             )
             .unwrap();
-            let source = MissionDirectory::plain(fixture.root.join("missions"));
+            let source = MissionDirectory::new(fixture.root.join("missions"));
             let (signals, receiver) = tokio::sync::mpsc::channel(4);
             let (started, generations) = tokio::sync::mpsc::unbounded_channel();
             let task = tokio::spawn(run_with_runtime_observer(
@@ -558,33 +558,6 @@ fn single_mission_directory_reconciles_and_preserves_state() {
     fixture.start();
     fixture.expect_failure();
     fs::create_dir(fixture.root.join("missions")).unwrap();
-    #[cfg(feature = "systemd-provider")]
-    {
-        let mut config: serde_json::Value =
-            serde_json::from_slice(&fs::read(fixture.root.join("agent.json")).unwrap()).unwrap();
-        config["credentials"]["mission_secret_ref_file"] =
-            fixture.root.join("reference").to_str().unwrap().into();
-        config["credentials"]["mission_load_id"] = "00".repeat(32).into();
-        fs::write(
-            fixture.root.join("systemd.json"),
-            serde_json::to_vec(&config).unwrap(),
-        )
-        .unwrap();
-        fixture.child = Some(
-            Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-                .arg("--config")
-                .arg(fixture.root.join("systemd.json"))
-                .arg("--mission-dir")
-                .arg(fixture.root.join("missions"))
-                .args(["--mission-provider", "systemd-creds"])
-                .env("CREDENTIALS_DIRECTORY", fixture.root.join("missions"))
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap(),
-        );
-        fixture.expect_failure();
-    }
     let legacy_state = fixture.root.join("state");
     fs::create_dir(&legacy_state).unwrap();
     fs::write(

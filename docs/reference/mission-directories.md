@@ -11,21 +11,19 @@ From the repository root:
 ```sh
 cargo build --locked -p aster-agent --features systemd-provider --bin aster-agent
 cargo build --locked -p asterctl -p asteradm
-cargo build --locked -p aster-systemd-credentials --bin aster-credential-admin
 ```
 
-The binaries are in `target/debug`. This agent binary includes the
-`systemd-provider` feature and supports both directory providers. The separate
+The binaries are in `target/debug`. The agent reads raw bundles from the
+selected directory, including a systemd credential directory. The separate
 Compose binary keeps its existing schema and provider.
 
 ## Plain directory
 
-The plain provider reads raw bundle bytes from an operator-managed disk
-directory. This is an explicit choice to keep decrypted provisioning material
-on disk. Protect the directory and files with the same care as other secrets.
+An operator-managed directory contains decrypted bundle files on disk.
+Protect the directory and files with the same care as other secrets.
 
-Use schema v1. Its `credentials` object contains only `client_token_file` in
-plain-directory mode. For example:
+Use schema v1. In directory mode, the `credentials` object contains only
+`client_token_file`. For example:
 
 ```json
 {
@@ -62,7 +60,6 @@ aster-agent --config ./agent-directory.json --mission-dir /path/to/missions
 ```
 
 `--check-config` checks the configuration, not the directory contents or token.
-`--mission-provider plain` is optional; plain is the default for directory mode.
 All existing transport and storage settings still apply.
 
 Only filenames ending in `.bundle` are mission candidates. Other files, such
@@ -127,48 +124,41 @@ directory; no automatic migration or deletion is performed.
 
 ## systemd credential store
 
-The package service passes `${CREDENTIALS_DIRECTORY}` to `--mission-dir` and
-selects `--mission-provider systemd-creds`. Keep the existing schema-v1
-`mission_secret_ref_file` and `mission_load_id` fields in this mode.
+The package service passes `${CREDENTIALS_DIRECTORY}` to `--mission-dir`.
+It uses the same configuration and raw bundle format as an operator-managed
+directory. systemd decrypts the installed file when the service starts.
 
-The existing installer is available through a small wrapper:
+Requires root, systemd 255 or later, and an existing systemd host key.
+The encrypted output directory must exist on ext4, be root-owned, and have
+mode `0700`. Prepare the directory and install an issued bundle:
 
 ```sh
-sudo asteradm mission install --store=systemd-creds \
-  --operation "$INSTALL_OPERATION_ID" \
-  --load-operation "$LOAD_OPERATION_ID" < member.bundle
+sudo install -d -m 0700 /etc/credstore.encrypted
+sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo systemctl restart aster-agent.service
 ```
 
-Both IDs use the existing installer's 64-hexadecimal-character format. Reuse
-an install operation ID only when retrying the same operation. The wrapper
-passes stdin and options to `aster-credential-admin install`; that executable
-must be on the administrator's command search path. It retains the installer's
-root checks, encryption, protected files, and operation ledger. It passes
-through installer output and does not support `--json`. It does not change the
-agent configuration or restart the service. Existing rotation, recovery, and
-removal operations remain in `aster-credential-admin`.
+The default output is `/etc/credstore.encrypted/aster-provisioning.bundle`,
+with mode `0600`. `--output PATH` selects another absolute output path.
+For a custom path, set `LoadCredentialEncrypted=aster-provisioning.bundle:PATH`
+in the service configuration. The command validates the input bundle and
+uses `systemd-creds encrypt --with-key=host` to encrypt its raw bytes.
+Recovery requires the system host key and the original machine ID.
 
-Set the configuration's load ID and reference path to the installed values,
-then restart the service. See the [systemd credential provider
-procedure](../../crates/aster-systemd-credentials/README.md) for the existing store setup and
-lifecycle commands.
+Installation refuses an existing output file. To replace a bundle, remove
+the encrypted output, install the replacement, and restart the service.
+To unload a mission, remove the encrypted output and restart the service.
+The installer does not restart the service. `--json` reports the output path.
 
-The installer keeps encrypted data at
-`/etc/aster/provisioning/active/credential.cred`. systemd decrypts it to
-`aster-provisioning.bundle` in the service's credential directory at startup.
-That file contains the existing provider envelope, not just raw bundle bytes.
-The directory adapter uses the existing loader to validate the read-only
-credential mount, metadata, reference, and load ID before reading its payload.
-Do not copy a raw bundle into a systemd credential file to bypass these checks.
-There is no fallback from the systemd provider to plain files.
+The packaged unit looks up `aster-provisioning.bundle` in systemd's encrypted
+credential search path. A missing credential is allowed. A non-secret marker
+keeps the credential directory available for empty startup. Remove any
+same-named credential from other systemd search locations before expecting
+an empty startup.
 
-Changes to encrypted credentials require a service restart. SIGHUP cannot
-refresh systemd's credential mount. The supplied unit still requires its
-explicitly configured encrypted credential file to exist. Empty-directory
-startup is available with the plain provider; a systemd deployment must supply
-a valid credential directory and adjust credential delivery deliberately if it
-needs to start without a mission. The agent never treats a missing directory
-as an empty one.
+Changes to encrypted credentials require a service restart. SIGHUP rereads
+the service's current credential files but cannot refresh systemd's snapshot.
+The agent never treats a missing directory as an empty one.
 
-The packaged service uses `Restart=on-failure` if the directory runner exits
-because cleanup could not be confirmed or a terminal startup failure occurs.
+The packaged service uses `Restart=on-failure` if cleanup cannot be confirmed
+or a terminal startup failure occurs.

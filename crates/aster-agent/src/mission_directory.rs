@@ -11,94 +11,24 @@ use std::path::Path;
 /// The operator-selected source of decrypted mission bundles.
 pub struct MissionDirectory {
     path: std::path::PathBuf,
-    #[cfg(feature = "systemd-provider")]
-    systemd: Option<crate::config::CredentialPaths>,
 }
 
 impl MissionDirectory {
-    pub fn plain(path: std::path::PathBuf) -> Self {
-        Self {
-            path,
-            #[cfg(feature = "systemd-provider")]
-            systemd: None,
-        }
-    }
-
-    #[cfg(feature = "systemd-provider")]
-    pub fn systemd(path: std::path::PathBuf, credentials: crate::config::CredentialPaths) -> Self {
-        Self {
-            path,
-            systemd: Some(credentials),
-        }
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
     }
 
     fn load(&self) -> Result<Option<Candidate>, &'static str> {
-        #[cfg(feature = "systemd-provider")]
-        if let Some(paths) = &self.systemd {
-            if std::env::var_os("CREDENTIALS_DIRECTORY").as_deref() != Some(self.path.as_os_str()) {
-                return Err("mission directory does not match the systemd credential directory");
-            }
-            let mut loader = aster_systemd_credentials::SystemdCredentialLoader::from_environment()
-                .map_err(|_| "systemd credential directory is unavailable")?;
-            let Some(path) = bundle_path(&self.path)? else {
-                return Ok(None);
-            };
-            if path.file_name()
-                != Some(std::ffi::OsStr::new(
-                    aster_systemd_credentials::CREDENTIAL_NAME,
-                ))
-            {
-                return Err("systemd mission credential has an unexpected name");
-            }
-            let reference =
-                crate::credentials::load_mission_reference(paths.mission_secret_ref_file())
-                    .map_err(|_| "mission reference is invalid or unreadable")?;
-            let receipt = aster_mesh::load_provisioning_secret(
-                paths.mission_load_id(),
-                &reference,
-                &mut loader,
-            )
-            .map_err(|_| "systemd mission credential was rejected")?;
-            let bytes = zeroize::Zeroizing::new(receipt.plaintext().expose().to_vec());
-            let mission = UnprotectedReferenceMission::from_bytes(bytes.to_vec())
-                .map_err(|_| "mission bundle is invalid")?;
-            return Ok(Some(Candidate {
-                mission,
-                bytes,
-                receipt: Some(receipt),
-            }));
-        }
-        load_plain(&self.path)
-    }
-}
-
-// Transfers an already validated provider receipt through the node's existing
-// reference/load-ID checks without reopening or weakening the provider.
-struct RetainedReceipt(Option<aster_mesh::ProvisioningLoadReceipt>);
-impl aster_mesh::ProvisioningSecretLoader for RetainedReceipt {
-    fn load(
-        &mut self,
-        operation: aster_mesh::ProvisioningLoadId,
-        reference: &aster_mesh::ProvisioningSecretRef,
-    ) -> Result<aster_mesh::ProvisioningLoadReceipt, aster_mesh::ProvisioningSecretStoreError> {
-        let receipt = self
-            .0
-            .take()
-            .ok_or(aster_mesh::ProvisioningSecretStoreError::OperationConflict)?;
-        if receipt.operation() != operation || receipt.secret_ref() != reference {
-            return Err(aster_mesh::ProvisioningSecretStoreError::Rejected);
-        }
-        Ok(receipt)
+        load_bundle(&self.path)
     }
 }
 
 struct Candidate {
     mission: UnprotectedReferenceMission,
     bytes: zeroize::Zeroizing<Vec<u8>>,
-    receipt: Option<aster_mesh::ProvisioningLoadReceipt>,
 }
 
-fn load_plain(directory: &Path) -> Result<Option<Candidate>, &'static str> {
+fn load_bundle(directory: &Path) -> Result<Option<Candidate>, &'static str> {
     let selected = bundle_path(directory)?;
     selected
         .map(|path| {
@@ -106,11 +36,7 @@ fn load_plain(directory: &Path) -> Result<Option<Candidate>, &'static str> {
                 .map_err(|_| "mission bundle is invalid or unreadable")?;
             let mission = UnprotectedReferenceMission::from_bytes(bytes.to_vec())
                 .map_err(|_| "mission bundle is invalid or unreadable")?;
-            Ok(Candidate {
-                mission,
-                bytes,
-                receipt: None,
-            })
+            Ok(Candidate { mission, bytes })
         })
         .transpose()
 }
@@ -186,19 +112,7 @@ async fn start_mission(
     {
         return Err(AgentRuntimeError::Lifecycle(FailureReason::Startup));
     }
-    let mut node = config.directory_node(candidate.mission);
-    if let Some(receipt) = candidate.receipt {
-        let operation = receipt.operation();
-        let reference = receipt.secret_ref().clone();
-        node = aster_node::NodeConfig::open_secret_ref(
-            &node.state,
-            &reference,
-            operation,
-            config.node_options(),
-            &mut RetainedReceipt(Some(receipt)),
-        )
-        .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
-    }
+    let node = config.directory_node(candidate.mission);
     let (runtime_config, forwarding) =
         crate::runtime::compose_directory_runtime_config(config, node)?;
     let Some(runtime) = runtime::start_runtime(runtime_config, forwarding, cancellation).await?
@@ -550,7 +464,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("aster-recovery-unload-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let source = MissionDirectory::plain(root.join("missions"));
+        let source = MissionDirectory::new(root.join("missions"));
         let result = std::panic::catch_unwind(|| {
             let (send, mut signals) = tokio::sync::mpsc::channel(4);
             // A missing source is not an operator-requested unload.
@@ -607,17 +521,23 @@ mod tests {
                 fs::Permissions::from_mode(0o600),
             )
             .unwrap();
-            assert!(load_plain(&root).unwrap().is_some());
+            assert!(load_bundle(&root).unwrap().is_some());
+            fs::set_permissions(
+                root.join("member.bundle"),
+                fs::Permissions::from_mode(0o400),
+            )
+            .unwrap();
+            assert!(load_bundle(&root).unwrap().is_some());
             fs::remove_file(root.join("member.bundle")).unwrap();
-            assert!(load_plain(&root).unwrap().is_none());
+            assert!(load_bundle(&root).unwrap().is_none());
             fs::create_dir(root.join("directory.bundle")).unwrap();
-            assert!(load_plain(&root).is_err());
+            assert!(load_bundle(&root).is_err());
             fs::remove_dir(root.join("directory.bundle")).unwrap();
             std::os::unix::fs::symlink(root.join("api-token"), root.join("symlink.bundle"))
                 .unwrap();
-            assert!(load_plain(&root).is_err());
+            assert!(load_bundle(&root).is_err());
             fs::remove_file(root.join("symlink.bundle")).unwrap();
-            assert!(load_plain(&root.join("missing")).is_err());
+            assert!(load_bundle(&root.join("missing")).is_err());
         });
         fs::remove_dir_all(root).unwrap();
         result.unwrap();

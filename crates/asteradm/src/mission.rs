@@ -14,31 +14,24 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
         MissionCommand::Init { authority } => authority,
         MissionCommand::Install {
             store: crate::cli::MissionStore::SystemdCreds,
-            operation,
-            load_operation,
+            output,
         } => {
-            if json {
-                return Err(
-                    "mission install does not support --json; installer output is passed through"
-                        .into(),
-                );
+            #[cfg(not(target_os = "linux"))]
+            return Err("systemd credential installation requires Linux".into());
+            #[cfg(target_os = "linux")]
+            {
+                let output =
+                    output.unwrap_or_else(|| crate::mission_install::DEFAULT_OUTPUT.into());
+                crate::mission_install::install(&output)?;
+                return if json {
+                    Ok(format!("{}\n", serde_json::json!({"path": output})))
+                } else {
+                    Ok(format!(
+                        "Installed mission credential at {}\n",
+                        output.display()
+                    ))
+                };
             }
-            let status = Command::new("aster-credential-admin")
-                .args([
-                    "install",
-                    "--operation",
-                    &operation,
-                    "--load-operation",
-                    &load_operation,
-                ])
-                .stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .status()?;
-            if !status.success() {
-                return Err("systemd credential installation failed".into());
-            }
-            return Ok(String::new());
         }
     };
     let path = match authority {

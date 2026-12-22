@@ -3,6 +3,8 @@ use std::process::ExitCode;
 
 mod cli;
 mod mission;
+#[cfg(target_os = "linux")]
+mod mission_install;
 mod node;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;

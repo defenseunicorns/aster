@@ -25,7 +25,6 @@ enum Invocation {
     DirectoryConfig {
         config: PathBuf,
         directory: PathBuf,
-        systemd: bool,
         check: bool,
     },
     CheckConfig(PathBuf),
@@ -38,11 +37,6 @@ impl Invocation {
         let config = arguments.optional("--config")?;
         let check_config = arguments.optional("--check-config")?;
         if let Some(directory) = arguments.optional("--mission-dir")? {
-            let systemd = match arguments.optional("--mission-provider")?.as_deref() {
-                None | Some("plain") => false,
-                Some("systemd-creds") => true,
-                Some(_) => return Err("--mission-provider must be plain or systemd-creds".into()),
-            };
             let check = check_config.is_some();
             if config.is_some() && check {
                 return Err("--config cannot be combined with --check-config".into());
@@ -54,7 +48,6 @@ impl Invocation {
             return Ok(Self::DirectoryConfig {
                 config: config.into(),
                 directory: directory.into(),
-                systemd,
                 check,
             });
         }
@@ -105,26 +98,10 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
         Invocation::DirectoryConfig {
             config,
             directory,
-            systemd,
             check,
         } => {
-            let (config, token, source) = if systemd {
-                let (config, paths) = load_and_validate_config(&config)?.into_parts();
-                let token = paths.client_token_file().to_path_buf();
-                (
-                    config,
-                    token,
-                    aster_agent::mission_directory::MissionDirectory::systemd(directory, paths),
-                )
-            } else {
-                let (config, token) =
-                    aster_agent::config::load_and_validate_directory_config(&config)?;
-                (
-                    config,
-                    token,
-                    aster_agent::mission_directory::MissionDirectory::plain(directory),
-                )
-            };
+            let (config, token) = aster_agent::config::load_and_validate_directory_config(&config)?;
+            let source = aster_agent::mission_directory::MissionDirectory::new(directory);
             if check {
                 return Ok(None);
             }
@@ -380,8 +357,8 @@ fn apply_nearby_cli(
 const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
-  aster-agent --config FILE --mission-dir DIR [--mission-provider plain|systemd-creds]
-  aster-agent --check-config FILE [--mission-dir DIR] [--mission-provider plain|systemd-creds]
+  aster-agent --config FILE --mission-dir DIR
+  aster-agent --check-config FILE [--mission-dir DIR]
   aster-agent --state DIR --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
     --client-token-file FILE \
@@ -393,13 +370,12 @@ Usage:
     [--record-interest TOPIC@SCOPE ...] \
     [--sync-ms N]
 
-Directory mode selects one *.bundle file, or keeps the API running with no
-mission when the directory is empty. Plain files must be owner-only. SIGHUP
-refreshes the mission and API token. Remove and reload before adding a different
-mission; old mission databases remain on disk. Other files are ignored. Invalid,
-unreadable, or multiple bundles preserve the active mission and report an error.
-The default directory provider is plain. systemd-creds requires a build with
-systemd-provider and retains its credential reference and load-ID checks.
+Directory mode reads one owner-only *.bundle file. An empty directory keeps
+the authenticated status API running without a mission. Other files are ignored.
+SIGHUP refreshes the mission and API token. To change missions, remove the bundle
+and send SIGHUP before adding another bundle. Unload keeps the mission database.
+Invalid, unreadable, or multiple bundles leave the active mission unchanged.
+Use the same raw bundle format for ordinary files and systemd credentials.
 Restart the systemd service to apply encrypted credential changes.
 
 The plaintext application listener is restricted to loopback and every RPC

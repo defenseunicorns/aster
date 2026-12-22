@@ -610,7 +610,7 @@ pub fn load_and_validate_config(path: &Path) -> Result<ValidatedSystemdAgentConf
     validate_systemd(raw)
 }
 
-/// Validates the schema-v1 configuration for a plain mission directory.
+/// Validates the schema-v1 configuration for a decrypted mission directory.
 pub fn load_and_validate_directory_config(
     path: &Path,
 ) -> Result<(ValidatedRuntimeConfig, PathBuf), ConfigError> {

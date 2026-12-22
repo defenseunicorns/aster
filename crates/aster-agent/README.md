@@ -16,10 +16,9 @@
 Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
-The Debian/package binary uses schema v1 and selects the systemd credential
-provider explicitly with `--mission-provider systemd-creds --mission-dir
-${CREDENTIALS_DIRECTORY}`. For an operator-managed directory of raw bundles,
-use `--mission-dir PATH` with the plain provider. See [mission directories](../../docs/reference/mission-directories.md)
+The Debian/package binary uses schema v1 and reads raw bundles from
+`${CREDENTIALS_DIRECTORY}` through `--mission-dir`. Use `--mission-dir PATH`
+for an operator-managed directory. See [mission directories](../../docs/reference/mission-directories.md)
 for configuration, SIGHUP refresh, state layout, and installation. The separate Docker binary is built by
 `aster-compose-credentials`, is also named `aster-agent`, and statically selects
 the dedicated Compose provider with schema v2. Its provider is not selectable

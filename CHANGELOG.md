@@ -18,15 +18,10 @@ compatibility matrix format.
 
 ### Added
 
-- Add single-mission directory startup and SIGHUP refresh. Empty directories
-  keep the authenticated status API available; removal keeps mission state.
-- Add `asterctl mission list` and a thin `asteradm mission install
-  --store=systemd-creds` wrapper for the existing credential installer.
-- The package service now uses mission-directory mode. Existing root-level
-  state requires a planned migration to the per-mission directory; the agent
-  rejects it rather than silently opening an empty store. See
-  [mission directories](docs/reference/mission-directories.md).
-
+- Add single-mission directory startup and SIGHUP refresh while retaining mission state after unload.
+- Add `asterctl mission list` to show the active mission.
+- Add `asteradm mission install --store=systemd-creds` to encrypt raw bundles for the packaged service.
+- Use mission-directory mode in the packaged service; see [mission directories](docs/reference/mission-directories.md) for configuration and state paths.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and

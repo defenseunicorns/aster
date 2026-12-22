@@ -14,16 +14,16 @@ object level.
 The repository `aster-agent` binary can validate this document with
 `--check-config`. Without `--mission-dir`, the customer runtime uses the
 protected `ProvisioningSecretLoader` configured by its build. Directory mode
-supports the explicit provider choices described below. The repository's
+reads decrypted bundles as described below. The repository's
 unprotected acceptance fixture remains test-only.
 
 ## Mission directory mode
 
-`--mission-dir PATH` selects directory mode. The default plain provider uses
-only `client_token_file` in the `credentials` object; omit the reference and
-load-ID fields. `--mission-provider systemd-creds` keeps all three existing
-credential fields and all provider validation. See [mission directories](mission-directories.md)
-for the full example, SIGHUP rules, state layout, and systemd restart procedure.
+`--mission-dir PATH` selects directory mode for operator-managed files or
+systemd credentials. Its `credentials` object contains only `client_token_file`.
+See [mission directories](mission-directories.md) for its configuration example,
+SIGHUP rules, state layout, and systemd restart procedure. The remaining
+sections describe the separate single-credential mode without `--mission-dir`.
 
 ## Safe evaluation example
 
