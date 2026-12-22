@@ -178,7 +178,7 @@ fn inspect_refuses_store_that_needs_recovery() {
 fn inspect_reports_terminal_zeroization_without_advancing_cleanup() {
     let fixture = Fixture::new();
     let path = fixture.0.join("mesh.redb");
-    let mut store = Store::open_for_mission(&path, [9; 32].into()).unwrap();
+    let mut store = Store::open_for_mission(&path, [9; 32]).unwrap();
     store
         .begin_zeroization(&ZeroizationIntent::new(b"test mission", b"test identity").unwrap())
         .unwrap();
