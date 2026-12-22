@@ -601,7 +601,7 @@ const CUSTODY_FINALIZATION_BYTES_PER_MS: u64 = 1_024;
 /// The bound budgets one millisecond per KiB of the maximum selected Event
 /// object plus 32 milliseconds for frame construction, both AEAD records,
 /// and the final durable lease/policy check. If real finalization exceeds this
-/// public charge, the sealed frame is abandoned before carrier I/O.
+/// public charge, the sealed frame is abandoned before custody frame emission.
 pub const MAX_CUSTODY_FINALIZATION_CHARGE_MS: u64 = (MAX_OBJECT_BYTES as u64)
     .div_ceil(CUSTODY_FINALIZATION_BYTES_PER_MS)
     + CUSTODY_FINALIZATION_FIXED_MS;
@@ -6473,7 +6473,7 @@ pub enum NodeError {
     EmissionPolicyChanged,
     /// A composed BTLE owner requires a controlled restart for policy changes.
     EmissionPolicyRestartRequired,
-    /// A custody item became routinely unsendable before carrier I/O.
+    /// A custody item became routinely unsendable before custody frame emission.
     CustodySendSkipped,
     /// Strict mechanics-frame failure.
     Protocol(String),
@@ -6515,7 +6515,7 @@ impl fmt::Display for NodeError {
             Self::EmissionPolicyRestartRequired => formatter
                 .write_str("BTLE emission policy changes require a controlled node restart"),
             Self::CustodySendSkipped => {
-                formatter.write_str("custody Event became unsendable before carrier I/O")
+                formatter.write_str("custody Event became unsendable before custody frame emission")
             }
             Self::Protocol(message) => write!(formatter, "mechanics protocol: {message}"),
             Self::FatalBlobCoherence(message) => {
