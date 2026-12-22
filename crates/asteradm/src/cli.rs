@@ -59,6 +59,12 @@ pub(crate) enum MissionCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum NodeCommand {
+    /// Show the local store summary. Stop the node before inspection.
+    Inspect {
+        /// Node directory containing mesh.redb.
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+    },
     /// Create the node keys and API token.
     #[command(after_help = INIT_HELP)]
     Init(InitArgs),
