@@ -211,7 +211,7 @@ open operation completes local, size, and magic prechecks first: failure makes
 zero provider calls, while passing all prechecks makes exactly one protector or
 unprotector attempt. Aster neither retries nor falls back internally; a caller
 may explicitly start a new operation. The recovered plaintext is bounded to
-125,877 bytes and held in a redacted non-cloneable container whose owned
+125,885 bytes and held in a redacted non-cloneable container whose owned
 allocation is zeroized on explicit erase and drop.
 Protected artifacts are bounded to one MiB. Provider errors retain only safe
 typed categories, and failure cannot fall back to interpreting the artifact as

@@ -25624,19 +25624,19 @@ mod tests {
         let member = ProvisioningAccess::member(state_scope(), vec![1, 2], vec![state_topic()])
             .expect("State member access");
         let authority_signer = provisioner
-            .issue_control_authority(99, std::slice::from_ref(&member))
+            .issue_control_authority(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("State control authority");
         let first = provisioner
-            .issue_node(1, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("first State publisher");
         let second = provisioner
-            .issue_node(2, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second State publisher");
         let reader = provisioner
-            .issue_node(3, &[member])
+            .issue_node(&[member])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("State reader");
         let authority = first.mission_authority_id();
@@ -25659,15 +25659,15 @@ mod tests {
         .expect("member access");
         let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let publisher = provisioner
-            .issue_node(1, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let reader = provisioner
-            .issue_node(2, &[member])
+            .issue_node(&[member])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(3, &[relay])
+            .issue_node(&[relay])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         let authority = publisher.mission_authority_id();
@@ -25688,15 +25688,15 @@ mod tests {
             .expect("child member access");
         let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let publisher = provisioner
-            .issue_node(1, &[parent.clone(), child.clone()])
+            .issue_node(&[parent.clone(), child.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let reader = provisioner
-            .issue_node(2, &[parent, child])
+            .issue_node(&[parent, child])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(3, &[relay])
+            .issue_node(&[relay])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         let authority = publisher.mission_authority_id();
@@ -25721,10 +25721,10 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("control test access");
         let authority_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("control authority bundle");
         let verifier_bundle = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .expect("control verifier bundle");
         let registry = provisioner.export_rekey_registry().expect("rekey registry");
         let verifier_bundle_bytes = verifier_bundle.to_bytes().expect("persist verifier bundle");
@@ -33205,12 +33205,12 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("access");
         let old_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("old signer");
         let recovery_bundle = provisioner
-            .issue_control_authority(2, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("recovery signer");
-        let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+        let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
         let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old signer service");
         let mut recovery =
             ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery service");
@@ -34617,17 +34617,17 @@ mod tests {
             .expect("member access");
         let relay_access = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let authority_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&member_access))
+            .issue_control_authority(std::slice::from_ref(&member_access))
             .expect("authority bundle");
         let verifier_bundle = provisioner
-            .issue_node(2, std::slice::from_ref(&member_access))
+            .issue_node(std::slice::from_ref(&member_access))
             .expect("verifier bundle");
         let mut authority =
             ReferenceEnvelopeSealer::open(authority_bundle).expect("authority sealer");
         let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier sealer");
-        for serial in 3..=MAX_CONTROL_INTENT_RECIPIENTS as u64 {
+        for _ in 3..=MAX_CONTROL_INTENT_RECIPIENTS {
             let relay_bundle = provisioner
-                .issue_node(serial, std::slice::from_ref(&relay_access))
+                .issue_node(std::slice::from_ref(&relay_access))
                 .expect("relay recipient");
             drop(relay_bundle);
         }
@@ -35348,12 +35348,12 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("access");
         let old_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("old signer");
         let recovery_bundle = provisioner
-            .issue_control_authority(2, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("recovery signer");
-        let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+        let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
         let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old");
         let mut recovery = ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery");
         let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier");

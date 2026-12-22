@@ -196,7 +196,7 @@ fn persist_zeroization_bundle(path: &std::path::Path, seed: u8) -> Vec<u8> {
     let mut provisioner =
         ReferenceProvisioner::from_seed([seed; 32]).expect("zeroization provisioner");
     let bytes = provisioner
-        .issue_node(1, &[access])
+        .issue_node(&[access])
         .expect("zeroization bundle")
         .to_bytes()
         .expect("encode zeroization bundle");
@@ -558,7 +558,7 @@ fn assert_minimal_public_binary_contact_smoke(label: &str) {
         let state = root.join(format!("node-{index}"));
         let mission_path = root.join(format!("node-{index}.bundle"));
         let bundle = provisioner
-            .issue_node(index + 1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("public-binary smoke mission");
         let mission_bytes = bundle.to_bytes().expect("public-binary mission bytes");
         let mission = UnprotectedReferenceMission::persist(&mission_path, mission_bytes)
@@ -1057,12 +1057,12 @@ fn offline_publish_later_real_process_sync_poll_ack_and_restart() {
     let access = ProvisioningAccess::member(scope, vec![1], vec![topic]).expect("access");
     let mut provisioner = ReferenceProvisioner::from_seed([0xe2; 32]).expect("process provisioner");
     let publisher_bytes = provisioner
-        .issue_node(1, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("publisher mission")
         .to_bytes()
         .expect("publisher bytes");
     let receiver_bytes = provisioner
-        .issue_node(2, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("receiver mission")
         .to_bytes()
         .expect("receiver bytes");
@@ -1282,12 +1282,12 @@ fn controlled_relay_selected_when_direct_candidate_unusable_then_noops() {
     let mut provisioner =
         ReferenceProvisioner::from_seed([0xe3; 32]).expect("relay process provisioner");
     let publisher_bytes = provisioner
-        .issue_node(1, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("relay publisher mission")
         .to_bytes()
         .expect("relay publisher bytes");
     let receiver_bytes = provisioner
-        .issue_node(2, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("relay receiver mission")
         .to_bytes()
         .expect("relay receiver bytes");
@@ -1607,12 +1607,12 @@ fn unavailable_controlled_relay_does_not_block_exact_direct_sync() {
     let mut provisioner =
         ReferenceProvisioner::from_seed([0xe4; 32]).expect("dead relay provisioner");
     let first_bytes = provisioner
-        .issue_node(1, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("first dead relay mission")
         .to_bytes()
         .expect("first dead relay mission bytes");
     let second_bytes = provisioner
-        .issue_node(2, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("second dead relay mission")
         .to_bytes()
         .expect("second dead relay mission bytes");
@@ -1939,14 +1939,12 @@ fn live_node_excludes_a_second_authority_process_on_the_exact_store_path() {
     let mut provisioner =
         ReferenceProvisioner::from_seed([0xc1; 32]).expect("lock test provisioner");
     let authority_bundle = provisioner
-        .issue_control_authority(1, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("authority bundle");
     let authority_bytes = authority_bundle
         .to_bytes()
         .expect("encode authority bundle");
-    let subject_bundle = provisioner
-        .issue_node(2, &[access])
-        .expect("subject bundle");
+    let subject_bundle = provisioner.issue_node(&[access]).expect("subject bundle");
     let subject = ReferenceEnvelopeSealer::open(subject_bundle)
         .expect("subject service")
         .identity();
@@ -2262,12 +2260,12 @@ fn live_zeroization_stops_a_configured_protected_edge_and_blocks_recontact() {
     let access = ProvisioningAccess::member(scope, vec![1], vec![topic]).expect("access");
     let mut provisioner = ReferenceProvisioner::from_seed([0xd5; 32]).expect("shared provisioner");
     let first_mission_bytes = provisioner
-        .issue_node(1, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("first mission")
         .to_bytes()
         .expect("encode first mission");
     let second_mission_bytes = provisioner
-        .issue_node(2, std::slice::from_ref(&access))
+        .issue_node(std::slice::from_ref(&access))
         .expect("second mission")
         .to_bytes()
         .expect("encode second mission");
@@ -2994,7 +2992,7 @@ fn public_binary_relay_secrecy_and_consumer_ack_survive_reopen() {
         } else {
             ProvisioningAccess::member(scope.clone(), vec![1], vec![topic.clone()]).unwrap()
         };
-        let bundle = provisioner.issue_node(index + 1, &[access]).unwrap();
+        let bundle = provisioner.issue_node(&[access]).unwrap();
         let mission_path = state.join("mission.bundle");
         let mission =
             UnprotectedReferenceMission::persist(&mission_path, bundle.to_bytes().unwrap())

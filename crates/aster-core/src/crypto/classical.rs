@@ -3902,7 +3902,7 @@ mod tests {
         );
         let access = ProvisioningAccess::member(scope(), vec![1], vec![topic()]).expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x42; 32]).expect("hybrid");
-        let bundle = provisioner.issue_node(1, &[access]).expect("bundle");
+        let bundle = provisioner.issue_node(&[access]).expect("bundle");
         let encoded = bundle.to_bytes().expect("encode");
         assert_eq!(&encoded[..8], b"ASTRPB03");
         let decoded =
@@ -4076,7 +4076,7 @@ mod tests {
             ProvisioningAccess::member(scope(), vec![1], vec![topic()]).expect("access");
         let mut hybrid_provisioner = ReferenceProvisioner::from_seed([0x46; 32]).expect("hybrid");
         let hybrid_bundle = hybrid_provisioner
-            .issue_node(1, &[hybrid_access])
+            .issue_node(&[hybrid_access])
             .expect("bundle");
         let (_, hybrid_flight1) = ReferenceSessionInitiator::start(hybrid_bundle).expect("start");
 
@@ -4128,10 +4128,10 @@ mod tests {
         let mut hybrid_provisioner =
             ReferenceProvisioner::from_seed([0x49; 32]).expect("hybrid authority");
         let hybrid_initiator = hybrid_provisioner
-            .issue_node(1, std::slice::from_ref(&hybrid_access))
+            .issue_node(std::slice::from_ref(&hybrid_access))
             .expect("hybrid initiator");
         let hybrid_responder = hybrid_provisioner
-            .issue_node(2, &[hybrid_access])
+            .issue_node(&[hybrid_access])
             .expect("hybrid responder");
         let (hybrid_initiator, h1) =
             ReferenceSessionInitiator::start(hybrid_initiator).expect("hybrid start");
@@ -4157,8 +4157,8 @@ mod tests {
         assert_eq!(classical_lengths, [259, 712, 499, 78]);
         assert_eq!(classical_total, 1_548);
         // Semantic v9 adds another u16 version offer to the first hybrid flight.
-        assert_eq!(hybrid_lengths, [1_325, 11_337, 10_142, 78]);
-        assert_eq!(hybrid_total, 22_882);
+        assert_eq!(hybrid_lengths, [1_325, 11_345, 10_150, 78]);
+        assert_eq!(hybrid_total, 22_898);
         assert!(
             classical_total < hybrid_total,
             "classical flights {classical_lengths:?} total {classical_total} bytes; legacy hybrid flights {hybrid_lengths:?} total {hybrid_total} bytes"

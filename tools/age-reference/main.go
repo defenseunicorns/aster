@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	maxUnprotectedBytes = 125_877
+	maxUnprotectedBytes = 125_885
 	maxProtectedBytes   = 1024 * 1024
 	maxKeyTextBytes     = 1024
 )

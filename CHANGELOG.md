@@ -18,6 +18,7 @@ compatibility matrix format.
 
 ### Added
 
+- Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
 - Carry existing Profile 5 Blob transfers and incremental Event turns on one
   Linux BTLE CoC after mission authentication. Selection is internal and automatic. Blob and
   Event commands, RPCs, status, checkpoints, and resume semantics do not

@@ -3987,12 +3987,12 @@ pub(crate) mod tests {
                 .unwrap();
         let mut provisioner = ReferenceProvisioner::from_seed([0xc1; 32]).unwrap();
         let initiator_bytes = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .unwrap()
             .to_bytes()
             .unwrap();
         let responder_bytes = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .unwrap()
             .to_bytes()
             .unwrap();

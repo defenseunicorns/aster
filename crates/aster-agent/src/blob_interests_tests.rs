@@ -11,7 +11,7 @@ async fn blob_interests_rpc_replaces_validates_clears_and_reopens() {
     let mut provisioner = ReferenceProvisioner::from_seed([0xc9; 32]).unwrap();
     let mission = UnprotectedReferenceMission::from_bytes(
         provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .unwrap()
             .to_bytes()
             .unwrap(),

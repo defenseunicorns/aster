@@ -7,7 +7,8 @@
 - `node` — manage local node state.
   - `init` — create node identity keys and an API token.
 - `mission` — manage a mission authority.
-  - `init` — generate and encrypt the mission root secret and initialize issuance records.
+  - `init` — generate and encrypt the mission root secret.
+  - `issue` — create a fresh node bundle with explicit grants.
 
 ## Build
 
