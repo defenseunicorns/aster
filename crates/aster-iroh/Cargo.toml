@@ -25,7 +25,7 @@ swarm-discovery = { workspace = true, optional = true }
 tokio.workspace = true
 
 [dev-dependencies]
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "ring"] }
 
 [lints]
 workspace = true
