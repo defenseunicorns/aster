@@ -199,14 +199,12 @@ async fn main() -> Result<(), E> {
     let publisher = participant(
         &root,
         "publisher",
-        prov.issue_node(1, std::slice::from_ref(&access))?
-            .to_bytes()?,
+        prov.issue_node(std::slice::from_ref(&access))?.to_bytes()?,
     )?;
     let receiver = participant(
         &root,
         "receiver",
-        prov.issue_node(2, std::slice::from_ref(&access))?
-            .to_bytes()?,
+        prov.issue_node(std::slice::from_ref(&access))?.to_bytes()?,
     )?;
     let source = root.join("source.bin");
     let mut file = File::create(&source)?;

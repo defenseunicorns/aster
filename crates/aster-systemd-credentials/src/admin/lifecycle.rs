@@ -6029,7 +6029,7 @@ mod tests {
             )
             .expect("alternate access");
             let bundle = authority
-                .issue_node(7, &[access])
+                .issue_node(&[access])
                 .expect("issue alternate bundle")
                 .to_bytes()
                 .expect("encode alternate bundle");

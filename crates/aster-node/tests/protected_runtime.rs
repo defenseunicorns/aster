@@ -78,7 +78,7 @@ fn canonical_mission_bytes() -> Vec<u8> {
             let mut provisioner =
                 ReferenceProvisioner::from_seed([0x47; 32]).expect("test provisioner");
             provisioner
-                .issue_node(1, &[access])
+                .issue_node(&[access])
                 .expect("issue test mission")
                 .to_bytes()
                 .expect("encode test mission")
