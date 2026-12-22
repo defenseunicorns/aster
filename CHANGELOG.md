@@ -18,6 +18,7 @@ compatibility matrix format.
 
 ### Added
 
+- Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
