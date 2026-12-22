@@ -496,6 +496,7 @@ dependencies = [
  "aster-agent",
  "aster-core",
  "aster-node",
+ "aster-redb-store",
  "clap",
  "ed25519-dalek",
  "getrandom 0.4.4",

@@ -1,9 +1,11 @@
 use crate::{Error, cli::NodeCommand};
 
 mod init;
+mod inspect;
 
 pub(crate) fn run(command: NodeCommand, json: bool) -> Result<String, Error> {
     match command {
+        NodeCommand::Inspect { state } => inspect::run(&state, json),
         NodeCommand::Init(args) => {
             let result = init::init(&args.state, args.force)?;
             if json {
