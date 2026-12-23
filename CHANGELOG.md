@@ -19,7 +19,6 @@ compatibility matrix format.
 ### Added
 
 - Add single-mission directory startup and SIGHUP refresh while retaining mission state after unload.
-- Add `asteradm mission install --store=systemd-creds` to encrypt raw bundles for the packaged service.
 - Use mission-directory mode in the packaged service; see [mission directories](docs/reference/mission-directories.md) for configuration and state paths.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.

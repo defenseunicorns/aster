@@ -382,8 +382,10 @@ PY
 systemd-creds setup >/dev/null
 install -d -o root -g root -m 0700 /etc/credstore.encrypted
 umask 077
-/usr/bin/asteradm mission install --store=systemd-creds \
-    < "$root/bindings/testdata/non-production-provisioning.bundle"
+(set -C; /usr/bin/systemd-creds encrypt --with-key=host \
+    --name=aster-provisioning.bundle - - \
+    < "$root/bindings/testdata/non-production-provisioning.bundle" \
+    > /etc/credstore.encrypted/aster-provisioning.bundle)
 [[ $(stat -c '%u:%g:%a' /etc/credstore.encrypted/aster-provisioning.bundle) == 0:0:600 ]]
 # Static validation selects directory mode without reading its contents.
 runuser -u aster -- /usr/bin/aster-agent --check-config /etc/aster/agent.json \

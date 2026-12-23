@@ -474,7 +474,7 @@ remain in the [package document](../release/ubuntu-24.04-deb.md).
 | Purpose | Installed value |
 | --- | --- |
 | Service / account | `aster-agent.service` / `aster:aster` |
-| Agent / bundle installer | `/usr/bin/aster-agent` / `/usr/bin/asteradm` |
+| Agent / bundle installer | `/usr/bin/aster-agent` / `/usr/bin/systemd-creds` |
 | Event/Blob operator client | `/usr/bin/asterctl` |
 | Configuration | `/etc/aster/agent.json`, `root:aster`, `0640` |
 | Bearer token | `/etc/aster/agent-credentials/client-token`, `aster:aster`, `0600` |
@@ -490,7 +490,8 @@ and a root-owned mode-`0700` output directory on ext4:
 
 ```sh
 sudo install -d -o root -g root -m 0700 /etc/credstore.encrypted
-sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo sh -c 'umask 077; set -C; systemd-creds encrypt --with-key=host \
+  --name=aster-provisioning.bundle - - > /etc/credstore.encrypted/aster-provisioning.bundle' < member.bundle
 sudo systemctl restart aster-agent.service
 ```
 

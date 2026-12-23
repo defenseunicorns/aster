@@ -13,7 +13,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Manage mission secrets and install node bundles.
+    /// Manage the local mission authority.
     #[command(disable_help_subcommand = true)]
     Mission {
         #[command(subcommand)]
@@ -27,22 +27,8 @@ pub(crate) enum Command {
     },
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum MissionStore {
-    SystemdCreds,
-}
-
 #[derive(Subcommand)]
 pub(crate) enum MissionCommand {
-    /// Encrypt a bundle from stdin for the systemd service. Requires root.
-    /// Existing output files are not replaced.
-    Install {
-        #[arg(long, value_enum)]
-        store: MissionStore,
-        /// Encrypted output file. Defaults to /etc/credstore.encrypted/aster-provisioning.bundle.
-        #[arg(long, value_name = "PATH")]
-        output: Option<PathBuf>,
-    },
     /// Create an encrypted mission seed and initial issuance state.
     Init {
         /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.

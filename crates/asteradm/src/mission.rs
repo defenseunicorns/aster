@@ -10,30 +10,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
-    let authority = match command {
-        MissionCommand::Init { authority } => authority,
-        MissionCommand::Install {
-            store: crate::cli::MissionStore::SystemdCreds,
-            output,
-        } => {
-            #[cfg(not(target_os = "linux"))]
-            return Err("systemd credential installation requires Linux".into());
-            #[cfg(target_os = "linux")]
-            {
-                let output =
-                    output.unwrap_or_else(|| crate::mission_install::DEFAULT_OUTPUT.into());
-                crate::mission_install::install(&output)?;
-                return if json {
-                    Ok(format!("{}\n", serde_json::json!({"path": output})))
-                } else {
-                    Ok(format!(
-                        "Installed mission credential at {}\n",
-                        output.display()
-                    ))
-                };
-            }
-        }
-    };
+    let MissionCommand::Init { authority } = command;
     let path = match authority {
         Some(path) => path,
         None => default_authority()?,

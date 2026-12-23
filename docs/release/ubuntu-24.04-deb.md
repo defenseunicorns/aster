@@ -132,11 +132,11 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
 
 ## Package composition
 
-- `/usr/bin/aster`, `/usr/bin/aster-agent`, `/usr/bin/asterctl`, and `/usr/bin/asteradm` use
+- `/usr/bin/aster`, `/usr/bin/aster-agent`, and `/usr/bin/asterctl` use
   package-default features; no automatic discovery or acceptance-fixture
   binary. `asterctl` supplies the loopback Event and Blob operator client.
-- `/usr/bin/asteradm mission install --store=systemd-creds` installs raw bundles
-  for the packaged service. `/usr/sbin/aster-credential-admin` remains available
+- `systemd-creds encrypt` prepares raw bundles for the packaged service.
+  `/usr/sbin/aster-credential-admin` remains available
   for separate non-directory provider consumers.
 - `aster-agent.service` runs as a dedicated static `aster` user, with
   restrictive umask and no automatic activation on install or upgrade.
@@ -144,7 +144,7 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
   checkout at `debian/agent.example.json`; no documentation, example, operational
   configuration or test provisioning is installed by the package.
 - `/etc/aster/provisioning` and `/var/lib/aster/provisioning-systemd` remain
-  available for the separate provider. The raw-bundle installer needs a
+  available for the separate provider. The raw-bundle procedure uses a
   root-owned mode-`0700` output directory on ext4 at `/etc/credstore.encrypted`.
 - `/var/lib/aster-agent` holds service-owned persistent node state.
 - The encrypted bundle is `/etc/credstore.encrypted/aster-provisioning.bundle`.
@@ -170,7 +170,7 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
    maintainer scripts and operator documentation. Use debhelper 13 and native
    `dpkg-buildpackage`; calculate shared-library dependencies from the actual
    binaries. Use the repository Rust toolchain and locked offline Cargo inputs.
-3. Test raw-bundle installation through `asteradm`, systemd delivery, and
+3. Test raw-bundle encryption through `systemd-creds`, systemd delivery, and
    directory-mode startup. Keep independent provider lifecycle tests separate.
 4. Add native Ubuntu 24.04 CI jobs for amd64 and arm64, including SBOM
    validation and package payload checks. Provision tools separately from the
@@ -201,9 +201,9 @@ python3 tools/test_deb_package.py ../aster_*_$(dpkg --print-architecture).deb "$
 sha256sum ../aster_*.deb
 ```
 
-The build produces five schema-validated Cargo SBOMs in
+The build produces four schema-validated Cargo SBOMs in
 `target/deb-metadata`, outside the `.deb`, together with license/build records.
-`BINARY-SHA256SUMS` hashes the five packaged executables after stripping;
+`BINARY-SHA256SUMS` hashes the four packaged executables after stripping;
 verify these paths from `/` on an installed target. Preserve this metadata and
 external `.buildinfo` and `.changes` alongside the package. The CI artifact
 includes the metadata directory and an external checksum manifest.

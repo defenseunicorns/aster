@@ -3,13 +3,13 @@
 .\" Clean Room - Privileged
 .TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
 .SH NAME
-asteradm-mission \- manage mission secrets and install node bundles
+asteradm-mission \- manage a mission authority
 .SH SYNOPSIS
 .SY "asteradm mission"
 .I COMMAND
 .YS
 .SH DESCRIPTION
-Create a mission root secret or install an issued node bundle.
+Manage the root secret and bundle issuance records for a mission.
 .SH COMMANDS
 .PP
 .B init [\-\-authority PATH]
@@ -41,40 +41,6 @@ Requires root and systemd 255 or later.
 Encryption uses the system host key.
 Recovery requires this key and the original machine ID.
 A backup of the authority directory alone is insufficient.
-.RE
-.PP
-.B install \-\-store=systemd-creds [\-\-output PATH]
-.RS 4
-Read a bundle from stdin and encrypt it for the systemd service.
-Requires root, systemd 255 or later, and an existing systemd host key.
-.PP
-.B \-\-output PATH
-selects the encrypted output file. The default is
-.BR /etc/credstore.encrypted/aster-provisioning.bundle .
-The parent directory must exist on ext4, be root-owned, and have mode 0700.
-The output file has mode 0600.
-.PP
-Installation refuses an existing output file. To replace a bundle, remove
-that file, install the replacement, and restart the service.
-To unload the mission, remove the file and restart the service.
-SIGHUP does not refresh systemd credentials.
-.PP
-Encryption uses the system host key. Recovery requires this key and the
-original machine ID.
-.PP
-The packaged service reads the default output. For a custom path, set
-.B LoadCredentialEncrypted=aster-provisioning.bundle:PATH
-in the service configuration.
-.PP
-.B \-\-json
-reports the output path.
-.PP
-Example:
-.PP
-.nf
-sudo asteradm mission install --store=systemd-creds < member.bundle
-sudo systemctl restart aster-agent.service
-.fi
 .RE
 .SH SEE ALSO
 .BR asteradm (1),

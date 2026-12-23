@@ -129,12 +129,14 @@ test -s /var/lib/systemd/credential.secret
 install -d -o root -g root -m 0700 /etc/credstore.encrypted
 bundle=/owner-only/node-N/mission.unprotected-reference.bundle
 test -f "$bundle" && test ! -L "$bundle" && test "$(stat -c %a "$bundle")" = 600
-/usr/bin/asteradm mission install --store=systemd-creds < "$bundle"
+(set -C; /usr/bin/systemd-creds encrypt --with-key=host \
+  --name=aster-provisioning.bundle - - < "$bundle" \
+  > /etc/credstore.encrypted/aster-provisioning.bundle)
 test "$(stat -c '%U:%G:%a' /etc/credstore.encrypted/aster-provisioning.bundle)" = root:root:600
 ```
 
-The installer encrypts the raw bundle with the systemd host key and refuses
-an existing output. The unit supplies its decrypted bytes through
+The command encrypts the raw bundle with the systemd host key.
+The shell refuses an existing output. The unit supplies its decrypted bytes through
 `${CREDENTIALS_DIRECTORY}`. See [mission directories](../reference/mission-directories.md#systemd-credential-store)
 for replacement, custom output paths, and recovery limits.
 

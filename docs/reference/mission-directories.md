@@ -10,7 +10,7 @@ From the repository root:
 
 ```sh
 cargo build --locked -p aster-agent --features systemd-provider --bin aster-agent
-cargo build --locked -p asterctl -p asteradm
+cargo build --locked -p asterctl
 ```
 
 The binaries are in `target/debug`. The agent reads raw bundles from the
@@ -131,21 +131,21 @@ mode `0700`. Prepare the directory and install an issued bundle:
 
 ```sh
 sudo install -d -m 0700 /etc/credstore.encrypted
-sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo sh -c 'umask 077; set -C; systemd-creds encrypt --with-key=host \
+  --name=aster-provisioning.bundle - - > /etc/credstore.encrypted/aster-provisioning.bundle' < member.bundle
 sudo systemctl restart aster-agent.service
 ```
 
-The default output is `/etc/credstore.encrypted/aster-provisioning.bundle`,
-with mode `0600`. `--output PATH` selects another absolute output path.
-For a custom path, set `LoadCredentialEncrypted=aster-provisioning.bundle:PATH`
-in the service configuration. The command validates the input bundle and
-uses `systemd-creds encrypt --with-key=host` to encrypt its raw bytes.
+The output is `/etc/credstore.encrypted/aster-provisioning.bundle`,
+with mode `0600`. For a custom output path, change the redirection and set
+`LoadCredentialEncrypted=aster-provisioning.bundle:PATH` in the service configuration.
+The command encrypts the raw bytes. The agent validates the bundle at startup.
 Recovery requires the system host key and the original machine ID.
 
-Installation refuses an existing output file. To replace a bundle, remove
+The shell refuses an existing output file. If encryption fails, remove its partial
+output before retrying. To replace a bundle, remove
 the encrypted output, install the replacement, and restart the service.
 To unload a mission, remove the encrypted output and restart the service.
-The installer does not restart the service. `--json` reports the output path.
 
 The packaged unit looks up `aster-provisioning.bundle` in systemd's encrypted
 credential search path. A missing credential is allowed. A non-secret marker

@@ -62,8 +62,8 @@ Each node needs its own identity, bundle, and state.
 The token does not grant mission membership. The mission bundle does not grant
 local API access.
 
-`asteradm mission install --store=systemd-creds` and
-`aster-compose-credential-admin create` install an existing bundle; they do
+`systemd-creds encrypt` and
+`aster-compose-credential-admin create` encrypt an existing bundle; they do
 not issue one. Production authority-side issuance is not yet provided. See
 [issue #96](https://github.com/defenseunicorns/aster/issues/96).
 
@@ -133,7 +133,8 @@ and install this node's issued raw bundle:
 
 ```sh
 sudo install -d -o root -g root -m 0700 /etc/credstore.encrypted
-sudo asteradm mission install --store=systemd-creds < member.bundle
+sudo sh -c 'umask 077; set -C; systemd-creds encrypt --with-key=host \
+  --name=aster-provisioning.bundle - - > /etc/credstore.encrypted/aster-provisioning.bundle' < member.bundle
 sudo stat --format='%U:%G %a %n' /etc/credstore.encrypted/aster-provisioning.bundle
 ```
 
