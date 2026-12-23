@@ -154,7 +154,7 @@ fn parse_command(arguments: Vec<String>) -> Result<HarnessCommand, String> {
         return Err(USAGE.to_owned());
     }
     let mut options = BTreeMap::new();
-    for pair in arguments.chunks_exact(2) {
+    for pair in arguments.as_chunks::<2>().0 {
         if !matches!(
             pair[0].as_str(),
             "--role"
@@ -828,6 +828,7 @@ mod tests {
             scope: Scope::new("demo/playground").unwrap(),
             priority: Priority::Priority,
             ttl_ms: None,
+            remaining_life_ms: None,
             logical_key: b"android-btle-ring1/text/v1".to_vec(),
             payload: payload.to_vec(),
             tombstone: false,

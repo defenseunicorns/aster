@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: aster-agent
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aster-agent
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aster-agent
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: preflight
+          {{- include "aster-agent.container" . | nindent 10 }}
+          args: ["--check-config", "/etc/aster/agent.json"]
+          volumeMounts:
+            {{- include "aster-agent.inputMounts" . | nindent 12 }}
+      containers:
+        - name: agent
+          {{- include "aster-agent.container" . | nindent 10 }}
+          args: ["--config", "/etc/aster/agent.json"]
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/aster-compose-healthcheck"]
+          volumeMounts:
+            {{- include "aster-agent.inputMounts" . | nindent 12 }}
+            - name: state
+              mountPath: /var/lib
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-config
+        - name: credentials
+          secret:
+            secretName: {{ required "credentialsSecret is required" .Values.credentialsSecret | quote }}
+            defaultMode: 288
+        - name: policy
+          configMap:
+            name: {{ required "policyConfigMap is required" .Values.policyConfigMap | quote }}
+            defaultMode: 288
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ required "stateClaim is required" .Values.stateClaim | quote }}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

@@ -5,8 +5,9 @@ This crate implements the Linux Docker Compose provisioning provider contract
 reference, and provisioning-envelope formats and implements Aster's existing
 `ProvisioningSecretLoader` boundary.
 
-Runtime credential reads use only these fixed mounts:
+Runtime policy and credential reads use only these fixed mounts:
 
+- `/run/secrets/aster-credential-policy`
 - `/run/secrets/aster-client-token`
 - `/run/secrets/aster-mission-activation`
 - `/run/secrets/aster-provisioning-bundle`

@@ -1,7 +1,7 @@
 # Copyright 2026 Defense Unicorns, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-ARG ASTER_PATH_DELIVERY_BASE_IMAGE=rust@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+ARG ASTER_PATH_DELIVERY_BASE_IMAGE=rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
 
 FROM ${ASTER_PATH_DELIVERY_BASE_IMAGE} AS build
 WORKDIR /work
@@ -9,10 +9,11 @@ COPY docker/debian.sources /etc/apt/sources.list.d/debian.sources
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY tools/stable-rust-version.sh ./tools/
 COPY crates ./crates
 COPY proto ./proto
-RUN cargo build --locked --release -p aster-node -p aster-agent -p asterctl
+RUN rustup run "$(sh tools/stable-rust-version.sh)" cargo build --locked --release -p aster-node -p aster-agent -p asterctl
 
 FROM ${ASTER_PATH_DELIVERY_BASE_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp

@@ -3464,7 +3464,7 @@ fn object_id_from_hex(value: &str) -> io::Result<ObjectId> {
         ));
     }
     let mut bytes = [0_u8; ObjectId::WIRE_LEN];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_nibble(pair[0])?;
         let low = hex_nibble(pair[1])?;
         bytes[index] = high << 4 | low;

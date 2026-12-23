@@ -18,6 +18,7 @@ struct FileMetadata {
     device: u64,
     inode: u64,
     owner: u32,
+    group: u32,
     mode: u32,
     links: u64,
     size: i64,
@@ -39,6 +40,7 @@ impl FileMetadata {
             device: stat.st_dev,
             inode: stat.st_ino,
             owner: stat.st_uid,
+            group: stat.st_gid,
             mode: stat.st_mode,
             links: normalize_link_count(stat.st_nlink),
             size: stat.st_size,
@@ -244,16 +246,41 @@ fn validate_metadata(
     if metadata.links != 1 {
         return Err(error(ComposeCredentialReason::LinkCount));
     }
-    if effective_uid == 0 || metadata.owner != effective_uid {
-        return Err(error(ComposeCredentialReason::Ownership));
-    }
-    if !matches!(metadata.mode & 0o7777, 0o400 | 0o600) {
-        return Err(error(ComposeCredentialReason::Permissions));
-    }
+    let pod_group =
+        cfg!(feature = "pod-secret-mounts").then(|| rustix::process::getegid().as_raw());
+    validate_access(metadata, effective_uid, pod_group)?;
     if metadata.size < 0 || usize::try_from(metadata.size).map_or(true, |size| size > max_bytes) {
         return Err(error(ComposeCredentialReason::TooLarge));
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn validate_access(
+    metadata: &FileMetadata,
+    effective_uid: u32,
+    pod_group: Option<u32>,
+) -> Result<(), ComposeCredentialError> {
+    let mode = metadata.mode & 0o7777;
+    if effective_uid != 0 {
+        if metadata.owner == effective_uid {
+            return if matches!(mode, 0o400 | 0o600) {
+                Ok(())
+            } else {
+                Err(error(ComposeCredentialReason::Permissions))
+            };
+        }
+        // Kubernetes subPath mounts expose a regular file from a Secret or
+        // ConfigMap. The pod's fsGroup supplies access without making it public.
+        if metadata.owner == 0 && metadata.group != 0 && pod_group == Some(metadata.group) {
+            return if mode == 0o440 {
+                Ok(())
+            } else {
+                Err(error(ComposeCredentialReason::Permissions))
+            };
+        }
+    }
+    Err(error(ComposeCredentialReason::Ownership))
 }
 
 #[cfg(target_os = "linux")]
@@ -331,6 +358,41 @@ pub(crate) fn read_secret_for_test_with_mountinfo_after(
     )?;
     crate::mountinfo::validate_read_only_mount(mountinfo[1], target)?;
     Ok(bytes)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn pod_file_access_requires_opt_in_and_the_agents_non_root_group() {
+    let mut metadata = FileMetadata {
+        device: 0,
+        inode: 0,
+        owner: 0,
+        group: 10001,
+        mode: 0o440,
+        links: 1,
+        size: 1,
+        modified_seconds: 0,
+        modified_nanoseconds: 0,
+        changed_seconds: 0,
+        changed_nanoseconds: 0,
+    };
+    assert_eq!(validate_access(&metadata, 10001, Some(10001)), Ok(()));
+    for (uid, group) in [(10001, None), (10001, Some(10002)), (0, Some(10001))] {
+        assert_eq!(
+            validate_access(&metadata, uid, group),
+            Err(error(ComposeCredentialReason::Ownership))
+        );
+    }
+    for mode in [0o400, 0o460, 0o444] {
+        metadata.mode = mode;
+        assert_eq!(
+            validate_access(&metadata, 10001, Some(10001)),
+            Err(error(ComposeCredentialReason::Permissions))
+        );
+    }
+    metadata.owner = 10001;
+    metadata.mode = 0o400;
+    assert_eq!(validate_access(&metadata, 10001, None), Ok(()));
 }
 
 const fn error(reason: ComposeCredentialReason) -> ComposeCredentialError {

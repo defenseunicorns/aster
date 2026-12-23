@@ -3,6 +3,7 @@
 #[cfg(test)]
 use crate::mission::MissionSession;
 use crate::{
+    application::BlobTransferAttemptEndReason,
     event_pages::TransferProfileId,
     frame::{BlobStreamSourceOfferV1, EventDirection},
     mission::HybridMissionSession,
@@ -312,6 +313,19 @@ pub enum BlobNetworkStage {
     Durability,
     Lifecycle,
     Settlement,
+}
+
+const fn attempt_end_reason(stage: BlobNetworkStage) -> BlobTransferAttemptEndReason {
+    match stage {
+        BlobNetworkStage::Framing => BlobTransferAttemptEndReason::Framing,
+        BlobNetworkStage::Authentication => BlobTransferAttemptEndReason::Authentication,
+        BlobNetworkStage::Transport => BlobTransferAttemptEndReason::Transport,
+        BlobNetworkStage::Protocol => BlobTransferAttemptEndReason::Protocol,
+        BlobNetworkStage::Verification => BlobTransferAttemptEndReason::Verification,
+        BlobNetworkStage::Durability => BlobTransferAttemptEndReason::Durability,
+        BlobNetworkStage::Lifecycle => BlobTransferAttemptEndReason::Lifecycle,
+        BlobNetworkStage::Settlement => BlobTransferAttemptEndReason::Settlement,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1363,6 +1377,8 @@ async fn send_native_profile5_pack(
     let StreamFrame::Accept(accept) = codec.decode(&accept)? else {
         return Err("first native Profile-5 control frame was not ACCEPT".into());
     };
+    #[cfg(test)]
+    super::blob_receive_policy_test_hooks::after_accept(&store).await;
     let resumed_from = accept.durable_offset;
     let first_segment =
         profile5_segment_for_wire_offset(open_value.total_len(), source.wire_len, resumed_from)?;
@@ -2348,6 +2364,7 @@ async fn receive_native_profile5_pack(
     let mut received = resumed_from;
     let mut durable_wire = resumed_from;
     let mut checkpoints = 0_u64;
+    let mut cleared_attempt_end = false;
     let mut receive = Box::pin(async {
         while received < wire_len {
             let encoded = await_authenticated_progress(
@@ -2378,6 +2395,10 @@ async fn receive_native_profile5_pack(
                         "durable progress channel closed",
                     )
                 })?;
+                if !cleared_attempt_end {
+                    super::clear_profile5_blob_attempt_end(open.stream_id());
+                    cleared_attempt_end = true;
+                }
                 let generation = progress
                     .checkpoint
                     .durable_pack_checkpoint()
@@ -2781,7 +2802,16 @@ pub(crate) async fn receive_canonical_blob_profile5(
         .map_err(|error| {
             authentication_failure("authenticate native Profile-5 publication source", error)
         })?;
-    Box::pin(receive_native_profile5_pack(
+    let source_open = authority.publication().publication().open();
+    let publication_id = source_open.stream_id();
+    let source = source_open.publisher();
+    let incoming_owner = BlobOperationOwner::new(
+        source,
+        BlobOperationKey::new(source_open.operation_key().to_vec())
+            .map_err(|error| authentication_failure("bind native Profile-5 owner", error))?,
+    );
+    let observation_store = Arc::clone(&store);
+    let result = Box::pin(receive_native_profile5_pack(
         attempt,
         codec,
         store,
@@ -2794,7 +2824,17 @@ pub(crate) async fn receive_canonical_blob_profile5(
         opened_custody,
         custody_received_sample,
     ))
-    .await
+    .await;
+    match &result {
+        Ok(_) => super::clear_profile5_blob_attempt_end(publication_id),
+        Err(error) => super::record_profile5_blob_attempt_end(
+            observation_store.as_ref(),
+            &incoming_owner,
+            publication_id,
+            attempt_end_reason(error.stage),
+        ),
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3568,12 +3608,12 @@ pub(crate) mod tests {
                 .unwrap();
         let mut provisioner = ReferenceProvisioner::from_seed([0xc1; 32]).unwrap();
         let initiator_bytes = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .unwrap()
             .to_bytes()
             .unwrap();
         let responder_bytes = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .unwrap()
             .to_bytes()
             .unwrap();

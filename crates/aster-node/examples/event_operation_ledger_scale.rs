@@ -88,7 +88,7 @@ struct Options {
 fn options(args: &[String]) -> Result<Options> {
     require(args.len().is_multiple_of(2), "invalid arguments")?;
     let mut fields = BTreeMap::new();
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         require(
             !pair[1].is_empty() && fields.insert(pair[0].as_str(), pair[1].as_str()).is_none(),
             "invalid arguments",
@@ -813,7 +813,7 @@ mod tests {
         let access =
             ProvisioningAccess::member(o.scope.clone(), vec![1], vec![o.topic.clone()]).unwrap();
         let mut p = ReferenceProvisioner::from_seed([0x73; 32]).unwrap();
-        let bytes = p.issue_node(1, &[access]).unwrap().to_bytes().unwrap();
+        let bytes = p.issue_node(&[access]).unwrap().to_bytes().unwrap();
         UnprotectedReferenceMission::persist(&o.mission, bytes).unwrap();
     }
 

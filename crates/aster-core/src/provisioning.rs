@@ -40,7 +40,7 @@ pub const MAX_PROVISIONING_SECRET_REF_BYTES: usize = 8 * 1024;
 ///
 /// This follows from the fixed v3 key/signature sizes, the 256 route-grant and
 /// 256 content-grant limits, and 128-byte scope/topic names.
-pub const MAX_UNPROTECTED_PROVISIONING_BYTES: usize = 125_877;
+pub const MAX_UNPROTECTED_PROVISIONING_BYTES: usize = 125_885;
 
 /// Maximum accepted size of one provider-owned protected artifact.
 ///

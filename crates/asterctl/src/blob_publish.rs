@@ -1,16 +1,17 @@
-use crate::{api, operation_key, progress::ProgressMode, validation};
+use crate::{api, operation_key, progress::ProgressMode, remote_progress, validation};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob-publish
+pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob publish
                 --file PATH --topic TOPIC --scope SCOPE
                 --operation-key KEY|auto [BLOB-OPTIONS]
 
@@ -25,13 +26,25 @@ BLOB OPTIONS:
       --schema-id BASE64        Schema identity, up to 1024 decoded bytes
       --ttl-ms MILLISECONDS     Positive Blob lifetime (default: durable)
       --operation-key KEY|auto  Required UTF-8 key, 1–256 bytes; auto generates a key
-      --progress MODE           auto, always, or never (default: auto)
+      --progress MODE           Local upload display: auto, always, or never (default: auto)
+      --remote-progress         Request receiver save progress
+      --remote-progress-interval N  Request interval, 1–60 seconds (default: 1)
+      --remote-progress-ttl-ms N  Request life, 100–86400000 ms
+      --remote-progress-timeout N  Stop after 1–86400 seconds
+      --wait                    Renew until the user stops the command
       --help                    Show this help
 
 See asterctl --help for global options.
 Generated keys are printed to stderr before sending and included in JSON output.
 The path remains local; file contents stream to the local agent.
 The source file's contents and length must remain unchanged until the command exits.
+Remote options require --remote-progress.
+A durable Blob also requires --remote-progress-ttl-ms.
+Grant and subscribe to Event topic aster.blob-progress.v1 for the Blob scope.
+The global timeout bounds the first request. The remote timeout starts after it.
+The remote timeout defaults to the global timeout and is not valid with --wait.
+Without --wait, remote progress stops on completion or timeout.
+With --wait, it renews until Ctrl-C.
 ";
 
 /// Stable native gRPC Blob payload frame size owned by the CLI protocol layer.
@@ -39,7 +52,6 @@ pub(crate) const RPC_FRAME_BYTES: usize = 512 * 1024;
 pub(crate) const CHUNK_BYTES: usize = RPC_FRAME_BYTES;
 const MAX_MEDIA_TYPE_BYTES: usize = 255;
 const MAX_SCHEMA_ID_BYTES: usize = 1024;
-
 #[derive(Debug, PartialEq)]
 pub struct Publication {
     file: Option<PathBuf>,
@@ -51,6 +63,8 @@ pub struct Publication {
     ttl_ms: Option<u64>,
     operation_key: Option<operation_key::Selection>,
     pub(crate) progress: ProgressMode,
+    remote_progress: remote_progress::Selection,
+    wait: bool,
 }
 
 impl Default for Publication {
@@ -65,6 +79,8 @@ impl Default for Publication {
             ttl_ms: None,
             operation_key: None,
             progress: ProgressMode::Auto,
+            remote_progress: remote_progress::Selection::default(),
+            wait: false,
         }
     }
 }
@@ -107,23 +123,44 @@ impl Publication {
                 self.operation_key = Some(operation_key::Selection::parse(value)?);
             }
             "--progress" => self.progress = ProgressMode::parse(&value)?,
+            "--remote-progress-interval"
+            | "--remote-progress-ttl-ms"
+            | "--remote-progress-timeout" => self.remote_progress.set_option(name, &value)?,
             _ => unreachable!("Blob publish option"),
         }
         Ok(())
     }
 
+    pub fn set_remote_progress(&mut self) {
+        self.remote_progress.request();
+    }
+
+    pub fn set_wait(&mut self) {
+        self.wait = true;
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.file.is_none() {
-            return Err("--file is required; see blob-publish --help");
+            return Err("--file is required; see blob publish --help");
         }
         if self.topic.is_empty() {
-            return Err("--topic is required; see blob-publish --help");
+            return Err("--topic is required; see blob publish --help");
         }
         if self.scope.is_empty() {
-            return Err("--scope is required; see blob-publish --help");
+            return Err("--scope is required; see blob publish --help");
         }
         if self.operation_key.is_none() {
             return Err(operation_key::REQUIRED);
+        }
+        self.remote_progress.validate(self.wait)?;
+        if self.wait && !self.remote_progress.requested() {
+            return Err("--wait requires --remote-progress");
+        }
+        if self.remote_progress.requested()
+            && self.ttl_ms.is_none()
+            && self.remote_progress.ttl_ms().is_none()
+        {
+            return Err("durable Blob remote progress requires --remote-progress-ttl-ms");
         }
         Ok(())
     }
@@ -158,6 +195,15 @@ impl Publication {
             file,
             key,
             progress: self.progress,
+            remote_progress: self
+                .remote_progress
+                .requested()
+                .then_some(RemoteProgressOptions {
+                    interval_ms: self.remote_progress.interval_ms(),
+                    ttl_ms: self.remote_progress.ttl_ms(),
+                    timeout: self.remote_progress.timeout(),
+                    wait: self.wait,
+                }),
         })
     }
 }
@@ -203,11 +249,20 @@ fn parse_ttl(value: &str) -> Result<u64, &'static str> {
         .ok_or("TTL must be an integer from 1 to 18446744073709551615 milliseconds")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RemoteProgressOptions {
+    pub interval_ms: u32,
+    pub ttl_ms: Option<u64>,
+    pub timeout: Option<Duration>,
+    pub wait: bool,
+}
+
 pub struct PreparedUpload {
     pub metadata: api::PublishBlobMetadata,
     pub file: File,
     pub key: operation_key::Key,
     pub progress: ProgressMode,
+    pub remote_progress: Option<RemoteProgressOptions>,
 }
 
 pub(crate) struct FrameStream {

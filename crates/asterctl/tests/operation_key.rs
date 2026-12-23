@@ -40,22 +40,6 @@ fn command_with_timeout(
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let path = directory.join("journal.redb");
-    if !path.exists() {
-        assert!(
-            Command::new(env!("CARGO_BIN_EXE_asterctl"))
-                .args([
-                    "publication-init",
-                    "--journal",
-                    path.to_str().unwrap(),
-                    "--client-id",
-                    "key-fixture"
-                ])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_asterctl"));
     command.args(["--token", TOKEN, "--port", &port.to_string(), "--json"]);
     if let Some(timeout_seconds) = timeout_seconds {
@@ -386,7 +370,7 @@ fn timeouts_preserve_the_generated_key_without_retrying() {
 }
 
 #[test]
-fn client_status_after_publication_init_omits_unissued_session() {
+fn client_status_creates_explicit_journal_and_omits_unissued_session() {
     let listener = listener();
     let port = listener.local_addr().unwrap().port();
     let root = std::env::temp_dir()
@@ -403,20 +387,6 @@ fn client_status_after_publication_init_omits_unissued_session() {
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let path = root.join("journal.redb");
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_asterctl"))
-            .args([
-                "publication-init",
-                "--journal",
-                path.to_str().unwrap(),
-                "--client-id",
-                "fresh-status",
-            ])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
     let child = Command::new(env!("CARGO_BIN_EXE_asterctl"))
         .args([
             "--token",

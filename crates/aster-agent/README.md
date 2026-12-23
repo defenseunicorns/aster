@@ -13,7 +13,7 @@
 }
 ```
 <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob-status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
+Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
 The Debian/package binary statically selects the systemd credential provider
@@ -108,7 +108,7 @@ than a literal token in shell history:
 `PublishBlob` streams directly into the running node's durable upload
 authority on platforms supported by the selected node and store. The agent
 does not create a separate whole-upload plaintext staging file and therefore
-has no Linux-only upload-staging gate. This differs from `asterctl blob-read`,
+has no Linux-only upload-staging gate. This differs from `asterctl blob read`,
 whose safe destination-file publication still requires Linux and a qualifying
 filesystem.
 
@@ -120,7 +120,7 @@ resume remains a separate protocol mechanism.
 TOKEN_FILE=/run/aster/client.token
 
 # Durable publication with an application-owned recovery key.
-asterctl --token-file "$TOKEN_FILE" blob-publish \
+asterctl --token-file "$TOKEN_FILE" blob publish \
   --file ./map.bin \
   --topic imagery.maps \
   --scope mission/team/alpha \
@@ -129,7 +129,7 @@ asterctl --token-file "$TOKEN_FILE" blob-publish \
   --progress auto
 
 # Finite publication with a generated recovery key and exact JSON TTL output.
-asterctl --token-file "$TOKEN_FILE" --json blob-publish \
+asterctl --token-file "$TOKEN_FILE" --json blob publish \
   --file ./overlay.bin \
   --topic imagery.maps \
   --scope mission/team/alpha \
@@ -137,14 +137,14 @@ asterctl --token-file "$TOKEN_FILE" --json blob-publish \
   --ttl-ms 60000
 
 # Inspect or wait for this exact publication in the local node's durable state.
-asterctl --token-file "$TOKEN_FILE" blob-status \
+asterctl --token-file "$TOKEN_FILE" blob status \
   --publication-id "$PUBLICATION_ID" \
   --topic imagery.maps \
   --scope mission/team/alpha \
   --wait
 
 # Read the returned ID to a new path; an existing path is never overwritten.
-asterctl --token-file "$TOKEN_FILE" blob-read \
+asterctl --token-file "$TOKEN_FILE" blob read \
   --id "$BLOB_ID" \
   --topic imagery.maps \
   --scope mission/team/alpha \
@@ -189,7 +189,7 @@ default, and the server caps an explicitly requested RPC deadline at 15
 minutes. These are current implementation limits, not compatibility
 guarantees.
 
-`blob-read` currently requires Linux, an owner-controlled destination directory
+`blob read` currently requires Linux, an owner-controlled destination directory
 (owned by the current user and not writable by group or other users), and a
 filesystem that supports named staging, atomic no-replace rename, and directory
 synchronization.

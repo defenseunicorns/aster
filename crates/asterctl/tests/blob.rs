@@ -54,7 +54,8 @@ fn source(bytes: &[u8]) -> TestPath {
 
 fn publish_args(path: &Path) -> Vec<OsString> {
     vec![
-        "blob-publish".into(),
+        "blob".into(),
+        "publish".into(),
         "--token".into(),
         TOKEN.into(),
         "--file".into(),
@@ -150,7 +151,8 @@ fn blob_read_rejects_an_existing_output_without_clobbering_it() {
     let output_path = directory.path().join("destination");
     fs::write(&output_path, b"keep me").unwrap();
     let output = cli([
-        OsString::from("blob-read"),
+        OsString::from("blob"),
+        "read".into(),
         "--token".into(),
         TOKEN.into(),
         "--id".into(),
@@ -181,7 +183,8 @@ fn platform_compat_blob_read_rejects_before_contact_or_output_creation() {
     listener.set_nonblocking(true).unwrap();
     let destination = TestPath::new("unsupported-read");
     let output = cli([
-        OsString::from("blob-read"),
+        OsString::from("blob"),
+        "read".into(),
         "--token".into(),
         TOKEN.into(),
         "--id".into(),
@@ -211,11 +214,12 @@ fn platform_compat_blob_read_rejects_before_contact_or_output_creation() {
 #[test]
 fn blob_commands_require_every_semantic_and_path_argument() {
     for args in [
-        vec!["blob-publish", "--token", TOKEN],
-        vec!["blob-read", "--token", TOKEN],
-        vec!["blob-status", "--token", TOKEN],
+        vec!["blob", "publish", "--token", TOKEN],
+        vec!["blob", "read", "--token", TOKEN],
+        vec!["blob", "status", "--token", TOKEN],
         vec![
-            "blob-read",
+            "blob",
+            "read",
             "--token",
             TOKEN,
             "--id",
@@ -260,7 +264,8 @@ fn blob_commands_preserve_non_utf8_native_paths() {
         .join(OsString::from_vec(b"output-\xff.bin".to_vec()));
     fs::write(&native_output, b"keep me").unwrap();
     let output = cli([
-        OsString::from("blob-read"),
+        OsString::from("blob"),
+        "read".into(),
         "--token".into(),
         TOKEN.into(),
         "--id".into(),

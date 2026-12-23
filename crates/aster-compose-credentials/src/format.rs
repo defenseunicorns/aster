@@ -72,6 +72,9 @@ pub enum ComposeCredentialReason {
     InvalidActivation,
     InvalidEnvelope,
     InvalidBundle,
+    PolicyUnavailable,
+    InvalidPolicy,
+    PolicyMismatch,
     ProviderMismatch,
     GenerationMismatch,
     ReferenceMismatch,
@@ -113,6 +116,11 @@ impl fmt::Display for ComposeCredentialError {
             ComposeCredentialReason::InvalidActivation => "credential activation is invalid",
             ComposeCredentialReason::InvalidEnvelope => "credential envelope is invalid",
             ComposeCredentialReason::InvalidBundle => "credential bundle is invalid",
+            ComposeCredentialReason::PolicyUnavailable => "credential policy is unavailable",
+            ComposeCredentialReason::InvalidPolicy => "credential policy is invalid",
+            ComposeCredentialReason::PolicyMismatch => {
+                "credential policy generation does not match"
+            }
             ComposeCredentialReason::ProviderMismatch => "credential provider does not match",
             ComposeCredentialReason::GenerationMismatch => "credential generation does not match",
             ComposeCredentialReason::ReferenceMismatch => "credential reference does not match",
@@ -554,15 +562,16 @@ fn read_u32(bytes: &[u8]) -> Option<u32> {
 
 const fn map_store_error(error: ComposeCredentialError) -> ProvisioningSecretStoreError {
     match error.reason {
-        ComposeCredentialReason::UnsupportedPlatform | ComposeCredentialReason::FileAccess => {
-            ProvisioningSecretStoreError::Unavailable
-        }
+        ComposeCredentialReason::UnsupportedPlatform
+        | ComposeCredentialReason::FileAccess
+        | ComposeCredentialReason::PolicyUnavailable => ProvisioningSecretStoreError::Unavailable,
         ComposeCredentialReason::TooLarge => ProvisioningSecretStoreError::TooLarge,
         ComposeCredentialReason::AlreadyConsumed | ComposeCredentialReason::OperationMismatch => {
             ProvisioningSecretStoreError::OperationConflict
         }
         ComposeCredentialReason::ProviderMismatch
         | ComposeCredentialReason::GenerationMismatch
+        | ComposeCredentialReason::PolicyMismatch
         | ComposeCredentialReason::ReferenceMismatch => {
             ProvisioningSecretStoreError::InvalidReference
         }
@@ -575,6 +584,7 @@ const fn map_store_error(error: ComposeCredentialError) -> ProvisioningSecretSto
         | ComposeCredentialReason::InvalidToken
         | ComposeCredentialReason::InvalidActivation
         | ComposeCredentialReason::InvalidEnvelope
-        | ComposeCredentialReason::InvalidBundle => ProvisioningSecretStoreError::Rejected,
+        | ComposeCredentialReason::InvalidBundle
+        | ComposeCredentialReason::InvalidPolicy => ProvisioningSecretStoreError::Rejected,
     }
 }

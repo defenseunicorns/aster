@@ -49,7 +49,8 @@ use aster_redb_store::{
     StoreLimits, StoredBlob,
 };
 pub use aster_redb_store::{
-    BlobDepotLimits, BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobRetirementReason,
+    BlobDepotLimits, BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobReceiveInterest,
+    BlobRetirementReason,
 };
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot};
@@ -82,7 +83,7 @@ use crate::{
 pub const MAX_SELECTED_LIVE_BLOB_BYTES: u64 = MAX_NETWORK_BLOB_BYTES;
 
 /// Maximum plaintext accepted by the independently segmented streaming
-/// protocol. The legacy live-file/profile-4 path retains its 64 MiB ceiling.
+/// protocol. Legacy local-file publication retains its 64 MiB ceiling.
 pub const MAX_SELECTED_BLOB_STREAM_BYTES: u64 = MAX_BLOB_CHUNKS * SELECTED_BLOB_CHUNK_SIZE as u64;
 
 /// Historical Profile-4 64-KiB chunks represented by the live compatibility limit.
@@ -267,7 +268,7 @@ impl fmt::Display for BlobSubscriptionId {
 /// The selector covers exact signed publications in the selected topic and
 /// scope. When descendants are enabled, each descendant scope remains visible
 /// in its delivery metadata. The request changes only the local application
-/// ledger; configured Blob/network interests remain the receive policy.
+/// ledger; Blob receive interests govern network receipt separately.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlobSubscriptionRequest {
     pub operation_key: Vec<u8>,
@@ -548,6 +549,27 @@ pub struct BlobPublicationInspection {
     pub total_units: u64,
     pub durable_units: u64,
     pub blob_id: Option<BlobId>,
+}
+
+/// Safe category for one authenticated Blob transfer attempt that ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlobTransferAttemptEndReason {
+    Framing,
+    Authentication,
+    Transport,
+    Protocol,
+    Verification,
+    Durability,
+    Lifecycle,
+    Settlement,
+}
+
+/// One source-bound progress view for internal network progress reporting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlobNetworkProgressInspection {
+    pub publication: BlobPublicationInspection,
+    pub attempt_ended_reason: Option<BlobTransferAttemptEndReason>,
+    pub remaining_life_ms: Option<u64>,
 }
 
 fn missing_blob_publication_inspection(
@@ -882,20 +904,56 @@ pub struct SelectedBlobOptions {
 #[derive(Clone)]
 pub struct SelectedBlobHandle {
     commands: mpsc::Sender<SelectedApplicationCommand>,
+    receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
     admission: Arc<AtomicBool>,
     identity: NodeId,
     mission_authority: NodeId,
 }
 
 impl SelectedBlobHandle {
+    /// Reads the complete Blob receive policy.
+    pub async fn blob_receive_interests(
+        &self,
+    ) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
+        let (response, received) = oneshot::channel();
+        self.send_policy(
+            BlobReceivePolicyCommand::GetInterests { response },
+            received,
+            "blob receive interests",
+        )
+        .await
+    }
+
+    /// Replaces the complete policy. Empty means receive none. Success follows
+    /// a mission database commit and live policy update. Already admitted
+    /// transfers finish normally; only new admissions use the replacement.
+    /// Once admitted, dropping the waiter does not cancel the replacement.
+    pub async fn replace_blob_receive_interests(
+        &self,
+        interests: Vec<BlobReceiveInterest>,
+    ) -> Result<(), ApplicationError> {
+        let (response, received) = oneshot::channel();
+        self.send_policy(
+            BlobReceivePolicyCommand::SetInterests {
+                interests,
+                response,
+            },
+            received,
+            "blob receive interests",
+        )
+        .await
+    }
+
     pub(crate) fn new(
         commands: mpsc::Sender<SelectedApplicationCommand>,
+        receive_policy_commands: mpsc::Sender<BlobReceivePolicyCommand>,
         admission: Arc<AtomicBool>,
         identity: NodeId,
         mission_authority: NodeId,
     ) -> Self {
         Self {
             commands,
+            receive_policy_commands,
             admission,
             identity,
             mission_authority,
@@ -1168,6 +1226,25 @@ impl SelectedBlobHandle {
         .await
     }
 
+    #[doc(hidden)]
+    pub async fn inspect_network_progress(
+        &self,
+        request: BlobPublicationInspectionRequest,
+        expected_source: NodeId,
+    ) -> Result<Option<BlobNetworkProgressInspection>, ApplicationError> {
+        let (response, received) = oneshot::channel();
+        self.send(
+            SelectedBlobCommand::InspectNetworkProgress {
+                request,
+                expected_source,
+                response,
+            },
+            received,
+            "blob network progress",
+        )
+        .await
+    }
+
     pub async fn capacity_status(&self) -> Result<BlobCapacityStatus, ApplicationError> {
         let (response, received) = oneshot::channel();
         self.send(
@@ -1176,6 +1253,27 @@ impl SelectedBlobHandle {
             "blob capacity status",
         )
         .await
+    }
+
+    async fn send_policy<T>(
+        &self,
+        command: BlobReceivePolicyCommand,
+        received: oneshot::Receiver<Result<T, ApplicationError>>,
+        operation: &'static str,
+    ) -> Result<T, ApplicationError> {
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        let permit = self
+            .receive_policy_commands
+            .reserve()
+            .await
+            .map_err(|_| actor_unavailable(operation))?;
+        if !self.admission.load(Ordering::Acquire) {
+            return Err(actor_unavailable(operation));
+        }
+        permit.send(command);
+        received.await.map_err(|_| actor_unavailable(operation))?
     }
 
     async fn send<T>(
@@ -1193,6 +1291,16 @@ impl SelectedBlobHandle {
             .map_err(|_| actor_unavailable(operation))?;
         received.await.map_err(|_| actor_unavailable(operation))?
     }
+}
+
+pub(crate) enum BlobReceivePolicyCommand {
+    GetInterests {
+        response: oneshot::Sender<Result<Vec<BlobReceiveInterest>, ApplicationError>>,
+    },
+    SetInterests {
+        interests: Vec<BlobReceiveInterest>,
+        response: oneshot::Sender<Result<(), ApplicationError>>,
+    },
 }
 
 pub(crate) enum SelectedBlobCommand {
@@ -1252,9 +1360,27 @@ pub(crate) enum SelectedBlobCommand {
         request: BlobPublicationInspectionRequest,
         response: oneshot::Sender<Result<BlobPublicationInspection, ApplicationError>>,
     },
+    InspectNetworkProgress {
+        request: BlobPublicationInspectionRequest,
+        expected_source: NodeId,
+        response: oneshot::Sender<Result<Option<BlobNetworkProgressInspection>, ApplicationError>>,
+    },
     CapacityStatus {
         response: oneshot::Sender<Result<BlobCapacityStatus, ApplicationError>>,
     },
+}
+
+impl BlobReceivePolicyCommand {
+    pub(crate) fn reject(self) {
+        match self {
+            Self::GetInterests { response } => {
+                let _ = response.send(Err(actor_unavailable("blob receive interests")));
+            }
+            Self::SetInterests { response, .. } => {
+                let _ = response.send(Err(actor_unavailable("blob receive interests")));
+            }
+        }
+    }
 }
 
 impl SelectedBlobCommand {
@@ -1295,6 +1421,9 @@ impl SelectedBlobCommand {
             }
             Self::InspectPublication { response, .. } => {
                 _ = response.send(Err(actor_unavailable("blob publication status")));
+            }
+            Self::InspectNetworkProgress { response, .. } => {
+                _ = response.send(Err(actor_unavailable("blob network progress")));
             }
             Self::CapacityStatus { response } => {
                 _ = response.send(Err(actor_unavailable("blob capacity status")));
@@ -1374,6 +1503,12 @@ impl SelectedBlobCommand {
                 _ = response.send(Err(ApplicationError::new(
                     ApplicationErrorKind::ResourceLimit,
                     "blob publication status",
+                )));
+            }
+            Self::InspectNetworkProgress { response, .. } => {
+                _ = response.send(Err(ApplicationError::new(
+                    ApplicationErrorKind::ResourceLimit,
+                    "blob network progress",
                 )));
             }
             Self::CapacityStatus { response } => {
@@ -2412,6 +2547,23 @@ impl<R: Seek> Seek for TestReadCounter<'_, R> {
 }
 
 impl SelectedBlobNode {
+    /// Reads the complete mission-local receive policy while stopped.
+    pub fn blob_receive_interests(&self) -> Result<Vec<BlobReceiveInterest>, ApplicationError> {
+        self.store
+            .blob_receive_interests()
+            .map_err(|error| application_error("blob receive interests", error.into()))
+    }
+
+    /// Replaces the complete receive policy in the mission database while stopped.
+    pub fn replace_blob_receive_interests(
+        &self,
+        interests: &[BlobReceiveInterest],
+    ) -> Result<(), ApplicationError> {
+        self.store
+            .replace_blob_receive_interests(interests)
+            .map_err(|error| application_error("blob receive interests", error.into()))
+    }
+
     /// Opens the explicitly unprotected reference provisioning path with
     /// conservative default depot limits.
     pub fn open_unprotected_reference(
@@ -2800,6 +2952,20 @@ impl SelectedBlobNode {
                     admission,
                     "blob publication status",
                     "live Blob publication status failed a durable invariant",
+                )
+            }
+            SelectedBlobCommand::InspectNetworkProgress {
+                request,
+                expected_source,
+                response,
+            } => {
+                let result = self.inspect_publication_for_source(request, expected_source);
+                finish_live_blob_ledger_command(
+                    result,
+                    response,
+                    admission,
+                    "blob network progress",
+                    "live Blob network progress failed a durable invariant",
                 )
             }
             SelectedBlobCommand::CapacityStatus { response } => {
@@ -4282,6 +4448,48 @@ impl SelectedBlobNode {
         &mut self,
         request: BlobPublicationInspectionRequest,
     ) -> Result<BlobPublicationInspection, ApplicationError> {
+        let publication_id = request.publication_id;
+        self.inspect_publication_for_source_inner(request, None)
+            .map(|inspection| {
+                inspection
+                    .map(|(publication, _)| publication)
+                    .unwrap_or_else(|| missing_blob_publication_inspection(publication_id))
+            })
+    }
+
+    pub(crate) fn inspect_publication_for_source(
+        &mut self,
+        request: BlobPublicationInspectionRequest,
+        expected_source: NodeId,
+    ) -> Result<Option<BlobNetworkProgressInspection>, ApplicationError> {
+        let publication_id = request.publication_id;
+        let Some((publication, remaining_life_ms)) =
+            self.inspect_publication_for_source_inner(request, Some(expected_source))?
+        else {
+            return Ok(None);
+        };
+        let attempt_ended_reason = self
+            .source_route_cache
+            .blob_attempt_end_reason(
+                publication_id.into_core(),
+                expected_source,
+                publication.phase == BlobPublicationPhase::Available,
+                publication.durable_plaintext_bytes,
+                publication.durable_transfer_bytes,
+            )
+            .map_err(|error| application_error("blob publication status", error))?;
+        Ok(Some(BlobNetworkProgressInspection {
+            publication,
+            attempt_ended_reason,
+            remaining_life_ms,
+        }))
+    }
+
+    fn inspect_publication_for_source_inner(
+        &mut self,
+        request: BlobPublicationInspectionRequest,
+        expected_source: Option<NodeId>,
+    ) -> Result<Option<(BlobPublicationInspection, Option<u64>)>, ApplicationError> {
         let policy = self.current_policy("blob publication status")?;
         // Authorize the requested selector before looking up any identity,
         // including absent, pending and retired publications.
@@ -4296,7 +4504,7 @@ impl SelectedBlobNode {
         let _lifecycle = source_route_cache
             .lock_blob_lifecycle()
             .map_err(|error| application_error("blob publication status", error))?;
-        self.observe_current_blob_custody_sample("blob publication status")?;
+        let sample = self.observe_current_blob_custody_sample("blob publication status")?;
         // A lifecycle operation is authoritative even while cleanup authority
         // for its provisional pack remains durably charged after a crash.
         let local_publication = match self.store.blob_for_local_publication_with_policy(
@@ -4307,7 +4515,15 @@ impl SelectedBlobNode {
         ) {
             Ok(stored) => stored,
             Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired)) => {
-                return Ok(retired_blob_publication_inspection(request.publication_id));
+                source_route_cache
+                    .clear_blob_attempt_end(request.publication_id.into_core())
+                    .map_err(|error| application_error("blob publication status", error))?;
+                return Ok(expected_source.is_none().then(|| {
+                    (
+                        retired_blob_publication_inspection(request.publication_id),
+                        None,
+                    )
+                }));
             }
             Err(error) => {
                 return Err(application_error("blob publication status", error.into()));
@@ -4351,17 +4567,32 @@ impl SelectedBlobNode {
                             "blob publication status",
                         ));
                     }
-                    return Ok(BlobPublicationInspection {
-                        publication_id: request.publication_id,
-                        phase: BlobPublicationPhase::Available,
-                        plaintext_total_bytes: open.total_len(),
-                        durable_plaintext_bytes: open.total_len(),
-                        transfer_total_bytes,
-                        durable_transfer_bytes: transfer_total_bytes,
-                        total_units: commitment.segment_count(),
-                        durable_units: commitment.segment_count(),
-                        blob_id: Some(BlobId::from_core(commitment.blob_id())),
-                    });
+                    if expected_source.is_some_and(|expected| expected != open.publisher()) {
+                        return Ok(None);
+                    }
+                    let remaining_life_ms = if expected_source.is_some() {
+                        self.store
+                            .blob_remaining_life(stored.transfer_id, sample)
+                            .map_err(|error| {
+                                application_error("blob publication status", error.into())
+                            })?
+                    } else {
+                        None
+                    };
+                    return Ok(Some((
+                        BlobPublicationInspection {
+                            publication_id: request.publication_id,
+                            phase: BlobPublicationPhase::Available,
+                            plaintext_total_bytes: open.total_len(),
+                            durable_plaintext_bytes: open.total_len(),
+                            transfer_total_bytes,
+                            durable_transfer_bytes: transfer_total_bytes,
+                            total_units: commitment.segment_count(),
+                            durable_units: commitment.segment_count(),
+                            blob_id: Some(BlobId::from_core(commitment.blob_id())),
+                        },
+                        remaining_life_ms,
+                    )));
                 }
                 Err(StoreError::Blob(BlobStoreError::NotFound)) => {
                     return Err(incompatible_profile5_storage("blob publication status"));
@@ -4371,14 +4602,30 @@ impl SelectedBlobNode {
                 }
             }
         }
-        if let Some((reservation, checkpoint)) = self
-            .store
-            .resume_blob_upload_by_publication_id(request.publication_id.into_core())
-            .map_err(|error| application_error("blob publication status", error.into()))?
-        {
+        let active_upload = if expected_source.is_some() {
+            self.store
+                .resume_blob_upload_progress_by_publication_id(
+                    request.publication_id.into_core(),
+                    sample,
+                )
+                .map_err(|error| application_error("blob publication status", error.into()))?
+        } else {
+            self.store
+                .resume_blob_upload_by_publication_id(request.publication_id.into_core())
+                .map(|upload| {
+                    upload.map(|(reservation, checkpoint)| (reservation, checkpoint, None))
+                })
+                .map_err(|error| application_error("blob publication status", error.into()))?
+        };
+        if let Some((reservation, checkpoint, remaining_life_ms)) = active_upload {
             let upload = reservation.request();
             if upload.topic != request.topic || upload.scope != request.scope {
-                return Ok(missing_blob_publication_inspection(request.publication_id));
+                return Ok(expected_source.is_none().then(|| {
+                    (
+                        missing_blob_publication_inspection(request.publication_id),
+                        None,
+                    )
+                }));
             }
             if reservation.control_policy() != &policy {
                 return Err(ApplicationError::new(
@@ -4399,29 +4646,35 @@ impl SelectedBlobNode {
                     "blob publication status",
                 ));
             }
+            if expected_source.is_some_and(|expected| expected != upload.owner.publisher) {
+                return Ok(None);
+            }
             let durable_plaintext = checkpoint.durable_plaintext_offset();
             let transfer_total_bytes = profile5_transfer_total_bytes(upload.total_len)?;
-            return Ok(BlobPublicationInspection {
-                publication_id: request.publication_id,
-                phase: if durable_plaintext == 0 {
-                    BlobPublicationPhase::AwaitingData
-                } else if durable_plaintext < upload.total_len {
-                    BlobPublicationPhase::Receiving
-                } else {
-                    BlobPublicationPhase::ReadyToFinalize
+            return Ok(Some((
+                BlobPublicationInspection {
+                    publication_id: request.publication_id,
+                    phase: if durable_plaintext == 0 {
+                        BlobPublicationPhase::AwaitingData
+                    } else if durable_plaintext < upload.total_len {
+                        BlobPublicationPhase::Receiving
+                    } else {
+                        BlobPublicationPhase::ReadyToFinalize
+                    },
+                    plaintext_total_bytes: upload.total_len,
+                    durable_plaintext_bytes: durable_plaintext,
+                    transfer_total_bytes,
+                    durable_transfer_bytes: checkpoint
+                        .durable_pack_checkpoint()
+                        .map_or(0, |checkpoint| checkpoint.payload_len()),
+                    total_units: upload.total_len.div_ceil(BLOB_STREAM_SEGMENT_BYTES as u64),
+                    durable_units: checkpoint
+                        .durable_pack_checkpoint()
+                        .map_or(0, |checkpoint| checkpoint.next_index()),
+                    blob_id: None,
                 },
-                plaintext_total_bytes: upload.total_len,
-                durable_plaintext_bytes: durable_plaintext,
-                transfer_total_bytes,
-                durable_transfer_bytes: checkpoint
-                    .durable_pack_checkpoint()
-                    .map_or(0, |checkpoint| checkpoint.payload_len()),
-                total_units: upload.total_len.div_ceil(BLOB_STREAM_SEGMENT_BYTES as u64),
-                durable_units: checkpoint
-                    .durable_pack_checkpoint()
-                    .map_or(0, |checkpoint| checkpoint.next_index()),
-                blob_id: None,
-            });
+                remaining_life_ms,
+            )));
         }
         // Incoming profile-5 publication identity is the authenticated source
         // transfer ID. Native pack upload state and its checkpoint journal are
@@ -4435,7 +4688,15 @@ impl SelectedBlobNode {
         ) {
             Ok(stored) => stored,
             Err(StoreError::Blob(BlobStoreError::ExpiredOrRetired)) => {
-                return Ok(retired_blob_publication_inspection(request.publication_id));
+                source_route_cache
+                    .clear_blob_attempt_end(request.publication_id.into_core())
+                    .map_err(|error| application_error("blob publication status", error))?;
+                return Ok(expected_source.is_none().then(|| {
+                    (
+                        retired_blob_publication_inspection(request.publication_id),
+                        None,
+                    )
+                }));
             }
             Err(error) => {
                 return Err(application_error("blob publication status", error.into()));
@@ -4479,17 +4740,32 @@ impl SelectedBlobNode {
                             "blob publication status",
                         ));
                     }
-                    return Ok(BlobPublicationInspection {
-                        publication_id: request.publication_id,
-                        phase: BlobPublicationPhase::Available,
-                        plaintext_total_bytes: open.total_len(),
-                        durable_plaintext_bytes: open.total_len(),
-                        transfer_total_bytes,
-                        durable_transfer_bytes: transfer_total_bytes,
-                        total_units: commitment.segment_count(),
-                        durable_units: commitment.segment_count(),
-                        blob_id: Some(BlobId::from_core(commitment.blob_id())),
-                    });
+                    if expected_source.is_some_and(|expected| expected != open.publisher()) {
+                        return Ok(None);
+                    }
+                    let remaining_life_ms = if expected_source.is_some() {
+                        self.store
+                            .blob_remaining_life(stored.transfer_id, sample)
+                            .map_err(|error| {
+                                application_error("blob publication status", error.into())
+                            })?
+                    } else {
+                        None
+                    };
+                    return Ok(Some((
+                        BlobPublicationInspection {
+                            publication_id: request.publication_id,
+                            phase: BlobPublicationPhase::Available,
+                            plaintext_total_bytes: open.total_len(),
+                            durable_plaintext_bytes: open.total_len(),
+                            transfer_total_bytes,
+                            durable_transfer_bytes: transfer_total_bytes,
+                            total_units: commitment.segment_count(),
+                            durable_units: commitment.segment_count(),
+                            blob_id: Some(BlobId::from_core(commitment.blob_id())),
+                        },
+                        remaining_life_ms,
+                    )));
                 }
                 Err(StoreError::Blob(BlobStoreError::NotFound)) => {
                     return Err(incompatible_profile5_storage("blob publication status"));
@@ -4499,7 +4775,12 @@ impl SelectedBlobNode {
                 }
             }
         }
-        Ok(missing_blob_publication_inspection(request.publication_id))
+        Ok(expected_source.is_none().then(|| {
+            (
+                missing_blob_publication_inspection(request.publication_id),
+                None,
+            )
+        }))
     }
 
     pub fn capacity_status(&mut self) -> Result<BlobCapacityStatus, ApplicationError> {
@@ -6290,14 +6571,47 @@ pub(crate) mod tests {
             )
             .unwrap();
         node.custody_clock.set_injected_tick(1_050).unwrap();
-        let status = node
-            .inspect_publication(BlobPublicationInspectionRequest {
-                publication_id: published.publication_id.unwrap(),
-                topic: blob_topic(),
-                scope: blob_scope(),
+        let identity = node.identity();
+        let request = BlobPublicationInspectionRequest {
+            publication_id: published.publication_id.unwrap(),
+            topic: blob_topic(),
+            scope: blob_scope(),
+        };
+        let status = node.inspect_publication(request.clone()).unwrap();
+        assert_eq!(status.phase, BlobPublicationPhase::ExpiredOrRetired);
+        assert!(
+            node.inspect_publication_for_source(request, identity)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn local_publication_inspection_ignores_progress_lifetime_continuity() {
+        let root = TestRoot::new("inspection-local-continuity");
+        let mut node = selected_node(&root);
+        node.custody_clock = NodeCustodyClock::injected([0xce; 16], 1_000, 0);
+        let opened = node
+            .open_publish_stream_inner(BlobPublishStreamRequest {
+                publication: request(b"inspection/local-continuity"),
+                options: BlobPublishOptions::finite_ttl_ms(10_000).unwrap(),
+                total_len: 2,
             })
             .unwrap();
-        assert_eq!(status.phase, BlobPublicationPhase::ExpiredOrRetired);
+        node.custody_clock = NodeCustodyClock::injected([0xcf; 16], 1_000, 0);
+        let request = BlobPublicationInspectionRequest {
+            publication_id: BlobStreamPublicationId::from_bytes(opened.token).unwrap(),
+            topic: blob_topic(),
+            scope: blob_scope(),
+        };
+
+        let local = node.inspect_publication(request.clone()).unwrap();
+        assert_eq!(local.phase, BlobPublicationPhase::AwaitingData);
+        let identity = node.identity();
+        let remote = node
+            .inspect_publication_for_source(request, identity)
+            .expect_err("remote progress requires valid lifetime continuity");
+        assert_eq!(remote.kind(), ApplicationErrorKind::ExpiredOrRetired);
     }
 
     #[test]
@@ -6346,14 +6660,21 @@ pub(crate) mod tests {
                 drop(node);
                 node = selected_node(&root);
             }
-            let status = node.inspect_publication(BlobPublicationInspectionRequest {
+            let request = BlobPublicationInspectionRequest {
                 publication_id: BlobStreamPublicationId::from_bytes(opened.token).unwrap(),
                 topic: blob_topic(),
                 scope: blob_scope(),
-            });
+            };
+            let status = node.inspect_publication(request.clone());
             assert!(
                 status.is_err(),
                 "current policy must reject stale upload status, reopened={reopen}"
+            );
+            let identity = node.identity();
+            assert!(
+                node.inspect_publication_for_source(request, identity)
+                    .is_err(),
+                "source-bound status must reject stale policy, reopened={reopen}"
             );
         }
     }
@@ -6368,6 +6689,7 @@ pub(crate) mod tests {
         let (commands, mut received) = mpsc::channel(1);
         let handle = SelectedBlobHandle::new(
             commands,
+            mpsc::channel(1).0,
             Arc::clone(&admission),
             node.identity(),
             node.mission_authority(),
@@ -6670,7 +6992,7 @@ pub(crate) mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb1; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue node")
             .to_bytes()
             .expect("encode mission");
@@ -6684,7 +7006,7 @@ pub(crate) mod tests {
         let access = ProvisioningAccess::relay(blob_scope(), vec![1]).expect("relay access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb2; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue relay")
             .to_bytes()
             .expect("encode relay mission");
@@ -6699,7 +7021,7 @@ pub(crate) mod tests {
             .expect("future-only member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb4; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue future-only node")
             .to_bytes()
             .expect("encode future-only mission");
@@ -6722,15 +7044,15 @@ pub(crate) mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb3; 32]).expect("provisioner");
         let control_authority = provisioner
-            .issue_control_authority(60, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control authority");
         let reader = provisioner
-            .issue_node(51, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control reader");
         let selected_bundle = provisioner
-            .issue_node(52, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("selected node bundle");
         let selected_bytes = selected_bundle
             .to_bytes()
@@ -8011,7 +8333,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8404,7 +8732,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(16);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8535,7 +8869,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8642,7 +8982,13 @@ pub(crate) mod tests {
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(4);
         let direct = commands.clone();
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -8742,6 +9088,74 @@ pub(crate) mod tests {
             .expect("native pack wire length");
         assert_eq!(available.transfer_total_bytes, wire_len);
         assert_eq!(available.durable_transfer_bytes, wire_len);
+    }
+
+    #[tokio::test]
+    async fn network_progress_handle_requires_the_original_source() {
+        let root = TestRoot::new("network-progress-source");
+        let mut node = selected_node(&root);
+        node.custody_clock = NodeCustodyClock::injected([0xab; 16], 1_000, 0);
+        let source = node.identity();
+        let active = node
+            .open_publish_stream_inner(BlobPublishStreamRequest {
+                publication: request(b"network-progress-active"),
+                options: BlobPublishOptions::finite_ttl_ms(5_000).expect("finite life"),
+                total_len: 53,
+            })
+            .expect("open active publication");
+        node.custody_clock.set_injected_tick(1_100).unwrap();
+        let active_progress = node
+            .inspect_publication_for_source(
+                BlobPublicationInspectionRequest {
+                    publication_id: BlobStreamPublicationId::from_bytes(active.token)
+                        .expect("publication id"),
+                    topic: blob_topic(),
+                    scope: blob_scope(),
+                },
+                source,
+            )
+            .expect("inspect active publication")
+            .expect("original source matches");
+        assert_eq!(
+            active_progress.publication.phase,
+            BlobPublicationPhase::AwaitingData
+        );
+        assert_eq!(active_progress.remaining_life_ms, Some(4_900));
+
+        node.custody_clock.set_injected_tick(1_000).unwrap();
+        let published = node
+            .publish_with_options(
+                request(b"network-progress-source"),
+                BlobPublishOptions::finite_ttl_ms(5_000).expect("finite life"),
+                &mut Cursor::new(payload(53)),
+            )
+            .unwrap();
+        node.custody_clock.set_injected_tick(1_100).unwrap();
+        let request = BlobPublicationInspectionRequest {
+            publication_id: published.publication_id.unwrap(),
+            topic: blob_topic(),
+            scope: blob_scope(),
+        };
+        let (handle, worker) = live_stream_test_actor(node);
+
+        let progress = handle
+            .inspect_network_progress(request.clone(), source)
+            .await
+            .unwrap()
+            .expect("original source matches");
+        assert_eq!(progress.publication.phase, BlobPublicationPhase::Available);
+        assert_eq!(progress.attempt_ended_reason, None);
+        assert_eq!(progress.remaining_life_ms, Some(4_900));
+        assert!(
+            handle
+                .inspect_network_progress(request, [0; 32])
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        drop(handle);
+        worker.await.unwrap();
     }
 
     #[test]
@@ -9719,7 +10133,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(2);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -9799,7 +10219,13 @@ pub(crate) mod tests {
         let admission = Arc::new(AtomicBool::new(true));
         let worker_admission = Arc::clone(&admission);
         let (commands, mut received) = mpsc::channel(2);
-        let handle = SelectedBlobHandle::new(commands, admission, identity, mission_authority);
+        let handle = SelectedBlobHandle::new(
+            commands,
+            mpsc::channel(1).0,
+            admission,
+            identity,
+            mission_authority,
+        );
         let worker = tokio::task::spawn_blocking(move || {
             while let Some(command) = received.blocking_recv() {
                 let SelectedApplicationCommand::Blob(command) = command else {
@@ -10148,6 +10574,7 @@ pub(crate) mod tests {
         let (commands, mut received) = mpsc::channel(1);
         let handle = SelectedBlobHandle::new(
             commands,
+            mpsc::channel(1).0,
             Arc::new(AtomicBool::new(true)),
             identity,
             mission_authority,
@@ -12002,7 +12429,7 @@ pub(crate) mod tests {
         .unwrap();
         let mut provisioner = ReferenceProvisioner::from_seed([0xf1; 32]).unwrap();
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .unwrap()
             .to_bytes()
             .unwrap();
@@ -12049,11 +12476,7 @@ pub(crate) mod tests {
             ProvisioningAccess::member(other_scope.clone(), vec![1], vec![blob_topic()]).unwrap(),
         ];
         let mut provisioner = ReferenceProvisioner::from_seed([0xf2; 32]).unwrap();
-        let mission = provisioner
-            .issue_node(1, &access)
-            .unwrap()
-            .to_bytes()
-            .unwrap();
+        let mission = provisioner.issue_node(&access).unwrap().to_bytes().unwrap();
         drop(UnprotectedReferenceMission::persist(root.mission_path(), mission).unwrap());
         let mut node = selected_node(&root);
         node.custody_clock = NodeCustodyClock::injected([0xd7; 16], 1000, 0);

@@ -962,6 +962,7 @@ async fn query_stream(
             scope: Some(scope.clone()),
             include_descendant_scopes: false,
             logical_key: Some(LOGICAL_KEY.to_vec()),
+            maximum_payload_bytes: None,
             after_acceptance_marker: 0,
             before_acceptance_marker: None,
             limit: 16,
@@ -1447,13 +1448,13 @@ fn provision_participants(
     seed.zeroize();
     let mut provisioner = provisioner?;
     let origin_bytes = provisioner
-        .issue_node(1, std::slice::from_ref(&member))?
+        .issue_node(std::slice::from_ref(&member))?
         .to_bytes()?;
     let relay_bytes = provisioner
-        .issue_node(2, std::slice::from_ref(&route_only))?
+        .issue_node(std::slice::from_ref(&route_only))?
         .to_bytes()?;
     let receiver_bytes = provisioner
-        .issue_node(3, std::slice::from_ref(&member))?
+        .issue_node(std::slice::from_ref(&member))?
         .to_bytes()?;
     let origin = persist_participant(participants_root, "origin", origin_bytes, "member")?;
     let relay = persist_participant(participants_root, "relay", relay_bytes, "route_only")?;
