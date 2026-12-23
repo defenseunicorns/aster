@@ -83,7 +83,7 @@ impl Fixture {
                 )
                 .unwrap()
             };
-            let bundle = provisioner.issue_node(index + 1, &[grant]).unwrap();
+            let bundle = provisioner.issue_node(&[grant]).unwrap();
             let mission = UnprotectedReferenceMission::persist(
                 state.join("mission.unprotected-reference.bundle"),
                 bundle.to_bytes().unwrap(),
@@ -279,8 +279,7 @@ async fn open_node(root: &Path, index: usize, peers: &[usize]) -> aster_node::Ru
         false,
     );
     config.mutable_interests =
-        aster_node::MutableSourceInterests::new(vec![selector.clone()], vec![selector.clone()])
-            .with_blob(vec![selector]);
+        aster_node::MutableSourceInterests::new(vec![selector.clone()], vec![selector]);
     config.peers = peers
         .iter()
         .map(|index| {
@@ -303,7 +302,15 @@ async fn open_node(root: &Path, index: usize, peers: &[usize]) -> aster_node::Ru
             }
         })
         .collect();
-    start_node(config).await.unwrap()
+    let node = start_node(config).await.unwrap();
+    node.selected_blobs()
+        .replace_blob_receive_interests(vec![BlobReceiveInterest::new(
+            Topic::new("mesh.messages").unwrap(),
+            Scope::new("demo/playground").unwrap(),
+        )])
+        .await
+        .unwrap();
+    node
 }
 
 fn handoff(root: &Path, name: &str, value: Value) {
