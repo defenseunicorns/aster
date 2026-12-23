@@ -434,13 +434,7 @@ fn event_candidate_query_checks_content_length_before_loading_bytes() {
     assert!(!page.has_more);
     assert!(
         store
-            .query_event_candidates_with_policy(
-                &policy,
-                &EventQueryFilter::default(),
-                0,
-                None,
-                2,
-            )
+            .query_event_candidates_with_policy(&policy, &EventQueryFilter::default(), 0, None, 2,)
             .is_err()
     );
 }

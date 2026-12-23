@@ -1,4 +1,5 @@
 mod accounting;
+mod blob_receive_interests;
 mod control;
 mod custody_audit;
 mod custody_authorization;
@@ -8,7 +9,6 @@ mod custody_projection;
 mod custody_receipts;
 mod custody_retirement;
 mod event_candidates;
-mod blob_receive_interests;
 mod event_client_ownership;
 mod event_operation_audit;
 mod event_operation_migration;
