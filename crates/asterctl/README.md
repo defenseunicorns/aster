@@ -41,11 +41,8 @@ man -l crates/asterctl/man/asterctl.1
 
 ## Loaded missions
 
-`asterctl --token-file ./client.token mission list` lists the loaded mission.
-Add `--json` for an array of zero or one object with Base64 `mission_authority`
-and `identity` fields. The command uses the authenticated status API; it does
-not read provisioning files. See [asterctl-mission(1)](man/asterctl-mission.1)
-for usage.
+`mission list` shows the loaded mission's authority ID and node identity.
+See [asterctl-mission(1)](man/asterctl-mission.1) for usage.
 
 ## Verification
 

@@ -59,10 +59,12 @@ fn run() -> Result<(), (u8, String)> {
         args::Command::SubscribeHelp => return write_output(subscribe::HELP),
         args::Command::MissionHelp => {
             return write_output(
-                "Usage: asterctl [OPTIONS] mission list
+                "Usage: asterctl [OPTIONS] mission COMMAND
 
-List the loaded mission and its node identity.
-Global options: see asterctl --help.
+Manage missions.
+
+COMMANDS:
+  list              Show the loaded mission's authority ID and node identity in Base64
 ",
             );
         }
