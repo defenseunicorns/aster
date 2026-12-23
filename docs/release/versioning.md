@@ -50,6 +50,24 @@ procedures, or artifact records.
 | Storage | Accepted schemas and [migration and rollback details](#migration) |
 | Distribution | Corresponding Debian package version and Compose release manifest, where applicable |
 
+### Example for `0.1.0-alpha.1`
+
+| Item | Recorded value | Basis or scope |
+| --- | --- | --- |
+| Rust workspace version | `0.1.0-alpha.1` | Cargo manifest at source revision `71669176` |
+| C ABI version | `1` | ABI declared in that source revision |
+| RPC client compatibility | Unverified | The lab used a disposable Event client |
+| CLI compatibility | Unverified | The lab used the CLI supplied by the same package |
+| Agent configuration schema | `1` | Configuration accepted by both packaged agents |
+| Replication wire version | `1` | Wire version declared in that source revision |
+| Negotiated semantic versions | `1`–`6` | Versions offered by that source revision |
+| Peer interoperability | Two-way Event delivery | Both peers ran the same arm64 build |
+| Debian package version | `0.1.0~alpha.1-1` | arm64 CI run `35210078468` |
+| Compose artifact | Unverified | The lab used Debian packages |
+| Storage schema compatibility | Unverified | The lab started with clean systems |
+| Upgrade from an earlier release | Unverified | The lab used fresh installs |
+| Rollback | Unverified | The lab exercised reboot with the same build |
+
 ## Migration
 
 Record the release and schema versions that can upgrade to this release and
