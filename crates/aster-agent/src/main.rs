@@ -186,7 +186,9 @@ async fn run_legacy(mut arguments: Arguments) -> Result<(), BoxError> {
     let blobs = node.selected_blobs();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     // Construct every fallible route before announcing readiness.
-    let server = agent.serve_with_blobs(events, blobs, pinned_state, client_token, shutdown_rx)?;
+    let server = agent
+        .with_controls(node.selected_controls())
+        .serve_with_blobs(events, blobs, pinned_state, client_token, shutdown_rx)?;
 
     println!(
         "AGENT status=ready listen=http://{listen} mesh_bind={mesh_bind} state={} protocol=connect+grpc+grpc-web api=aster.application.v1alpha1 event_live=true blob_live={} state_live=false record_live=false plaintext=loopback-only",

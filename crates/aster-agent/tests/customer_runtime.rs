@@ -42,6 +42,125 @@ use buffa::Message as _;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "client")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mission_controls_survive_customer_generation_replacement() {
+    use aster_agent::proto::aster::application::v1alpha1 as api;
+    use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
+    use connectrpc::client::{ClientConfig, HttpClient};
+
+    struct Loader(Vec<u8>);
+    impl ProvisioningSecretLoader for Loader {
+        fn load(
+            &mut self,
+            operation: ProvisioningLoadId,
+            reference: &ProvisioningSecretRef,
+        ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
+            Ok(ProvisioningLoadReceipt::new(
+                operation,
+                reference.clone(),
+                UnprotectedProvisioning::new(self.0.clone()).unwrap(),
+            ))
+        }
+    }
+    let fixture = CustomerFixture::new();
+    let mut issuer = ReferenceProvisioner::from_seed([0x74; 32]).unwrap();
+    let access = ProvisioningAccess::member(
+        Scope::new("mission/team").unwrap(),
+        vec![1],
+        vec![Topic::new("reports").unwrap()],
+    )
+    .unwrap();
+    let bundle = issuer
+        .issue_control_authority(&[access])
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let identity = aster_node::mission::UnprotectedReferenceMission::from_bytes(bundle.clone())
+        .unwrap()
+        .identity();
+    let rekey = api::PublishScopeRekeyRequest {
+        signed_public_registry: issuer.export_rekey_registry().unwrap(),
+        minimum_registry_generation: 1,
+        scope: "mission/team".into(),
+        epoch: 2,
+        recipients: vec![api::ScopeRekeyRecipient {
+            node: identity.to_vec(),
+            route_access: true,
+            readable_topics: vec!["reports".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let revoke = api::PublishRevocationRequest {
+        subject: vec![0x75; 32],
+        generation: 1,
+        ..Default::default()
+    };
+    let config = load_and_validate_config(fixture.config_path()).unwrap();
+    let (signals, receiver) = tokio::sync::mpsc::channel(4);
+    let (started, mut generations) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        run_customer_agent_with_runtime_observer(
+            config,
+            move || Ok(Loader(bundle.clone())),
+            receiver,
+            started,
+        )
+        .await
+    });
+    let mut first_generation = None;
+    let mut ids = None;
+    for generation in 0..2 {
+        let control = tokio::time::timeout(Duration::from_secs(10), generations.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        wait_for_health_status(fixture.health(), "/readyz", 200).await;
+        let client = api::AsterApplicationServiceClient::new(
+            HttpClient::plaintext(),
+            ClientConfig::new(format!("http://{}", fixture.application()).parse().unwrap())
+                .with_default_header(
+                    http::header::AUTHORIZATION,
+                    http::HeaderValue::from_static("Bearer 0123456789abcdef0123456789abcdef"),
+                )
+                .with_default_timeout(Duration::from_secs(5)),
+        );
+        let revoked = client
+            .publish_revocation(revoke.clone())
+            .await
+            .unwrap()
+            .into_owned();
+        let rekeyed = client
+            .publish_scope_rekey(rekey.clone())
+            .await
+            .unwrap()
+            .into_owned();
+        assert_eq!(revoked.emitted, generation == 0);
+        assert_eq!(rekeyed.emitted, generation == 0);
+        let current = (revoked.transfer_id, rekeyed.transfer_id);
+        if let Some(ids) = &ids {
+            assert_eq!(&current, ids);
+        } else {
+            ids = Some(current);
+        }
+        if generation == 0 {
+            control.inject_software_fault();
+            first_generation = Some(control);
+        }
+    }
+    drop(first_generation);
+    signals.send(AgentSignal::Terminate).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        AgentExit::Clean
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_validates_credentials_before_binding_any_listener() {
     let fixture = CustomerFixture::new();

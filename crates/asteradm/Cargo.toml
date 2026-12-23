@@ -8,6 +8,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+aster-agent = { path = "../aster-agent", default-features = false, features = ["client"] }
+buffa.workspace = true
+connectrpc = { workspace = true, features = ["client"] }
+http.workspace = true
+tokio.workspace = true
 aster-core = { path = "../aster-core" }
 aster-redb-store = { path = "../aster-redb-store" }
 clap = { version = "=4.6.6", features = ["derive"] }
@@ -19,7 +24,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 aster-core = { path = "../aster-core" }
-aster-agent = { path = "../aster-agent", default-features = false }
+aster-agent = { path = "../aster-agent", default-features = false, features = ["server"] }
 aster-node = { path = "../aster-node" }
 
 [lints]

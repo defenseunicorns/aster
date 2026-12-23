@@ -3,7 +3,7 @@
 .\" Clean Room - Privileged
 .TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
 .SH NAME
-asteradm-mission \- create mission secrets and node bundles
+asteradm-mission \- issue node bundles and manage mission access
 .SH SYNOPSIS
 .SY "asteradm mission"
 .I COMMAND
@@ -16,6 +16,15 @@ Then use
 .B mission issue
 to create node bundles with the required permissions.
 The authority directory stores the encrypted root secret.
+.PP
+The
+.B revoke
+and
+.B rekey
+commands connect to a running agent with an admin bundle.
+They require the agent API token and control authority in that bundle.
+The node saves each change and applies it before responding.
+Peers receive the change when they connect and synchronize.
 .SH COMMANDS
 .PP
 .B init [\-\-authority PATH]
@@ -101,6 +110,81 @@ asteradm mission issue \e
   \-\-grant 'relay:team/bravo:1'
 .fi
 .RE
+.PP
+.B revoke \-\-address IP:PORT \-\-token-file PATH \-\-subject NODE_ID \-\-generation N [\-\-timeout SECONDS]
+.RS 4
+Revoke the specified mission principal.
+.TP 4
+.B \-\-subject NODE_ID
+Mission principal identifier as 64 hexadecimal characters.
+This identifies the node within the mission, not its carrier public key.
+.TP 4
+.B \-\-generation N
+Nonzero revocation generation.
+Repeat the same subject and generation to recover the result after an interrupted request.
+.PP
+Revoking the running admin node can stop that node.
+If its response is lost, use the stopped-node recovery command
+.B aster control-revoke
+with the same request after shutdown.
+.RE
+.PP
+.B rekey \-\-address IP:PORT \-\-token-file PATH \-\-signed-public-registry PATH \-\-minimum-registry-generation N \-\-scope SCOPE \-\-epoch N [RECIPIENT OPTIONS] [\-\-timeout SECONDS]
+.RS 4
+Create fresh scope keys for the specified recipients.
+The signed public registry limits each recipient to its issued permissions.
+.TP 4
+.B \-\-signed-public-registry PATH
+Authority-signed public recipient registry file from the mission provisioning workflow.
+.TP 4
+.B \-\-minimum-registry-generation N
+Independently retained minimum registry generation. Must be nonzero.
+.TP 4
+.B \-\-scope SCOPE
+Scope whose keys will change.
+.TP 4
+.B \-\-epoch N
+New scope epoch. Must be nonzero.
+.TP 4
+.B \-\-route-recipient NODE_ID
+Give routing access without topic content access.
+.TP 4
+.B \-\-member-recipient NODE_ID=TOPIC[,TOPIC...]
+Give routing access and content access for the listed topics.
+.TP 4
+.B \-\-content-recipient NODE_ID=TOPIC[,TOPIC...]
+Give content access for the listed topics without routing access.
+.PP
+Repeat recipient options for different nodes. At least one recipient is required.
+Retain the registry file, scope, epoch, and recipient list for retries.
+An exact retry returns the saved result without creating another key change.
+The complete encoded request must fit the agent's 1 MiB message limit.
+.RE
+.SH LIVE CONNECTION OPTIONS
+These options apply to
+.B revoke
+and
+.BR rekey .
+.TP 4
+.B \-\-address IP:PORT
+Running agent's loopback address and port.
+.TP 4
+.B \-\-token-file PATH
+File containing the agent API token.
+.TP 4
+.B \-\-timeout SECONDS
+Request timeout in seconds. Defaults to 10.
+.SH LIVE RESULTS
+Both commands return the transfer ID, sequence, publication status, and number of activated controls.
+With
+.BR \-\-json ,
+the fields are
+.BR transfer_id ,
+.BR sequence ,
+.BR emitted ,
+and
+.BR activated .
+A successful response confirms the local change. It does not confirm delivery to offline peers.
 .SH SEE ALSO
 .BR asteradm (1),
 .BR systemd-creds (1)

@@ -11,6 +11,8 @@ const PUBLIC_ERROR_DETAIL_TYPE: &str = "aster.application.v1alpha1.PublicErrorDe
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublicOperation {
     Unspecified,
+    PublishRevocation,
+    PublishScopeRekey,
     GetStatus,
     GetEventClientStatus,
     PublishNumberedEvents,
@@ -39,6 +41,8 @@ impl PublicOperation {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unspecified => "unspecified",
+            Self::PublishRevocation => "publish_revocation",
+            Self::PublishScopeRekey => "publish_scope_rekey",
             Self::GetEventClientStatus => "get_event_client_status",
             Self::GetStatus => "get_status",
             Self::PublishNumberedEvents => "publish_numbered_events",
@@ -84,6 +88,28 @@ impl PublicOperation {
             _ => None,
         }
     }
+}
+
+#[cfg(any(test, feature = "server"))]
+pub(crate) fn connect_control_admin_error(
+    error: aster_node::control_admin::ControlAdminError,
+    operation: PublicOperation,
+) -> ConnectError {
+    use api::PublicErrorReason as R;
+    use aster_node::control_admin::ControlAdminErrorKind as K;
+    let (code, reason, retryable) = match error.kind() {
+        K::InvalidRequest => (ErrorCode::InvalidArgument, R::MalformedInput, false),
+        K::UnauthorizedOrRevoked => (ErrorCode::PermissionDenied, R::FailedPrecondition, false),
+        K::Conflict => (ErrorCode::AlreadyExists, R::OperationKeyConflict, false),
+        K::PolicyUnsettled => (ErrorCode::FailedPrecondition, R::FailedPrecondition, true),
+        K::ResourceLimit => (ErrorCode::ResourceExhausted, R::ResourceExhaustion, true),
+        K::Provisioning | K::StateUnavailable => {
+            (ErrorCode::Unavailable, R::StateUnavailable, true)
+        }
+        K::Integrity => (ErrorCode::Internal, R::Internal, false),
+        _ => (ErrorCode::Internal, R::Internal, false),
+    };
+    public_error(code, reason, operation, retryable, None)
 }
 
 impl api::PublicErrorReason {
