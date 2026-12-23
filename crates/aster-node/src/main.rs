@@ -51,7 +51,9 @@ fn admin_event_client_id(
                 return Err("--client-id-hex requires 1–64 hex-encoded bytes".into());
             }
             hex.as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|part| {
                     u8::from_str_radix(std::str::from_utf8(part).expect("validated ASCII"), 16)
                         .expect("validated hex")
@@ -310,11 +312,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .map(|value| parse_source_interest(value, "Record"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let blob_interests = arguments
-                .repeated("--blob-interest")?
-                .iter()
-                .map(|value| parse_source_interest(value, "Blob"))
-                .collect::<Result<Vec<_>, _>>()?;
             let run_for = arguments
                 .optional("--run-for")?
                 .map(|seconds| seconds.parse::<u64>())
@@ -370,8 +367,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 bind,
                 mission,
                 peers,
-                mutable_interests: MutableSourceInterests::new(state_interests, record_interests)
-                    .with_blob(blob_interests),
+                mutable_interests: MutableSourceInterests::new(state_interests, record_interests),
                 sync_interval: interval,
                 run_for,
                 application,
@@ -503,11 +499,7 @@ fn initialize_playground(
         let state = root.join(format!("node-{index}"));
         create_owner_only_directory(&state)?;
         let identity = NodeIdentity::load_or_create(&state)?;
-        let serial = u64::try_from(index)
-            .map_err(|_| "playground node index overflows u64")?
-            .checked_add(1)
-            .ok_or("playground node serial overflow")?;
-        let bundle = provisioner.issue_node(serial, std::slice::from_ref(&access))?;
+        let bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
         let mission = UnprotectedReferenceMission::persist(
             state.join(PLAYGROUND_MISSION_BUNDLE_FILE),
             bundle.to_bytes()?,
@@ -810,7 +802,6 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
              [--nearby-peer CARRIER_ID=MISSION_NODE_ID_HEX64 ...] \\
              [--discover-lan] [--nearby-window SECONDS] \\
              [--state-interest TOPIC@SCOPE ...] [--record-interest TOPIC@SCOPE ...] \\
-             [--blob-interest TOPIC@SCOPE ...] \\
              [--controlled-relay-url HTTPS_URL \\
               --controlled-relay-trust webpki|der-roots \\
               [--controlled-relay-ca-der FILE ...] [--controlled-relay-only]] \\
@@ -841,11 +832,10 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
          reserve/seal/verify/commit controls idempotently before provider activation. Node/demo\n\
          contacts reconcile those mission-wide Flash controls in a distinct lane before carrying\n\
          exact source-sealed Aster objects. Events follow durable application Consume/Carry\n\
-         selectors. Repeatable --state-interest, --record-interest, and --blob-interest values opt\n\
+         selectors. Repeatable --state-interest and --record-interest values opt\n\
          the receiver into exact topic/scope source lanes; an empty class interest means\n\
-         receive-none. Blob source and resumable carrier phases require selected semantic\n\
-         v7/v8 profile 4: v7 is durable-only and v8 adds authenticated finite custody.\n\
-         Semantic v5/v6 Blob intent fails without carrier fallback.\n\
+         receive-none. Blob transfer requires semantic v9 with profile 5.\n\
+         Older semantic versions continue without Blob transfer.\n\
          Record ingest retains concurrent revisions and never executes application merge code.\n\
          The demo defaults to the N-instance ping-pong scenario;\n\
          the explicit control scenario requires exactly four role-bound nodes. Concurrent demos\n\

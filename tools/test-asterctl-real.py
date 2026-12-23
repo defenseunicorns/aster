@@ -69,7 +69,6 @@ class RealAgentTest(unittest.TestCase):
                     self.assertEqual(cli("subscriptions").stdout, b"")
                     self.assertEqual(json.loads(cli("subscriptions", "--json").stdout), [])
                     publication = ["--journal", str(root / "publication.redb"), "--client-id", "cli-smoke-source"]
-                    cli("publication-init", *publication)
                     publish = ["--json", "publish", *publication, "--topic", "chat.events",
                                "--scope", "mission/team/alpha"]
                     finite = sys.platform == "linux"
@@ -85,7 +84,7 @@ class RealAgentTest(unittest.TestCase):
                         blob_payload = bytes(range(256)) * 257 + b"multi-page-tail"
                         blob_source = root / "durable-blob.bin"
                         blob_source.write_bytes(blob_payload)
-                        durable_blob = ["--json", "blob-publish", "--file", str(blob_source),
+                        durable_blob = ["--json", "blob", "publish", "--file", str(blob_source),
                                         "--topic", "chat.events", "--scope", "mission/team/alpha",
                                         "--operation-key", "cli-smoke-blob-durable"]
                         durable_first = json.loads(cli(*durable_blob).stdout)
@@ -95,7 +94,7 @@ class RealAgentTest(unittest.TestCase):
                         self.assertEqual(durable_first["id"], durable_retry["id"])
                         self.assertNotIn("ttlMs", durable_first)
                         durable_status = json.loads(cli(
-                            "--json", "blob-status",
+                            "--json", "blob", "status",
                             "--publication-id", durable_first["publicationId"],
                             "--topic", "chat.events", "--scope", "mission/team/alpha").stdout)
                         self.assertEqual(
@@ -113,7 +112,7 @@ class RealAgentTest(unittest.TestCase):
                         )
                         durable_output = root / "durable-output.bin"
                         durable_read = json.loads(cli(
-                            "--json", "blob-read", "--id", durable_first["id"],
+                            "--json", "blob", "read", "--id", durable_first["id"],
                             "--topic", "chat.events", "--scope", "mission/team/alpha",
                             "--output", str(durable_output)).stdout)
                         self.assertEqual(durable_output.read_bytes(), blob_payload)
@@ -124,7 +123,7 @@ class RealAgentTest(unittest.TestCase):
                         agent.send_signal(signal.SIGSTOP)
                         try:
                             interrupted = cli(
-                                "blob-read", "--id", durable_first["id"],
+                                "blob", "read", "--id", durable_first["id"],
                                 "--topic", "chat.events", "--scope", "mission/team/alpha",
                                 "--output", str(interrupted_output), success=False)
                         finally:
@@ -137,7 +136,7 @@ class RealAgentTest(unittest.TestCase):
                             [],
                         )
                         resumed_read = json.loads(cli(
-                            "--json", "blob-read", "--id", durable_first["id"],
+                            "--json", "blob", "read", "--id", durable_first["id"],
                             "--topic", "chat.events", "--scope", "mission/team/alpha",
                             "--output", str(interrupted_output)).stdout)
                         self.assertEqual(interrupted_output.read_bytes(), blob_payload)
@@ -146,13 +145,13 @@ class RealAgentTest(unittest.TestCase):
                         finite_source = root / "finite-blob.bin"
                         finite_source.write_bytes(blob_payload + b"finite")
                         finite_blob = json.loads(cli(
-                            "--json", "blob-publish", "--file", str(finite_source),
+                            "--json", "blob", "publish", "--file", str(finite_source),
                             "--topic", "chat.events", "--scope", "mission/team/alpha",
                             "--operation-key", "cli-smoke-blob-finite", "--ttl-ms", "60000").stdout)
                         self.assertEqual(finite_blob["ttlMs"], "60000")
                         finite_output = root / "finite-output.bin"
                         finite_read = json.loads(cli(
-                            "--json", "blob-read", "--id", finite_blob["id"],
+                            "--json", "blob", "read", "--id", finite_blob["id"],
                             "--topic", "chat.events", "--scope", "mission/team/alpha",
                             "--output", str(finite_output)).stdout)
                         self.assertEqual(finite_output.read_bytes(), blob_payload + b"finite")
@@ -160,12 +159,12 @@ class RealAgentTest(unittest.TestCase):
 
                         no_clobber = root / "existing-output.bin"
                         no_clobber.write_bytes(b"sentinel")
-                        refused = cli("blob-read", "--id", durable_first["id"],
+                        refused = cli("blob", "read", "--id", durable_first["id"],
                                       "--topic", "chat.events", "--scope", "mission/team/alpha",
                                       "--output", str(no_clobber), success=False)
                         self.assertNotEqual(refused.returncode, 0)
                         self.assertEqual(no_clobber.read_bytes(), b"sentinel")
-                        zero_ttl = cli("blob-publish", "--file", str(blob_source),
+                        zero_ttl = cli("blob", "publish", "--file", str(blob_source),
                                        "--topic", "chat.events", "--scope", "mission/team/alpha",
                                        "--operation-key", "cli-smoke-blob-zero", "--ttl-ms", "0",
                                        success=False)

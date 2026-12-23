@@ -2,16 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+See the [release versioning policy](docs/release/versioning.md) for the
+compatibility matrix format.
 
 ## [Unreleased]
 
+### Security
+
+- Updated `p521` to 0.14.1 to fix RUSTSEC-2026-0662.
+
 ### Removed
 
+- Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
+
+- Add `asteradm node inspect` to show existing node database statistics
+- Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
+- Add an opt-in Kubernetes build of the agent image that accepts read-only
+  Secret mounts and uses the existing credential generation checks.
+- Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
+  retain the published image digest for packaging.
+- Add a Helm chart that runs one Aster agent with persistent state and
+  operator-supplied credentials.
+- Add `asteradm mission init` to generate and encrypt the root secret for a mission.
+- Manage Blob receive interests through the Rust API, agent RPC, or
+  `asterctl blob interests`. The node saves interests in the mission database.
+  Changes apply to new transfers. Transfers that the node already accepted continue.
 
 - An adapter-neutral bounded ordered-contact contract with typed
   authenticated-carrier and unauthenticated-locator evidence, plus an Iroh
@@ -53,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not included.
 
 ### Changed
+
+- `asterctl` saves a client ID and selects a journal path by default. Use `--client-id` and `--journal` to override them.
+- Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
 
 - Replaced Iroh 1.4.1 with 1.5.0 and removed the vendored netlink patch.
 - Replaced the SQLite-backed application runtime and C, Go, and Python bindings
@@ -97,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed unused-field warnings in `aster-node` builds.
 
 ### Security
+
 - Fixed RUSTSEC-2026-0649 and RUSTSEC-2026-0650 by updating serde_json to 1.0.157 in the workspace and fuzz lockfiles.
 - Fixed RUSTSEC-2026-0592 by updating url to 2.5.9 in the workspace and fuzz lockfiles; replaced yanked chacha20 and wnaf releases with 0.10.2 and 0.14.1.
 - Fixed RUSTSEC-2026-0459 by updating rusqlite to 0.41.1 and libsqlite3-sys to 0.39.1.

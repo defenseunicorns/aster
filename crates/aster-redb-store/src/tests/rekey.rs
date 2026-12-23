@@ -1047,16 +1047,16 @@ fn maximal_scope_rekey_intent_is_quota_bound_and_rolls_back_every_control_row() 
         .expect("member access");
     let relay_access = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
     let authority_bundle = provisioner
-        .issue_control_authority(1, std::slice::from_ref(&member_access))
+        .issue_control_authority(std::slice::from_ref(&member_access))
         .expect("authority bundle");
     let verifier_bundle = provisioner
-        .issue_node(2, std::slice::from_ref(&member_access))
+        .issue_node(std::slice::from_ref(&member_access))
         .expect("verifier bundle");
     let mut authority = ReferenceEnvelopeSealer::open(authority_bundle).expect("authority sealer");
     let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier sealer");
-    for serial in 3..=MAX_CONTROL_INTENT_RECIPIENTS as u64 {
+    for _ in 3..=MAX_CONTROL_INTENT_RECIPIENTS {
         let relay_bundle = provisioner
-            .issue_node(serial, std::slice::from_ref(&relay_access))
+            .issue_node(std::slice::from_ref(&relay_access))
             .expect("relay recipient");
         drop(relay_bundle);
     }

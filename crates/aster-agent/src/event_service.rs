@@ -26,6 +26,7 @@ use futures::StreamExt as _;
 
 use crate::{
     MAX_AGENT_RESPONSE_PROTO_BYTES, MAX_STREAM_BACKOFF_MS, MIN_STREAM_BACKOFF_MS, api,
+    blob_progress::BlobProgressHandle,
     blob_service::BlobConnectService,
     credentials::CredentialGeneration,
     error::{
@@ -74,8 +75,9 @@ impl AsterConnectService {
         mut self,
         blobs: SelectedBlobHandle,
         state_root: &Path,
+        progress: Option<BlobProgressHandle>,
     ) -> std::io::Result<Self> {
-        self.blobs = Some(BlobConnectService::new(blobs, state_root)?);
+        self.blobs = Some(BlobConnectService::new(blobs, state_root)?.with_progress(progress));
         Ok(self)
     }
 
@@ -85,13 +87,14 @@ impl AsterConnectService {
     }
 }
 
-pub(crate) fn application_service_with_blobs(
+pub(crate) fn application_service_with_blobs_and_progress(
     events: SelectedEventHandle,
     blobs: SelectedBlobHandle,
     state_root: PathBuf,
     configured_emission_policy: EventEmissionPolicy,
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
+    progress: Option<BlobProgressHandle>,
 ) -> std::io::Result<connectrpc::ConnectRpcService<connectrpc::Router>> {
     Ok(configured_service(
         AsterConnectService::new(
@@ -100,7 +103,7 @@ pub(crate) fn application_service_with_blobs(
             credential_generation,
             shutdown,
         )
-        .with_blobs(blobs, &state_root)?
+        .with_blobs(blobs, &state_root, progress)?
         .router(),
     ))
 }
@@ -307,6 +310,40 @@ impl api::AsterApplicationService for AsterConnectService {
             ),
             PublicOperation::GetStatus,
         )
+    }
+
+    async fn get_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, api::GetBlobInterestsRequest>,
+    ) -> ServiceResult<api::GetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::GetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.get_interests().await
+    }
+
+    async fn set_blob_interests(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::SetBlobInterestsRequest>,
+    ) -> ServiceResult<api::SetBlobInterestsResponse> {
+        let blobs = self.blobs.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                PublicOperation::SetBlobInterests,
+                false,
+                None,
+            )
+        })?;
+        blobs.set_interests(request.to_owned_message()).await
     }
 
     async fn inspect_blob_publication(
@@ -1045,6 +1082,7 @@ fn query_request(request: api::QueryEventsRequest) -> Result<EventQuery, Connect
             .transpose()?,
         include_descendant_scopes: request.include_descendant_scopes,
         logical_key: request.logical_key,
+        maximum_payload_bytes: None,
         after_acceptance_marker: request.after_acceptance_marker,
         before_acceptance_marker: request.before_acceptance_marker,
         limit: parse_limit(request.limit, operation)?,
@@ -1525,7 +1563,7 @@ mod tests {
             None,
             shutdown,
         )
-        .with_blobs(node.selected_blobs(), node.state_root())
+        .with_blobs(node.selected_blobs(), node.state_root(), None)
         .expect("construct combined service without Linux staging");
 
         let status_message = api::GetStatusRequest::default();

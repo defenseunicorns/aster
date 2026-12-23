@@ -95,6 +95,15 @@ pub fn publish_blob(
     if !json {
         return Ok(text::publish_blob(response, operation_key));
     }
+    Ok(
+        serde_json::to_string_pretty(&Output::Object(publish_blob_fields(
+            response,
+            operation_key,
+        )))? + "\n",
+    )
+}
+
+fn publish_blob_fields(response: &api::PublishBlobReceipt, operation_key: &str) -> Fields {
     let mut fields = fields! {
         "id": Bytes(&response.id),
         "publicationId": Bytes(&response.publication_id),
@@ -116,7 +125,20 @@ pub fn publish_blob(
     if let Some(ttl_ms) = response.ttl_ms {
         fields.extend(fields! { "ttlMs": ttl_ms.to_string() });
     }
-    Ok(serde_json::to_string_pretty(&Output::Object(fields))? + "\n")
+    fields
+}
+
+pub fn publish_blob_record(
+    response: &api::PublishBlobReceipt,
+    operation_key: &str,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    if !json {
+        return publish_blob(response, operation_key, false);
+    }
+    let mut fields = fields! { "recordType": "localReceipt" };
+    fields.extend(publish_blob_fields(response, operation_key));
+    Ok(serde_json::to_string(&Output::Object(fields))? + "\n")
 }
 
 pub fn blob_status(
@@ -126,6 +148,12 @@ pub fn blob_status(
     if !json {
         return Ok(text::blob_status(response));
     }
+    Ok(serde_json::to_string_pretty(&Output::Object(blob_status_fields(response)?))? + "\n")
+}
+
+fn blob_status_fields(
+    response: &api::InspectBlobPublicationResponse,
+) -> Result<Fields, serde_json::Error> {
     let mut value = fields! {
         "publicationId": Bytes(&response.publication_id),
         "phase": response.phase,
@@ -142,7 +170,221 @@ pub fn blob_status(
             Output::Scalar(serde_json::to_value(Bytes(blob_id))?),
         ));
     }
-    Ok(serde_json::to_string_pretty(&Output::Object(value))? + "\n")
+    Ok(value)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteCollectionState {
+    Active,
+    Complete,
+    TimedOut,
+    Expired,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteCollectionReason {
+    CollectionIncomplete,
+    UnsupportedAgent,
+    ProgressUnavailable,
+}
+
+impl RemoteCollectionReason {
+    pub const fn for_absent_view(request_failed: bool) -> Self {
+        if request_failed {
+            Self::ProgressUnavailable
+        } else {
+            Self::UnsupportedAgent
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::CollectionIncomplete => "collection-incomplete",
+            Self::UnsupportedAgent => "unsupported-agent",
+            Self::ProgressUnavailable => "progress-unavailable",
+        }
+    }
+}
+
+impl RemoteCollectionState {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Complete => "complete",
+            Self::TimedOut => "timed-out",
+            Self::Expired => "expired",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+pub fn blob_status_record(
+    response: &api::InspectBlobPublicationResponse,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    if !json {
+        let mut local = response.clone();
+        local.remote_progress = buffa::MessageField::none();
+        return blob_status(&local, false);
+    }
+    let mut fields = fields! { "recordType": "localStatus" };
+    fields.extend(blob_status_fields(response)?);
+    Ok(serde_json::to_string(&Output::Object(fields))? + "\n")
+}
+
+pub fn remote_progress_record(
+    progress: Option<&api::BlobRemoteProgressView>,
+    state: RemoteCollectionState,
+    reason: Option<RemoteCollectionReason>,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    remote_progress_record_with_rows(progress, state, reason, json, true)
+}
+
+pub fn remote_progress_summary_record(
+    progress: Option<&api::BlobRemoteProgressView>,
+    state: RemoteCollectionState,
+    reason: Option<RemoteCollectionReason>,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    remote_progress_record_with_rows(progress, state, reason, json, json)
+}
+
+fn remote_progress_record_with_rows(
+    progress: Option<&api::BlobRemoteProgressView>,
+    state: RemoteCollectionState,
+    reason: Option<RemoteCollectionReason>,
+    json: bool,
+    include_rows: bool,
+) -> Result<String, serde_json::Error> {
+    let reporters = progress.map_or(&[][..], |progress| progress.reporters.as_slice());
+    let safe_reason = reason.map(RemoteCollectionReason::name).or_else(|| {
+        progress
+            .and_then(|progress| progress.reason)
+            .and_then(|reason| reason.as_known())
+            .map(reason_name)
+    });
+    let sum = reporters
+        .iter()
+        .map(|reporter| u64::from(reporter.percent))
+        .sum::<u64>();
+    let average_tenths = (!reporters.is_empty())
+        .then(|| sum.saturating_mul(10) / u64::try_from(reporters.len()).expect("reporter count"));
+    if !json {
+        let mut text = String::from("Remote save average: ");
+        use std::fmt::Write as _;
+        if let Some(average) = average_tenths {
+            let noun = if reporters.len() == 1 {
+                "receiver"
+            } else {
+                "receivers"
+            };
+            if average.is_multiple_of(10) {
+                write!(text, "{}%", average / 10).expect("write remote percentage");
+            } else {
+                write!(text, "{}.{:01}%", average / 10, average % 10)
+                    .expect("write remote percentage");
+            }
+            write!(text, " — {} {noun}", reporters.len()).expect("write remote summary");
+        } else {
+            text.push_str("no receiver reported");
+        }
+        if !matches!(
+            state,
+            RemoteCollectionState::Active | RemoteCollectionState::Complete
+        ) {
+            write!(text, " — {}", state.name()).expect("write remote state");
+        }
+        text.push('\n');
+        if average_tenths.is_some() && include_rows {
+            for reporter in reporters {
+                let label = reporter_label(reporter)?;
+                let state = reporter_state_name(reporter.state.as_known());
+                if let Some(reason) = reporter.reason.and_then(|reason| reason.as_known()) {
+                    writeln!(
+                        text,
+                        "{label}: {}% {state} ({})",
+                        reporter.percent,
+                        reason_name(reason)
+                    )
+                    .expect("write reporter");
+                } else {
+                    writeln!(text, "{label}: {}% {state}", reporter.percent)
+                        .expect("write reporter");
+                }
+            }
+        }
+        if let Some(reason) = safe_reason {
+            writeln!(text, "Reason: {reason}").expect("write progress reason");
+        }
+        return Ok(text);
+    }
+
+    let reporter_values = reporters
+        .iter()
+        .map(|reporter| {
+            let label = reporter_label(reporter)?;
+            let mut value = serde_json::json!({
+                "label": label,
+                "receiverId": Bytes(&reporter.receiver_id),
+                "percent": reporter.percent,
+                "state": reporter_state_name(reporter.state.as_known()),
+            });
+            if let Some(reason) = reporter.reason.and_then(|reason| reason.as_known()) {
+                value
+                    .as_object_mut()
+                    .expect("reporter object")
+                    .insert("reason".to_owned(), serde_json::json!(reason_name(reason)));
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    let mut value = serde_json::json!({
+        "recordType": "remoteProgress",
+        "state": state.name(),
+        "reporters": reporter_values,
+        "reporterCount": reporters.len(),
+        "reporterAveragePercent": average_tenths.map(|average| average as f64 / 10.0),
+    });
+    if let Some(reason) = safe_reason {
+        value
+            .as_object_mut()
+            .expect("remote progress object")
+            .insert("reason".to_owned(), serde_json::json!(reason));
+    }
+    Ok(serde_json::to_string(&value)? + "\n")
+}
+
+fn reporter_label(reporter: &api::BlobRemoteProgressReporter) -> Result<String, serde_json::Error> {
+    let value = serde_json::to_value(Bytes(&reporter.receiver_id))?;
+    Ok(value.as_str().expect("Base64 receiver ID").to_owned())
+}
+
+fn reporter_state_name(state: Option<api::BlobRemoteProgressReporterState>) -> &'static str {
+    match state {
+        Some(api::BlobRemoteProgressReporterState::Active) => "active",
+        Some(api::BlobRemoteProgressReporterState::Complete) => "complete",
+        Some(api::BlobRemoteProgressReporterState::AttemptEnded) => "attempt-ended",
+        _ => "unknown",
+    }
+}
+
+fn reason_name(reason: api::BlobRemoteProgressReason) -> &'static str {
+    match reason {
+        api::BlobRemoteProgressReason::WrongSourceAgent => "wrong-source-agent",
+        api::BlobRemoteProgressReason::RequestUnavailable => "request-unavailable",
+        api::BlobRemoteProgressReason::ProgressUnavailable => "progress-unavailable",
+        api::BlobRemoteProgressReason::Framing => "framing",
+        api::BlobRemoteProgressReason::Authentication => "authentication",
+        api::BlobRemoteProgressReason::Transport => "transport",
+        api::BlobRemoteProgressReason::Protocol => "protocol",
+        api::BlobRemoteProgressReason::Verification => "verification",
+        api::BlobRemoteProgressReason::Durability => "durability",
+        api::BlobRemoteProgressReason::Lifecycle => "lifecycle",
+        api::BlobRemoteProgressReason::Settlement => "settlement",
+        api::BlobRemoteProgressReason::Unspecified => "unknown",
+    }
 }
 
 pub fn read_blob(metadata: &blob_read::Metadata, json: bool) -> Result<String, serde_json::Error> {
@@ -612,6 +854,188 @@ mod tests {
         };
         assert!(blob_status(&response, false).unwrap().contains("Missing"));
         assert!(blob_status(&response, true).is_ok());
+    }
+
+    #[test]
+    fn complete_remote_progress_human_output_is_compact() {
+        let progress = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Complete.into(),
+            reporters: vec![api::BlobRemoteProgressReporter {
+                receiver_id: vec![1; 32],
+                percent: 100,
+                state: api::BlobRemoteProgressReporterState::Complete.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            remote_progress_record(
+                Some(&progress),
+                RemoteCollectionState::Complete,
+                None,
+                false,
+            )
+            .unwrap(),
+            "Remote save average: 100% — 1 receiver\nAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=: 100% complete\n"
+        );
+        assert_eq!(
+            remote_progress_summary_record(
+                Some(&progress),
+                RemoteCollectionState::Complete,
+                None,
+                false,
+            )
+            .unwrap(),
+            "Remote save average: 100% — 1 receiver\n"
+        );
+    }
+
+    #[test]
+    fn timed_out_remote_progress_human_output_keeps_terminal_state() {
+        let progress = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Active.into(),
+            reporters: vec![
+                api::BlobRemoteProgressReporter {
+                    receiver_id: vec![1; 32],
+                    percent: 20,
+                    state: api::BlobRemoteProgressReporterState::Active.into(),
+                    ..Default::default()
+                },
+                api::BlobRemoteProgressReporter {
+                    receiver_id: vec![2; 32],
+                    percent: 61,
+                    state: api::BlobRemoteProgressReporterState::AttemptEnded.into(),
+                    reason: Some(api::BlobRemoteProgressReason::Transport.into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            remote_progress_record(
+                Some(&progress),
+                RemoteCollectionState::TimedOut,
+                None,
+                false,
+            )
+            .unwrap(),
+            concat!(
+                "Remote save average: 40.5% — 2 receivers — timed-out\n",
+                "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=: 20% active\n",
+                "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=: 61% attempt-ended (transport)\n",
+            )
+        );
+    }
+
+    #[test]
+    fn remote_progress_uses_compact_ordered_ndjson_records() {
+        let receipt = api::PublishBlobReceipt {
+            publication_id: vec![3; 32],
+            ..Default::default()
+        };
+        let local_receipt =
+            publish_blob_record(&receipt, "blob-key", true).expect("local receipt record");
+        let receipt_value: serde_json::Value =
+            serde_json::from_str(local_receipt.trim()).expect("receipt JSON record");
+        assert_eq!(receipt_value["recordType"], "localReceipt");
+        assert_eq!(
+            publish_blob_record(&receipt, "blob-key", false).unwrap(),
+            publish_blob(&receipt, "blob-key", false).unwrap()
+        );
+
+        let response = api::InspectBlobPublicationResponse {
+            publication_id: vec![4; 32],
+            phase: api::BlobPublicationPhase::Available.into(),
+            plaintext_total_bytes: 800,
+            durable_plaintext_bytes: 800,
+            blob_id: Some(vec![5; 32]),
+            remote_progress: buffa::MessageField::some(api::BlobRemoteProgressView {
+                state: api::BlobRemoteProgressState::Active.into(),
+                reporters: vec![api::BlobRemoteProgressReporter {
+                    receiver_id: vec![1; 32],
+                    percent: 40,
+                    state: api::BlobRemoteProgressReporterState::Active.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let local = blob_status_record(&response, true).expect("local record");
+        let remote = remote_progress_record(
+            response.remote_progress.as_option(),
+            RemoteCollectionState::TimedOut,
+            None,
+            true,
+        )
+        .expect("remote record");
+        let lines = format!("{local}{remote}");
+        let records: Vec<serde_json::Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one JSON record"))
+            .collect();
+
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["recordType"], "localStatus");
+        assert!(records[0].get("remoteProgress").is_none());
+        assert_eq!(records[1]["recordType"], "remoteProgress");
+        assert_eq!(records[1]["state"], "timed-out");
+        assert_eq!(records[1]["reporterCount"], 1);
+        assert_eq!(records[1]["reporterAveragePercent"], 40.0);
+        assert_eq!(
+            records[1]["reporters"][0]["label"],
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+        );
+        let mut local_response = response.clone();
+        local_response.remote_progress = buffa::MessageField::none();
+        assert_eq!(
+            blob_status_record(&response, false).unwrap(),
+            blob_status(&local_response, false).unwrap()
+        );
+
+        let unsupported: serde_json::Value = serde_json::from_str(
+            remote_progress_record(
+                None,
+                RemoteCollectionState::Unavailable,
+                Some(RemoteCollectionReason::UnsupportedAgent),
+                true,
+            )
+            .expect("unsupported record")
+            .trim(),
+        )
+        .expect("unsupported JSON record");
+        assert_eq!(unsupported["reason"], "unsupported-agent");
+        assert_eq!(
+            RemoteCollectionReason::for_absent_view(false),
+            RemoteCollectionReason::UnsupportedAgent
+        );
+        assert_eq!(
+            RemoteCollectionReason::for_absent_view(true),
+            RemoteCollectionReason::ProgressUnavailable
+        );
+
+        let unavailable = api::BlobRemoteProgressView {
+            state: api::BlobRemoteProgressState::Unavailable.into(),
+            reason: Some(api::BlobRemoteProgressReason::RequestUnavailable.into()),
+            reporters: vec![api::BlobRemoteProgressReporter {
+                receiver_id: vec![1; 32],
+                percent: 40,
+                state: api::BlobRemoteProgressReporterState::Active.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let human = remote_progress_record(
+            Some(&unavailable),
+            RemoteCollectionState::Unavailable,
+            None,
+            false,
+        )
+        .expect("unavailable human record");
+        assert!(human.contains("Reason: request-unavailable"));
     }
 
     #[test]

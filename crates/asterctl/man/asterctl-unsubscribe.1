@@ -1,0 +1,70 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room — Privileged
+.TH ASTERCTL-UNSUBSCRIBE 1 "2026-10-06" "Aster" "User Commands"
+.SH NAME
+asterctl-unsubscribe \- remove an Event subscription
+.SH SYNOPSIS
+.SY asterctl
+.RI [ GLOBAL-OPTIONS ]
+.B unsubscribe
+.I SUBSCRIPTION_ID
+.RI [ \-\-journal " PATH" ]
+.RI [ \-\-client\-id " ID" ]
+.YS
+.SH DESCRIPTION
+Remove an Event subscription. Use the subscription ID returned by subscribe
+or listed by subscriptions.
+.PP
+The command uses the saved client ID and default journal.
+It recovers the client session before it removes the subscription.
+If another session replaces this session, the server rejects its changes.
+.SH OPTIONS
+.TP
+.BI \-\-journal " PATH"
+Select a journal path. If the journal is missing, the command creates it.
+The parent directory must exist.
+An existing journal requires the same client ID.
+For default paths and lock waits, see
+.BR asterctl (1).
+.TP
+.BI \-\-client\-id " ID"
+Use the client ID that owns the subscription.
+The ID must contain 1\(en64 UTF-8 bytes. This option does not change the saved ID.
+.SH OUTPUT
+Prints "Subscription removed" or "Subscription already absent" to stdout.
+Both outcomes succeed.
+.PP
+With \-\-json, prints alreadyAbsent: false when removed, true when already absent.
+.SH EXIT STATUS
+.TP
+.B 0
+Subscription removed or already absent.
+.TP
+.B 1
+Command failed.
+.TP
+.B 2
+Invalid or missing arguments.
+.SH EXAMPLES
+Remove a subscription:
+.PP
+.nf
+.RS
+asterctl \-\-token\-file ./client.token unsubscribe \e
+    "$SUBSCRIPTION_ID"
+.RE
+.fi
+.PP
+Print the result as JSON:
+.PP
+.nf
+.RS
+asterctl \-\-token\-file ./client.token \-\-json unsubscribe \e
+    "$SUBSCRIPTION_ID"
+.RE
+.fi
+.SH SEE ALSO
+.BR asterctl (1),
+.BR asterctl-subscribe (1),
+.BR asterctl-subscriptions (1)

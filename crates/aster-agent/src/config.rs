@@ -11,10 +11,9 @@ use std::{
 
 use aster_iroh::{PinnedRelay, RelayUrl};
 use aster_mesh::{NodeId, ProvisioningLoadId};
-use aster_node::application::{Scope, Topic};
 use aster_node::{
     BlobDepotLimits, EventEmissionPolicy, MissionExpectedPeer, MutableSourceInterests,
-    NodeConfigOptions, SelectedForwardingConfig, SourceInterestSelector, StoreLimits,
+    NodeConfigOptions, SelectedForwardingConfig, StoreLimits,
 };
 use aster_redb_store::{
     CUSTODY_EMERGENCY_BYTE_RESERVE, CUSTODY_EMERGENCY_ITEM_RESERVE, CustodyQuota,
@@ -22,7 +21,13 @@ use aster_redb_store::{
 };
 use serde::Deserialize;
 
-use crate::MAX_AGENT_MESSAGE_BYTES;
+use crate::{
+    MAX_AGENT_MESSAGE_BYTES,
+    blob_progress::{
+        DEFAULT_INTERVAL_MS, DEFAULT_MAXIMUM_ACTIVE_REQUESTS, DEFAULT_MAXIMUM_LEASE_MS,
+        MAX_INTERVAL_MS, MAX_LEASE_MS, MAXIMUM_ACTIVE_REQUESTS, MIN_INTERVAL_MS, MIN_LEASE_MS,
+    },
+};
 
 const SYSTEMD_SCHEMA_VERSION: u32 = 1;
 const COMPOSE_SCHEMA_VERSION: u32 = 2;
@@ -30,7 +35,6 @@ const COMPOSE_CLIENT_TOKEN_PATH: &str = "/run/secrets/aster-client-token";
 const COMPOSE_MISSION_ACTIVATION_PATH: &str = "/run/secrets/aster-mission-activation";
 const COMPOSE_STATE_PATH: &str = "/var/lib/aster";
 const MAX_CONFIGURED_PEERS: usize = 256;
-const MAX_BLOB_INTERESTS: usize = 256;
 const MAX_SYNC_INTERVAL_MS: u64 = 60_000;
 const MAX_APPLICATION_CONNECTIONS: usize = 64;
 const MAX_UNAUTHENTICATED_APPLICATION_CONNECTIONS: usize = 8;
@@ -47,10 +51,8 @@ pub const BTLE_ROSTER_CREDENTIAL_NAME: &str = "aster-btle-roster";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConfigReason {
     AbsolutePathRequired,
-    BlobDepotRequired,
     BtleEmissionPolicyConflict,
     DuplicateField,
-    DuplicateBlobInterest,
     DistinctListenersRequired,
     DuplicatePeerCarrier,
     DuplicatePeerMission,
@@ -59,7 +61,6 @@ pub enum ConfigReason {
     InvalidMissionLoadId,
     InvalidEmissionPolicy,
     InvalidBlobDepot,
-    InvalidBlobInterest,
     InvalidBtlePolicy,
     InvalidPeer,
     InvalidRelay,
@@ -73,7 +74,6 @@ pub enum ConfigReason {
     SyncIntervalOutOfRange,
     Syntax,
     TooManyPeers,
-    TooManyBlobInterests,
     UnknownField,
     UnsupportedSchemaVersion,
 }
@@ -82,11 +82,9 @@ impl ConfigReason {
     const fn message(self) -> &'static str {
         match self {
             Self::AbsolutePathRequired => "configuration path must be absolute",
-            Self::BlobDepotRequired => "configuration Blob interests require explicit depot limits",
             Self::BtleEmissionPolicyConflict => {
                 "configuration BTLE emission policy conflicts with node policy"
             }
-            Self::DuplicateBlobInterest => "configuration contains a duplicate Blob interest",
             Self::DuplicateField => "configuration contains a duplicate field",
             Self::DistinctListenersRequired => "configuration listeners must be distinct",
             Self::DuplicatePeerCarrier => "configuration contains a duplicate peer carrier",
@@ -96,7 +94,6 @@ impl ConfigReason {
             Self::InvalidMissionLoadId => "configuration mission load id is invalid",
             Self::InvalidEmissionPolicy => "configuration emission policy is invalid",
             Self::InvalidBlobDepot => "configuration Blob depot limits are invalid",
-            Self::InvalidBlobInterest => "configuration Blob interest is invalid",
             Self::InvalidBtlePolicy => "configuration BTLE policy is invalid",
             Self::InvalidPeer => "configuration peer is invalid",
             Self::InvalidRelay => "configuration relay is invalid",
@@ -114,7 +111,6 @@ impl ConfigReason {
             }
             Self::Syntax => "configuration syntax is invalid",
             Self::TooManyPeers => "configuration has too many peers",
-            Self::TooManyBlobInterests => "configuration has too many Blob interests",
             Self::UnknownField => "configuration contains an unknown field",
             Self::UnsupportedSchemaVersion => "configuration schema version is unsupported",
         }
@@ -233,6 +229,8 @@ pub struct ValidatedRuntimeConfig {
     limits: AgentLimits,
     sync_interval: Duration,
     btle: Option<ValidatedBtlePolicy>,
+    #[cfg(feature = "server")]
+    blob_progress: BlobProgressConfig,
 }
 
 impl ValidatedRuntimeConfig {
@@ -270,6 +268,11 @@ impl ValidatedRuntimeConfig {
         self.btle.as_ref()
     }
 
+    #[cfg(feature = "server")]
+    pub(crate) fn blob_progress(&self) -> BlobProgressConfig {
+        self.blob_progress.clone()
+    }
+
     pub(crate) fn automatic_iroh_event_peer(&self) -> Option<NodeId> {
         self.btle.as_ref().and_then(|policy| {
             self.peers
@@ -277,6 +280,43 @@ impl ValidatedRuntimeConfig {
                 .any(|peer| peer.mission == policy.peer())
                 .then_some(policy.peer())
         })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct BlobProgressConfig {
+    default_request_interval_ms: u32,
+    minimum_report_interval_ms: u32,
+    maximum_lease_ms: u64,
+    maximum_active_requests: usize,
+}
+
+impl Default for BlobProgressConfig {
+    fn default() -> Self {
+        Self {
+            default_request_interval_ms: DEFAULT_INTERVAL_MS,
+            minimum_report_interval_ms: DEFAULT_INTERVAL_MS,
+            maximum_lease_ms: DEFAULT_MAXIMUM_LEASE_MS,
+            maximum_active_requests: DEFAULT_MAXIMUM_ACTIVE_REQUESTS,
+        }
+    }
+}
+
+impl BlobProgressConfig {
+    pub(crate) const fn default_request_interval_ms(&self) -> u32 {
+        self.default_request_interval_ms
+    }
+
+    pub(crate) const fn minimum_report_interval_ms(&self) -> u32 {
+        self.minimum_report_interval_ms
+    }
+
+    pub(crate) const fn maximum_lease_ms(&self) -> u64 {
+        self.maximum_lease_ms
+    }
+
+    pub(crate) const fn maximum_active_requests(&self) -> usize {
+        self.maximum_active_requests
     }
 }
 
@@ -372,6 +412,21 @@ struct RawAgentConfig<C> {
     limits: RawLimits,
     #[serde(default)]
     btle: Option<RawBtlePolicy>,
+    #[serde(default)]
+    blob_progress: RawBlobProgressConfig,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBlobProgressConfig {
+    #[serde(default)]
+    default_request_interval_ms: Option<u32>,
+    #[serde(default)]
+    minimum_report_interval_ms: Option<u32>,
+    #[serde(default)]
+    maximum_lease_ms: Option<u64>,
+    #[serde(default)]
+    maximum_active_requests: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -416,8 +471,6 @@ struct RawMesh {
     sync_interval_ms: u64,
     emission_policy: RawEmissionPolicy,
     peers: Vec<String>,
-    #[serde(default)]
-    blob_interests: Vec<String>,
     #[serde(default)]
     relay: Option<RawRelay>,
 }
@@ -551,7 +604,22 @@ pub fn validate_compose_config_bytes(
 ) -> Result<ValidatedComposeAgentConfig, ConfigError> {
     let raw: RawAgentConfig<RawComposeCredentials> =
         serde_json::from_slice(bytes).map_err(classify_json_error)?;
-    validate_compose(raw)
+    validate_compose(raw, false)
+}
+
+pub fn load_and_validate_compose_btle_config(
+    path: &Path,
+) -> Result<ValidatedComposeAgentConfig, ConfigError> {
+    let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    validate_compose_btle_config_bytes(&bytes)
+}
+
+pub fn validate_compose_btle_config_bytes(
+    bytes: &[u8],
+) -> Result<ValidatedComposeAgentConfig, ConfigError> {
+    let raw: RawAgentConfig<RawComposeCredentials> =
+        serde_json::from_slice(bytes).map_err(classify_json_error)?;
+    validate_compose(raw, true)
 }
 
 pub fn check_config(path: &Path) -> Result<(), ConfigError> {
@@ -595,6 +663,7 @@ fn validate_systemd(
 
 fn validate_compose(
     raw: RawAgentConfig<RawComposeCredentials>,
+    allow_btle: bool,
 ) -> Result<ValidatedComposeAgentConfig, ConfigError> {
     if raw.schema_version != COMPOSE_SCHEMA_VERSION {
         return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
@@ -607,12 +676,17 @@ fn validate_compose(
     if raw.state.directory != Path::new(COMPOSE_STATE_PATH) {
         return Err(ConfigError::new(ConfigReason::StateBoundary));
     }
-    if raw.btle.is_some() {
+    if raw.btle.is_some() && !allow_btle {
         return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
     }
-    Ok(ValidatedComposeAgentConfig {
-        runtime: validate_runtime(raw)?,
-    })
+    if allow_btle && raw.mesh.relay.is_some() {
+        return Err(ConfigError::new(ConfigReason::InvalidRelay));
+    }
+    let runtime = validate_runtime(raw)?;
+    if allow_btle && runtime.btle_policy().is_none() {
+        return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
+    }
+    Ok(ValidatedComposeAgentConfig { runtime })
 }
 
 fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig, ConfigError> {
@@ -620,11 +694,7 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     validate_listeners(raw.application.listen, raw.health.listen)?;
     let sync_interval = validate_sync_interval(raw.mesh.sync_interval_ms)?;
     let peers = validate_peers(raw.mesh.peers)?;
-    let blob_interests = validate_blob_interests(raw.mesh.blob_interests)?;
-    if !blob_interests.is_empty() && raw.storage.blob_depot.is_none() {
-        return Err(ConfigError::new(ConfigReason::BlobDepotRequired));
-    }
-    let mutable_interests = MutableSourceInterests::default().with_blob(blob_interests);
+    let mutable_interests = MutableSourceInterests::default();
     let emission_policy = raw.mesh.emission_policy.into();
     let btle = validate_btle_policy(raw.btle, emission_policy)?;
     if btle
@@ -641,6 +711,9 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     }
     let forwarding = validate_forwarding(raw.storage, emission_policy, raw.mesh.relay)?;
     let limits = validate_limits(raw.limits)?;
+    let blob_progress = validate_blob_progress(raw.blob_progress)?;
+    #[cfg(not(feature = "server"))]
+    let _ = blob_progress;
 
     Ok(ValidatedRuntimeConfig {
         state: raw.state.directory,
@@ -653,6 +726,34 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
         limits,
         sync_interval,
         btle,
+        #[cfg(feature = "server")]
+        blob_progress,
+    })
+}
+
+fn validate_blob_progress(raw: RawBlobProgressConfig) -> Result<BlobProgressConfig, ConfigError> {
+    let default_request_interval_ms = raw
+        .default_request_interval_ms
+        .unwrap_or(DEFAULT_INTERVAL_MS);
+    let minimum_report_interval_ms = raw
+        .minimum_report_interval_ms
+        .unwrap_or(DEFAULT_INTERVAL_MS);
+    let maximum_lease_ms = raw.maximum_lease_ms.unwrap_or(DEFAULT_MAXIMUM_LEASE_MS);
+    let maximum_active_requests = raw
+        .maximum_active_requests
+        .unwrap_or(DEFAULT_MAXIMUM_ACTIVE_REQUESTS);
+    if !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&default_request_interval_ms)
+        || !(MIN_INTERVAL_MS..=MAX_INTERVAL_MS).contains(&minimum_report_interval_ms)
+        || !(MIN_LEASE_MS..=MAX_LEASE_MS).contains(&maximum_lease_ms)
+        || !(1..=MAXIMUM_ACTIVE_REQUESTS).contains(&maximum_active_requests)
+    {
+        return Err(ConfigError::new(ConfigReason::LimitOutOfRange));
+    }
+    Ok(BlobProgressConfig {
+        default_request_interval_ms,
+        minimum_report_interval_ms,
+        maximum_lease_ms,
+        maximum_active_requests,
     })
 }
 
@@ -722,7 +823,7 @@ fn parse_hex_32(value: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut bytes = [0_u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (hex_digit(pair[0])? << 4) | hex_digit(pair[1])?;
     }
     Some(bytes)
@@ -832,31 +933,6 @@ fn validate_peers(raw_peers: Vec<String>) -> Result<Vec<MissionExpectedPeer>, Co
         peers.push(peer);
     }
     Ok(peers)
-}
-
-fn validate_blob_interests(
-    raw_interests: Vec<String>,
-) -> Result<Vec<SourceInterestSelector>, ConfigError> {
-    if raw_interests.len() > MAX_BLOB_INTERESTS {
-        return Err(ConfigError::new(ConfigReason::TooManyBlobInterests));
-    }
-    let mut exact = BTreeSet::new();
-    let mut interests = Vec::with_capacity(raw_interests.len());
-    for raw_interest in raw_interests {
-        let (topic, scope) = raw_interest
-            .split_once('@')
-            .filter(|(_, scope)| !scope.contains('@'))
-            .ok_or_else(|| ConfigError::new(ConfigReason::InvalidBlobInterest))?;
-        let topic =
-            Topic::new(topic).map_err(|_| ConfigError::new(ConfigReason::InvalidBlobInterest))?;
-        let scope =
-            Scope::new(scope).map_err(|_| ConfigError::new(ConfigReason::InvalidBlobInterest))?;
-        if !exact.insert((topic.clone(), scope.clone())) {
-            return Err(ConfigError::new(ConfigReason::DuplicateBlobInterest));
-        }
-        interests.push(SourceInterestSelector::new(topic, scope, false));
-    }
-    Ok(interests)
 }
 
 fn validate_forwarding(
@@ -982,7 +1058,7 @@ fn parse_mission_load_id(value: &str) -> Result<ProvisioningLoadId, ConfigError>
         return Err(ConfigError::new(ConfigReason::InvalidMissionLoadId));
     }
     let mut bytes = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let high = hex_digit(pair[0])
             .ok_or_else(|| ConfigError::new(ConfigReason::InvalidMissionLoadId))?;
         let low = hex_digit(pair[1])
@@ -1015,7 +1091,9 @@ mod tests {
         MAX_CONTROL_ITEMS,
     };
 
-    use super::{ConfigReason, MAX_CONFIGURED_PEERS, load_and_validate_config};
+    use super::{
+        ConfigReason, MAX_CONFIGURED_PEERS, MAXIMUM_ACTIVE_REQUESTS, load_and_validate_config,
+    };
     use crate::MAX_AGENT_MESSAGE_BYTES;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -1052,6 +1130,89 @@ mod tests {
             17_891_328
         );
         let _options = config.node_options();
+    }
+
+    #[test]
+    fn blob_progress_defaults_and_valid_values_reach_runtime_config() {
+        let default = validate_json(config_with_storage(4_161, 17_891_328))
+            .expect("configuration with progress defaults");
+        assert_eq!(
+            default
+                .runtime()
+                .blob_progress()
+                .default_request_interval_ms(),
+            1_000
+        );
+        assert_eq!(
+            default
+                .runtime()
+                .blob_progress()
+                .minimum_report_interval_ms(),
+            1_000
+        );
+        assert_eq!(
+            default.runtime().blob_progress().maximum_lease_ms(),
+            86_400_000
+        );
+
+        let mut configured: serde_json::Value =
+            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+        configured["blob_progress"] = serde_json::json!({
+            "default_request_interval_ms": 250,
+            "minimum_report_interval_ms": 500,
+            "maximum_lease_ms": 60_000,
+            "maximum_active_requests": 64
+        });
+        let configured = validate_json(configured.to_string()).expect("valid progress limits");
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .default_request_interval_ms(),
+            250
+        );
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .minimum_report_interval_ms(),
+            500
+        );
+        assert_eq!(
+            configured.runtime().blob_progress().maximum_lease_ms(),
+            60_000
+        );
+        assert_eq!(
+            configured
+                .runtime()
+                .blob_progress()
+                .maximum_active_requests(),
+            64
+        );
+    }
+
+    #[test]
+    fn blob_progress_rejects_out_of_range_and_unknown_values() {
+        for (field, value) in [
+            ("default_request_interval_ms", 99),
+            ("default_request_interval_ms", 60_001),
+            ("minimum_report_interval_ms", 99),
+            ("minimum_report_interval_ms", 60_001),
+            ("maximum_lease_ms", 99),
+            ("maximum_lease_ms", 86_400_001),
+            ("maximum_active_requests", 0),
+            ("maximum_active_requests", MAXIMUM_ACTIVE_REQUESTS + 1),
+        ] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+            config["blob_progress"] = serde_json::json!({field: value});
+            assert_reason(config.to_string(), ConfigReason::LimitOutOfRange);
+        }
+
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
+        config["blob_progress"] = serde_json::json!({"unknown": 1});
+        assert_reason(config.to_string(), ConfigReason::UnknownField);
     }
 
     #[test]
@@ -1314,10 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_compose_v2_config_opens_with_no_blob_receive_interests() {
-        // Break caught: defaulting the new Compose-v2 field to an implicit
-        // receive selector would disclose and accept Blob identifiers for an
-        // existing deployment that never opted in.
+    fn compose_v2_config_keeps_state_and_record_defaults() {
         let compose = validate_compose_json(compose_config_with_state("/var/lib/aster"))
             .expect("legacy Compose-v2 configuration");
         assert_eq!(
@@ -1331,15 +1489,12 @@ mod tests {
     fn explicit_blob_depot_limits_reach_forwarding_configuration() {
         // Break caught: validating operator limits but silently opening the
         // selected forwarding stack with its compiled defaults.
-        let config = validate_json(config_with_blob(
-            vec!["imagery@alpha/team"],
-            Some(serde_json::json!({
-                "max_bytes": 33_554_432,
-                "max_chunks": 4_096,
-                "max_variants": 64,
-            })),
-        ))
-        .expect("explicit Blob receive configuration");
+        let config = validate_json(config_with_blob_depot(Some(serde_json::json!({
+            "max_bytes": 33_554_432,
+            "max_chunks": 4_096,
+            "max_variants": 64,
+        }))))
+        .expect("explicit Blob depot configuration");
         assert_eq!(
             config.forwarding().blob_depot_limits(),
             BlobDepotLimits::new(33_554_432, 4_096, 64).expect("literal nonzero limits")
@@ -1347,111 +1502,23 @@ mod tests {
     }
 
     #[test]
-    fn malformed_blob_interest_is_rejected_without_echoing_input() {
-        // Break caught: accepting ambiguous/non-canonical selector syntax or
-        // copying a customer selector into a diagnostic.
-        for canary in [
-            "blob-interest-canary",
-            "blob-interest-canary@",
-            "@blob-interest-canary",
-            "blob-interest-canary@alpha@bravo",
-            "blob interest canary@alpha",
-            "blob-interest-canary@alpha//bravo",
-        ] {
-            let error = rejected(
-                validate_json(config_with_blob(vec![canary], Some(valid_blob_depot()))),
-                "malformed Blob selector must be rejected",
-            );
-            assert_eq!(error.reason(), ConfigReason::InvalidBlobInterest);
-            assert!(!error.to_string().contains("blob-interest-canary"));
-        }
-    }
-
-    #[test]
-    fn duplicate_blob_interest_is_rejected_without_echoing_input() {
-        // Break caught: duplicate canonical selectors amplify work and make
-        // configured bounds differ from effective interests.
-        let error = rejected(
-            validate_json(config_with_blob(
-                vec!["duplicate-canary@alpha/team", "duplicate-canary@alpha/team"],
-                Some(valid_blob_depot()),
-            )),
-            "duplicate Blob selector must be rejected",
-        );
-        assert_eq!(error.reason(), ConfigReason::DuplicateBlobInterest);
-        assert!(!error.to_string().contains("duplicate-canary"));
-    }
-
-    #[test]
-    fn more_than_256_blob_interests_are_rejected_without_echoing_input() {
-        // Break caught: an unbounded public selector list consumes startup and
-        // contact resources outside the approved maximum.
-        let selectors = (0..257)
-            .map(|index| format!("blob-limit-canary-{index}@alpha/team"))
-            .collect::<Vec<_>>();
-        let error = rejected(
-            validate_json(config_with_blob(
-                selectors.iter().map(String::as_str).collect(),
-                Some(valid_blob_depot()),
-            )),
-            "oversized Blob selector set must be rejected",
-        );
-        assert_eq!(error.reason(), ConfigReason::TooManyBlobInterests);
-        assert!(!error.to_string().contains("blob-limit-canary"));
-    }
-
-    #[test]
-    fn exactly_256_unique_blob_interests_are_accepted() {
-        // Break caught: an off-by-one limit check rejects the approved maximum
-        // even though 257 selectors must fail closed.
-        let selectors = (0..256)
-            .map(|index| format!("blob-boundary-{index}@alpha/team"))
-            .collect::<Vec<_>>();
-        validate_json(config_with_blob(
-            selectors.iter().map(String::as_str).collect(),
-            Some(valid_blob_depot()),
-        ))
-        .expect("exactly 256 unique Blob selectors");
-    }
-
-    #[test]
     fn zero_blob_depot_dimensions_are_rejected_without_echoing_input() {
         // Break caught: a zero physical bound disables useful Blob receipt or
         // causes an input-dependent lower-layer failure.
-        for (field, canary, selector) in [
-            ("max_bytes", "blob-bytes-canary", "blob-bytes-canary@alpha"),
-            (
-                "max_chunks",
-                "blob-chunks-canary",
-                "blob-chunks-canary@alpha",
-            ),
-            (
-                "max_variants",
-                "blob-variants-canary",
-                "blob-variants-canary@alpha",
-            ),
+        for (field, canary) in [
+            ("max_bytes", "blob-bytes-canary"),
+            ("max_chunks", "blob-chunks-canary"),
+            ("max_variants", "blob-variants-canary"),
         ] {
             let mut depot = valid_blob_depot();
             depot[field] = 0.into();
             let error = rejected(
-                validate_json(config_with_blob(vec![selector], Some(depot))),
+                validate_json(config_with_blob_depot(Some(depot))),
                 "zero Blob depot dimension must be rejected",
             );
             assert_eq!(error.reason(), ConfigReason::InvalidBlobDepot);
             assert!(!error.to_string().contains(canary));
         }
-    }
-
-    #[test]
-    fn nonempty_blob_interests_require_explicit_depot_limits() {
-        // Break caught: enabling Blob receive with implicit compiled capacity
-        // bypasses the operator's explicit physical-storage decision.
-        let error = rejected(
-            validate_json(config_with_blob(vec!["blob-depot-canary@alpha/team"], None)),
-            "Blob receive interests without depot limits must be rejected",
-        );
-        assert_eq!(error.reason(), ConfigReason::BlobDepotRequired);
-        assert!(!error.to_string().contains("blob-depot-canary"));
     }
 
     #[test]
@@ -1490,6 +1557,60 @@ mod tests {
             );
             assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
         }
+    }
+
+    #[test]
+    fn compose_btle_validator_accepts_the_existing_rostered_policy() {
+        // Break caught: the BTLE image uses the normal Compose validator and
+        // rejects the only supported BTLE policy before startup.
+        let mut config: serde_json::Value =
+            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+        config["btle"] = valid_btle_policy();
+
+        let encoded = config.to_string();
+        let validated = super::validate_compose_btle_config_bytes(encoded.as_bytes())
+            .expect("BTLE Compose validator accepts the rostered policy");
+
+        assert!(validated.runtime().btle_policy().is_some());
+    }
+
+    #[test]
+    fn compose_btle_validator_requires_an_enabled_policy() {
+        for btle in [None, Some(serde_json::json!({"enabled": false}))] {
+            let mut config: serde_json::Value =
+                serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+            if let Some(btle) = btle {
+                config["btle"] = btle;
+            }
+
+            let encoded = config.to_string();
+            let error = rejected(
+                super::validate_compose_btle_config_bytes(encoded.as_bytes()),
+                "BTLE Compose requires one enabled policy",
+            );
+
+            assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
+        }
+    }
+
+    #[test]
+    fn compose_btle_validator_rejects_a_relay() {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
+        config["btle"] = valid_btle_policy();
+        config["mesh"]["relay"] = serde_json::json!({
+            "url": "https://relay.example.test",
+            "trust": "webpki",
+            "route_policy": "direct_preferred",
+        });
+
+        let encoded = config.to_string();
+        let error = rejected(
+            super::validate_compose_btle_config_bytes(encoded.as_bytes()),
+            "BTLE Compose must reject a relay",
+        );
+
+        assert_eq!(error.reason(), ConfigReason::InvalidRelay);
     }
 
     #[test]
@@ -1906,10 +2027,9 @@ mod tests {
         })
     }
 
-    fn config_with_blob(interests: Vec<&str>, depot: Option<serde_json::Value>) -> String {
+    fn config_with_blob_depot(depot: Option<serde_json::Value>) -> String {
         let mut config: serde_json::Value =
             serde_json::from_str(&config_with_storage(4_161, 17_891_328)).unwrap();
-        config["mesh"]["blob_interests"] = serde_json::json!(interests);
         if let Some(depot) = depot {
             config["storage"]["blob_depot"] = depot;
         }

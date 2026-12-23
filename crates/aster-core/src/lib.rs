@@ -69,7 +69,7 @@ pub use blob::{
 pub use blob_custody::{
     AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,
     BLOB_CUSTODY_CLAIM_V1_BYTES, BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError,
-    BlobCustodyTransferId, OpenedBlobSourceFrameV1, VerifiedBlobCustodyClaimV1,
+    BlobCustodyTransferId, VerifiedBlobCustodyClaimV1,
 };
 pub use blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
@@ -159,16 +159,6 @@ pub use transfer_profile::{
     negotiate_transfer_profiles_for_semantic_version, transfer_profile_digest,
 };
 
-/// Stable replication-wire, credential, and cryptographic-profile version.
-pub const REPLICATION_WIRE_VERSION: u16 = 1;
-
-/// Legacy alias for [`REPLICATION_WIRE_VERSION`].
-///
-/// This value does not report the semantic version selected by an authenticated
-/// session. It remains available so existing callers keep their source and
-/// binary expectations while migrating to the unambiguous version surfaces.
-pub const PROTOCOL_VERSION: u16 = REPLICATION_WIRE_VERSION;
-
 /// Semantic replication version offered first by a default initiator.
 pub const DEFAULT_SEMANTIC_VERSION: u16 = 9;
 
@@ -183,7 +173,6 @@ mod version_surface_tests {
 
     #[test]
     fn public_versions_match_the_authenticated_session_defaults() {
-        assert_eq!(PROTOCOL_VERSION, REPLICATION_WIRE_VERSION);
         assert_eq!(
             crypto::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS,
             &[9, 8, 7, 6, 5, 4, 3, 2, 1]
@@ -207,10 +196,8 @@ mod reference_session_feature_tests {
         .expect("access")
     }
 
-    fn encoded_bundle(provisioner: &mut ReferenceProvisioner, serial: u64) -> (Vec<u8>, NodeId) {
-        let bundle = provisioner
-            .issue_node(serial, &[access()])
-            .expect("issue bundle");
+    fn encoded_bundle(provisioner: &mut ReferenceProvisioner) -> (Vec<u8>, NodeId) {
+        let bundle = provisioner.issue_node(&[access()]).expect("issue bundle");
         let encoded = bundle.to_bytes().expect("encode bundle");
         let identity = ReferenceEnvelopeSealer::open(
             ProvisioningBundle::from_bytes(&encoded).expect("parse identity bundle"),
@@ -223,8 +210,8 @@ mod reference_session_feature_tests {
     #[test]
     fn minimal_feature_runs_proven_handshake_and_replay_protection() {
         let mut provisioner = ReferenceProvisioner::from_seed([0xa5; 32]).expect("provisioner");
-        let (initiator_bundle, initiator_id) = encoded_bundle(&mut provisioner, 1);
-        let (responder_bundle, responder_id) = encoded_bundle(&mut provisioner, 2);
+        let (initiator_bundle, initiator_id) = encoded_bundle(&mut provisioner);
+        let (responder_bundle, responder_id) = encoded_bundle(&mut provisioner);
 
         let (initiator, first) = ReferenceSessionInitiator::start(
             ProvisioningBundle::from_bytes(&initiator_bundle).expect("initiator bundle"),
@@ -305,8 +292,8 @@ mod reference_session_feature_tests {
     fn minimal_feature_rejects_cross_mission_handshake() {
         let mut mission_a = ReferenceProvisioner::from_seed([0xa6; 32]).expect("mission A");
         let mut mission_b = ReferenceProvisioner::from_seed([0xa7; 32]).expect("mission B");
-        let initiator = mission_a.issue_node(1, &[access()]).expect("initiator");
-        let responder = mission_b.issue_node(1, &[access()]).expect("responder");
+        let initiator = mission_a.issue_node(&[access()]).expect("initiator");
+        let responder = mission_b.issue_node(&[access()]).expect("responder");
         let (_initiator, first) =
             ReferenceSessionInitiator::start(initiator).expect("start initiator");
         let responder = ReferenceSessionResponder::open(responder).expect("open responder");

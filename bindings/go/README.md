@@ -50,3 +50,15 @@ Run the real suite from the repository root:
 ```sh
 mise exec -- sh tools/with-test-resources.sh sh tools/test-ffi-bindings.sh
 ```
+
+## Testing on macOS
+
+Install Xcode or the Xcode Command Line Tools for the C compiler, linker, and
+macOS SDK. From the repository root, run `mise install` and then the binding
+suite command above. This uses the Rust pin in
+[rust-toolchain.toml](../../rust-toolchain.toml) and the Go pin in
+[mise.toml](../../mise.toml).
+
+Rust 1.98.0 fixes the
+[Mach-O string-pool alignment issue](https://github.com/rust-lang/rust/issues/157750)
+that caused the Go linker error with Rust 1.97.1 on Apple Silicon.

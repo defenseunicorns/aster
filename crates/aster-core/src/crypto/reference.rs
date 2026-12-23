@@ -21,10 +21,7 @@ use crate::blob::{
     BlobId, BlobPhysicalLineage, BlobRouteCommitment, BlobStore, BlobStoreConfig,
     ReferenceBlobService,
 };
-use crate::blob_custody::{
-    AuthenticatedBlobCustodyContactV1, BlobCustodyClaimV1, BlobCustodyDirectionV1,
-    blob_custody_lane_record_context,
-};
+use crate::blob_custody::BlobCustodyDirectionV1;
 use crate::blob_custody_v2::{
     ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
     AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2,
@@ -76,6 +73,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+use uuid::Uuid;
 use zeroize::Zeroize;
 
 const BUNDLE_MAGIC: &[u8; 8] = b"ASTRPB03";
@@ -104,6 +102,7 @@ const SEMANTIC_PROTOCOL_V5: u16 = super::SEMANTIC_PROTOCOL_V5;
 #[cfg(test)]
 const SEMANTIC_PROTOCOL_V6: u16 = super::SEMANTIC_PROTOCOL_V6;
 const SEMANTIC_PROTOCOL_V7: u16 = super::SEMANTIC_PROTOCOL_V7;
+#[cfg(test)]
 const SEMANTIC_PROTOCOL_V8: u16 = super::SEMANTIC_PROTOCOL_V8;
 const SEMANTIC_PROTOCOL_V9: u16 = super::SEMANTIC_PROTOCOL_V9;
 const TRANSFER_PROFILE_OFFER_FRAME_PREFIX: &[u8; 5] = b"ASM\x01\xd1";
@@ -369,7 +368,6 @@ struct RekeyCredential {
 
 struct VerifiedRekeyRegistry {
     generation: u64,
-    signed_credentials: BTreeMap<NodeId, RekeyCredential>,
     authenticated_credentials: BTreeMap<NodeId, Credential>,
 }
 
@@ -506,7 +504,7 @@ pub struct ProvisioningBundle {
     authority_id: NodeId,
     authority_verifying_key: HybridVerifyingKey,
     identity_seed: Option<Secret32>,
-    serial: u64,
+    serial: Uuid,
     roles: u32,
     credential_signature: HybridSignature,
     control_route_key: Option<Secret32>,
@@ -531,6 +529,11 @@ impl fmt::Debug for ProvisioningBundle {
 }
 
 impl ProvisioningBundle {
+    /// Returns the UUID assigned when this bundle was issued.
+    pub fn serial(&self) -> Uuid {
+        self.serial
+    }
+
     /// Parses the canonical unprotected inner bundle format and rejects truncation, trailing data,
     /// duplicate grants, invalid bounds, and checksum damage before any service is constructed.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, EnvelopeError> {
@@ -552,9 +555,9 @@ impl ProvisioningBundle {
         let authority_id = reader.array::<32>()?;
         let authority_verifying_key = decode_verifying_key(&mut reader)?;
         let identity_seed = Secret32::new(reader.array::<32>()?);
-        let serial = reader.u64()?;
+        let serial = Uuid::from_bytes(reader.array::<16>()?);
         let roles = reader.u32()?;
-        if serial == 0
+        if serial.is_nil()
             || roles == 0
             || roles & !(ROLE_RELAY | ROLE_READER | ROLE_CONTROL_AUTHORITY) != 0
         {
@@ -640,7 +643,7 @@ impl ProvisioningBundle {
             bytes.extend_from_slice(&self.authority_id);
             encode_verifying_key(&mut bytes, &self.authority_verifying_key)?;
             bytes.extend_from_slice(identity_seed.expose());
-            bytes.extend_from_slice(&self.serial.to_be_bytes());
+            bytes.extend_from_slice(self.serial.as_bytes());
             bytes.extend_from_slice(&self.roles.to_be_bytes());
             encode_signature(&mut bytes, &self.credential_signature)?;
             match &self.control_route_key {
@@ -702,7 +705,7 @@ impl ProvisioningBundle {
             || self.authority_verifying_key.ml_dsa_65.len() != ML_DSA_PUBLIC_LEN
             || classical.len() != P256_SIGNATURE_LEN
             || post_quantum.len() != ML_DSA_SIGNATURE_LEN
-            || self.serial == 0
+            || self.serial.is_nil()
             || self.roles == 0
             || self.roles & !(ROLE_RELAY | ROLE_READER | ROLE_CONTROL_AUTHORITY) != 0
             || self.route_grants.len() > MAX_GRANTS
@@ -721,7 +724,7 @@ impl ProvisioningBundle {
             2 + P256_PUBLIC_LEN,
             4 + ML_DSA_PUBLIC_LEN,
             32,
-            8,
+            16,
             4,
             2 + P256_SIGNATURE_LEN,
             4 + ML_DSA_SIGNATURE_LEN,
@@ -815,7 +818,6 @@ pub struct ReferenceProvisioner {
     authority_verifying_key: HybridVerifyingKey,
     authority_id: NodeId,
     mission: [u8; 32],
-    registry_generation: u64,
     issued_rekey_credentials: BTreeMap<NodeId, RekeyCredential>,
 }
 
@@ -858,7 +860,6 @@ impl ReferenceProvisioner {
             authority_verifying_key,
             authority_id,
             mission,
-            registry_generation: 0,
             issued_rekey_credentials: BTreeMap::new(),
         })
     }
@@ -866,19 +867,17 @@ impl ReferenceProvisioner {
     /// Issues a unique ordinary node identity with only the requested grants.
     pub fn issue_node(
         &mut self,
-        serial: u64,
         accesses: &[ProvisioningAccess],
     ) -> Result<ProvisioningBundle, EnvelopeError> {
-        self.issue(serial, accesses, false)
+        self.issue(Uuid::new_v4(), accesses, false)
     }
 
     /// Issues an explicitly privileged authority node capable of creating control notices.
     pub fn issue_control_authority(
         &mut self,
-        serial: u64,
         accesses: &[ProvisioningAccess],
     ) -> Result<ProvisioningBundle, EnvelopeError> {
-        self.issue(serial, accesses, true)
+        self.issue(Uuid::new_v4(), accesses, true)
     }
 
     /// Resolves high-level recipient choices to opaque authority-issued credentials.
@@ -913,9 +912,6 @@ impl ReferenceProvisioner {
         self.root.as_ref().ok_or_else(zeroized_service)?;
         if self.issued_rekey_credentials.is_empty()
             || self.issued_rekey_credentials.len() > MAX_REKEY_REGISTRY_ENTRIES
-            || self.registry_generation
-                != u64::try_from(self.issued_rekey_credentials.len())
-                    .map_err(|_| invalid_envelope())?
         {
             return Err(EnvelopeError("invalid rekey registry bounds".into()));
         }
@@ -926,7 +922,11 @@ impl ReferenceProvisioner {
         encoded.extend_from_slice(&SUITE_ID.to_be_bytes());
         encoded.extend_from_slice(&self.mission);
         encoded.extend_from_slice(&self.authority_id);
-        encoded.extend_from_slice(&self.registry_generation.to_be_bytes());
+        encoded.extend_from_slice(
+            &u64::try_from(self.issued_rekey_credentials.len())
+                .map_err(|_| invalid_envelope())?
+                .to_be_bytes(),
+        );
         encoded.extend_from_slice(
             &u16::try_from(self.issued_rekey_credentials.len())
                 .map_err(|_| invalid_envelope())?
@@ -949,64 +949,13 @@ impl ReferenceProvisioner {
         Ok(encoded)
     }
 
-    /// Atomically imports a same-authority public registry after canonical and hybrid-signature
-    /// verification. Registries are append-only: an initialized authority rejects rollback,
-    /// same-generation replacement, and a later generation that omits or changes an entry.
-    /// This is the explicit durable admin seam for authority restarts; the first import into a
-    /// fresh instance establishes its trusted generation.
-    pub fn import_rekey_registry(&mut self, encoded: &[u8]) -> Result<(), EnvelopeError> {
-        self.import_rekey_registry_at_least(encoded, 0)
-    }
-
-    /// Imports a registry while enforcing an operator-persisted generation high-water mark.
-    /// Callers that require rollback detection across process or storage replacement must retain
-    /// the last accepted generation in independent durable state and pass it here on restart.
-    pub fn import_rekey_registry_at_least(
-        &mut self,
-        encoded: &[u8],
-        minimum_generation: u64,
-    ) -> Result<(), EnvelopeError> {
-        self.root.as_ref().ok_or_else(zeroized_service)?;
-        let VerifiedRekeyRegistry {
-            generation: imported_generation,
-            signed_credentials: imported,
-            ..
-        } = verify_rekey_registry(
-            encoded,
-            minimum_generation,
-            &self.mission,
-            self.authority_id,
-            &self.authority_verifying_key,
-            &self.provider,
-        )?;
-        if imported_generation < self.registry_generation
-            || (imported_generation == self.registry_generation
-                && imported != self.issued_rekey_credentials)
-            || (imported_generation > self.registry_generation
-                && !self
-                    .issued_rekey_credentials
-                    .iter()
-                    .all(|(node, credential)| imported.get(node) == Some(credential)))
-        {
-            return Err(authentication_failed());
-        }
-        self.registry_generation = imported_generation;
-        self.issued_rekey_credentials = imported;
-        Ok(())
-    }
-
-    /// Returns the append-only registry generation for durable high-water tracking.
-    pub fn rekey_registry_generation(&self) -> u64 {
-        self.registry_generation
-    }
-
     fn issue(
         &mut self,
-        serial: u64,
+        serial: Uuid,
         accesses: &[ProvisioningAccess],
         control_authority: bool,
     ) -> Result<ProvisioningBundle, EnvelopeError> {
-        if serial == 0 || accesses.is_empty() {
+        if serial.is_nil() || accesses.is_empty() {
             return Err(EnvelopeError("invalid node provisioning request".into()));
         }
         if self.issued_rekey_credentials.len() >= MAX_REKEY_REGISTRY_ENTRIES {
@@ -1109,10 +1058,6 @@ impl ReferenceProvisioner {
         if self.issued_rekey_credentials.contains_key(&identity) {
             return Err(EnvelopeError("duplicate provisioned identity".into()));
         }
-        let next_registry_generation = self
-            .registry_generation
-            .checked_add(1)
-            .ok_or_else(|| EnvelopeError("rekey registry generation exhausted".into()))?;
         self.issued_rekey_credentials.insert(
             identity,
             RekeyCredential {
@@ -1120,7 +1065,6 @@ impl ReferenceProvisioner {
                 signature: credential_signature.clone(),
             },
         );
-        self.registry_generation = next_registry_generation;
         Ok(ProvisioningBundle {
             mission: self.mission,
             authority_id: self.authority_id,
@@ -5100,41 +5044,6 @@ impl ReferenceAuthenticatedSession {
         self.session_id
     }
 
-    /// Mints one non-clone outbound Blob custody context from the completed
-    /// semantic/profile negotiation and this endpoint's authenticated role.
-    pub fn mint_blob_custody_send_context(
-        &self,
-        direction: BlobCustodyDirectionV1,
-        exchange_id: u64,
-        finalization_charge_ms: u64,
-    ) -> Result<crate::AuthenticatedBlobCustodySendContextV1, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || finalization_charge_ms == 0
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        Ok(
-            crate::AuthenticatedBlobCustodySendContextV1::from_authenticated_session(
-                self.session_id,
-                exchange_id,
-                direction,
-                finalization_charge_ms,
-            ),
-        )
-    }
-
     /// Returns the authenticated semantic-v9 Blob record context for the next
     /// outbound contextual record. The linear send authority is tied to that
     /// exact sequence and cannot be cloned.
@@ -5454,196 +5363,6 @@ impl ReferenceAuthenticatedSession {
         .map_err(|_| transfer_profile_negotiation_failed())?;
         let digest = transfer_profile_digest(initiator, responder, &negotiated);
         Ok(Some(AuthenticatedTransferProfiles { negotiated, digest }))
-    }
-
-    /// Protects a complete v8 Blob source-bearing frame in the authenticated
-    /// profile-4 context. Durable frames end in the canonical absent field;
-    /// finite frames end in the exact canonical claim supplied here.
-    pub fn seal_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        claim: Option<&BlobCustodyClaimV1>,
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        match claim {
-            None if plaintext.last() == Some(&0) => {}
-            Some(claim) => {
-                let encoded = claim.encode();
-                let tail_len = 1 + 2 + encoded.len();
-                let Some(tail) = plaintext.get(plaintext.len().saturating_sub(tail_len)..) else {
-                    return Err(blob_custody_contact_unavailable());
-                };
-                if claim.session_transcript() != self.session_id
-                    || claim.direction() != direction
-                    || tail[0] != 1
-                    || tail[1..3] != (encoded.len() as u16).to_be_bytes()
-                    || tail[3..] != encoded
-                {
-                    return Err(blob_custody_contact_unavailable());
-                }
-            }
-            None => return Err(blob_custody_contact_unavailable()),
-        }
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        self.seal_frame_with_context(plaintext, &context)
-    }
-
-    /// Opens one complete v8 Blob source-bearing frame under profile 4.
-    /// Finite frames return the one-use contact authority for their exact
-    /// embedded claim; durable frames return no custody authority.
-    pub fn open_blob_source_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        frame: &[u8],
-    ) -> Result<crate::OpenedBlobSourceFrameV1, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionInitiator,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionResponder,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let record = decode_transport_frame(frame)?;
-        let record_sequence = record.sequence;
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        let aad = transport_frame_context_aad(&context)?;
-        let plaintext = self
-            .channel
-            .open_contextual(&self.provider, &record, &aad)
-            .map_err(handshake_error)?;
-        let tail_len = 1 + 2 + crate::BLOB_CUSTODY_CLAIM_V1_BYTES;
-        let tail = plaintext.get(plaintext.len().saturating_sub(tail_len)..);
-        if !tail.is_some_and(|tail| {
-            tail[0] == 1 && tail[1..3] == (crate::BLOB_CUSTODY_CLAIM_V1_BYTES as u16).to_be_bytes()
-        }) {
-            return if plaintext.last() == Some(&0) {
-                Ok((plaintext, None))
-            } else {
-                Err(blob_custody_contact_unavailable())
-            };
-        }
-        let tail = tail.expect("checked finite Blob source tail");
-        let claim = BlobCustodyClaimV1::decode(&tail[3..])
-            .map_err(|_| blob_custody_contact_unavailable())?;
-        if claim.session_transcript() != self.session_id || claim.direction() != direction {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let authority = AuthenticatedBlobCustodyContactV1::from_opened_record(
-            self.session_id,
-            profiles.digest,
-            direction,
-            record_sequence,
-            claim.digest(),
-        );
-        Ok((plaintext, Some((claim, authority))))
-    }
-
-    /// Protects one frame in the fixed semantic-v8 Blob lane/profile-4 domain.
-    ///
-    /// This allocates no finite Blob lifecycle behavior; it only ensures that a
-    /// later receiver capability can be tied to the authenticated profile/lane
-    /// record rather than caller-selected claim fields.
-    pub fn seal_blob_custody_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        claim: &BlobCustodyClaimV1,
-    ) -> Result<Vec<u8>, EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionResponder,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionInitiator,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-            || claim.session_transcript() != self.session_id
-            || claim.direction() != direction
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        self.seal_frame_with_context(&claim.encode(), &context)
-    }
-
-    /// Authenticates, replay-checks, and canonically decodes one fixed
-    /// semantic-v8 Blob/profile-4 claim record with its opaque contact authority.
-    ///
-    /// The returned capability is bound to this completed session transcript,
-    /// exact negotiated-profile digest, Blob profile/direction AAD, and accepted
-    /// record sequence and exact 208-byte claim digest. Raw application values
-    /// cannot construct it.
-    pub fn open_blob_custody_frame(
-        &mut self,
-        direction: BlobCustodyDirectionV1,
-        frame: &[u8],
-    ) -> Result<(BlobCustodyClaimV1, AuthenticatedBlobCustodyContactV1), EnvelopeError> {
-        let expected_direction = match self.role {
-            SessionRole::Initiator => BlobCustodyDirectionV1::ToSessionInitiator,
-            SessionRole::Responder => BlobCustodyDirectionV1::ToSessionResponder,
-        };
-        let profiles = self
-            .transfer_profiles
-            .authenticated
-            .as_ref()
-            .ok_or_else(blob_custody_contact_unavailable)?;
-        if self.semantic_version != SEMANTIC_PROTOCOL_V8
-            || direction != expected_direction
-            || profiles.negotiated.profile(TransferLaneId::Blob)
-                != Some(TransferProfileId::BlobRangesStreamV1)
-        {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let record = decode_transport_frame(frame)?;
-        let record_sequence = record.sequence;
-        let context = blob_custody_lane_record_context(profiles.digest, direction);
-        let aad = transport_frame_context_aad(&context)?;
-        let plaintext = self
-            .channel
-            .open_contextual(&self.provider, &record, &aad)
-            .map_err(handshake_error)?;
-        let claim = BlobCustodyClaimV1::decode(&plaintext)
-            .map_err(|_| blob_custody_contact_unavailable())?;
-        if claim.session_transcript() != self.session_id || claim.direction() != direction {
-            return Err(blob_custody_contact_unavailable());
-        }
-        let authority = AuthenticatedBlobCustodyContactV1::from_opened_record(
-            self.session_id,
-            profiles.digest,
-            direction,
-            record_sequence,
-            claim.digest(),
-        );
-        Ok((claim, authority))
     }
 
     /// Encrypts and authenticates one fixed, transfer-bound semantic-v3 custody claim.
@@ -6787,7 +6506,7 @@ fn derive_authority_id(mission: &[u8; 32], key: &HybridVerifyingKey) -> NodeId {
 
 fn encode_credential_body(
     mission: &[u8; 32],
-    serial: u64,
+    serial: Uuid,
     roles: u32,
     verifying_key: &HybridVerifyingKey,
     p256_ecdh_public_key: &[u8],
@@ -6795,7 +6514,7 @@ fn encode_credential_body(
     route_grant_commitments: &[[u8; 32]],
 ) -> Result<Vec<u8>, EnvelopeError> {
     let has_route_role = roles & ROLE_RELAY != 0;
-    if serial == 0
+    if serial.is_nil()
         || roles == 0
         || p256_ecdh_public_key.len() != P256_PUBLIC_LEN
         || kem_public_key.len() != ML_KEM_PUBLIC_LEN
@@ -6811,7 +6530,7 @@ fn encode_credential_body(
     body.extend_from_slice(&PROTOCOL_VERSION.to_be_bytes());
     body.extend_from_slice(&SUITE_ID.to_be_bytes());
     body.extend_from_slice(mission);
-    body.extend_from_slice(&serial.to_be_bytes());
+    body.extend_from_slice(serial.as_bytes());
     body.extend_from_slice(&roles.to_be_bytes());
     encode_verifying_key(&mut body, verifying_key)?;
     push_u16_bytes(&mut body, p256_ecdh_public_key)?;
@@ -6845,9 +6564,9 @@ fn decode_credential(
     if reader.array::<32>()? != *expected_mission {
         return Err(authentication_failed());
     }
-    let serial = reader.u64()?;
+    let serial = Uuid::from_bytes(reader.array::<16>()?);
     let roles = reader.u32()?;
-    if serial == 0
+    if serial.is_nil()
         || roles == 0
         || roles & !(ROLE_RELAY | ROLE_READER | ROLE_CONTROL_AUTHORITY) != 0
     {
@@ -6945,7 +6664,6 @@ fn verify_rekey_registry(
     {
         return Err(authentication_failed());
     }
-    let mut credentials = BTreeMap::new();
     let mut authenticated_credentials = BTreeMap::new();
     let mut previous_node = None;
     for _ in 0..count {
@@ -6956,21 +6674,12 @@ fn verify_rekey_registry(
         previous_node = Some(node);
         let body = reader.u32_bytes(16 * 1024)?.to_vec();
         let signature = decode_signature(&mut reader)?;
-        let credential = decode_credential(
-            body.clone(),
-            signature.clone(),
-            expected_mission,
-            authority_key,
-            provider,
-        )?;
+        let credential =
+            decode_credential(body, signature, expected_mission, authority_key, provider)?;
         if credential.identity != node || credential.roles & (ROLE_RELAY | ROLE_READER) == 0 {
             return Err(authentication_failed());
         }
-        if credentials
-            .insert(node, RekeyCredential { body, signature })
-            .is_some()
-            || authenticated_credentials.insert(node, credential).is_some()
-        {
+        if authenticated_credentials.insert(node, credential).is_some() {
             return Err(authentication_failed());
         }
     }
@@ -6983,7 +6692,6 @@ fn verify_rekey_registry(
         .map_err(envelope_crypto_error)?;
     Ok(VerifiedRekeyRegistry {
         generation,
-        signed_credentials: credentials,
         authenticated_credentials,
     })
 }
@@ -7978,6 +7686,32 @@ mod tests {
     use super::*;
     use crate::engine::EnvelopeSealer;
 
+    #[test]
+    fn bundle_serial_uses_full_uuid_v4() {
+        let mut provisioner = ReferenceProvisioner::from_seed([71; 32]).unwrap();
+        let access = ProvisioningAccess::relay(Scope::new("team/alpha").unwrap(), vec![1]).unwrap();
+        let bundle = provisioner.issue_node(&[access]).unwrap();
+        let bytes = bundle.to_bytes().unwrap();
+        let mut reader = Reader::new(&bytes);
+        reader.take(BUNDLE_MAGIC.len() + 2 + 32 + 32).unwrap();
+        decode_verifying_key(&mut reader).unwrap();
+        reader.take(32).unwrap();
+        let serial = reader.array::<16>().unwrap();
+        assert_eq!(serial[6] >> 4, 4);
+        assert_eq!(serial[8] >> 6, 2);
+        assert_eq!(reader.u32().unwrap(), ROLE_RELAY);
+        assert_eq!(serial, *bundle.serial().as_bytes());
+        let decoded = ProvisioningBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.serial(), bundle.serial());
+        let first = ReferenceEnvelopeSealer::open(decoded).unwrap();
+        let access = ProvisioningAccess::relay(Scope::new("team/alpha").unwrap(), vec![1]).unwrap();
+        let second = provisioner.issue_node(&[access]).unwrap();
+        assert_ne!(second.serial(), bundle.serial());
+        let second = ReferenceEnvelopeSealer::open(second).unwrap();
+        assert_ne!(first.identity(), second.identity());
+        assert_eq!(first.mission_authority_id(), second.mission_authority_id());
+    }
+
     const TEST_PROTECTION_PREFIX: &[u8] = b"test-protected-provisioning:";
 
     #[derive(Default)]
@@ -8234,46 +7968,35 @@ mod tests {
             bridge_relay_access("bravo", 9),
         ];
         let authority_bundle = provisioner
-            .issue_control_authority(1, &bridge_accesses)
+            .issue_control_authority(&bridge_accesses)
             .unwrap_or_else(|error| panic!("bridge authority issue failed: {error}"));
         let bridge_bundle = provisioner
-            .issue_node(2, &bridge_accesses)
+            .issue_node(&bridge_accesses)
             .unwrap_or_else(|error| panic!("bridge node issue failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(
-                3,
-                &[
-                    ProvisioningAccess::member(scope("alpha"), vec![7], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("bridge publisher access failed: {error}")),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(scope("alpha"), vec![7], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("bridge publisher access failed: {error}")),
+            ])
             .unwrap_or_else(|error| panic!("bridge publisher issue failed: {error}"));
         let target_bundle = provisioner
-            .issue_node(
-                4,
-                &[
-                    ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("bridge target access failed: {error}")),
-                    ProvisioningAccess::content_only(scope("alpha"), vec![7], vec![topic("ops")])
-                        .unwrap_or_else(|error| {
-                            panic!("bridge target content-only access failed: {error}")
-                        }),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("bridge target access failed: {error}")),
+                ProvisioningAccess::content_only(scope("alpha"), vec![7], vec![topic("ops")])
+                    .unwrap_or_else(|error| {
+                        panic!("bridge target content-only access failed: {error}")
+                    }),
+            ])
             .unwrap_or_else(|error| panic!("bridge target issue failed: {error}"));
         let target_without_origin_content_bundle = provisioner
-            .issue_node(
-                5,
-                &[
-                    ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
-                        .unwrap_or_else(|error| {
-                            panic!("bridge limited target access failed: {error}")
-                        }),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("bridge limited target access failed: {error}")),
+            ])
             .unwrap_or_else(|error| panic!("bridge limited target issue failed: {error}"));
         let second_authority_bundle = provisioner
-            .issue_control_authority(6, &bridge_accesses)
+            .issue_control_authority(&bridge_accesses)
             .unwrap_or_else(|error| panic!("second bridge authority issue failed: {error}"));
         let authority_bytes = authority_bundle
             .to_bytes()
@@ -8312,35 +8035,29 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([seed; 32])
             .unwrap_or_else(|error| panic!("batch provisioner failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(1, &[member_access(vec![7])])
+            .issue_node(&[member_access(vec![7])])
             .unwrap_or_else(|error| panic!("batch publisher issue failed: {error}"));
         let reader_bundle = provisioner
-            .issue_node(2, &[member_access(vec![7])])
+            .issue_node(&[member_access(vec![7])])
             .unwrap_or_else(|error| panic!("batch reader issue failed: {error}"));
         let relay_bundle = provisioner
-            .issue_node(3, &[relay_access(vec![7])])
+            .issue_node(&[relay_access(vec![7])])
             .unwrap_or_else(|error| panic!("batch relay issue failed: {error}"));
         let wrong_content_bundle = provisioner
-            .issue_node(
-                4,
-                &[
-                    ProvisioningAccess::member(scope("alpha"), vec![7], vec![topic("intel")])
-                        .unwrap_or_else(|error| {
-                            panic!("batch wrong-content access failed: {error}")
-                        }),
-                ],
+            .issue_node(&[ProvisioningAccess::member(
+                scope("alpha"),
+                vec![7],
+                vec![topic("intel")],
             )
+            .unwrap_or_else(|error| panic!("batch wrong-content access failed: {error}"))])
             .unwrap_or_else(|error| panic!("batch wrong-content issue failed: {error}"));
         let content_only_bundle = provisioner
-            .issue_node(
-                5,
-                &[
-                    ProvisioningAccess::content_only(scope("alpha"), vec![7], vec![topic("ops")])
-                        .unwrap_or_else(|error| {
-                            panic!("batch content-only access failed: {error}")
-                        }),
-                ],
+            .issue_node(&[ProvisioningAccess::content_only(
+                scope("alpha"),
+                vec![7],
+                vec![topic("ops")],
             )
+            .unwrap_or_else(|error| panic!("batch content-only access failed: {error}"))])
             .unwrap_or_else(|error| panic!("batch content-only issue failed: {error}"));
         let publisher_bytes = publisher_bundle
             .to_bytes()
@@ -8450,7 +8167,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([seed; 32])
             .unwrap_or_else(|error| panic!("overhead provisioner failed: {error}"));
         let bundle = provisioner
-            .issue_node(1, &accesses)
+            .issue_node(&accesses)
             .unwrap_or_else(|error| panic!("overhead publisher issue failed: {error}"));
         (service(bundle), target_scope, target_topic)
     }
@@ -8645,7 +8362,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([7u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0, 1])])
+            .issue_node(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("publisher issue failed: {error}"));
         let persisted = publisher_bundle
             .to_bytes()
@@ -8659,10 +8376,10 @@ mod tests {
             persisted
         );
         let reader_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0, 1])])
+            .issue_node(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("reader issue failed: {error}"));
         let relay_bundle = provisioner
-            .issue_node(3, &[relay_access(vec![0, 1])])
+            .issue_node(&[relay_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("relay issue failed: {error}"));
 
         let mut publisher = service(restored);
@@ -8726,7 +8443,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x3b; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("publisher issue failed: {error}"));
         let mut publisher = service(publisher_bundle);
         let identity = publisher.identity();
@@ -8778,16 +8495,15 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x66; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(1, &[member_access(vec![7])])
+            .issue_node(&[member_access(vec![7])])
             .unwrap_or_else(|error| panic!("publisher issue failed: {error}"));
         let target_bundle = provisioner
-            .issue_node(
-                2,
-                &[
-                    ProvisioningAccess::content_only(scope("alpha"), vec![7], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("content-only access failed: {error}")),
-                ],
+            .issue_node(&[ProvisioningAccess::content_only(
+                scope("alpha"),
+                vec![7],
+                vec![topic("ops")],
             )
+            .unwrap_or_else(|error| panic!("content-only access failed: {error}"))])
             .unwrap_or_else(|error| panic!("content-only issue failed: {error}"));
         assert!(target_bundle.route_grants.is_empty());
         assert_eq!(target_bundle.content_grants.len(), 1);
@@ -8830,13 +8546,13 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x67; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("publisher issue failed: {error}"));
         let reader_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("reader issue failed: {error}"));
         let relay_bundle = provisioner
-            .issue_node(3, &[relay_access(vec![0])])
+            .issue_node(&[relay_access(vec![0])])
             .unwrap_or_else(|error| panic!("relay issue failed: {error}"));
         let mut publisher = service(publisher_bundle);
         let mut reader = service(reader_bundle);
@@ -8963,12 +8679,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let mut publisher = service(
             provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("publisher issue failed: {error}")),
         );
         let mut reader = service(
             provisioner
-                .issue_node(2, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("reader issue failed: {error}")),
         );
         let metadata = header(publisher.identity(), 0);
@@ -8983,7 +8699,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("other provisioner failed: {error}"));
         let mut outsider = service(
             other_provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("outsider issue failed: {error}")),
         );
         assert!(outsider.inspect(&sealed.bytes).is_err());
@@ -9061,17 +8777,17 @@ mod tests {
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let mut authority = service(
             provisioner
-                .issue_control_authority(1, &[member_access(vec![0, 1])])
+                .issue_control_authority(&[member_access(vec![0, 1])])
                 .unwrap_or_else(|error| panic!("authority issue failed: {error}")),
         );
         let mut member = service(
             provisioner
-                .issue_node(2, &[member_access(vec![0, 1])])
+                .issue_node(&[member_access(vec![0, 1])])
                 .unwrap_or_else(|error| panic!("member issue failed: {error}")),
         );
         let mut current_only = service(
             provisioner
-                .issue_node(3, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("current issue failed: {error}")),
         );
         assert!(member.seal_revocation([3u8; 32], 1).is_err());
@@ -9127,19 +8843,19 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed(provisioning_seed)
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let first_bundle = provisioner
-            .issue_control_authority(1, &[member_access(vec![0, 1])])
+            .issue_control_authority(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("first authority issue failed: {error}"));
         let first_bundle_bytes = first_bundle
             .to_bytes()
             .unwrap_or_else(|error| panic!("first authority serialization failed: {error}"));
         let second_bundle = provisioner
-            .issue_control_authority(2, &[member_access(vec![0, 1])])
+            .issue_control_authority(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("second authority issue failed: {error}"));
         let ordinary_bundle = provisioner
-            .issue_node(3, &[member_access(vec![0, 1])])
+            .issue_node(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("ordinary issue failed: {error}"));
         let member_bundle = provisioner
-            .issue_node(4, &[member_access(vec![0, 1])])
+            .issue_node(&[member_access(vec![0, 1])])
             .unwrap_or_else(|error| panic!("member issue failed: {error}"));
 
         let mut authority_seed =
@@ -9312,12 +9028,12 @@ mod tests {
     }
 
     #[test]
-    fn rekey_registry_export_import_survives_authority_restart() {
+    fn rekey_registry_excludes_secrets_and_checks_generation_and_signature() {
         let seed = [0x62; 32];
         let mut provisioner = ReferenceProvisioner::from_seed(seed)
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let recipient = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("recipient issue failed: {error}"));
         let recipient_id = bundle_identity(&recipient);
         assert_eq!(
@@ -9339,94 +9055,42 @@ mod tests {
         let registry = provisioner
             .export_rekey_registry()
             .unwrap_or_else(|error| panic!("registry export failed: {error}"));
-        assert_eq!(provisioner.rekey_registry_generation(), 1);
         assert!(!contains_bytes(&registry, &seed));
         assert!(!contains_bytes(&registry, &identity_seed));
         assert!(!contains_bytes(&registry, &control_route_key));
-        drop(provisioner);
-
-        let mut restarted = ReferenceProvisioner::from_seed(seed)
-            .unwrap_or_else(|error| panic!("restart failed: {error}"));
-        assert!(
-            restarted
-                .import_rekey_registry_at_least(&registry, 2)
-                .is_err()
-        );
-        assert_eq!(restarted.rekey_registry_generation(), 0);
-        restarted
-            .import_rekey_registry_at_least(&registry, 1)
-            .unwrap_or_else(|error| panic!("registry import failed: {error}"));
-        assert_eq!(restarted.rekey_registry_generation(), 1);
-        assert_eq!(
-            restarted
-                .rekey_registry_recipient_nodes()
-                .collect::<Vec<_>>(),
-            vec![recipient_id]
-        );
-        let plan = restarted
-            .plan_scope_rekey(
-                scope("alpha"),
-                1,
-                vec![
-                    ScopeRekeyRecipient::member(recipient_id, vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("recipient plan failed: {error}")),
-                ],
+        let verify = |bytes: &[u8], floor| {
+            verify_rekey_registry(
+                bytes,
+                floor,
+                &provisioner.mission,
+                provisioner.authority_id,
+                &provisioner.authority_verifying_key,
+                &provisioner.provider,
             )
-            .unwrap_or_else(|error| panic!("restart plan failed: {error}"));
-        assert_eq!(plan.recipients().len(), 1);
-
+        };
+        assert!(verify(&registry, 2).is_err());
+        let verified = verify(&registry, 1).unwrap();
+        assert_eq!(verified.generation, 1);
+        assert!(
+            verified
+                .authenticated_credentials
+                .contains_key(&recipient_id)
+        );
         let mut damaged = registry.clone();
-        let last = damaged
-            .last_mut()
-            .unwrap_or_else(|| panic!("registry was empty"));
-        *last ^= 1;
-        assert!(restarted.import_rekey_registry(&damaged).is_err());
-        assert_eq!(restarted.rekey_registry_generation(), 1);
-        assert!(
-            restarted
-                .plan_scope_rekey(
-                    scope("alpha"),
-                    2,
-                    vec![ScopeRekeyRecipient::route_only(recipient_id)],
-                )
-                .is_ok()
-        );
-
-        let second = restarted
-            .issue_node(2, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("second recipient issue failed: {error}"));
-        let second_id = bundle_identity(&second);
-        assert_eq!(restarted.rekey_registry_generation(), 2);
-        let mut expected_recipients = vec![recipient_id, second_id];
-        expected_recipients.sort_unstable();
-        assert_eq!(
-            restarted
-                .rekey_registry_recipient_nodes()
-                .collect::<Vec<_>>(),
-            expected_recipients
-        );
-        assert!(restarted.import_rekey_registry(&registry).is_err());
-        assert!(
-            restarted
-                .plan_scope_rekey(
-                    scope("alpha"),
-                    3,
-                    vec![ScopeRekeyRecipient::route_only(second_id)],
-                )
-                .is_ok()
-        );
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(verify(&damaged, 1).is_err());
     }
 
     #[test]
-    fn rekey_registry_rejects_replacement_noncanonical_and_wrong_authority() {
+    fn rekey_registry_rejects_noncanonical_and_wrong_authority() {
         let seed = [0x65; 32];
         let mut authority = ReferenceProvisioner::from_seed(seed)
             .unwrap_or_else(|error| panic!("authority failed: {error}"));
         authority
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("first issue failed: {error}"));
         authority
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("second issue failed: {error}"));
         let canonical = authority
             .export_rekey_registry()
@@ -9436,42 +9100,34 @@ mod tests {
 
         let mut duplicate = canonical.clone();
         duplicate.copy_within(offsets[0]..offsets[0] + 32, offsets[1]);
-        let mut fresh = ReferenceProvisioner::from_seed(seed)
-            .unwrap_or_else(|error| panic!("duplicate verifier failed: {error}"));
-        assert!(fresh.import_rekey_registry(&duplicate).is_err());
+        let verify = |bytes: &[u8]| {
+            verify_rekey_registry(
+                bytes,
+                0,
+                &authority.mission,
+                authority.authority_id,
+                &authority.authority_verifying_key,
+                &authority.provider,
+            )
+        };
+        assert!(verify(&canonical).is_ok());
+        assert!(verify(&duplicate).is_err());
 
         let mut unsorted = canonical.clone();
         for index in 0..32 {
             unsorted.swap(offsets[0] + index, offsets[1] + index);
         }
-        assert!(fresh.import_rekey_registry(&unsorted).is_err());
+        assert!(verify(&unsorted).is_err());
 
         let mut wrong_authority = ReferenceProvisioner::from_seed([0x66; 32])
             .unwrap_or_else(|error| panic!("wrong authority failed: {error}"));
         wrong_authority
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("wrong authority issue failed: {error}"));
         let wrong_registry = wrong_authority
             .export_rekey_registry()
             .unwrap_or_else(|error| panic!("wrong authority export failed: {error}"));
-        assert!(fresh.import_rekey_registry(&wrong_registry).is_err());
-
-        fresh
-            .import_rekey_registry(&canonical)
-            .unwrap_or_else(|error| panic!("canonical import failed: {error}"));
-        let mut replacement = ReferenceProvisioner::from_seed(seed)
-            .unwrap_or_else(|error| panic!("replacement authority failed: {error}"));
-        replacement
-            .issue_node(91, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("replacement first issue failed: {error}"));
-        replacement
-            .issue_node(92, &[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("replacement second issue failed: {error}"));
-        let replacement_registry = replacement
-            .export_rekey_registry()
-            .unwrap_or_else(|error| panic!("replacement export failed: {error}"));
-        assert!(fresh.import_rekey_registry(&replacement_registry).is_err());
-        assert_eq!(fresh.rekey_registry_generation(), 2);
+        assert!(verify(&wrong_registry).is_err());
     }
 
     #[test]
@@ -9479,13 +9135,13 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x31; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let sender_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("sender issue failed: {error}"));
         let receiver_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("receiver issue failed: {error}"));
         let other_bundle = provisioner
-            .issue_node(3, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("other issue failed: {error}"));
         let mut sender = service(sender_bundle);
         let mut receiver = service(receiver_bundle);
@@ -9576,19 +9232,19 @@ mod tests {
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let first = service(
             provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("first issue failed: {error}")),
         );
         let second = service(
             provisioner
-                .issue_node(2, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("second issue failed: {error}")),
         );
         let other_access = ProvisioningAccess::member(scope("bravo"), vec![0], vec![topic("ops")])
             .unwrap_or_else(|error| panic!("other access failed: {error}"));
         let other = service(
             provisioner
-                .issue_node(3, &[other_access])
+                .issue_node(&[other_access])
                 .unwrap_or_else(|error| panic!("other issue failed: {error}")),
         );
         assert!(first.peer_can_route(
@@ -9617,12 +9273,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let mut authority = service(
             provisioner
-                .issue_control_authority(1, &[member_access(vec![0, 1])])
+                .issue_control_authority(&[member_access(vec![0, 1])])
                 .unwrap_or_else(|error| panic!("authority issue failed: {error}")),
         );
         let mut member = service(
             provisioner
-                .issue_node(2, &[member_access(vec![0, 1])])
+                .issue_node(&[member_access(vec![0, 1])])
                 .unwrap_or_else(|error| panic!("member issue failed: {error}")),
         );
         let first = authority
@@ -9657,7 +9313,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([11u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let mut bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("bundle issue failed: {error}"));
         let mut damaged = bundle
             .to_bytes()
@@ -9670,7 +9326,7 @@ mod tests {
 
         let mut service = service(
             provisioner
-                .issue_node(2, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("service issue failed: {error}")),
         );
         service
@@ -9692,7 +9348,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x91; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("bundle issue failed: {error}"));
         let expected_identity = bundle_identity(&bundle);
         let raw = bundle
@@ -9730,7 +9386,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x92; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("bundle issue failed: {error}"));
         let mut protection = TestProvisioningProtection::default();
         let mut protected = bundle
@@ -9771,7 +9427,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x95; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let mut bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("bundle issue failed: {error}"));
         bundle.control_route_key = Some(Secret32::new([0x41; 32]));
         bundle.route_grants = (0..MAX_GRANTS)
@@ -9807,10 +9463,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x31; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
 
         let mut endpoint = SessionEndpoint::open(initiator_bundle)
@@ -9893,10 +9549,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x39; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
         let (_initiator, first_flight) = ReferenceSessionInitiator::start_with_semantic_versions(
             initiator_bundle,
@@ -9922,10 +9578,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x3a; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
         let (initiator, responder) = complete_sessions_with_versions(
             initiator_bundle,
@@ -9957,10 +9613,10 @@ mod tests {
             let mut provisioner = ReferenceProvisioner::from_seed([0x40 + version as u8; 32])
                 .unwrap_or_else(|error| panic!("v{version} provisioner failed: {error}"));
             let initiator_bundle = provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("v{version} initiator issue failed: {error}"));
             let responder_bundle = provisioner
-                .issue_node(2, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("v{version} responder issue failed: {error}"));
             let (initiator, responder) =
                 complete_sessions_with_versions(initiator_bundle, responder_bundle, vec![version]);
@@ -9972,7 +9628,7 @@ mod tests {
             let mut provisioner = ReferenceProvisioner::from_seed([0x50 + unsupported as u8; 32])
                 .unwrap_or_else(|error| panic!("v{unsupported} provisioner failed: {error}"));
             let initiator_bundle = provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("v{unsupported} initiator issue failed: {error}"));
             assert!(
                 ReferenceSessionInitiator::start_with_semantic_versions(
@@ -9989,10 +9645,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x32; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bytes = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
         let mut endpoint = SessionEndpoint::open(initiator_bundle)
@@ -10034,10 +9690,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x74; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
         let (_initiator, first_flight) = ReferenceSessionInitiator::start(initiator_bundle)
             .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
@@ -10083,10 +9739,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([12u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
 
         let (initiator, flight_one) = ReferenceSessionInitiator::start(initiator_bundle)
@@ -10166,11 +9822,11 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x73; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bytes = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("initiator fixture failed: {error}"));
         let responder_bytes = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
         let pair = || {
@@ -10303,207 +9959,10 @@ mod tests {
     }
 
     #[test]
-    fn v8_blob_custody_requires_the_authenticated_negotiated_blob_profile() {
-        // Mutations caught: accepting a caller-supplied transfer-profile
-        // digest, treating a Legacy-selected Blob lane as profile 4, or
-        // deriving negotiation state from an unauthenticated offer.
-        let mut provisioner = ReferenceProvisioner::from_seed([0x84; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bytes = provisioner
-            .issue_node(1, &[member_access(vec![0])])
-            .and_then(|bundle| bundle.to_bytes())
-            .unwrap_or_else(|error| panic!("initiator fixture failed: {error}"));
-        let responder_bytes = provisioner
-            .issue_node(2, &[member_access(vec![0])])
-            .and_then(|bundle| bundle.to_bytes())
-            .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
-        let pair = || {
-            complete_sessions_with_versions(
-                ProvisioningBundle::from_bytes(&initiator_bytes)
-                    .unwrap_or_else(|error| panic!("initiator parse failed: {error}")),
-                ProvisioningBundle::from_bytes(&responder_bytes)
-                    .unwrap_or_else(|error| panic!("responder parse failed: {error}")),
-                vec![SEMANTIC_PROTOCOL_V8],
-            )
-        };
-
-        let authenticate_offers =
-            |initiator: &mut ReferenceAuthenticatedSession,
-             responder: &mut ReferenceAuthenticatedSession,
-             initiator_offer: &crate::TransferProfileOfferV1,
-             responder_offer: &crate::TransferProfileOfferV1| {
-                let request = initiator
-                    .seal_transfer_profile_offer(initiator_offer)
-                    .unwrap_or_else(|error| panic!("offer request seal failed: {error}"));
-                assert_eq!(
-                    responder
-                        .open_transfer_profile_offer(&request)
-                        .unwrap_or_else(|error| panic!("offer request open failed: {error}")),
-                    *initiator_offer
-                );
-                let response = responder
-                    .seal_transfer_profile_offer(responder_offer)
-                    .unwrap_or_else(|error| panic!("offer response seal failed: {error}"));
-                assert_eq!(
-                    initiator
-                        .open_transfer_profile_offer(&response)
-                        .unwrap_or_else(|error| panic!("offer response open failed: {error}")),
-                    *responder_offer
-                );
-            };
-
-        let current = crate::TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V8)
-            .expect("semantic-v8 offer");
-        let legacy = crate::TransferProfileOfferV1::legacy_only();
-        let direction = crate::BlobCustodyDirectionV1::ToSessionResponder;
-        let mut literal = literal_blob_custody_claim();
-
-        let (mut legacy_sender, mut legacy_receiver) = pair();
-        let request = legacy_sender
-            .seal_transfer_profile_offer(&current)
-            .expect("stream offer request");
-        assert_eq!(
-            legacy_receiver
-                .open_transfer_profile_offer(&request)
-                .expect("authenticated stream offer"),
-            current
-        );
-        assert!(
-            legacy_receiver
-                .seal_transfer_profile_offer(&legacy)
-                .is_err(),
-            "a legacy-only Blob offer must fail before any profile-4 record can be minted"
-        );
-
-        let (mut sender, mut receiver) = pair();
-        authenticate_offers(&mut sender, &mut receiver, &current, &current);
-        literal[14..46].copy_from_slice(&sender.session_id);
-        literal[54] = direction as u8;
-        let claim = crate::BlobCustodyClaimV1::decode(&literal).expect("session-bound claim");
-        let substituted_context = blob_custody_lane_record_context([0xa5; 32], direction);
-        let substituted = sender
-            .seal_frame_with_context(&claim.encode(), &substituted_context)
-            .expect("caller-selected digest frame");
-        assert!(
-            receiver
-                .open_blob_custody_frame(direction, &substituted)
-                .is_err(),
-            "a caller-selected profile digest must not mint Blob authority"
-        );
-        let negotiated = negotiate_transfer_profiles_for_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            &current,
-            &current,
-        )
-        .expect("BlobRangesStreamV1-selected semantic-v8 profiles");
-        let digest = transfer_profile_digest(&current, &current, &negotiated);
-        let mut substituted_profile = blob_custody_lane_record_context(digest, direction);
-        let profile_offset = substituted_profile.len() - 3;
-        substituted_profile[profile_offset..profile_offset + 2]
-            .copy_from_slice(&(TransferProfileId::LegacyV6 as u16).to_be_bytes());
-        let substituted = sender
-            .seal_frame_with_context(&claim.encode(), &substituted_profile)
-            .expect("caller-selected profile frame");
-        assert!(
-            receiver
-                .open_blob_custody_frame(direction, &substituted)
-                .is_err(),
-            "a caller-selected profile ID must not mint Blob authority"
-        );
-        let frame = sender
-            .seal_blob_custody_frame(direction, &claim)
-            .unwrap_or_else(|error| panic!("Blob custody seal failed: {error}"));
-        let (opened, authority) = receiver
-            .open_blob_custody_frame(direction, &frame)
-            .unwrap_or_else(|error| panic!("Blob custody open failed: {error}"));
-        assert_eq!(opened, claim);
-        assert_eq!(authority.claim_digest(), claim.digest());
-        assert!(
-            receiver.open_blob_custody_frame(direction, &frame).is_err(),
-            "one protected claim record must mint authority at most once"
-        );
-        assert_eq!(
-            sender.negotiated_transfer_profile(crate::TransferLaneId::Blob),
-            Some(crate::TransferProfileId::BlobRangesStreamV1)
-        );
-
-        // Mutation caught: protecting only an adjacent claim record, accepting
-        // a claim that differs from the complete authenticated source frame,
-        // or replaying that frame could mint reusable runtime authority.
-        let mut source_plaintext = b"canonical source-bearing prefix".to_vec();
-        source_plaintext.extend_from_slice(&[1, 0, 208]);
-        source_plaintext.extend_from_slice(&claim.encode());
-        let (mut source_sender, mut source_receiver) = pair();
-        authenticate_offers(&mut source_sender, &mut source_receiver, &current, &current);
-        let mut source_claim_bytes = claim.encode();
-        source_claim_bytes[14..46].copy_from_slice(&source_sender.session_id);
-        let source_claim = crate::BlobCustodyClaimV1::decode(&source_claim_bytes)
-            .expect("source-frame session claim");
-        source_plaintext.truncate(b"canonical source-bearing prefix".len());
-        source_plaintext.extend_from_slice(&[1, 0, 208]);
-        source_plaintext.extend_from_slice(&source_claim.encode());
-        let source_frame = source_sender
-            .seal_blob_source_frame(direction, Some(&source_claim), &source_plaintext)
-            .expect("protect complete Blob source frame");
-        let (opened_source, opened_finite) = source_receiver
-            .open_blob_source_frame(direction, &source_frame)
-            .expect("open complete Blob source frame");
-        let (opened_claim, source_authority) =
-            opened_finite.expect("finite source authority is present");
-        assert_eq!(opened_source, source_plaintext);
-        assert_eq!(opened_claim, source_claim);
-        assert_eq!(source_authority.claim_digest(), source_claim.digest());
-        assert!(
-            source_receiver
-                .open_blob_source_frame(direction, &source_frame)
-                .is_err(),
-            "the complete source record must remain replay-checked"
-        );
-        let mut mismatched_plaintext = source_plaintext.clone();
-        *mismatched_plaintext.last_mut().expect("claim tail") ^= 1;
-        assert!(
-            source_sender
-                .seal_blob_source_frame(direction, Some(&source_claim), &mismatched_plaintext,)
-                .is_err(),
-            "the protected source tail must equal the supplied canonical claim"
-        );
-
-        // Mutation caught: letting Store authorization accept caller-selected
-        // session, profile, exchange, direction, or finalization fields would
-        // mint a claim without exact authenticated outbound contact context.
-        let outbound = source_sender
-            .mint_blob_custody_send_context(direction, 73, 41)
-            .expect("mint exact outbound Blob custody context");
-        assert_eq!(outbound.semantic_version(), SEMANTIC_PROTOCOL_V8);
-        assert_eq!(
-            outbound.profile_id(),
-            TransferProfileId::BlobRangesStreamV1 as u16
-        );
-        assert_eq!(outbound.session_transcript(), source_sender.session_id());
-        assert_eq!(outbound.exchange_id(), 73);
-        assert_eq!(outbound.direction(), direction);
-        assert_eq!(outbound.finalization_charge_ms(), 41);
-        assert!(
-            source_sender
-                .mint_blob_custody_send_context(
-                    crate::BlobCustodyDirectionV1::ToSessionInitiator,
-                    73,
-                    41,
-                )
-                .is_err(),
-            "the authenticated sender role fixes the outbound direction"
-        );
-    }
-
-    #[test]
     fn blob_custody_v2_requires_v9_profile_five_attempt_context() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x85; 32]).unwrap();
-        let initiator = provisioner
-            .issue_node(1, &[member_access(vec![0])])
-            .unwrap();
-        let responder = provisioner
-            .issue_node(2, &[member_access(vec![0])])
-            .unwrap();
+        let initiator = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
+        let responder = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
         let (mut sender, mut receiver) =
             complete_sessions_with_versions(initiator, responder, vec![SEMANTIC_PROTOCOL_V9]);
         let offer =
@@ -10572,26 +10031,16 @@ mod tests {
         output
     }
 
-    fn literal_blob_custody_claim() -> [u8; crate::BLOB_CUSTODY_CLAIM_V1_BYTES] {
-        const HEX: &str = "41535452424c30380001000800041111111111111111111111111111111111111111111111111111111111111111000000000000000001222222222222222222222222222222222222222222222222222222222222222200000000000000013333333333333333333333333333333333333333333333333333333333333333444444444444444444444444444444444444444444444444444444444444444400000000000000000100000000000000005555555555555555555555555555555500000000000000000000000000000000";
-        let mut output = [0u8; crate::BLOB_CUSTODY_CLAIM_V1_BYTES];
-        for (index, byte) in output.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&HEX[index * 2..index * 2 + 2], 16)
-                .expect("literal hexadecimal byte");
-        }
-        output
-    }
-
     #[test]
     fn v1_v2_keep_durable_frames_and_refuse_finite_custody_wrappers() {
         for version in [SEMANTIC_PROTOCOL_V1, SEMANTIC_PROTOCOL_V2] {
             let mut provisioner = ReferenceProvisioner::from_seed([version as u8; 32])
                 .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
             let initiator_bundle = provisioner
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
             let responder_bundle = provisioner
-                .issue_node(2, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
             let (mut sender, mut receiver) =
                 complete_sessions_with_versions(initiator_bundle, responder_bundle, vec![version]);
@@ -10637,11 +10086,11 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([13u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bytes = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("initiator fixture failed: {error}"));
         let responder_bytes = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
         let initiator_canaries = session_privacy_canaries(
@@ -10679,7 +10128,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("outsider provisioner failed: {error}"));
         let outsider = ReferenceSessionResponder::open(
             outsider
-                .issue_node(1, &[member_access(vec![0])])
+                .issue_node(&[member_access(vec![0])])
                 .unwrap_or_else(|error| panic!("outsider issue failed: {error}")),
         )
         .unwrap_or_else(|error| panic!("outsider open failed: {error}"));
@@ -10721,12 +10170,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("server finished failed: {error}"));
 
         let mut missing_key = provisioner
-            .issue_node(3, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("missing-key issue failed: {error}"));
         missing_key.control_route_key = None;
         assert!(ReferenceSessionInitiator::start(missing_key).is_err());
         let mut missing_key = provisioner
-            .issue_node(4, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("missing-key issue failed: {error}"));
         missing_key.control_route_key = None;
         assert!(ReferenceSessionResponder::open(missing_key).is_err());
@@ -10737,11 +10186,11 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([14u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bytes = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("initiator fixture failed: {error}"));
         let responder_bytes = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
 
@@ -11410,9 +10859,9 @@ mod tests {
             assert_eq!(
                 actual_batch_authentication,
                 if credential_groups == batch::MIN_CREDENTIAL_GROUPS {
-                    31_254
+                    31_262
                 } else {
-                    39_414
+                    39_422
                 }
             );
         }
@@ -12289,33 +11738,27 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0xb2; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let authority_bundle = provisioner
-            .issue_control_authority(1, &[member_access(vec![0])])
+            .issue_control_authority(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("authority issue failed: {error}"));
         let publisher_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("publisher issue failed: {error}"));
         let bridge_bundle = provisioner
-            .issue_node(3, &[relay_access(vec![0]), bridge_relay_access("bravo", 9)])
+            .issue_node(&[relay_access(vec![0]), bridge_relay_access("bravo", 9)])
             .unwrap_or_else(|error| panic!("bridge issue failed: {error}"));
         let target_bundle = provisioner
-            .issue_node(
-                4,
-                &[
-                    ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("target route access failed: {error}")),
-                    ProvisioningAccess::content_only(scope("alpha"), vec![0], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("target content access failed: {error}")),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("target route access failed: {error}")),
+                ProvisioningAccess::content_only(scope("alpha"), vec![0], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("target content access failed: {error}")),
+            ])
             .unwrap_or_else(|error| panic!("target issue failed: {error}"));
         let limited_target_bundle = provisioner
-            .issue_node(
-                5,
-                &[
-                    ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
-                        .unwrap_or_else(|error| panic!("limited target access failed: {error}")),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(scope("bravo"), vec![9], vec![topic("ops")])
+                    .unwrap_or_else(|error| panic!("limited target access failed: {error}")),
+            ])
             .unwrap_or_else(|error| panic!("limited target issue failed: {error}"));
 
         let authority_id = bundle_identity(&authority_bundle);
@@ -12930,10 +12373,10 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x8e; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
-            .issue_node(1, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
         let responder_bundle = provisioner
-            .issue_node(2, &[member_access(vec![0])])
+            .issue_node(&[member_access(vec![0])])
             .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
 
         let (initiator, first_flight) = ReferenceSessionInitiator::start(initiator_bundle)

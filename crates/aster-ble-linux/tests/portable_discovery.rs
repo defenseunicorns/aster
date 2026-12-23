@@ -8,8 +8,6 @@ use aster_ble_linux::{
 use bluer::{Address, AddressType};
 use std::time::{Duration, Instant};
 
-const EMPTY_ADMISSION: DiscoveryAdmission = DiscoveryAdmission::new();
-
 #[test]
 fn linux_locator_flows_through_portable_admission() {
     let now = Instant::now();
@@ -53,7 +51,7 @@ fn linux_compatibility_facade_preserves_canonical_locator_api() {
     let record = AsterRosterBeaconV1::encode(0x0081, [0x3c; 16], &credentials, now).unwrap();
     let locator =
         CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom).unwrap();
-    let mut admission = EMPTY_ADMISSION;
+    let mut admission = const { DiscoveryAdmission::new() };
 
     assert_eq!(admission.start_scan(now), ScanStartOutcome::Started);
     assert_eq!(

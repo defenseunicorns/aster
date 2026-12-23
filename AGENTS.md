@@ -36,4 +36,6 @@ Follow the project's Clean Room policy and source exclusions.
 
 ## Documentation
 
+- Follow the [versioning and changelog guidance](CONTRIBUTING.md#versioning-and-changelog)
+  for implementation and release work.
 - Use plain language and established terms. Avoid repetition and unnecessary disclaimers.

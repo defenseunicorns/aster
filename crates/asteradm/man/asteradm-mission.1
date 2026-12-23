@@ -1,0 +1,106 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room - Privileged
+.TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
+.SH NAME
+asteradm-mission \- create mission secrets and node bundles
+.SH SYNOPSIS
+.SY "asteradm mission"
+.I COMMAND
+.YS
+.SH DESCRIPTION
+Use
+.B mission init
+to create and save the root secret for a mission.
+Then use
+.B mission issue
+to create node bundles with the required permissions.
+The authority directory stores the encrypted root secret.
+.SH COMMANDS
+.PP
+.B init [\-\-authority PATH]
+.RS 4
+Generate and encrypt the root secret for a mission.
+.PP
+The default directory is
+.BR $XDG_DATA_HOME/aster/authority .
+If XDG_DATA_HOME is unset or empty, the default is
+.BR $HOME/.local/share/aster/authority .
+Use
+.B \-\-authority PATH
+to select another directory.
+.PP
+The command creates missing directories and rejects existing output files.
+Directory permissions are 0700. File permissions are 0600.
+.PP
+.TS
+allbox tab(|);
+lb lb
+l l.
+File|Description
+root-secret.cred|Encrypted root secret
+.TE
+.PP
+Requires root and systemd 255 or later.
+.PP
+Encryption uses the system host key.
+Recovery requires this key and the original machine ID.
+A backup of the authority directory alone is insufficient.
+.RE
+.PP
+.B issue \-\-node LABEL \-\-grant GRANT... [\-\-root-secret PATH] \%[\-\-control-authority] [\-\-out PATH]
+.RS 4
+Create a node bundle using the root secret created by
+.BR "mission init" .
+Each run creates new node keys and a new UUID serial.
+.PP
+Requires root and systemd 255 or later.
+Recovery requires the system host key and the original machine ID.
+.TP 4
+.B \-\-node LABEL
+Node label shown in the result and used for the default output filename.
+.TP 4
+.B \-\-grant GRANT
+Repeat for each access grant. The format is
+.BR type:scope:epochs[:topics] .
+Epochs and topics are comma-separated lists.
+.RS 4
+.TP 4
+.B member:scope:epochs:topics
+Permit routing and content reads for the specified topics.
+.TP 4
+.B relay:scope:epochs
+Permit routing without content reads.
+.TP 4
+.B content-only:scope:epochs:topics
+Permit content reads without routing access.
+.RE
+.TP 4
+.B \-\-root-secret PATH
+Encrypted root secret file. The default is
+.B root-secret.cred
+in the default authority directory described under
+.BR init .
+.TP 4
+.B \-\-control-authority
+Create an admin bundle with permission to manage the mission.
+The admin node can revoke access, change scope epochs, and distribute new scope keys.
+.TP 4
+.B \-\-out PATH
+Write the plaintext bundle to this file with permissions 0600.
+The default is
+.B ./<LABEL>.bundle
+in the current directory.
+.PP
+.B Example
+.PP
+.nf
+asteradm mission issue \e
+  \-\-node node-1 \e
+  \-\-grant 'member:team/alpha:1:telemetry,messages' \e
+  \-\-grant 'relay:team/bravo:1'
+.fi
+.RE
+.SH SEE ALSO
+.BR asteradm (1),
+.BR systemd-creds (1)

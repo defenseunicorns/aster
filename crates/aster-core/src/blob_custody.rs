@@ -12,9 +12,6 @@ const MAGIC: &[u8; 8] = b"ASTRBL08";
 const FORMAT_VERSION: u16 = 1;
 const SEMANTIC_VERSION: u16 = 8;
 const PROFILE_ID: u16 = 4;
-const BLOB_LANE_ID: u16 = 4;
-const V8_LANE_RECORD_DOMAIN: &[u8] = b"ASTER/v8-lane-record/v1\0";
-const CONTACT_ID_DOMAIN: &[u8] = b"ASTER/v8-blob-custody-contact/v1\0";
 
 /// Sanitized semantic-v8 Blob custody claim failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,12 +56,8 @@ impl BlobCustodyDirectionV1 {
     }
 }
 
-/// Opaque proof that one peer record was authenticated and replay-checked in
-/// the semantic-v8 `BlobRangesStreamV1` custody lane domain.
-///
-/// Construction is core-private. Public callers can receive this value only
-/// from `ReferenceAuthenticatedSession::open_blob_custody_frame` after an
-/// authenticated profile-4 Blob-lane record open succeeds.
+/// Retained semantic-v8 custody evidence for existing store consumers.
+/// New sessions do not construct this authority.
 #[derive(Debug, Eq, PartialEq)]
 pub struct AuthenticatedBlobCustodyContactV1 {
     semantic_version: u16,
@@ -77,10 +70,9 @@ pub struct AuthenticatedBlobCustodyContactV1 {
     contact_identity: [u8; 32],
 }
 
-/// Opaque one-use outbound context from an authenticated semantic-v8,
-/// profile-4 Blob session.
+/// Retained one-use semantic-v8 context for existing store consumers.
 ///
-/// Construction is core-private and the type is deliberately non-`Clone`.
+/// New sessions do not construct this non-`Clone` authority.
 /// Store authorization consumes it so raw session, exchange, direction, and
 /// finalization fields cannot independently mint a finite custody claim.
 #[derive(Debug, Eq, PartialEq)]
@@ -94,22 +86,6 @@ pub struct AuthenticatedBlobCustodySendContextV1 {
 }
 
 impl AuthenticatedBlobCustodySendContextV1 {
-    pub(crate) const fn from_authenticated_session(
-        session_transcript: [u8; 32],
-        exchange_id: u64,
-        direction: BlobCustodyDirectionV1,
-        finalization_charge_ms: u64,
-    ) -> Self {
-        Self {
-            semantic_version: SEMANTIC_VERSION,
-            profile_id: PROFILE_ID,
-            session_transcript,
-            exchange_id,
-            direction,
-            finalization_charge_ms,
-        }
-    }
-
     /// Returns the authenticated semantic version.
     pub const fn semantic_version(&self) -> u16 {
         self.semantic_version
@@ -141,46 +117,7 @@ impl AuthenticatedBlobCustodySendContextV1 {
     }
 }
 
-/// Opened complete Blob source frame and its optional exact finite authority.
-///
-/// This name is public because the node mission boundary must carry the exact
-/// core-opened result without reconstructing or exposing either component.
-/// The authority remains non-`Clone` inside this return shape and can therefore
-/// still be consumed exactly once by the receiving Store transaction.
-pub type OpenedBlobSourceFrameV1 = (
-    Vec<u8>,
-    Option<(BlobCustodyClaimV1, AuthenticatedBlobCustodyContactV1)>,
-);
-
 impl AuthenticatedBlobCustodyContactV1 {
-    pub(crate) fn from_opened_record(
-        session_transcript: [u8; 32],
-        transfer_profile_digest: [u8; 32],
-        direction: BlobCustodyDirectionV1,
-        record_sequence: u64,
-        claim_digest: [u8; 32],
-    ) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(CONTACT_ID_DOMAIN);
-        hasher.update(SEMANTIC_VERSION.to_be_bytes());
-        hasher.update(PROFILE_ID.to_be_bytes());
-        hasher.update(session_transcript);
-        hasher.update(transfer_profile_digest);
-        hasher.update([direction as u8]);
-        hasher.update(record_sequence.to_be_bytes());
-        hasher.update(claim_digest);
-        Self {
-            semantic_version: SEMANTIC_VERSION,
-            profile_id: PROFILE_ID,
-            session_transcript,
-            transfer_profile_digest,
-            direction,
-            record_sequence,
-            claim_digest,
-            contact_identity: hasher.finalize().into(),
-        }
-    }
-
     /// Returns the authenticated session's selected semantic version.
     pub const fn semantic_version(&self) -> u16 {
         self.semantic_version
@@ -220,20 +157,6 @@ impl AuthenticatedBlobCustodyContactV1 {
     pub const fn contact_identity(&self) -> [u8; 32] {
         self.contact_identity
     }
-}
-
-pub(crate) fn blob_custody_lane_record_context(
-    transfer_profile_digest: [u8; 32],
-    direction: BlobCustodyDirectionV1,
-) -> Vec<u8> {
-    let mut context = Vec::with_capacity(V8_LANE_RECORD_DOMAIN.len() + 2 + 32 + 2 + 2 + 1);
-    context.extend_from_slice(V8_LANE_RECORD_DOMAIN);
-    context.extend_from_slice(&SEMANTIC_VERSION.to_be_bytes());
-    context.extend_from_slice(&transfer_profile_digest);
-    context.extend_from_slice(&BLOB_LANE_ID.to_be_bytes());
-    context.extend_from_slice(&PROFILE_ID.to_be_bytes());
-    context.push(direction as u8);
-    context
 }
 
 /// Typed identity of exact stable source-sealed Blob bytes.

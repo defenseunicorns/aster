@@ -9,11 +9,12 @@
   "rust_agent_asterctl_publish_read": "implemented",
   "blob_status_scope": "receiver_local_durable_state",
   "blob_status_reports_remote_delivery_peer_or_convergence": false,
+  "blob_remote_progress": "opt_in",
   "cli_download_resume": "post_merge"
 }
 ```
 <!-- ASTER-BLOB-CAPABILITY:RENDERED -->
-Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob-status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
+Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. Blob status is local by default. Remote progress is optional and reports saved receiver data. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
 Clean Room — Privileged
@@ -26,7 +27,7 @@ agents require a local authenticated tunnel endpoint; `--host` cannot send
 bearer tokens or Event payloads directly over a remote plaintext connection.
 
 Currently it provides `status`, `publish`, `query`, `subscribe`,
-`subscriptions`, `unsubscribe`, `blob-publish`, `blob-status`, and `blob-read`.
+`subscriptions`, `unsubscribe`, `blob publish`, `blob status`, and `blob read`.
 
 See man page for usage details
 
@@ -35,7 +36,7 @@ See man page for usage details
 ```sh
 cargo build --locked -p asterctl
 ./target/debug/asterctl --help
-man -l crates/asterctl/asterctl.1
+man -l crates/asterctl/man/asterctl.1
 ```
 
 ## Verification
@@ -69,7 +70,7 @@ asterctl --help
 | `-h, --host IP` | Agent IPv4 or IPv6 address; default `127.0.0.1` |
 | `-p, --port PORT` | RPC port, 1–65535; default `8181` |
 | `--timeout SECONDS` | Client timeout for each RPC, 1–86400 whole seconds; default `10`, Blob publish/read default `900`; agent-side limits also apply |
-| `-j, --json` | Pretty-printed JSON; RPC fields use ProtoJSON, with CLI operation metadata described below |
+| `-j, --json` | Pretty JSON, except remote progress, which uses compact NDJSON records; RPC fields use ProtoJSON |
 | `-t, --token TOKEN` | Plain-text API token, without the `Bearer ` prefix |
 | `--token-file PATH` | Read that same token from a regular file |
 | `--help` | Show help without connecting or reading a token file |
@@ -118,21 +119,26 @@ status, and download behavior. Node-to-node profile-5 transfer resumes from a
 receiver checkpoint independently of the CLI output path.
 
 ```sh
-asterctl --token-file ./client.token --json blob-publish \
+asterctl --token-file ./client.token --json blob publish \
     --file ./map.bin --topic imagery.maps --scope mission/team/alpha \
     --operation-key map-001 --media-type application/octet-stream \
     --progress auto
 
-asterctl --token-file ./client.token blob-status \
+asterctl --token-file ./client.token blob status \
     --publication-id "$PUBLICATION_ID" \
     --topic imagery.maps --scope mission/team/alpha --wait
 
-asterctl --token-file ./client.token blob-read \
+asterctl --token-file ./client.token blob publish \
+    --file ./map.bin --topic imagery.maps --scope mission/team/alpha \
+    --operation-key map-remote --remote-progress \
+    --remote-progress-ttl-ms 60000 --remote-progress-timeout 30
+
+asterctl --token-file ./client.token blob read \
     --id "$BLOB_ID" --topic imagery.maps --scope mission/team/alpha \
     --output ./downloaded-map.bin
 ```
 
-`blob-publish` requires a nonempty regular source file. The path remains local;
+`blob publish` requires a nonempty regular source file. The path remains local;
 its contents stream to the local agent. The client sends metadata first, then
 streams canonical chunks of at most 512 KiB without buffering the whole Blob
 or treating the current backend size policy as a public maximum. The current agent may
@@ -149,7 +155,7 @@ publish the authenticated semantic-v9/profile-5 empty Blob by opening a stream
 with `total_len == 0`, writing no DATA, and finishing it; reading offset zero
 then returns the sole empty, complete terminal page.
 
-`blob-read` requires an exact Blob ID, topic, scope, and destination. On Linux,
+`blob read` requires an exact Blob ID, topic, scope, and destination. On Linux,
 it requires a destination directory owned by the current user and not writable
 by group or other users. It writes to a randomly named mode-0600 sibling,
 synchronizes the complete verified stream, then atomically renames that exact
@@ -167,17 +173,45 @@ exact complete length. Blob bytes go only to the output filesystem; stdout
 contains metadata and never Blob plaintext.
 
 `--progress auto|always|never` is available only on Blob publish/read and
-defaults to `auto`, which writes progress to stderr only on a terminal.
-`always` produces newline-delimited stderr records suitable for retained logs;
-stdout remains one text or JSON result. Publish progress distinguishes bytes
-sent, accepted, and durably staged. A failed read reports discarded staged
-bytes and leaves the requested destination absent. Downloads currently restart
-at byte zero; local-upload and peer-transfer resumes remain receiver-checkpointed.
+defaults to `auto`. It writes progress to stderr only on a terminal. `always`
+writes newline-delimited stderr records. `never` writes no progress records.
+Without `--remote-progress`, stdout has one text or JSON result. Publish
+progress shows bytes sent, accepted, and saved. A failed read reports discarded
+staged bytes and leaves the requested destination absent. Downloads restart at
+byte zero. Local upload and peer transfer can resume from a receiver checkpoint.
+
+`--remote-progress` asks receivers to report saved Blob progress. Without this
+flag, no progress request or report Event is sent. A durable Blob needs an
+explicit request life. A receiver reports 100% only after the Blob is saved,
+verified, and available.
+
+Remote progress uses the normal Event topic `aster.blob-progress.v1`. The
+[mission bundle](../../docs/operator-guide.md#understand-the-two-credentials)
+must grant this topic for the Blob scope. Run this command once on each agent,
+with the Blob scope:
+
+```sh
+asterctl --token-file ./client.token subscribe \
+    --scope mission/team/alpha --operation-key blob-progress-reader \
+    aster.blob-progress.v1
+```
+
+A missing grant rejects the request. A missing subscription can cause a timeout
+with no receiver report.
+
+Without `--wait`, the command exits when all reported receivers reach 100% or
+the timeout ends. A timeout, including no reports, exits successfully. The view
+is bounded. Extra reports can keep it active until the timeout. Use `--wait` to
+renew the request and retry temporary errors until you stop the command.
+Progress failure does not change a successful local publish result.
+Human live remote progress goes to stderr. With `--json`, stdout gets the local
+record and the final remote record. JSON live remote records go to stderr only
+with `--wait`. Each record is one compact NDJSON line.
 
 Both text formats use exactly `TTL: durable` or `TTL: MILLISECONDS ms`. Finite
 JSON includes `"ttlMs": "MILLISECONDS"`; durable JSON omits `ttlMs`.
-`blob-publish --json` also includes `publicationId` and `operation_key`. Use
-that publication identity with `blob-status` on the node whose durable state
+`blob publish --json` also includes `publicationId` and `operation_key`. Use
+that publication identity with `blob status` on the node whose durable state
 is being inspected; `--wait` is an observation operation. A retry after an earlier
 commit returns `inserted: false`; a retry after a request that did not commit
 may return `inserted: true`. A retained publication that has expired or been
@@ -192,17 +226,42 @@ Check it on both publisher and receiver before a large transfer, but allow
 filesystem, database, journal, and operational reserve beyond the logical byte
 count.
 
-See [asterctl-blob-publish(1)](asterctl-blob-publish.1),
-[asterctl-blob-status(1)](asterctl-blob-status.1), and
-[asterctl-blob-read(1)](asterctl-blob-read.1).
+See [asterctl-blob(1)](man/asterctl-blob.1).
 
 ## Publish
 
-Initialize one journal for a stable application identity, then reuse it across
-CLI invocations:
+On first use, `asterctl` saves a UUID v4 in
+`${XDG_DATA_HOME:-$HOME/.local/share}/aster/asterctl/client-id`.
+Later runs use the same UUID. The default journal path is
+`${XDG_STATE_HOME:-$HOME/.local/state}/aster/asterctl/<client_id>/<host>_<port>/journal.redb`.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` create a missing
+journal on first use, including a path set with `--journal`. Recovery commands
+require the existing journal. Use `publication-reconstruct` to recover available
+results into a new journal after journal loss.
+
+Without `--journal`, `publication-reconstruct` creates missing default directories.
+It uses the saved client ID unless `--client-id` is set.
+The CLI syncs directories created for the default identity or journal before it contacts the agent.
+
+While the client identity lock is busy, the CLI reports the wait on stderr and retries once per second.
+`publish`, `subscribe`, `unsubscribe`, and `client-status` also wait for `journal.lock` when they use the default journal path.
+Recovery commands and explicit journal paths do not wait for `journal.lock`.
+They can fail if another process has the journal open.
+Press `Ctrl+C` to cancel a lock wait. `--timeout` does not limit this wait.
 
 ```sh
-asterctl publication-init --journal ./publisher.redb --client-id chat-controller
+asterctl --token-file ./client.token publish \
+    --topic chat.events --scope mission/team/alpha "Hello, Aster!"
+```
+
+`--client-id` overrides the saved UUID without changing its file. An explicit ID
+can contain 1–64 UTF-8 bytes. For a lowercase UUID v4, the directory name is
+the UUID. For other IDs, the directory name is `id-` followed by the hexadecimal
+encoding of the ID bytes.
+`--journal` overrides the journal location. Its parent directory must already exist.
+For example:
+
+```sh
 asterctl --token-file ./client.token publish \
     --journal ./publisher.redb --client-id chat-controller \
     --topic chat.events --scope mission/team/alpha "Hello, Aster!"
@@ -212,10 +271,10 @@ cat image.png | asterctl --token-file ./client.token publish \
     --topic chat.events --scope mission/team/alpha
 ```
 
-Journal initialization is local and requires no token. It refuses an existing
-file. Keep the journal in a protected directory: it contains complete plaintext
-intents and payloads. Opening a missing, corrupt, already-open, or differently
-configured journal fails before reading stdin or contacting the agent. Do not
+Keep the journal in a protected directory. It contains publication requests
+and payloads in plaintext. The CLI opens an existing journal with the selected
+client ID and does not replace it.
+Do not
 delete and recreate an established journal or choose a new client ID to retry
 an uncertain operation. If the journal is lost, explicit partial reconstruction into a new path is
 available:
@@ -283,7 +342,7 @@ only when deliberately discarding that pending operation. Transport errors do
 not trigger abandonment. TTL cleanup may retire Event content while its
 committed receipt remains recoverable until acknowledgement.
 
-See `asterctl publish --help` or [asterctl-publish(1)](asterctl-publish.1) for
+See `asterctl publish --help` or [asterctl-publish(1)](man/asterctl-publish.1) for
 publication options. Subscription creation retains its existing operation-key
 model until the separate client-ownership increment.
 
@@ -309,7 +368,7 @@ An omitted logical key applies no filter; `--logical-key ''` selects an empty ke
 The client reads incrementally, keeping a bounded RPC response in memory.
 If a response exceeds the agent's budget, it reduces the internal scan size
 and retries the same read. Other RPC errors stop the command.
-See [asterctl-query(1)](asterctl-query.1) for the command reference.
+See [asterctl-query(1)](man/asterctl-query.1) for the command reference.
 
 ## Subscribe
 
@@ -322,11 +381,12 @@ asterctl --token-file ./client.token --json subscribe \
     --scope 'mission/team/*' --operation-key chat-reader chat.events
 ```
 
-`subscribe` and `unsubscribe` require `--journal` and `--client-id` for the
-subscription owner. Initialize once as shown under Publish, then retain that
-journal across restarts. These CLI commands explicitly recover before mutation.
-`client-status --journal PATH --client-id ID` observes the journal caller
-without recovery or takeover, including immediately after `publication-init`.
+`subscribe` and `unsubscribe` use the same identity and journal defaults as
+`publish`. Use `--client-id` to select a different subscription owner and
+`--journal` to select a journal path. Keep the journal across restarts.
+These commands recover the client session before they change subscriptions.
+`client-status --journal PATH --client-id ID` reports the client status without
+recovery or session takeover. If the journal is absent, the command creates it.
 A client absent from the server returns unregistered status, no current session,
 and zero ownership counts. The journal retains session zero until recovery;
 the status request omits that unissued session. A registered client with no
@@ -348,7 +408,7 @@ that key and the same parameters, the command exits with code `0` and prints
 its ID to stdout. Reusing the key with different parameters fails.
 JSON reports `inserted: false` for an identical existing subscription. This
 changes the previous CLI behavior, which returned code `1` for that retry.
-See [asterctl-subscribe(1)](asterctl-subscribe.1).
+See [asterctl-subscribe(1)](man/asterctl-subscribe.1).
 
 ## Subscriptions
 
@@ -365,7 +425,7 @@ are labeled Base64.
 JSON is an array with `subscriptionId`, `topic`, `scope`,
 `includeDescendantScopes`, and `operationKey`. IDs and operation keys use
 Base64; `scope` has no `/*` suffix. An empty list produces no text, or `[]`
-in JSON. See [asterctl-subscriptions(1)](asterctl-subscriptions.1).
+in JSON. See [asterctl-subscriptions(1)](man/asterctl-subscriptions.1).
 
 ## Unsubscribe
 
@@ -383,11 +443,11 @@ Prints `Subscription removed` or `Subscription already absent`; both succeed.
 With `--json`, prints `alreadyAbsent`: `false` when removed, `true` when already
 absent.
 
-See [asterctl-unsubscribe(1)](asterctl-unsubscribe.1).
+See [asterctl-unsubscribe(1)](man/asterctl-unsubscribe.1).
 
 ## Operation keys and manual recovery
 
-`blob-publish` and `subscribe` require `--operation-key KEY|auto`.
+`blob publish` and `subscribe` require `--operation-key KEY|auto`.
 `--operation-key auto` and `--operation-key=auto` are equivalent. An omitted
 key is an argument error (exit code `2`), detected before sending an RPC:
 

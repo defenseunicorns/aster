@@ -649,12 +649,12 @@ fn revoked_signer_far_future_suffix_is_purged_and_recovery_survives_restart() {
     let access =
         ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()]).expect("access");
     let old_bundle = provisioner
-        .issue_control_authority(1, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("old signer");
     let recovery_bundle = provisioner
-        .issue_control_authority(2, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("recovery signer");
-    let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+    let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
     let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old signer service");
     let mut recovery = ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery service");
     let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier service");
@@ -1505,12 +1505,12 @@ fn authority_revocation_purges_suffix_and_rejected_input_survives_other_activati
     let access =
         ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()]).expect("access");
     let old_bundle = provisioner
-        .issue_control_authority(1, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("old signer");
     let recovery_bundle = provisioner
-        .issue_control_authority(2, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("recovery signer");
-    let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+    let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
     let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old");
     let mut recovery = ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery");
     let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier");

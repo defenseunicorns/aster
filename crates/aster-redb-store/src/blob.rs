@@ -91,6 +91,9 @@ pub(crate) const BLOB_NETWORK_METADATA: TableDefinition<&str, u64> =
 // both ordinary semantic quotas and the network byte/row staging partition.
 pub(crate) const BLOB_CARRIER_FETCH_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-carrier-fetch-cursors.v1");
+// Stored semantic-v8 custody provenance remains readable after profile retirement.
+const RETAINED_BLOB_CUSTODY_PROFILE_ID: u16 = 4;
+
 const OBSOLETE_PROFILE5_RECEIPT_TABLE_NAME: &str = "aster.blob-profile5-receipts.v1";
 pub(crate) const BLOB_STREAM_RESERVATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.blob-stream-reservations.v2");
@@ -1275,6 +1278,32 @@ fn blob_operation_owner_for_request(request: &BlobOperationRequest<'_>) -> BlobO
     BlobOperationOwner::new(request.intent.publisher(), request.operation.clone())
 }
 
+fn cache_blob_operation_publication_key(
+    store: &Store,
+    owner_key: &[u8],
+    owner: &BlobOperationOwner,
+) {
+    let publication_id =
+        local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+    let mut cache = store
+        .blob_operation_publication_keys
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(keys) = cache.as_mut() else {
+        return;
+    };
+    if keys
+        .get(publication_id.as_bytes())
+        .is_some_and(|existing| existing != owner_key)
+        || (keys.len() >= MAX_BLOB_OPERATIONS as usize
+            && !keys.contains_key(publication_id.as_bytes()))
+    {
+        *cache = None;
+        return;
+    }
+    keys.insert(*publication_id.as_bytes(), owner_key.to_vec());
+}
+
 fn local_import_staging_target(operation: &BlobOperationKey) -> Result<BlobTransferId, StoreError> {
     let mut digest = Sha256::new();
     digest.update(BLOB_LOCAL_IMPORT_LEASE_DOMAIN);
@@ -1840,7 +1869,7 @@ impl BlobContactEligibility {
                         },
                     ..
                 },
-            ) => profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+            ) => profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID,
             (
                 Self::CustodyV1,
                 BlobLifetime::Finite {
@@ -2148,7 +2177,7 @@ impl VerifiedFiniteBlobAdmission {
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         }
     }
@@ -2241,7 +2270,7 @@ impl VerifiedFiniteBlobAdmission {
             receiver_sample,
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         }
     }
@@ -2305,7 +2334,7 @@ fn validate_blob_lifetime(lifetime: BlobLifetime) -> Result<(), StoreError> {
     };
     // Preserve well-formed v8+ network provenance as opaque historical data.
     // Contact authority is deliberately stricter and admits only exact
-    // semantic-v8/BlobRangesStreamV1 custody; future provenance must remain retainable but
+    // semantic-v8/profile-4 custody; future provenance must remain retainable but
     // non-forwardable by this runtime.
     if ttl_ms == 0
         || age
@@ -3974,30 +4003,69 @@ impl Store {
     ) -> Result<Option<StoredBlob>, StoreError> {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
+        let mut cache = self
+            .blob_operation_publication_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let read = self.database.begin_read()?;
         require_control_policy_read(&read, authority, policy)?;
         let operations = read.open_table(BLOB_OPERATIONS)?;
-        let publications = read.open_table(BLOB_PUBLICATIONS)?;
-        let mut matched = None;
-        for row in operations.iter()? {
-            let (key, value) = row?;
-            let owner = decode_blob_operation_owner_key(key.value())?;
+        let publication_key = *publication_id.as_bytes();
+        let matched = if let Some(keys) = cache.as_mut() {
+            let Some(owner_key) = keys.get(&publication_key).cloned() else {
+                return Ok(None);
+            };
+            let encoded = operations
+                .get(owner_key.as_slice())?
+                .map(|value| value.value().to_vec());
+            let Some(encoded) = encoded else {
+                keys.remove(&publication_key);
+                return Ok(None);
+            };
+            let owner = decode_blob_operation_owner_key(&owner_key)?;
             if local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes())
                 != publication_id
             {
-                continue;
+                return Err(blob_error(BlobStoreError::SchemaInvariant(
+                    "cached Blob operation publication ID is invalid",
+                )));
             }
-            if matched.is_some() {
-                return Err(blob_error(BlobStoreError::OperationConflict));
+            Some((owner, encoded))
+        } else {
+            #[cfg(test)]
+            self.blob_operation_publication_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut keys = BTreeMap::new();
+            let mut matched = None;
+            for row in operations.iter()? {
+                let (key, value) = row?;
+                let owner = decode_blob_operation_owner_key(key.value())?;
+                let row_publication_id =
+                    local_blob_publication_stream_id(owner.publisher, owner.operation.as_bytes());
+                if keys
+                    .insert(*row_publication_id.as_bytes(), key.value().to_vec())
+                    .is_some()
+                {
+                    return Err(blob_error(BlobStoreError::OperationConflict));
+                }
+                if row_publication_id == publication_id {
+                    matched = Some((owner, value.value().to_vec()));
+                }
             }
-            let retired =
-                lifecycle::operation_record_is_retired(value.value()).map_err(blob_error)?;
+            *cache = Some(keys);
+            matched
+        };
+        drop(operations);
+        drop(cache);
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        if let Some((owner, encoded)) = matched {
+            let retired = lifecycle::operation_record_is_retired(&encoded).map_err(blob_error)?;
             let metadata = if retired {
                 let Some(metadata) = retired_blob_operation_metadata(
                     &publications,
                     lifecycle::publication_encoding_read(&read)?,
                     &owner,
-                    value.value(),
+                    &encoded,
                 )?
                 else {
                     // Operation and publication retention expire independently.
@@ -4006,7 +4074,7 @@ impl Store {
                 };
                 metadata
             } else {
-                let operation = decode_blob_operation_record(value.value())?;
+                let operation = decode_blob_operation_record(&encoded)?;
                 let publication = publications
                     .get(operation.transfer_id.as_bytes().as_slice())?
                     .ok_or_else(|| {
@@ -4027,12 +4095,9 @@ impl Store {
             if retired {
                 return Err(blob_error(BlobStoreError::ExpiredOrRetired));
             }
-            matched = Some(metadata.transfer_id);
+            return load_blob_from_read(&read, metadata.transfer_id);
         }
-        matched
-            .map(|transfer| load_blob_from_read(&read, transfer))
-            .transpose()
-            .map(Option::flatten)
+        Ok(None)
     }
 
     pub(crate) fn blob_operation_retry_with_policy(
@@ -4141,6 +4206,36 @@ impl Store {
         self.require_bound_mission()?;
         let read = self.database.begin_read()?;
         load_blob_from_read(&read, transfer_id)
+    }
+
+    /// Returns the current finite life of one exact live Blob publication.
+    /// `None` means that the publication is durable.
+    #[doc(hidden)]
+    pub fn blob_remaining_life(
+        &self,
+        transfer_id: BlobTransferId,
+        sample: aster_mesh::CustodySample,
+    ) -> Result<Option<u64>, StoreError> {
+        self.require_live()?;
+        self.require_bound_mission()?;
+        let read = self.database.begin_read()?;
+        let publications = read.open_table(BLOB_PUBLICATIONS)?;
+        let publication = publications
+            .get(transfer_id.as_bytes().as_slice())?
+            .ok_or_else(|| blob_error(BlobStoreError::NotFound))?;
+        if decode_retired_blob_metadata(publication.value())?.is_some() {
+            return Err(blob_error(BlobStoreError::ExpiredOrRetired));
+        }
+        let metadata = decode_blob_metadata(publication.value())?;
+        let continuity = custody::lower_bound_continuity_read(&read)?;
+        match evaluate_blob_lifetime(metadata.lifetime, continuity, Some(sample))? {
+            BlobLifetimeEvaluation::Durable => Ok(None),
+            BlobLifetimeEvaluation::FiniteLive { remaining_ms, .. } => Ok(Some(remaining_ms)),
+            BlobLifetimeEvaluation::FiniteIndeterminate { .. }
+            | BlobLifetimeEvaluation::FiniteExpired { .. } => {
+                Err(blob_error(BlobStoreError::ExpiredOrRetired))
+            }
+        }
     }
 
     /// Resolves one exact transfer only when its authenticated selector matches.
@@ -4563,7 +4658,7 @@ impl Store {
     ///
     /// This cannot mint runtime/contact authority. It derives every immutable
     /// claim field and the positive TTL from an already content-verified exact
-    /// source, fixes provenance to semantic-v8 `BlobRangesStreamV1`, and delegates
+    /// source, fixes provenance to semantic-v8 `profile-4`, and delegates
     /// immediately to the production staging transaction.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
@@ -5698,7 +5793,7 @@ impl Store {
         self.require_live()?;
         let authority = self.require_bound_mission()?;
         if !((context.semantic_version == 8
-            && context.profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16)
+            && context.profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID)
             || (context.semantic_version == 9 && context.profile_id == 5))
             || context.finalization_charge_ms == 0
         {
@@ -5789,7 +5884,7 @@ impl Store {
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
                 profile_id,
-            } if profile_id == aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16 => {}
+            } if profile_id == RETAINED_BLOB_CUSTODY_PROFILE_ID => {}
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
                 profile_id: 5,
@@ -6043,7 +6138,7 @@ impl Store {
             sealed,
             BlobCustodySendContextFields {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 session_transcript,
                 exchange_id,
                 direction,
@@ -8685,6 +8780,11 @@ impl Store {
                 upload::finish_profile5_promotion_write(&write, operation_owner_key.as_slice())?;
             }
             write.commit()?;
+            cache_blob_operation_publication_key(
+                self,
+                &operation_owner_key,
+                &blob_operation_owner_for_request(request),
+            );
             return Ok(BlobOnceOutcome::BoundExisting { blob: stored });
         }
         if replay_status == lifecycle::ReplayFenceStatus::Exact {
@@ -8945,6 +9045,11 @@ impl Store {
             )));
         }
         write.commit()?;
+        cache_blob_operation_publication_key(
+            self,
+            &operation_owner_key,
+            &blob_operation_owner_for_request(request),
+        );
 
         Ok(BlobOnceOutcome::Inserted {
             blob: StoredBlob {
@@ -12070,7 +12175,7 @@ impl Store {
 
     /// Custody-v1 contact pressure recovery. Durable and locally originated
     /// finite rows are eligible, while received finite rows must retain the
-    /// exact semantic-v8 BlobRangesStreamV1 provenance.
+    /// exact semantic-v8 profile-4 provenance.
     #[doc(hidden)]
     pub fn run_custody_blob_pressure_recovery_after_cleanup(
         &self,
@@ -18277,16 +18382,9 @@ fn initialize_blob_schema(write: &redb::WriteTransaction) -> Result<(), StoreErr
         depot.insert(DEPOT_RESERVED_FILE_BYTES, 0)?;
         for (field, chunk) in depot_owner_token_fields()
             .into_iter()
-            .zip(owner_token.chunks_exact(8))
+            .zip(owner_token.as_chunks::<8>().0)
         {
-            depot.insert(
-                field,
-                u64::from_be_bytes(chunk.try_into().map_err(|_| {
-                    blob_error(BlobStoreError::SchemaInvariant(
-                        "Blob depot owner token chunk has invalid length",
-                    ))
-                })?),
-            )?;
+            depot.insert(field, u64::from_be_bytes(*chunk))?;
         }
     }
     let mut metadata = write.open_table(METADATA)?;
@@ -20878,19 +20976,15 @@ mod tests {
     }
 
     fn blob_services(seed: u8) -> BlobServices {
-        blob_services_with_nodes(seed, 1, 2)
-    }
-
-    fn blob_services_with_nodes(seed: u8, publisher_node: u64, reader_node: u64) -> BlobServices {
         let mut provisioner = ReferenceProvisioner::from_seed([seed; 32]).expect("provisioner");
         let access = ProvisioningAccess::member(blob_scope(), vec![1, 2, 3], vec![blob_topic()])
             .expect("Blob member access");
         let publisher = provisioner
-            .issue_control_authority(publisher_node, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("Blob publisher");
         let reader = provisioner
-            .issue_node(reader_node, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("Blob reader");
         let authority = publisher.mission_authority_id();
@@ -21080,6 +21174,81 @@ mod tests {
         (outcome.blob().clone(), operation, intent)
     }
 
+    fn local_publication_lookup(
+        store: &Store,
+        policy: &ControlPolicySnapshot,
+        publication_id: BlobPublicationStreamId,
+    ) -> Option<StoredBlob> {
+        store
+            .blob_for_local_publication_with_policy(
+                policy,
+                publication_id,
+                &blob_topic(),
+                &blob_scope(),
+            )
+            .expect("local publication lookup")
+    }
+
+    #[test]
+    fn local_publication_lookup_scans_operations_once() {
+        let root = BlobTestRoot::new("local-publication-lookup-cache");
+        let mut services = blob_services(0xe0);
+        let store = Store::open_for_mission(&root.database, services.authority).unwrap();
+        let plaintext = b"cached local publication".to_vec();
+        let prepared = prepared_blob(&plaintext);
+        let (_, operation, _) = publish_blob(
+            &store,
+            &mut services,
+            &prepared,
+            &plaintext,
+            1,
+            b"cached-local-publication",
+        );
+        let publication_id =
+            local_blob_publication_stream_id(services.publisher.identity(), operation.as_bytes());
+        let policy = store.control_policy_snapshot().unwrap();
+
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert_eq!(
+            store
+                .blob_operation_publication_scans
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+
+    #[test]
+    fn new_operation_updates_an_initialized_publication_lookup() {
+        let root = BlobTestRoot::new("new-local-publication-lookup");
+        let mut services = blob_services(0xdf);
+        let store = Store::open_for_mission(&root.database, services.authority).unwrap();
+        let policy = store.control_policy_snapshot().unwrap();
+        let missing = BlobPublicationStreamId::from_bytes([0x91; 32]).unwrap();
+        assert!(local_publication_lookup(&store, &policy, missing).is_none());
+
+        let plaintext = b"new cached local publication".to_vec();
+        let prepared = prepared_blob(&plaintext);
+        let (_, operation, _) = publish_blob(
+            &store,
+            &mut services,
+            &prepared,
+            &plaintext,
+            1,
+            b"new-cached-local-publication",
+        );
+        let publication_id =
+            local_blob_publication_stream_id(services.publisher.identity(), operation.as_bytes());
+
+        assert!(local_publication_lookup(&store, &policy, publication_id).is_some());
+        assert_eq!(
+            store
+                .blob_operation_publication_scans
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
+
     fn verified_blob_for_reservation(
         services: &mut BlobServices,
         reservation: &BlobReservation,
@@ -21125,7 +21294,7 @@ mod tests {
             .expect("second publisher access");
         let second_publisher = services
             .provisioner
-            .issue_node(3, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second Blob publisher");
         let store = Store::open_for_mission(&root.database, services.authority)
@@ -21766,7 +21935,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
 
@@ -22087,7 +22256,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         let metadata = BlobMetadata {
@@ -22543,7 +22712,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         let policy = target
@@ -22642,7 +22811,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         assert_eq!(pending_lifetime(&target), pending_merged);
@@ -23110,7 +23279,7 @@ mod tests {
             },
             provenance: BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         };
         // Mutation caught: returning Duplicate before committing the accepted
@@ -30481,7 +30650,7 @@ mod tests {
                 .expect("migration pending access");
         let pending_publisher = services
             .provisioner
-            .issue_node(3, &[pending_access])
+            .issue_node(&[pending_access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("migration pending publisher");
         let live_publisher = std::mem::replace(&mut services.publisher, pending_publisher);
@@ -37921,7 +38090,7 @@ mod tests {
             .expect("second publisher access");
         let second_publisher = services
             .provisioner
-            .issue_node(3, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second publisher");
         let plaintext = b"shared content survives one policy retirement".to_vec();
@@ -41999,7 +42168,7 @@ mod tests {
                 "v8-custody",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 8,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 true,
@@ -42017,7 +42186,7 @@ mod tests {
                 "v7-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 7,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 false,
@@ -42026,7 +42195,7 @@ mod tests {
                 "future-version-custody-profile-number",
                 finite(BlobFiniteProvenance::NetworkV1 {
                     semantic_version: 9,
-                    profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                    profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
                 }),
                 false,
                 false,
@@ -42081,7 +42250,7 @@ mod tests {
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 9,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         );
 
@@ -42134,7 +42303,7 @@ mod tests {
             checkpoint,
             BlobFiniteProvenance::NetworkV1 {
                 semantic_version: 8,
-                profile_id: aster_mesh::TransferProfileId::BlobRangesStreamV1 as u16,
+                profile_id: RETAINED_BLOB_CUSTODY_PROFILE_ID,
             },
         );
         let eligible_recovery = eligible_store
@@ -42170,7 +42339,7 @@ mod tests {
         let source_root = BlobTestRoot::new("durable-contact-source");
         let target_root = BlobTestRoot::new("durable-contact-target");
         let mut services = blob_services(0x5a);
-        let mut pending_services = blob_services_with_nodes(0x5a, 3, 4);
+        let mut pending_services = blob_services(0x5a);
         assert_eq!(services.authority, pending_services.authority);
         let source = Store::open_for_mission(&source_root.database, services.authority)
             .expect("durable-contact source store");
@@ -47852,7 +48021,7 @@ mod tests {
         let target_root = BlobTestRoot::new("pressure-old-v5-upgrade-target");
         let source_root = BlobTestRoot::new("pressure-old-v5-upgrade-source");
         let mut services = blob_services(0x65);
-        let mut pending_services = blob_services_with_nodes(0x65, 3, 4);
+        let mut pending_services = blob_services(0x65);
         assert_eq!(services.authority, pending_services.authority);
         let source = Store::open_for_mission(&source_root.database, services.authority)
             .expect("old-v5 source store");

@@ -1,13 +1,12 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
+use std::sync::{Arc, atomic::AtomicBool};
 use std::{
     fs,
     net::UdpSocket,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::time::timeout;

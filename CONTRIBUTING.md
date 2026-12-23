@@ -14,7 +14,8 @@ Follow the product requirements in [DESIGN.md](DESIGN.md) and read the
 On Linux, install `pkg-config` and the D-Bus development headers used by the
 evaluation-only BlueZ adapter (`libdbus-1-dev` on Ubuntu/Debian).
 
-Install the tools listed in `mise.toml`:
+Install the repository tools with mise. The stable Rust pin is in
+[`rust-toolchain.toml`](rust-toolchain.toml).
 
 ```sh
 mise install
@@ -27,6 +28,9 @@ After changing code, run:
 ```sh
 mise run check
 ```
+
+For local Go binding tests on macOS, see the
+[Go binding test instructions](bindings/go/README.md#testing-on-macos).
 
 Also run fuzz tests after changing parsers, framing, envelopes, fragmentation,
 or their input limits:
@@ -49,8 +53,16 @@ review feedback.
 
 ## Versioning and changelog
 
-Use [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for releases and
+Follow the [release versioning policy](docs/release/versioning.md). Use
 [Keep a Changelog](https://keepachangelog.com/en/2.0.0/) for changelog entries.
+
+- Identify changes to public interfaces and any migration effects in the PR
+  description.
+- Record notable changes for Aster users under `Unreleased` in
+  [CHANGELOG.md](CHANGELOG.md). Include any steps users need to take.
+- Identify breaking changes in final release entries. For prereleases, describe
+  the changes under the usual changelog categories without a breaking-change
+  label.
 
 ## Other ways to contribute
 

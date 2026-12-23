@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     .map(Topic::new)
     .collect::<Result<Vec<_>, _>>()?;
     let access = ProvisioningAccess::member(Scope::new("mission/team/alpha")?, vec![0, 1], topics)?;
-    let bundle = authority.issue_node(1, &[access])?.to_bytes()?;
+    let bundle = authority.issue_node(&[access])?.to_bytes()?;
     std::fs::write(output, bundle)?;
     authority.zeroize();
     Ok(())

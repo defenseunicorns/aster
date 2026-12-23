@@ -9,15 +9,15 @@ fn event_services_with_child_scope(seed: u8) -> EventServices {
         .expect("child member access");
     let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
     let publisher = provisioner
-        .issue_node(1, &[parent.clone(), child.clone()])
+        .issue_node(&[parent.clone(), child.clone()])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("publisher");
     let reader = provisioner
-        .issue_node(2, &[parent, child])
+        .issue_node(&[parent, child])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("reader");
     let relay = provisioner
-        .issue_node(3, &[relay])
+        .issue_node(&[relay])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("relay");
     let authority = publisher.mission_authority_id();
@@ -178,6 +178,7 @@ fn fresh_event_candidate_query_is_bounded_ordered_filtered_and_route_separated()
                 topic: Some(event_topic()),
                 scope: Some(event_scope()),
                 logical_key: Some(b"alpha".to_vec()),
+                maximum_content_bytes: None,
                 include_descendant_scopes: true,
             },
             0,
@@ -368,6 +369,80 @@ fn event_candidate_query_bounds_scan_before_loading_excluded_rows() {
         store.query_event_candidates_with_policy(&policy, &filter, 0, Some(0), 0),
         Err(StoreError::EventPageLimitExceeded { .. })
     ));
+}
+
+#[test]
+fn event_candidate_query_checks_content_length_before_loading_bytes() {
+    let file = TestFile::new("event-candidate-query-content-bound");
+    let mut services = event_services(0x45);
+    let store = Store::open_for_mission(&file.0, services.authority).unwrap();
+    let publisher = services.publisher.identity();
+    let small_payload = [1u8];
+    let small = accept_event(
+        &store,
+        &mut services,
+        event_header(
+            publisher,
+            1,
+            1,
+            VersionVector::default(),
+            b"small",
+            &small_payload,
+            None,
+        ),
+        &small_payload,
+    );
+    let large_payload = [2u8; 32];
+    let large = accept_event(
+        &store,
+        &mut services,
+        event_header(
+            publisher,
+            2,
+            2,
+            VersionVector::default(),
+            b"large",
+            &large_payload,
+            None,
+        ),
+        &large_payload,
+    );
+    let policy = store.control_policy_snapshot().unwrap();
+
+    let write = store.database.begin_write().unwrap();
+    write
+        .open_table(EVENT_BYTES)
+        .unwrap()
+        .remove(large.transfer_id.as_bytes().as_slice())
+        .unwrap();
+    write.commit().unwrap();
+
+    let page = store
+        .query_event_candidates_with_policy(
+            &policy,
+            &EventQueryFilter {
+                maximum_content_bytes: Some(1),
+                ..EventQueryFilter::default()
+            },
+            0,
+            None,
+            2,
+        )
+        .expect("oversize content must be excluded before its bytes are loaded");
+    assert_eq!(page.events, vec![small]);
+    assert_eq!(page.scanned_through, 2);
+    assert!(!page.has_more);
+    assert!(
+        store
+            .query_event_candidates_with_policy(
+                &policy,
+                &EventQueryFilter::default(),
+                0,
+                None,
+                2,
+            )
+            .is_err()
+    );
 }
 
 #[test]

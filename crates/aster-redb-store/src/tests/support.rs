@@ -97,19 +97,19 @@ pub(super) fn state_services(seed: u8) -> StateServices {
     let member = ProvisioningAccess::member(state_scope(), vec![1, 2], vec![state_topic()])
         .expect("State member access");
     let authority_signer = provisioner
-        .issue_control_authority(99, std::slice::from_ref(&member))
+        .issue_control_authority(std::slice::from_ref(&member))
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("State control authority");
     let first = provisioner
-        .issue_node(1, std::slice::from_ref(&member))
+        .issue_node(std::slice::from_ref(&member))
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("first State publisher");
     let second = provisioner
-        .issue_node(2, std::slice::from_ref(&member))
+        .issue_node(std::slice::from_ref(&member))
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("second State publisher");
     let reader = provisioner
-        .issue_node(3, &[member])
+        .issue_node(&[member])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("State reader");
     let authority = first.mission_authority_id();
@@ -132,15 +132,15 @@ pub(super) fn event_services(seed: u8) -> EventServices {
     .expect("member access");
     let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
     let publisher = provisioner
-        .issue_node(1, std::slice::from_ref(&member))
+        .issue_node(std::slice::from_ref(&member))
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("publisher");
     let reader = provisioner
-        .issue_node(2, &[member])
+        .issue_node(&[member])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("reader");
     let relay = provisioner
-        .issue_node(3, &[relay])
+        .issue_node(&[relay])
         .and_then(ReferenceEnvelopeSealer::open)
         .expect("relay");
     let authority = publisher.mission_authority_id();
@@ -165,10 +165,10 @@ pub(super) fn control_services(seed: u8) -> ControlServices {
     let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
         .expect("control test access");
     let authority_bundle = provisioner
-        .issue_control_authority(1, std::slice::from_ref(&access))
+        .issue_control_authority(std::slice::from_ref(&access))
         .expect("control authority bundle");
     let verifier_bundle = provisioner
-        .issue_node(2, &[access])
+        .issue_node(&[access])
         .expect("control verifier bundle");
     let registry = provisioner.export_rekey_registry().expect("rekey registry");
     let verifier_bundle_bytes = verifier_bundle.to_bytes().expect("persist verifier bundle");

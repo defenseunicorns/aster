@@ -673,14 +673,13 @@ class FakePublisher:
         self.pending = None
         self.next_sequence = 1
 
-    def initialize(self):
-        with self.journal.open("xb") as stream:
-            stream.write(b"test publication journal")
-
     def connect(self, url, token_path):
         self.client = FakeClient(self.network, self.index)
 
     def create_subscription(self, operation_key):
+        if not self.journal.exists():
+            with self.journal.open("xb") as stream:
+                stream.write(b"test publication journal")
         return self.client.create_subscription(operation_key)
 
     def recover(self, apply):

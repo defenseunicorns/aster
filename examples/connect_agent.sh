@@ -1,25 +1,19 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  echo "usage: $0 CLIENT_TOKEN_FILE PUBLICATION_JOURNAL [--initialize-publication-journal]" >&2
+if [ "$#" -ne 2 ]; then
+  echo "usage: $0 CLIENT_TOKEN_FILE PUBLICATION_JOURNAL" >&2
   exit 2
 fi
 
 publication_journal="$2"
-if [ "$#" -eq 3 ] && [ "$3" != "--initialize-publication-journal" ]; then
-  echo "unknown initialization option" >&2
-  exit 2
-fi
-
 asterctl() {
   mise exec -- cargo run --quiet --locked -p asterctl -- "$@"
 }
 
-# Initialization is explicit and refuses to overwrite an existing journal.
-if [ "$#" -eq 3 ]; then
-  asterctl publication-init --journal "$publication_journal" --client-id connect-quickstart/v1
-fi
+# First use creates the journal; existing state is recovered explicitly.
+asterctl --token-file "$1" --json client-status \
+  --journal "$publication_journal" --client-id connect-quickstart/v1
 asterctl --token-file "$1" --json publication-recover \
   --journal "$publication_journal" --client-id connect-quickstart/v1
 

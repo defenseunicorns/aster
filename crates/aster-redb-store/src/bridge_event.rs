@@ -2281,21 +2281,18 @@ mod tests {
             ProvisioningAccess::relay(parent.clone(), vec![2]).expect("parent relay");
         let mut provisioner = ReferenceProvisioner::from_seed([0xc8; 32]).expect("provisioner");
         let mut authority = provisioner
-            .issue_control_authority(1, &[alpha_relay.clone(), parent_relay.clone()])
+            .issue_control_authority(&[alpha_relay.clone(), parent_relay.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("authority");
         let mut bridge = provisioner
-            .issue_node(2, &[alpha_relay, parent_relay])
+            .issue_node(&[alpha_relay, parent_relay])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("bridge");
         let mut publisher = provisioner
-            .issue_node(
-                3,
-                &[
-                    ProvisioningAccess::member(alpha.clone(), vec![1], vec![topic.clone()])
-                        .expect("publisher access"),
-                ],
-            )
+            .issue_node(&[
+                ProvisioningAccess::member(alpha.clone(), vec![1], vec![topic.clone()])
+                    .expect("publisher access"),
+            ])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
 
