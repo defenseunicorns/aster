@@ -25320,4 +25320,5 @@ fn parse_id(table: &'static str, bytes: &[u8]) -> Result<ItemId, StoreError> {
 }
 
 #[cfg(test)]
+#[path = "tests/lib/mod.rs"]
 mod tests;

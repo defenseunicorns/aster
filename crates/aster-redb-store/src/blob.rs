@@ -20897,4 +20897,5 @@ impl Store {
 }
 
 #[cfg(test)]
+#[path = "tests/blob/mod.rs"]
 mod tests;
