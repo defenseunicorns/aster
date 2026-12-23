@@ -20,7 +20,7 @@ Introspect and control Aster nodes through a running Aster agent.
 
 COMMANDS:
   status            Display node status (default)
-  mission           Manage missions; see mission --help
+  mission           Manage missions
   publish           Publish a journaled numbered Event
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
