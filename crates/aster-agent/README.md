@@ -44,14 +44,16 @@ restore the older configuration shape as well as the executable.
 
 ### Live mission controls
 
-`PublishRevocation` and `PublishScopeRekey` call the running node's control handle.
-Both require the API token and control authority in the loaded mission bundle.
+The `PublishRevocation` and `PublishScopeRekey` RPCs call existing methods on the
+running node's control handle. Both require the API token and control authority
+in the loaded mission bundle.
 `asteradm mission revoke` and `asteradm mission rekey` provide command-line clients.
 
 Revocation takes a mission principal ID and nonzero generation.
 Rekey takes a signed public recipient registry, minimum registry generation,
-scope, nonzero epoch, and recipient permissions. The existing 1 MiB request
-limit applies. Registry validation and recipient limits remain in the node API.
+scope, nonzero epoch, and recipient permissions. The complete request must fit
+within the 1 MiB limit. The node validates the registry and enforces recipient
+limits.
 
 Responses contain `transfer_id`, `sequence`, `emitted`, and `activated`.
 The node commits and applies the change before responding. Peer delivery follows
