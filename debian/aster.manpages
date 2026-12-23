@@ -1,4 +1,7 @@
 crates/asterctl/man/asterctl.1
+crates/asteradm/man/asteradm.1
+crates/asteradm/man/asteradm-mission.1
+crates/asteradm/man/asteradm-node.1
 crates/asterctl/man/asterctl-publish.1
 crates/asterctl/man/asterctl-blob.1
 crates/asterctl/man/asterctl-query.1
