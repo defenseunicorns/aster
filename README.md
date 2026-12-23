@@ -251,7 +251,6 @@ conventional database or broker will usually be simpler.
 | [`crates`](crates) | Selected node, carrier, persistence, protocol, semantic reference, and conformance implementations |
 | [`bindings`](bindings) | C ABI plus Go and Python wrappers |
 | [`docs`](docs) | Current product guides, concepts, specifications, and decisions |
-| [`docs/mvp`](docs/mvp) | MVP operating procedures |
 | [`docs/validation`](docs/validation) | Conformance status, validation runbooks, and retained evidence |
 | [`docker/path-lab`](docker/path-lab) | Controlled network and impairment experiments |
 | [`fuzz`](fuzz) | Parser and protocol robustness targets |

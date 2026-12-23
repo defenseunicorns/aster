@@ -32,7 +32,7 @@ part of the normal reading path.
 | Protocol | [Protocol](protocol.md), [security objects](envelope.md), [classical Iroh profile](classical-iroh-security-profile.md), and [deprecation policy](deprecation-policy.md) |
 | Application APIs | [Application recipes](application-recipes.md), [ConnectRPC agent](quickstart/connect-agent.md), [selected Rust APIs](quickstart/README.md), agent configuration [schema v1](reference/aster-agent-config-v1.md) and [Compose schema v2](reference/aster-agent-config-v2.md), and [C ABI contract](../bindings/c/README.md) |
 | Implementation | [Architecture](architecture.md), [Security](security.md), [Carriers and contacts](transports.md), and component README files under `crates/` |
-| MVP operation | [Human operator guide](operator-guide.md), [evaluation runbook](mvp/linux-event-mvp-runbook.md), [systemd credential-provider operations](mvp/raspberry-pi-provider-v2-operations.md), and [Compose container delivery](release/docker-compose.md) |
+| Operation | [Human operator guide](operator-guide.md) and [Compose container delivery](release/docker-compose.md) |
 | Customer feedback | [Customer feedback index](customer-feedback/README.md) for advisory input and separate product recommendation reviews; feedback is not requirements or evidence |
 | Dependency licenses | [Third-party notices](../THIRD_PARTY_NOTICES.md) contains package notices and license texts; [deny.toml](../deny.toml) defines automated checks and exceptions |
 | Container delivery | [Compose operator procedure](release/docker-compose.md), [Kubernetes image](release/kubernetes-image.md), [schema v2](reference/aster-agent-config-v2.md), and [provider boundaries](../crates/aster-compose-credentials/README.md) |
