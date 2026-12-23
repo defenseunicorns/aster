@@ -1225,6 +1225,332 @@ func (*SetBlobInterestsResponse) Descriptor() ([]byte, []int) {
 	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{5}
 }
 
+type PublishRevocationRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Mission principal identifier (32 bytes), not the carrier public key.
+	Subject       []byte `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	Generation    uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishRevocationRequest) Reset() {
+	*x = PublishRevocationRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishRevocationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishRevocationRequest) ProtoMessage() {}
+
+func (x *PublishRevocationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishRevocationRequest.ProtoReflect.Descriptor instead.
+func (*PublishRevocationRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *PublishRevocationRequest) GetSubject() []byte {
+	if x != nil {
+		return x.Subject
+	}
+	return nil
+}
+
+func (x *PublishRevocationRequest) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+type PublishRevocationResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    []byte                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	Sequence      uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Emitted       bool                   `protobuf:"varint,3,opt,name=emitted,proto3" json:"emitted,omitempty"`
+	Activated     uint64                 `protobuf:"varint,4,opt,name=activated,proto3" json:"activated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishRevocationResponse) Reset() {
+	*x = PublishRevocationResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishRevocationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishRevocationResponse) ProtoMessage() {}
+
+func (x *PublishRevocationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishRevocationResponse.ProtoReflect.Descriptor instead.
+func (*PublishRevocationResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *PublishRevocationResponse) GetTransferId() []byte {
+	if x != nil {
+		return x.TransferId
+	}
+	return nil
+}
+
+func (x *PublishRevocationResponse) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *PublishRevocationResponse) GetEmitted() bool {
+	if x != nil {
+		return x.Emitted
+	}
+	return false
+}
+
+func (x *PublishRevocationResponse) GetActivated() uint64 {
+	if x != nil {
+		return x.Activated
+	}
+	return 0
+}
+
+type ScopeRekeyRecipient struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Node           []byte                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	RouteAccess    bool                   `protobuf:"varint,2,opt,name=route_access,json=routeAccess,proto3" json:"route_access,omitempty"`
+	ReadableTopics []string               `protobuf:"bytes,3,rep,name=readable_topics,json=readableTopics,proto3" json:"readable_topics,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ScopeRekeyRecipient) Reset() {
+	*x = ScopeRekeyRecipient{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ScopeRekeyRecipient) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ScopeRekeyRecipient) ProtoMessage() {}
+
+func (x *ScopeRekeyRecipient) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ScopeRekeyRecipient.ProtoReflect.Descriptor instead.
+func (*ScopeRekeyRecipient) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ScopeRekeyRecipient) GetNode() []byte {
+	if x != nil {
+		return x.Node
+	}
+	return nil
+}
+
+func (x *ScopeRekeyRecipient) GetRouteAccess() bool {
+	if x != nil {
+		return x.RouteAccess
+	}
+	return false
+}
+
+func (x *ScopeRekeyRecipient) GetReadableTopics() []string {
+	if x != nil {
+		return x.ReadableTopics
+	}
+	return nil
+}
+
+type PublishScopeRekeyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Authority-signed public registry. Contains no secret keys.
+	SignedPublicRegistry      []byte                 `protobuf:"bytes,1,opt,name=signed_public_registry,json=signedPublicRegistry,proto3" json:"signed_public_registry,omitempty"`
+	MinimumRegistryGeneration uint64                 `protobuf:"varint,2,opt,name=minimum_registry_generation,json=minimumRegistryGeneration,proto3" json:"minimum_registry_generation,omitempty"`
+	Scope                     string                 `protobuf:"bytes,3,opt,name=scope,proto3" json:"scope,omitempty"`
+	Epoch                     uint64                 `protobuf:"varint,4,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Recipients                []*ScopeRekeyRecipient `protobuf:"bytes,5,rep,name=recipients,proto3" json:"recipients,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *PublishScopeRekeyRequest) Reset() {
+	*x = PublishScopeRekeyRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishScopeRekeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishScopeRekeyRequest) ProtoMessage() {}
+
+func (x *PublishScopeRekeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishScopeRekeyRequest.ProtoReflect.Descriptor instead.
+func (*PublishScopeRekeyRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *PublishScopeRekeyRequest) GetSignedPublicRegistry() []byte {
+	if x != nil {
+		return x.SignedPublicRegistry
+	}
+	return nil
+}
+
+func (x *PublishScopeRekeyRequest) GetMinimumRegistryGeneration() uint64 {
+	if x != nil {
+		return x.MinimumRegistryGeneration
+	}
+	return 0
+}
+
+func (x *PublishScopeRekeyRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *PublishScopeRekeyRequest) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *PublishScopeRekeyRequest) GetRecipients() []*ScopeRekeyRecipient {
+	if x != nil {
+		return x.Recipients
+	}
+	return nil
+}
+
+type PublishScopeRekeyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TransferId    []byte                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	Sequence      uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Emitted       bool                   `protobuf:"varint,3,opt,name=emitted,proto3" json:"emitted,omitempty"`
+	Activated     uint64                 `protobuf:"varint,4,opt,name=activated,proto3" json:"activated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishScopeRekeyResponse) Reset() {
+	*x = PublishScopeRekeyResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishScopeRekeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishScopeRekeyResponse) ProtoMessage() {}
+
+func (x *PublishScopeRekeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishScopeRekeyResponse.ProtoReflect.Descriptor instead.
+func (*PublishScopeRekeyResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PublishScopeRekeyResponse) GetTransferId() []byte {
+	if x != nil {
+		return x.TransferId
+	}
+	return nil
+}
+
+func (x *PublishScopeRekeyResponse) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *PublishScopeRekeyResponse) GetEmitted() bool {
+	if x != nil {
+		return x.Emitted
+	}
+	return false
+}
+
+func (x *PublishScopeRekeyResponse) GetActivated() uint64 {
+	if x != nil {
+		return x.Activated
+	}
+	return 0
+}
+
 type PublishBlobMetadata struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	OperationKey []byte                 `protobuf:"bytes,1,opt,name=operation_key,json=operationKey,proto3" json:"operation_key,omitempty"`
@@ -1242,7 +1568,7 @@ type PublishBlobMetadata struct {
 
 func (x *PublishBlobMetadata) Reset() {
 	*x = PublishBlobMetadata{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[6]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1254,7 +1580,7 @@ func (x *PublishBlobMetadata) String() string {
 func (*PublishBlobMetadata) ProtoMessage() {}
 
 func (x *PublishBlobMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[6]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1267,7 +1593,7 @@ func (x *PublishBlobMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobMetadata.ProtoReflect.Descriptor instead.
 func (*PublishBlobMetadata) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{6}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PublishBlobMetadata) GetOperationKey() []byte {
@@ -1340,7 +1666,7 @@ type PublishBlobRequest struct {
 
 func (x *PublishBlobRequest) Reset() {
 	*x = PublishBlobRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[7]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1352,7 +1678,7 @@ func (x *PublishBlobRequest) String() string {
 func (*PublishBlobRequest) ProtoMessage() {}
 
 func (x *PublishBlobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[7]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1365,7 +1691,7 @@ func (x *PublishBlobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobRequest.ProtoReflect.Descriptor instead.
 func (*PublishBlobRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{7}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PublishBlobRequest) GetFrame() isPublishBlobRequest_Frame {
@@ -1434,7 +1760,7 @@ type PublishBlobData struct {
 
 func (x *PublishBlobData) Reset() {
 	*x = PublishBlobData{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[8]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1446,7 +1772,7 @@ func (x *PublishBlobData) String() string {
 func (*PublishBlobData) ProtoMessage() {}
 
 func (x *PublishBlobData) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[8]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1459,7 +1785,7 @@ func (x *PublishBlobData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobData.ProtoReflect.Descriptor instead.
 func (*PublishBlobData) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{8}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *PublishBlobData) GetOffset() uint64 {
@@ -1484,7 +1810,7 @@ type PublishBlobFinish struct {
 
 func (x *PublishBlobFinish) Reset() {
 	*x = PublishBlobFinish{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[9]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1496,7 +1822,7 @@ func (x *PublishBlobFinish) String() string {
 func (*PublishBlobFinish) ProtoMessage() {}
 
 func (x *PublishBlobFinish) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[9]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1509,7 +1835,7 @@ func (x *PublishBlobFinish) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobFinish.ProtoReflect.Descriptor instead.
 func (*PublishBlobFinish) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{9}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{14}
 }
 
 type PublishBlobAccepted struct {
@@ -1525,7 +1851,7 @@ type PublishBlobAccepted struct {
 
 func (x *PublishBlobAccepted) Reset() {
 	*x = PublishBlobAccepted{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[10]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1537,7 +1863,7 @@ func (x *PublishBlobAccepted) String() string {
 func (*PublishBlobAccepted) ProtoMessage() {}
 
 func (x *PublishBlobAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[10]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1550,7 +1876,7 @@ func (x *PublishBlobAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobAccepted.ProtoReflect.Descriptor instead.
 func (*PublishBlobAccepted) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{10}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PublishBlobAccepted) GetAcceptedOffset() uint64 {
@@ -1591,7 +1917,7 @@ type PublishBlobCheckpoint struct {
 
 func (x *PublishBlobCheckpoint) Reset() {
 	*x = PublishBlobCheckpoint{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[11]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1603,7 +1929,7 @@ func (x *PublishBlobCheckpoint) String() string {
 func (*PublishBlobCheckpoint) ProtoMessage() {}
 
 func (x *PublishBlobCheckpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[11]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1616,7 +1942,7 @@ func (x *PublishBlobCheckpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobCheckpoint.ProtoReflect.Descriptor instead.
 func (*PublishBlobCheckpoint) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{11}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PublishBlobCheckpoint) GetAcceptedOffset() uint64 {
@@ -1653,7 +1979,7 @@ type PublishBlobReceipt struct {
 
 func (x *PublishBlobReceipt) Reset() {
 	*x = PublishBlobReceipt{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[12]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1665,7 +1991,7 @@ func (x *PublishBlobReceipt) String() string {
 func (*PublishBlobReceipt) ProtoMessage() {}
 
 func (x *PublishBlobReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[12]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1678,7 +2004,7 @@ func (x *PublishBlobReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobReceipt.ProtoReflect.Descriptor instead.
 func (*PublishBlobReceipt) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{12}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *PublishBlobReceipt) GetId() []byte {
@@ -1772,7 +2098,7 @@ type PublishBlobResponse struct {
 
 func (x *PublishBlobResponse) Reset() {
 	*x = PublishBlobResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[13]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1784,7 +2110,7 @@ func (x *PublishBlobResponse) String() string {
 func (*PublishBlobResponse) ProtoMessage() {}
 
 func (x *PublishBlobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[13]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1797,7 +2123,7 @@ func (x *PublishBlobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishBlobResponse.ProtoReflect.Descriptor instead.
 func (*PublishBlobResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{13}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PublishBlobResponse) GetFrame() isPublishBlobResponse_Frame {
@@ -1867,7 +2193,7 @@ type ReadBlobRequest struct {
 
 func (x *ReadBlobRequest) Reset() {
 	*x = ReadBlobRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[14]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1879,7 +2205,7 @@ func (x *ReadBlobRequest) String() string {
 func (*ReadBlobRequest) ProtoMessage() {}
 
 func (x *ReadBlobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[14]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1892,7 +2218,7 @@ func (x *ReadBlobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadBlobRequest.ProtoReflect.Descriptor instead.
 func (*ReadBlobRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{14}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ReadBlobRequest) GetId() []byte {
@@ -1938,7 +2264,7 @@ type ReadBlobResponse struct {
 
 func (x *ReadBlobResponse) Reset() {
 	*x = ReadBlobResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[15]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1950,7 +2276,7 @@ func (x *ReadBlobResponse) String() string {
 func (*ReadBlobResponse) ProtoMessage() {}
 
 func (x *ReadBlobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[15]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1963,7 +2289,7 @@ func (x *ReadBlobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadBlobResponse.ProtoReflect.Descriptor instead.
 func (*ReadBlobResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{15}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ReadBlobResponse) GetId() []byte {
@@ -2076,7 +2402,7 @@ type EventClientContext struct {
 
 func (x *EventClientContext) Reset() {
 	*x = EventClientContext{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[16]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2088,7 +2414,7 @@ func (x *EventClientContext) String() string {
 func (*EventClientContext) ProtoMessage() {}
 
 func (x *EventClientContext) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[16]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2101,7 +2427,7 @@ func (x *EventClientContext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventClientContext.ProtoReflect.Descriptor instead.
 func (*EventClientContext) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{16}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *EventClientContext) GetClientId() []byte {
@@ -2130,7 +2456,7 @@ type GetEventClientStatusRequest struct {
 
 func (x *GetEventClientStatusRequest) Reset() {
 	*x = GetEventClientStatusRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[17]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2142,7 +2468,7 @@ func (x *GetEventClientStatusRequest) String() string {
 func (*GetEventClientStatusRequest) ProtoMessage() {}
 
 func (x *GetEventClientStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[17]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2155,7 +2481,7 @@ func (x *GetEventClientStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetEventClientStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetEventClientStatusRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{17}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GetEventClientStatusRequest) GetClientId() []byte {
@@ -2187,7 +2513,7 @@ type GetEventClientStatusResponse struct {
 
 func (x *GetEventClientStatusResponse) Reset() {
 	*x = GetEventClientStatusResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[18]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2199,7 +2525,7 @@ func (x *GetEventClientStatusResponse) String() string {
 func (*GetEventClientStatusResponse) ProtoMessage() {}
 
 func (x *GetEventClientStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[18]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2212,7 +2538,7 @@ func (x *GetEventClientStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetEventClientStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetEventClientStatusResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{18}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetEventClientStatusResponse) GetCurrentSession() uint64 {
@@ -2265,7 +2591,7 @@ type ListEventSubscriptionsRequest struct {
 
 func (x *ListEventSubscriptionsRequest) Reset() {
 	*x = ListEventSubscriptionsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[19]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2277,7 +2603,7 @@ func (x *ListEventSubscriptionsRequest) String() string {
 func (*ListEventSubscriptionsRequest) ProtoMessage() {}
 
 func (x *ListEventSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[19]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2290,7 +2616,7 @@ func (x *ListEventSubscriptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*ListEventSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{19}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{24}
 }
 
 type ListEventSubscriptionsResponse struct {
@@ -2302,7 +2628,7 @@ type ListEventSubscriptionsResponse struct {
 
 func (x *ListEventSubscriptionsResponse) Reset() {
 	*x = ListEventSubscriptionsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[20]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2314,7 +2640,7 @@ func (x *ListEventSubscriptionsResponse) String() string {
 func (*ListEventSubscriptionsResponse) ProtoMessage() {}
 
 func (x *ListEventSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[20]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2327,7 +2653,7 @@ func (x *ListEventSubscriptionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*ListEventSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{20}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ListEventSubscriptionsResponse) GetSubscriptions() []*EventSubscription {
@@ -2352,7 +2678,7 @@ type EventSubscription struct {
 
 func (x *EventSubscription) Reset() {
 	*x = EventSubscription{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[21]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2364,7 +2690,7 @@ func (x *EventSubscription) String() string {
 func (*EventSubscription) ProtoMessage() {}
 
 func (x *EventSubscription) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[21]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2377,7 +2703,7 @@ func (x *EventSubscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventSubscription.ProtoReflect.Descriptor instead.
 func (*EventSubscription) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{21}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *EventSubscription) GetOwnerClientId() []byte {
@@ -2430,7 +2756,7 @@ type GetStatusRequest struct {
 
 func (x *GetStatusRequest) Reset() {
 	*x = GetStatusRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[22]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2442,7 +2768,7 @@ func (x *GetStatusRequest) String() string {
 func (*GetStatusRequest) ProtoMessage() {}
 
 func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[22]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2455,7 +2781,7 @@ func (x *GetStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetStatusRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{22}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{27}
 }
 
 type GetStatusResponse struct {
@@ -2479,7 +2805,7 @@ type GetStatusResponse struct {
 
 func (x *GetStatusResponse) Reset() {
 	*x = GetStatusResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[23]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2491,7 +2817,7 @@ func (x *GetStatusResponse) String() string {
 func (*GetStatusResponse) ProtoMessage() {}
 
 func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[23]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2504,7 +2830,7 @@ func (x *GetStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetStatusResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{23}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *GetStatusResponse) GetIdentity() []byte {
@@ -2610,7 +2936,7 @@ type StoreCapacityStatus struct {
 
 func (x *StoreCapacityStatus) Reset() {
 	*x = StoreCapacityStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[24]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2622,7 +2948,7 @@ func (x *StoreCapacityStatus) String() string {
 func (*StoreCapacityStatus) ProtoMessage() {}
 
 func (x *StoreCapacityStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[24]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2635,7 +2961,7 @@ func (x *StoreCapacityStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreCapacityStatus.ProtoReflect.Descriptor instead.
 func (*StoreCapacityStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{24}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *StoreCapacityStatus) GetItems() uint64 {
@@ -2695,7 +3021,7 @@ type PublishOperationCapacityStatus struct {
 
 func (x *PublishOperationCapacityStatus) Reset() {
 	*x = PublishOperationCapacityStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[25]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2707,7 +3033,7 @@ func (x *PublishOperationCapacityStatus) String() string {
 func (*PublishOperationCapacityStatus) ProtoMessage() {}
 
 func (x *PublishOperationCapacityStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[25]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2720,7 +3046,7 @@ func (x *PublishOperationCapacityStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishOperationCapacityStatus.ProtoReflect.Descriptor instead.
 func (*PublishOperationCapacityStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{25}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *PublishOperationCapacityStatus) GetRows() uint64 {
@@ -2881,7 +3207,7 @@ type OperationLedgerAuditStatus struct {
 
 func (x *OperationLedgerAuditStatus) Reset() {
 	*x = OperationLedgerAuditStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[26]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2893,7 +3219,7 @@ func (x *OperationLedgerAuditStatus) String() string {
 func (*OperationLedgerAuditStatus) ProtoMessage() {}
 
 func (x *OperationLedgerAuditStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[26]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2906,7 +3232,7 @@ func (x *OperationLedgerAuditStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationLedgerAuditStatus.ProtoReflect.Descriptor instead.
 func (*OperationLedgerAuditStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{26}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *OperationLedgerAuditStatus) GetState() OperationLedgerAudit {
@@ -2942,7 +3268,7 @@ type DeliveryCapacityStatus struct {
 
 func (x *DeliveryCapacityStatus) Reset() {
 	*x = DeliveryCapacityStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[27]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2954,7 +3280,7 @@ func (x *DeliveryCapacityStatus) String() string {
 func (*DeliveryCapacityStatus) ProtoMessage() {}
 
 func (x *DeliveryCapacityStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[27]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2967,7 +3293,7 @@ func (x *DeliveryCapacityStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeliveryCapacityStatus.ProtoReflect.Descriptor instead.
 func (*DeliveryCapacityStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{27}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *DeliveryCapacityStatus) GetPending() uint64 {
@@ -3010,7 +3336,7 @@ type PeerStatus struct {
 
 func (x *PeerStatus) Reset() {
 	*x = PeerStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[28]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3022,7 +3348,7 @@ func (x *PeerStatus) String() string {
 func (*PeerStatus) ProtoMessage() {}
 
 func (x *PeerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[28]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3035,7 +3361,7 @@ func (x *PeerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerStatus.ProtoReflect.Descriptor instead.
 func (*PeerStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{28}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *PeerStatus) GetPeer() []byte {
@@ -3075,7 +3401,7 @@ type PublishNumberedEventsRequest struct {
 
 func (x *PublishNumberedEventsRequest) Reset() {
 	*x = PublishNumberedEventsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[29]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3087,7 +3413,7 @@ func (x *PublishNumberedEventsRequest) String() string {
 func (*PublishNumberedEventsRequest) ProtoMessage() {}
 
 func (x *PublishNumberedEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[29]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3100,7 +3426,7 @@ func (x *PublishNumberedEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishNumberedEventsRequest.ProtoReflect.Descriptor instead.
 func (*PublishNumberedEventsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{29}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *PublishNumberedEventsRequest) GetPublication() *PublishNumberedEventRequest {
@@ -3123,7 +3449,7 @@ type PublishNumberedEventsResponse struct {
 
 func (x *PublishNumberedEventsResponse) Reset() {
 	*x = PublishNumberedEventsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[30]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3135,7 +3461,7 @@ func (x *PublishNumberedEventsResponse) String() string {
 func (*PublishNumberedEventsResponse) ProtoMessage() {}
 
 func (x *PublishNumberedEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[30]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3148,7 +3474,7 @@ func (x *PublishNumberedEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishNumberedEventsResponse.ProtoReflect.Descriptor instead.
 func (*PublishNumberedEventsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{30}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *PublishNumberedEventsResponse) GetOutcome() isPublishNumberedEventsResponse_Outcome {
@@ -3203,7 +3529,7 @@ type BeginEventPublicationSessionRequest struct {
 
 func (x *BeginEventPublicationSessionRequest) Reset() {
 	*x = BeginEventPublicationSessionRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[31]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3215,7 +3541,7 @@ func (x *BeginEventPublicationSessionRequest) String() string {
 func (*BeginEventPublicationSessionRequest) ProtoMessage() {}
 
 func (x *BeginEventPublicationSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[31]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3228,7 +3554,7 @@ func (x *BeginEventPublicationSessionRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use BeginEventPublicationSessionRequest.ProtoReflect.Descriptor instead.
 func (*BeginEventPublicationSessionRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{31}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *BeginEventPublicationSessionRequest) GetClientId() []byte {
@@ -3264,7 +3590,7 @@ type BeginEventPublicationSessionResponse struct {
 
 func (x *BeginEventPublicationSessionResponse) Reset() {
 	*x = BeginEventPublicationSessionResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[32]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3276,7 +3602,7 @@ func (x *BeginEventPublicationSessionResponse) String() string {
 func (*BeginEventPublicationSessionResponse) ProtoMessage() {}
 
 func (x *BeginEventPublicationSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[32]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3289,7 +3615,7 @@ func (x *BeginEventPublicationSessionResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use BeginEventPublicationSessionResponse.ProtoReflect.Descriptor instead.
 func (*BeginEventPublicationSessionResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{32}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *BeginEventPublicationSessionResponse) GetSession() uint64 {
@@ -3331,7 +3657,7 @@ type CompleteEventPublicationRecoveryRequest struct {
 
 func (x *CompleteEventPublicationRecoveryRequest) Reset() {
 	*x = CompleteEventPublicationRecoveryRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[33]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3343,7 +3669,7 @@ func (x *CompleteEventPublicationRecoveryRequest) String() string {
 func (*CompleteEventPublicationRecoveryRequest) ProtoMessage() {}
 
 func (x *CompleteEventPublicationRecoveryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[33]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3356,7 +3682,7 @@ func (x *CompleteEventPublicationRecoveryRequest) ProtoReflect() protoreflect.Me
 
 // Deprecated: Use CompleteEventPublicationRecoveryRequest.ProtoReflect.Descriptor instead.
 func (*CompleteEventPublicationRecoveryRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{33}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *CompleteEventPublicationRecoveryRequest) GetClientId() []byte {
@@ -3388,7 +3714,7 @@ type CompleteEventPublicationRecoveryResponse struct {
 
 func (x *CompleteEventPublicationRecoveryResponse) Reset() {
 	*x = CompleteEventPublicationRecoveryResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[34]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3400,7 +3726,7 @@ func (x *CompleteEventPublicationRecoveryResponse) String() string {
 func (*CompleteEventPublicationRecoveryResponse) ProtoMessage() {}
 
 func (x *CompleteEventPublicationRecoveryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[34]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3413,7 +3739,7 @@ func (x *CompleteEventPublicationRecoveryResponse) ProtoReflect() protoreflect.M
 
 // Deprecated: Use CompleteEventPublicationRecoveryResponse.ProtoReflect.Descriptor instead.
 func (*CompleteEventPublicationRecoveryResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{34}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{39}
 }
 
 type PublishNumberedEventRequest struct {
@@ -3435,7 +3761,7 @@ type PublishNumberedEventRequest struct {
 
 func (x *PublishNumberedEventRequest) Reset() {
 	*x = PublishNumberedEventRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[35]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3447,7 +3773,7 @@ func (x *PublishNumberedEventRequest) String() string {
 func (*PublishNumberedEventRequest) ProtoMessage() {}
 
 func (x *PublishNumberedEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[35]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3460,7 +3786,7 @@ func (x *PublishNumberedEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishNumberedEventRequest.ProtoReflect.Descriptor instead.
 func (*PublishNumberedEventRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{35}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *PublishNumberedEventRequest) GetClientId() []byte {
@@ -3550,7 +3876,7 @@ type PublishNumberedEventResponse struct {
 
 func (x *PublishNumberedEventResponse) Reset() {
 	*x = PublishNumberedEventResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[36]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3562,7 +3888,7 @@ func (x *PublishNumberedEventResponse) String() string {
 func (*PublishNumberedEventResponse) ProtoMessage() {}
 
 func (x *PublishNumberedEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[36]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3575,7 +3901,7 @@ func (x *PublishNumberedEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishNumberedEventResponse.ProtoReflect.Descriptor instead.
 func (*PublishNumberedEventResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{36}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PublishNumberedEventResponse) GetResult() *CommittedPublicationResult {
@@ -3603,7 +3929,7 @@ type AbandonEventPublicationRequest struct {
 
 func (x *AbandonEventPublicationRequest) Reset() {
 	*x = AbandonEventPublicationRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[37]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3615,7 +3941,7 @@ func (x *AbandonEventPublicationRequest) String() string {
 func (*AbandonEventPublicationRequest) ProtoMessage() {}
 
 func (x *AbandonEventPublicationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[37]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3628,7 +3954,7 @@ func (x *AbandonEventPublicationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbandonEventPublicationRequest.ProtoReflect.Descriptor instead.
 func (*AbandonEventPublicationRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{37}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *AbandonEventPublicationRequest) GetClientId() []byte {
@@ -3661,7 +3987,7 @@ type AbandonEventPublicationResponse struct {
 
 func (x *AbandonEventPublicationResponse) Reset() {
 	*x = AbandonEventPublicationResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[38]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3673,7 +3999,7 @@ func (x *AbandonEventPublicationResponse) String() string {
 func (*AbandonEventPublicationResponse) ProtoMessage() {}
 
 func (x *AbandonEventPublicationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[38]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3686,7 +4012,7 @@ func (x *AbandonEventPublicationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbandonEventPublicationResponse.ProtoReflect.Descriptor instead.
 func (*AbandonEventPublicationResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{38}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *AbandonEventPublicationResponse) GetAlreadyAbandoned() bool {
@@ -3707,7 +4033,7 @@ type AcknowledgeEventPublicationResultRequest struct {
 
 func (x *AcknowledgeEventPublicationResultRequest) Reset() {
 	*x = AcknowledgeEventPublicationResultRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[39]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3719,7 +4045,7 @@ func (x *AcknowledgeEventPublicationResultRequest) String() string {
 func (*AcknowledgeEventPublicationResultRequest) ProtoMessage() {}
 
 func (x *AcknowledgeEventPublicationResultRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[39]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3732,7 +4058,7 @@ func (x *AcknowledgeEventPublicationResultRequest) ProtoReflect() protoreflect.M
 
 // Deprecated: Use AcknowledgeEventPublicationResultRequest.ProtoReflect.Descriptor instead.
 func (*AcknowledgeEventPublicationResultRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{39}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *AcknowledgeEventPublicationResultRequest) GetClientId() []byte {
@@ -3765,7 +4091,7 @@ type AcknowledgeEventPublicationResultResponse struct {
 
 func (x *AcknowledgeEventPublicationResultResponse) Reset() {
 	*x = AcknowledgeEventPublicationResultResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[40]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3777,7 +4103,7 @@ func (x *AcknowledgeEventPublicationResultResponse) String() string {
 func (*AcknowledgeEventPublicationResultResponse) ProtoMessage() {}
 
 func (x *AcknowledgeEventPublicationResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[40]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3790,7 +4116,7 @@ func (x *AcknowledgeEventPublicationResultResponse) ProtoReflect() protoreflect.
 
 // Deprecated: Use AcknowledgeEventPublicationResultResponse.ProtoReflect.Descriptor instead.
 func (*AcknowledgeEventPublicationResultResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{40}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *AcknowledgeEventPublicationResultResponse) GetAlreadyAcknowledged() bool {
@@ -3812,7 +4138,7 @@ type CommittedPublicationResult struct {
 
 func (x *CommittedPublicationResult) Reset() {
 	*x = CommittedPublicationResult{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[41]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3824,7 +4150,7 @@ func (x *CommittedPublicationResult) String() string {
 func (*CommittedPublicationResult) ProtoMessage() {}
 
 func (x *CommittedPublicationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[41]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3837,7 +4163,7 @@ func (x *CommittedPublicationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommittedPublicationResult.ProtoReflect.Descriptor instead.
 func (*CommittedPublicationResult) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{41}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *CommittedPublicationResult) GetOperationSequence() uint64 {
@@ -3879,7 +4205,7 @@ type CommittedEventReceipt struct {
 
 func (x *CommittedEventReceipt) Reset() {
 	*x = CommittedEventReceipt{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[42]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3891,7 +4217,7 @@ func (x *CommittedEventReceipt) String() string {
 func (*CommittedEventReceipt) ProtoMessage() {}
 
 func (x *CommittedEventReceipt) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[42]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3904,7 +4230,7 @@ func (x *CommittedEventReceipt) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommittedEventReceipt.ProtoReflect.Descriptor instead.
 func (*CommittedEventReceipt) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{42}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *CommittedEventReceipt) GetTransferId() []byte {
@@ -3945,7 +4271,7 @@ type QueryEventsRequest struct {
 
 func (x *QueryEventsRequest) Reset() {
 	*x = QueryEventsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[43]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3957,7 +4283,7 @@ func (x *QueryEventsRequest) String() string {
 func (*QueryEventsRequest) ProtoMessage() {}
 
 func (x *QueryEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[43]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3970,7 +4296,7 @@ func (x *QueryEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryEventsRequest.ProtoReflect.Descriptor instead.
 func (*QueryEventsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{43}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *QueryEventsRequest) GetPublisher() []byte {
@@ -4040,7 +4366,7 @@ type QueryEventsResponse struct {
 
 func (x *QueryEventsResponse) Reset() {
 	*x = QueryEventsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[44]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4052,7 +4378,7 @@ func (x *QueryEventsResponse) String() string {
 func (*QueryEventsResponse) ProtoMessage() {}
 
 func (x *QueryEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[44]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4065,7 +4391,7 @@ func (x *QueryEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryEventsResponse.ProtoReflect.Descriptor instead.
 func (*QueryEventsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{44}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *QueryEventsResponse) GetEvents() []*Event {
@@ -4110,7 +4436,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[45]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4122,7 +4448,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[45]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4135,7 +4461,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{45}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *Event) GetId() []byte {
@@ -4235,7 +4561,7 @@ type CreateEventSubscriptionRequest struct {
 
 func (x *CreateEventSubscriptionRequest) Reset() {
 	*x = CreateEventSubscriptionRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[46]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4247,7 +4573,7 @@ func (x *CreateEventSubscriptionRequest) String() string {
 func (*CreateEventSubscriptionRequest) ProtoMessage() {}
 
 func (x *CreateEventSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[46]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4260,7 +4586,7 @@ func (x *CreateEventSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEventSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*CreateEventSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{46}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *CreateEventSubscriptionRequest) GetClient() *EventClientContext {
@@ -4308,7 +4634,7 @@ type CreateEventSubscriptionResponse struct {
 
 func (x *CreateEventSubscriptionResponse) Reset() {
 	*x = CreateEventSubscriptionResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[47]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4320,7 +4646,7 @@ func (x *CreateEventSubscriptionResponse) String() string {
 func (*CreateEventSubscriptionResponse) ProtoMessage() {}
 
 func (x *CreateEventSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[47]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4333,7 +4659,7 @@ func (x *CreateEventSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateEventSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*CreateEventSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{47}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *CreateEventSubscriptionResponse) GetSubscriptionId() []byte {
@@ -4362,7 +4688,7 @@ type PollEventsRequest struct {
 
 func (x *PollEventsRequest) Reset() {
 	*x = PollEventsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[48]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4374,7 +4700,7 @@ func (x *PollEventsRequest) String() string {
 func (*PollEventsRequest) ProtoMessage() {}
 
 func (x *PollEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[48]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4387,7 +4713,7 @@ func (x *PollEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollEventsRequest.ProtoReflect.Descriptor instead.
 func (*PollEventsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{48}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PollEventsRequest) GetClient() *EventClientContext {
@@ -4428,7 +4754,7 @@ type PollEventsResponse struct {
 
 func (x *PollEventsResponse) Reset() {
 	*x = PollEventsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[49]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4440,7 +4766,7 @@ func (x *PollEventsResponse) String() string {
 func (*PollEventsResponse) ProtoMessage() {}
 
 func (x *PollEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[49]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4453,7 +4779,7 @@ func (x *PollEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollEventsResponse.ProtoReflect.Descriptor instead.
 func (*PollEventsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{49}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *PollEventsResponse) GetDeliveries() []*EventDelivery {
@@ -4484,7 +4810,7 @@ type StreamEventsRequest struct {
 
 func (x *StreamEventsRequest) Reset() {
 	*x = StreamEventsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[50]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4496,7 +4822,7 @@ func (x *StreamEventsRequest) String() string {
 func (*StreamEventsRequest) ProtoMessage() {}
 
 func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[50]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4509,7 +4835,7 @@ func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamEventsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{50}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *StreamEventsRequest) GetClient() *EventClientContext {
@@ -4557,7 +4883,7 @@ type StreamEventsResponse struct {
 
 func (x *StreamEventsResponse) Reset() {
 	*x = StreamEventsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[51]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4569,7 +4895,7 @@ func (x *StreamEventsResponse) String() string {
 func (*StreamEventsResponse) ProtoMessage() {}
 
 func (x *StreamEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[51]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4582,7 +4908,7 @@ func (x *StreamEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsResponse.ProtoReflect.Descriptor instead.
 func (*StreamEventsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{51}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *StreamEventsResponse) GetEvent() *Event {
@@ -4609,7 +4935,7 @@ type EventDelivery struct {
 
 func (x *EventDelivery) Reset() {
 	*x = EventDelivery{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[52]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4621,7 +4947,7 @@ func (x *EventDelivery) String() string {
 func (*EventDelivery) ProtoMessage() {}
 
 func (x *EventDelivery) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[52]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4634,7 +4960,7 @@ func (x *EventDelivery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventDelivery.ProtoReflect.Descriptor instead.
 func (*EventDelivery) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{52}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *EventDelivery) GetEvent() *Event {
@@ -4662,7 +4988,7 @@ type AcknowledgeEventRequest struct {
 
 func (x *AcknowledgeEventRequest) Reset() {
 	*x = AcknowledgeEventRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[53]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4674,7 +5000,7 @@ func (x *AcknowledgeEventRequest) String() string {
 func (*AcknowledgeEventRequest) ProtoMessage() {}
 
 func (x *AcknowledgeEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[53]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4687,7 +5013,7 @@ func (x *AcknowledgeEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcknowledgeEventRequest.ProtoReflect.Descriptor instead.
 func (*AcknowledgeEventRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{53}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *AcknowledgeEventRequest) GetClient() *EventClientContext {
@@ -4720,7 +5046,7 @@ type AcknowledgeEventResponse struct {
 
 func (x *AcknowledgeEventResponse) Reset() {
 	*x = AcknowledgeEventResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[54]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4732,7 +5058,7 @@ func (x *AcknowledgeEventResponse) String() string {
 func (*AcknowledgeEventResponse) ProtoMessage() {}
 
 func (x *AcknowledgeEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[54]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4745,7 +5071,7 @@ func (x *AcknowledgeEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AcknowledgeEventResponse.ProtoReflect.Descriptor instead.
 func (*AcknowledgeEventResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{54}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *AcknowledgeEventResponse) GetAlreadyAcknowledged() bool {
@@ -4765,7 +5091,7 @@ type DeleteEventSubscriptionRequest struct {
 
 func (x *DeleteEventSubscriptionRequest) Reset() {
 	*x = DeleteEventSubscriptionRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[55]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4777,7 +5103,7 @@ func (x *DeleteEventSubscriptionRequest) String() string {
 func (*DeleteEventSubscriptionRequest) ProtoMessage() {}
 
 func (x *DeleteEventSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[55]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4790,7 +5116,7 @@ func (x *DeleteEventSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEventSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEventSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{55}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *DeleteEventSubscriptionRequest) GetClient() *EventClientContext {
@@ -4816,7 +5142,7 @@ type DeleteEventSubscriptionResponse struct {
 
 func (x *DeleteEventSubscriptionResponse) Reset() {
 	*x = DeleteEventSubscriptionResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[56]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4828,7 +5154,7 @@ func (x *DeleteEventSubscriptionResponse) String() string {
 func (*DeleteEventSubscriptionResponse) ProtoMessage() {}
 
 func (x *DeleteEventSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[56]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4841,7 +5167,7 @@ func (x *DeleteEventSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEventSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEventSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{56}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *DeleteEventSubscriptionResponse) GetAlreadyAbsent() bool {
@@ -4864,7 +5190,7 @@ type QueryEventGapsRequest struct {
 
 func (x *QueryEventGapsRequest) Reset() {
 	*x = QueryEventGapsRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[57]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4876,7 +5202,7 @@ func (x *QueryEventGapsRequest) String() string {
 func (*QueryEventGapsRequest) ProtoMessage() {}
 
 func (x *QueryEventGapsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[57]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4889,7 +5215,7 @@ func (x *QueryEventGapsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryEventGapsRequest.ProtoReflect.Descriptor instead.
 func (*QueryEventGapsRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{57}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *QueryEventGapsRequest) GetPublisher() []byte {
@@ -4938,7 +5264,7 @@ type QueryEventGapsResponse struct {
 
 func (x *QueryEventGapsResponse) Reset() {
 	*x = QueryEventGapsResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[58]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4950,7 +5276,7 @@ func (x *QueryEventGapsResponse) String() string {
 func (*QueryEventGapsResponse) ProtoMessage() {}
 
 func (x *QueryEventGapsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[58]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4963,7 +5289,7 @@ func (x *QueryEventGapsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryEventGapsResponse.ProtoReflect.Descriptor instead.
 func (*QueryEventGapsResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{58}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *QueryEventGapsResponse) GetGaps() []*EventGap {
@@ -5000,7 +5326,7 @@ type EventGap struct {
 
 func (x *EventGap) Reset() {
 	*x = EventGap{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[59]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5012,7 +5338,7 @@ func (x *EventGap) String() string {
 func (*EventGap) ProtoMessage() {}
 
 func (x *EventGap) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[59]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5025,7 +5351,7 @@ func (x *EventGap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventGap.ProtoReflect.Descriptor instead.
 func (*EventGap) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{59}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *EventGap) GetPublisher() []byte {
@@ -5076,7 +5402,7 @@ type InspectBlobPublicationRequest struct {
 
 func (x *InspectBlobPublicationRequest) Reset() {
 	*x = InspectBlobPublicationRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[60]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5088,7 +5414,7 @@ func (x *InspectBlobPublicationRequest) String() string {
 func (*InspectBlobPublicationRequest) ProtoMessage() {}
 
 func (x *InspectBlobPublicationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[60]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5101,7 +5427,7 @@ func (x *InspectBlobPublicationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectBlobPublicationRequest.ProtoReflect.Descriptor instead.
 func (*InspectBlobPublicationRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{60}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *InspectBlobPublicationRequest) GetPublicationId() []byte {
@@ -5149,7 +5475,7 @@ type BlobRemoteProgressRequest struct {
 
 func (x *BlobRemoteProgressRequest) Reset() {
 	*x = BlobRemoteProgressRequest{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[61]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5161,7 +5487,7 @@ func (x *BlobRemoteProgressRequest) String() string {
 func (*BlobRemoteProgressRequest) ProtoMessage() {}
 
 func (x *BlobRemoteProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[61]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5174,7 +5500,7 @@ func (x *BlobRemoteProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobRemoteProgressRequest.ProtoReflect.Descriptor instead.
 func (*BlobRemoteProgressRequest) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{61}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *BlobRemoteProgressRequest) GetIntervalMs() uint32 {
@@ -5203,7 +5529,7 @@ type BlobRemoteProgressReporter struct {
 
 func (x *BlobRemoteProgressReporter) Reset() {
 	*x = BlobRemoteProgressReporter{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[62]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5215,7 +5541,7 @@ func (x *BlobRemoteProgressReporter) String() string {
 func (*BlobRemoteProgressReporter) ProtoMessage() {}
 
 func (x *BlobRemoteProgressReporter) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[62]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5228,7 +5554,7 @@ func (x *BlobRemoteProgressReporter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobRemoteProgressReporter.ProtoReflect.Descriptor instead.
 func (*BlobRemoteProgressReporter) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{62}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *BlobRemoteProgressReporter) GetPercent() uint32 {
@@ -5272,7 +5598,7 @@ type BlobRemoteProgressView struct {
 
 func (x *BlobRemoteProgressView) Reset() {
 	*x = BlobRemoteProgressView{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[63]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5284,7 +5610,7 @@ func (x *BlobRemoteProgressView) String() string {
 func (*BlobRemoteProgressView) ProtoMessage() {}
 
 func (x *BlobRemoteProgressView) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[63]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5297,7 +5623,7 @@ func (x *BlobRemoteProgressView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobRemoteProgressView.ProtoReflect.Descriptor instead.
 func (*BlobRemoteProgressView) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{63}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *BlobRemoteProgressView) GetRequestAccepted() bool {
@@ -5353,7 +5679,7 @@ type InspectBlobPublicationResponse struct {
 
 func (x *InspectBlobPublicationResponse) Reset() {
 	*x = InspectBlobPublicationResponse{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[64]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5365,7 +5691,7 @@ func (x *InspectBlobPublicationResponse) String() string {
 func (*InspectBlobPublicationResponse) ProtoMessage() {}
 
 func (x *InspectBlobPublicationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[64]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5378,7 +5704,7 @@ func (x *InspectBlobPublicationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectBlobPublicationResponse.ProtoReflect.Descriptor instead.
 func (*InspectBlobPublicationResponse) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{64}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *InspectBlobPublicationResponse) GetPublicationId() []byte {
@@ -5470,7 +5796,7 @@ type BlobCapacityStatus struct {
 
 func (x *BlobCapacityStatus) Reset() {
 	*x = BlobCapacityStatus{}
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[65]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5482,7 +5808,7 @@ func (x *BlobCapacityStatus) String() string {
 func (*BlobCapacityStatus) ProtoMessage() {}
 
 func (x *BlobCapacityStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[65]
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5495,7 +5821,7 @@ func (x *BlobCapacityStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobCapacityStatus.ProtoReflect.Descriptor instead.
 func (*BlobCapacityStatus) Descriptor() ([]byte, []int) {
-	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{65}
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *BlobCapacityStatus) GetReservedBytes() uint64 {
@@ -5594,7 +5920,36 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"\tinterests\x18\x01 \x03(\v2/.aster.application.v1alpha1.BlobReceiveInterestR\tinterests\"h\n" +
 	"\x17SetBlobInterestsRequest\x12M\n" +
 	"\tinterests\x18\x01 \x03(\v2/.aster.application.v1alpha1.BlobReceiveInterestR\tinterests\"\x1a\n" +
-	"\x18SetBlobInterestsResponse\"\xbc\x02\n" +
+	"\x18SetBlobInterestsResponse\"T\n" +
+	"\x18PublishRevocationRequest\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\fR\asubject\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\"\x90\x01\n" +
+	"\x19PublishRevocationResponse\x12\x1f\n" +
+	"\vtransfer_id\x18\x01 \x01(\fR\n" +
+	"transferId\x12\x1a\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12\x18\n" +
+	"\aemitted\x18\x03 \x01(\bR\aemitted\x12\x1c\n" +
+	"\tactivated\x18\x04 \x01(\x04R\tactivated\"u\n" +
+	"\x13ScopeRekeyRecipient\x12\x12\n" +
+	"\x04node\x18\x01 \x01(\fR\x04node\x12!\n" +
+	"\froute_access\x18\x02 \x01(\bR\vrouteAccess\x12'\n" +
+	"\x0freadable_topics\x18\x03 \x03(\tR\x0ereadableTopics\"\x8d\x02\n" +
+	"\x18PublishScopeRekeyRequest\x124\n" +
+	"\x16signed_public_registry\x18\x01 \x01(\fR\x14signedPublicRegistry\x12>\n" +
+	"\x1bminimum_registry_generation\x18\x02 \x01(\x04R\x19minimumRegistryGeneration\x12\x14\n" +
+	"\x05scope\x18\x03 \x01(\tR\x05scope\x12\x14\n" +
+	"\x05epoch\x18\x04 \x01(\x04R\x05epoch\x12O\n" +
+	"\n" +
+	"recipients\x18\x05 \x03(\v2/.aster.application.v1alpha1.ScopeRekeyRecipientR\n" +
+	"recipients\"\x90\x01\n" +
+	"\x19PublishScopeRekeyResponse\x12\x1f\n" +
+	"\vtransfer_id\x18\x01 \x01(\fR\n" +
+	"transferId\x12\x1a\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12\x18\n" +
+	"\aemitted\x18\x03 \x01(\bR\aemitted\x12\x1c\n" +
+	"\tactivated\x18\x04 \x01(\x04R\tactivated\"\xbc\x02\n" +
 	"\x13PublishBlobMetadata\x12#\n" +
 	"\roperation_key\x18\x01 \x01(\fR\foperationKey\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x14\n" +
@@ -6087,8 +6442,10 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"&BLOB_REMOTE_PROGRESS_REASON_DURABILITY\x10\t\x12)\n" +
 	"%BLOB_REMOTE_PROGRESS_REASON_LIFECYCLE\x10\n" +
 	"\x12*\n" +
-	"&BLOB_REMOTE_PROGRESS_REASON_SETTLEMENT\x10\v2\xbd\x16\n" +
-	"\x17AsterApplicationService\x12}\n" +
+	"&BLOB_REMOTE_PROGRESS_REASON_SETTLEMENT\x10\v2\xc3\x18\n" +
+	"\x17AsterApplicationService\x12\x80\x01\n" +
+	"\x11PublishScopeRekey\x124.aster.application.v1alpha1.PublishScopeRekeyRequest\x1a5.aster.application.v1alpha1.PublishScopeRekeyResponse\x12\x80\x01\n" +
+	"\x11PublishRevocation\x124.aster.application.v1alpha1.PublishRevocationRequest\x1a5.aster.application.v1alpha1.PublishRevocationResponse\x12}\n" +
 	"\x10GetBlobInterests\x123.aster.application.v1alpha1.GetBlobInterestsRequest\x1a4.aster.application.v1alpha1.GetBlobInterestsResponse\x12}\n" +
 	"\x10SetBlobInterests\x123.aster.application.v1alpha1.SetBlobInterestsRequest\x1a4.aster.application.v1alpha1.SetBlobInterestsResponse\x12h\n" +
 	"\tGetStatus\x12,.aster.application.v1alpha1.GetStatusRequest\x1a-.aster.application.v1alpha1.GetStatusResponse\x12\x8f\x01\n" +
@@ -6127,7 +6484,7 @@ func file_aster_application_v1alpha1_aster_proto_rawDescGZIP() []byte {
 }
 
 var file_aster_application_v1alpha1_aster_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
-var file_aster_application_v1alpha1_aster_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
+var file_aster_application_v1alpha1_aster_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_aster_application_v1alpha1_aster_proto_goTypes = []any{
 	(PublicErrorReason)(0),                            // 0: aster.application.v1alpha1.PublicErrorReason
 	(EventClientDisposition)(0),                       // 1: aster.application.v1alpha1.EventClientDisposition
@@ -6151,171 +6508,181 @@ var file_aster_application_v1alpha1_aster_proto_goTypes = []any{
 	(*GetBlobInterestsResponse)(nil),                  // 19: aster.application.v1alpha1.GetBlobInterestsResponse
 	(*SetBlobInterestsRequest)(nil),                   // 20: aster.application.v1alpha1.SetBlobInterestsRequest
 	(*SetBlobInterestsResponse)(nil),                  // 21: aster.application.v1alpha1.SetBlobInterestsResponse
-	(*PublishBlobMetadata)(nil),                       // 22: aster.application.v1alpha1.PublishBlobMetadata
-	(*PublishBlobRequest)(nil),                        // 23: aster.application.v1alpha1.PublishBlobRequest
-	(*PublishBlobData)(nil),                           // 24: aster.application.v1alpha1.PublishBlobData
-	(*PublishBlobFinish)(nil),                         // 25: aster.application.v1alpha1.PublishBlobFinish
-	(*PublishBlobAccepted)(nil),                       // 26: aster.application.v1alpha1.PublishBlobAccepted
-	(*PublishBlobCheckpoint)(nil),                     // 27: aster.application.v1alpha1.PublishBlobCheckpoint
-	(*PublishBlobReceipt)(nil),                        // 28: aster.application.v1alpha1.PublishBlobReceipt
-	(*PublishBlobResponse)(nil),                       // 29: aster.application.v1alpha1.PublishBlobResponse
-	(*ReadBlobRequest)(nil),                           // 30: aster.application.v1alpha1.ReadBlobRequest
-	(*ReadBlobResponse)(nil),                          // 31: aster.application.v1alpha1.ReadBlobResponse
-	(*EventClientContext)(nil),                        // 32: aster.application.v1alpha1.EventClientContext
-	(*GetEventClientStatusRequest)(nil),               // 33: aster.application.v1alpha1.GetEventClientStatusRequest
-	(*GetEventClientStatusResponse)(nil),              // 34: aster.application.v1alpha1.GetEventClientStatusResponse
-	(*ListEventSubscriptionsRequest)(nil),             // 35: aster.application.v1alpha1.ListEventSubscriptionsRequest
-	(*ListEventSubscriptionsResponse)(nil),            // 36: aster.application.v1alpha1.ListEventSubscriptionsResponse
-	(*EventSubscription)(nil),                         // 37: aster.application.v1alpha1.EventSubscription
-	(*GetStatusRequest)(nil),                          // 38: aster.application.v1alpha1.GetStatusRequest
-	(*GetStatusResponse)(nil),                         // 39: aster.application.v1alpha1.GetStatusResponse
-	(*StoreCapacityStatus)(nil),                       // 40: aster.application.v1alpha1.StoreCapacityStatus
-	(*PublishOperationCapacityStatus)(nil),            // 41: aster.application.v1alpha1.PublishOperationCapacityStatus
-	(*OperationLedgerAuditStatus)(nil),                // 42: aster.application.v1alpha1.OperationLedgerAuditStatus
-	(*DeliveryCapacityStatus)(nil),                    // 43: aster.application.v1alpha1.DeliveryCapacityStatus
-	(*PeerStatus)(nil),                                // 44: aster.application.v1alpha1.PeerStatus
-	(*PublishNumberedEventsRequest)(nil),              // 45: aster.application.v1alpha1.PublishNumberedEventsRequest
-	(*PublishNumberedEventsResponse)(nil),             // 46: aster.application.v1alpha1.PublishNumberedEventsResponse
-	(*BeginEventPublicationSessionRequest)(nil),       // 47: aster.application.v1alpha1.BeginEventPublicationSessionRequest
-	(*BeginEventPublicationSessionResponse)(nil),      // 48: aster.application.v1alpha1.BeginEventPublicationSessionResponse
-	(*CompleteEventPublicationRecoveryRequest)(nil),   // 49: aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
-	(*CompleteEventPublicationRecoveryResponse)(nil),  // 50: aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
-	(*PublishNumberedEventRequest)(nil),               // 51: aster.application.v1alpha1.PublishNumberedEventRequest
-	(*PublishNumberedEventResponse)(nil),              // 52: aster.application.v1alpha1.PublishNumberedEventResponse
-	(*AbandonEventPublicationRequest)(nil),            // 53: aster.application.v1alpha1.AbandonEventPublicationRequest
-	(*AbandonEventPublicationResponse)(nil),           // 54: aster.application.v1alpha1.AbandonEventPublicationResponse
-	(*AcknowledgeEventPublicationResultRequest)(nil),  // 55: aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
-	(*AcknowledgeEventPublicationResultResponse)(nil), // 56: aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
-	(*CommittedPublicationResult)(nil),                // 57: aster.application.v1alpha1.CommittedPublicationResult
-	(*CommittedEventReceipt)(nil),                     // 58: aster.application.v1alpha1.CommittedEventReceipt
-	(*QueryEventsRequest)(nil),                        // 59: aster.application.v1alpha1.QueryEventsRequest
-	(*QueryEventsResponse)(nil),                       // 60: aster.application.v1alpha1.QueryEventsResponse
-	(*Event)(nil),                                     // 61: aster.application.v1alpha1.Event
-	(*CreateEventSubscriptionRequest)(nil),            // 62: aster.application.v1alpha1.CreateEventSubscriptionRequest
-	(*CreateEventSubscriptionResponse)(nil),           // 63: aster.application.v1alpha1.CreateEventSubscriptionResponse
-	(*PollEventsRequest)(nil),                         // 64: aster.application.v1alpha1.PollEventsRequest
-	(*PollEventsResponse)(nil),                        // 65: aster.application.v1alpha1.PollEventsResponse
-	(*StreamEventsRequest)(nil),                       // 66: aster.application.v1alpha1.StreamEventsRequest
-	(*StreamEventsResponse)(nil),                      // 67: aster.application.v1alpha1.StreamEventsResponse
-	(*EventDelivery)(nil),                             // 68: aster.application.v1alpha1.EventDelivery
-	(*AcknowledgeEventRequest)(nil),                   // 69: aster.application.v1alpha1.AcknowledgeEventRequest
-	(*AcknowledgeEventResponse)(nil),                  // 70: aster.application.v1alpha1.AcknowledgeEventResponse
-	(*DeleteEventSubscriptionRequest)(nil),            // 71: aster.application.v1alpha1.DeleteEventSubscriptionRequest
-	(*DeleteEventSubscriptionResponse)(nil),           // 72: aster.application.v1alpha1.DeleteEventSubscriptionResponse
-	(*QueryEventGapsRequest)(nil),                     // 73: aster.application.v1alpha1.QueryEventGapsRequest
-	(*QueryEventGapsResponse)(nil),                    // 74: aster.application.v1alpha1.QueryEventGapsResponse
-	(*EventGap)(nil),                                  // 75: aster.application.v1alpha1.EventGap
-	(*InspectBlobPublicationRequest)(nil),             // 76: aster.application.v1alpha1.InspectBlobPublicationRequest
-	(*BlobRemoteProgressRequest)(nil),                 // 77: aster.application.v1alpha1.BlobRemoteProgressRequest
-	(*BlobRemoteProgressReporter)(nil),                // 78: aster.application.v1alpha1.BlobRemoteProgressReporter
-	(*BlobRemoteProgressView)(nil),                    // 79: aster.application.v1alpha1.BlobRemoteProgressView
-	(*InspectBlobPublicationResponse)(nil),            // 80: aster.application.v1alpha1.InspectBlobPublicationResponse
-	(*BlobCapacityStatus)(nil),                        // 81: aster.application.v1alpha1.BlobCapacityStatus
+	(*PublishRevocationRequest)(nil),                  // 22: aster.application.v1alpha1.PublishRevocationRequest
+	(*PublishRevocationResponse)(nil),                 // 23: aster.application.v1alpha1.PublishRevocationResponse
+	(*ScopeRekeyRecipient)(nil),                       // 24: aster.application.v1alpha1.ScopeRekeyRecipient
+	(*PublishScopeRekeyRequest)(nil),                  // 25: aster.application.v1alpha1.PublishScopeRekeyRequest
+	(*PublishScopeRekeyResponse)(nil),                 // 26: aster.application.v1alpha1.PublishScopeRekeyResponse
+	(*PublishBlobMetadata)(nil),                       // 27: aster.application.v1alpha1.PublishBlobMetadata
+	(*PublishBlobRequest)(nil),                        // 28: aster.application.v1alpha1.PublishBlobRequest
+	(*PublishBlobData)(nil),                           // 29: aster.application.v1alpha1.PublishBlobData
+	(*PublishBlobFinish)(nil),                         // 30: aster.application.v1alpha1.PublishBlobFinish
+	(*PublishBlobAccepted)(nil),                       // 31: aster.application.v1alpha1.PublishBlobAccepted
+	(*PublishBlobCheckpoint)(nil),                     // 32: aster.application.v1alpha1.PublishBlobCheckpoint
+	(*PublishBlobReceipt)(nil),                        // 33: aster.application.v1alpha1.PublishBlobReceipt
+	(*PublishBlobResponse)(nil),                       // 34: aster.application.v1alpha1.PublishBlobResponse
+	(*ReadBlobRequest)(nil),                           // 35: aster.application.v1alpha1.ReadBlobRequest
+	(*ReadBlobResponse)(nil),                          // 36: aster.application.v1alpha1.ReadBlobResponse
+	(*EventClientContext)(nil),                        // 37: aster.application.v1alpha1.EventClientContext
+	(*GetEventClientStatusRequest)(nil),               // 38: aster.application.v1alpha1.GetEventClientStatusRequest
+	(*GetEventClientStatusResponse)(nil),              // 39: aster.application.v1alpha1.GetEventClientStatusResponse
+	(*ListEventSubscriptionsRequest)(nil),             // 40: aster.application.v1alpha1.ListEventSubscriptionsRequest
+	(*ListEventSubscriptionsResponse)(nil),            // 41: aster.application.v1alpha1.ListEventSubscriptionsResponse
+	(*EventSubscription)(nil),                         // 42: aster.application.v1alpha1.EventSubscription
+	(*GetStatusRequest)(nil),                          // 43: aster.application.v1alpha1.GetStatusRequest
+	(*GetStatusResponse)(nil),                         // 44: aster.application.v1alpha1.GetStatusResponse
+	(*StoreCapacityStatus)(nil),                       // 45: aster.application.v1alpha1.StoreCapacityStatus
+	(*PublishOperationCapacityStatus)(nil),            // 46: aster.application.v1alpha1.PublishOperationCapacityStatus
+	(*OperationLedgerAuditStatus)(nil),                // 47: aster.application.v1alpha1.OperationLedgerAuditStatus
+	(*DeliveryCapacityStatus)(nil),                    // 48: aster.application.v1alpha1.DeliveryCapacityStatus
+	(*PeerStatus)(nil),                                // 49: aster.application.v1alpha1.PeerStatus
+	(*PublishNumberedEventsRequest)(nil),              // 50: aster.application.v1alpha1.PublishNumberedEventsRequest
+	(*PublishNumberedEventsResponse)(nil),             // 51: aster.application.v1alpha1.PublishNumberedEventsResponse
+	(*BeginEventPublicationSessionRequest)(nil),       // 52: aster.application.v1alpha1.BeginEventPublicationSessionRequest
+	(*BeginEventPublicationSessionResponse)(nil),      // 53: aster.application.v1alpha1.BeginEventPublicationSessionResponse
+	(*CompleteEventPublicationRecoveryRequest)(nil),   // 54: aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
+	(*CompleteEventPublicationRecoveryResponse)(nil),  // 55: aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
+	(*PublishNumberedEventRequest)(nil),               // 56: aster.application.v1alpha1.PublishNumberedEventRequest
+	(*PublishNumberedEventResponse)(nil),              // 57: aster.application.v1alpha1.PublishNumberedEventResponse
+	(*AbandonEventPublicationRequest)(nil),            // 58: aster.application.v1alpha1.AbandonEventPublicationRequest
+	(*AbandonEventPublicationResponse)(nil),           // 59: aster.application.v1alpha1.AbandonEventPublicationResponse
+	(*AcknowledgeEventPublicationResultRequest)(nil),  // 60: aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
+	(*AcknowledgeEventPublicationResultResponse)(nil), // 61: aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
+	(*CommittedPublicationResult)(nil),                // 62: aster.application.v1alpha1.CommittedPublicationResult
+	(*CommittedEventReceipt)(nil),                     // 63: aster.application.v1alpha1.CommittedEventReceipt
+	(*QueryEventsRequest)(nil),                        // 64: aster.application.v1alpha1.QueryEventsRequest
+	(*QueryEventsResponse)(nil),                       // 65: aster.application.v1alpha1.QueryEventsResponse
+	(*Event)(nil),                                     // 66: aster.application.v1alpha1.Event
+	(*CreateEventSubscriptionRequest)(nil),            // 67: aster.application.v1alpha1.CreateEventSubscriptionRequest
+	(*CreateEventSubscriptionResponse)(nil),           // 68: aster.application.v1alpha1.CreateEventSubscriptionResponse
+	(*PollEventsRequest)(nil),                         // 69: aster.application.v1alpha1.PollEventsRequest
+	(*PollEventsResponse)(nil),                        // 70: aster.application.v1alpha1.PollEventsResponse
+	(*StreamEventsRequest)(nil),                       // 71: aster.application.v1alpha1.StreamEventsRequest
+	(*StreamEventsResponse)(nil),                      // 72: aster.application.v1alpha1.StreamEventsResponse
+	(*EventDelivery)(nil),                             // 73: aster.application.v1alpha1.EventDelivery
+	(*AcknowledgeEventRequest)(nil),                   // 74: aster.application.v1alpha1.AcknowledgeEventRequest
+	(*AcknowledgeEventResponse)(nil),                  // 75: aster.application.v1alpha1.AcknowledgeEventResponse
+	(*DeleteEventSubscriptionRequest)(nil),            // 76: aster.application.v1alpha1.DeleteEventSubscriptionRequest
+	(*DeleteEventSubscriptionResponse)(nil),           // 77: aster.application.v1alpha1.DeleteEventSubscriptionResponse
+	(*QueryEventGapsRequest)(nil),                     // 78: aster.application.v1alpha1.QueryEventGapsRequest
+	(*QueryEventGapsResponse)(nil),                    // 79: aster.application.v1alpha1.QueryEventGapsResponse
+	(*EventGap)(nil),                                  // 80: aster.application.v1alpha1.EventGap
+	(*InspectBlobPublicationRequest)(nil),             // 81: aster.application.v1alpha1.InspectBlobPublicationRequest
+	(*BlobRemoteProgressRequest)(nil),                 // 82: aster.application.v1alpha1.BlobRemoteProgressRequest
+	(*BlobRemoteProgressReporter)(nil),                // 83: aster.application.v1alpha1.BlobRemoteProgressReporter
+	(*BlobRemoteProgressView)(nil),                    // 84: aster.application.v1alpha1.BlobRemoteProgressView
+	(*InspectBlobPublicationResponse)(nil),            // 85: aster.application.v1alpha1.InspectBlobPublicationResponse
+	(*BlobCapacityStatus)(nil),                        // 86: aster.application.v1alpha1.BlobCapacityStatus
 }
 var file_aster_application_v1alpha1_aster_proto_depIdxs = []int32{
 	0,  // 0: aster.application.v1alpha1.PublicErrorDetail.reason:type_name -> aster.application.v1alpha1.PublicErrorReason
 	17, // 1: aster.application.v1alpha1.GetBlobInterestsResponse.interests:type_name -> aster.application.v1alpha1.BlobReceiveInterest
 	17, // 2: aster.application.v1alpha1.SetBlobInterestsRequest.interests:type_name -> aster.application.v1alpha1.BlobReceiveInterest
-	6,  // 3: aster.application.v1alpha1.PublishBlobMetadata.priority:type_name -> aster.application.v1alpha1.Priority
-	22, // 4: aster.application.v1alpha1.PublishBlobRequest.metadata:type_name -> aster.application.v1alpha1.PublishBlobMetadata
-	24, // 5: aster.application.v1alpha1.PublishBlobRequest.data:type_name -> aster.application.v1alpha1.PublishBlobData
-	25, // 6: aster.application.v1alpha1.PublishBlobRequest.finish:type_name -> aster.application.v1alpha1.PublishBlobFinish
-	6,  // 7: aster.application.v1alpha1.PublishBlobReceipt.priority:type_name -> aster.application.v1alpha1.Priority
-	26, // 8: aster.application.v1alpha1.PublishBlobResponse.accepted:type_name -> aster.application.v1alpha1.PublishBlobAccepted
-	27, // 9: aster.application.v1alpha1.PublishBlobResponse.checkpoint:type_name -> aster.application.v1alpha1.PublishBlobCheckpoint
-	28, // 10: aster.application.v1alpha1.PublishBlobResponse.complete:type_name -> aster.application.v1alpha1.PublishBlobReceipt
-	6,  // 11: aster.application.v1alpha1.ReadBlobResponse.priority:type_name -> aster.application.v1alpha1.Priority
-	1,  // 12: aster.application.v1alpha1.GetEventClientStatusResponse.disposition:type_name -> aster.application.v1alpha1.EventClientDisposition
-	37, // 13: aster.application.v1alpha1.ListEventSubscriptionsResponse.subscriptions:type_name -> aster.application.v1alpha1.EventSubscription
-	7,  // 14: aster.application.v1alpha1.GetStatusResponse.sync:type_name -> aster.application.v1alpha1.SyncStatus
-	44, // 15: aster.application.v1alpha1.GetStatusResponse.peers:type_name -> aster.application.v1alpha1.PeerStatus
-	2,  // 16: aster.application.v1alpha1.GetStatusResponse.configured_emission_mode:type_name -> aster.application.v1alpha1.EmissionMode
-	2,  // 17: aster.application.v1alpha1.GetStatusResponse.effective_emission_mode:type_name -> aster.application.v1alpha1.EmissionMode
-	40, // 18: aster.application.v1alpha1.GetStatusResponse.store_capacity:type_name -> aster.application.v1alpha1.StoreCapacityStatus
-	41, // 19: aster.application.v1alpha1.GetStatusResponse.publish_operation_capacity:type_name -> aster.application.v1alpha1.PublishOperationCapacityStatus
-	43, // 20: aster.application.v1alpha1.GetStatusResponse.delivery_capacity:type_name -> aster.application.v1alpha1.DeliveryCapacityStatus
-	81, // 21: aster.application.v1alpha1.GetStatusResponse.blob_capacity:type_name -> aster.application.v1alpha1.BlobCapacityStatus
-	4,  // 22: aster.application.v1alpha1.PublishOperationCapacityStatus.warning_state:type_name -> aster.application.v1alpha1.OperationCapacityWarning
-	42, // 23: aster.application.v1alpha1.PublishOperationCapacityStatus.audit:type_name -> aster.application.v1alpha1.OperationLedgerAuditStatus
-	3,  // 24: aster.application.v1alpha1.PublishOperationCapacityStatus.ledger_mode:type_name -> aster.application.v1alpha1.PublishOperationLedgerMode
-	5,  // 25: aster.application.v1alpha1.OperationLedgerAuditStatus.state:type_name -> aster.application.v1alpha1.OperationLedgerAudit
-	8,  // 26: aster.application.v1alpha1.PeerStatus.authorization:type_name -> aster.application.v1alpha1.PeerAuthorization
-	9,  // 27: aster.application.v1alpha1.PeerStatus.last_contact:type_name -> aster.application.v1alpha1.ContactStatus
-	51, // 28: aster.application.v1alpha1.PublishNumberedEventsRequest.publication:type_name -> aster.application.v1alpha1.PublishNumberedEventRequest
-	52, // 29: aster.application.v1alpha1.PublishNumberedEventsResponse.published:type_name -> aster.application.v1alpha1.PublishNumberedEventResponse
-	16, // 30: aster.application.v1alpha1.PublishNumberedEventsResponse.failure:type_name -> aster.application.v1alpha1.PublicErrorDetail
-	57, // 31: aster.application.v1alpha1.BeginEventPublicationSessionResponse.outstanding:type_name -> aster.application.v1alpha1.CommittedPublicationResult
-	6,  // 32: aster.application.v1alpha1.PublishNumberedEventRequest.priority:type_name -> aster.application.v1alpha1.Priority
-	57, // 33: aster.application.v1alpha1.PublishNumberedEventResponse.result:type_name -> aster.application.v1alpha1.CommittedPublicationResult
-	58, // 34: aster.application.v1alpha1.CommittedPublicationResult.receipt:type_name -> aster.application.v1alpha1.CommittedEventReceipt
-	10, // 35: aster.application.v1alpha1.CommittedPublicationResult.content:type_name -> aster.application.v1alpha1.CommittedContentStatus
-	11, // 36: aster.application.v1alpha1.CommittedPublicationResult.retirement_reason:type_name -> aster.application.v1alpha1.RetirementReason
-	61, // 37: aster.application.v1alpha1.QueryEventsResponse.events:type_name -> aster.application.v1alpha1.Event
-	6,  // 38: aster.application.v1alpha1.Event.priority:type_name -> aster.application.v1alpha1.Priority
-	32, // 39: aster.application.v1alpha1.CreateEventSubscriptionRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
-	32, // 40: aster.application.v1alpha1.PollEventsRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
-	68, // 41: aster.application.v1alpha1.PollEventsResponse.deliveries:type_name -> aster.application.v1alpha1.EventDelivery
-	32, // 42: aster.application.v1alpha1.StreamEventsRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
-	61, // 43: aster.application.v1alpha1.StreamEventsResponse.event:type_name -> aster.application.v1alpha1.Event
-	61, // 44: aster.application.v1alpha1.EventDelivery.event:type_name -> aster.application.v1alpha1.Event
-	32, // 45: aster.application.v1alpha1.AcknowledgeEventRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
-	32, // 46: aster.application.v1alpha1.DeleteEventSubscriptionRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
-	75, // 47: aster.application.v1alpha1.QueryEventGapsResponse.gaps:type_name -> aster.application.v1alpha1.EventGap
-	77, // 48: aster.application.v1alpha1.InspectBlobPublicationRequest.remote_progress_request:type_name -> aster.application.v1alpha1.BlobRemoteProgressRequest
-	14, // 49: aster.application.v1alpha1.BlobRemoteProgressReporter.state:type_name -> aster.application.v1alpha1.BlobRemoteProgressReporterState
-	15, // 50: aster.application.v1alpha1.BlobRemoteProgressReporter.reason:type_name -> aster.application.v1alpha1.BlobRemoteProgressReason
-	13, // 51: aster.application.v1alpha1.BlobRemoteProgressView.state:type_name -> aster.application.v1alpha1.BlobRemoteProgressState
-	15, // 52: aster.application.v1alpha1.BlobRemoteProgressView.reason:type_name -> aster.application.v1alpha1.BlobRemoteProgressReason
-	78, // 53: aster.application.v1alpha1.BlobRemoteProgressView.reporters:type_name -> aster.application.v1alpha1.BlobRemoteProgressReporter
-	12, // 54: aster.application.v1alpha1.InspectBlobPublicationResponse.phase:type_name -> aster.application.v1alpha1.BlobPublicationPhase
-	79, // 55: aster.application.v1alpha1.InspectBlobPublicationResponse.remote_progress:type_name -> aster.application.v1alpha1.BlobRemoteProgressView
-	18, // 56: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:input_type -> aster.application.v1alpha1.GetBlobInterestsRequest
-	20, // 57: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:input_type -> aster.application.v1alpha1.SetBlobInterestsRequest
-	38, // 58: aster.application.v1alpha1.AsterApplicationService.GetStatus:input_type -> aster.application.v1alpha1.GetStatusRequest
-	76, // 59: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:input_type -> aster.application.v1alpha1.InspectBlobPublicationRequest
-	47, // 60: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:input_type -> aster.application.v1alpha1.BeginEventPublicationSessionRequest
-	49, // 61: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:input_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
-	51, // 62: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:input_type -> aster.application.v1alpha1.PublishNumberedEventRequest
-	45, // 63: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:input_type -> aster.application.v1alpha1.PublishNumberedEventsRequest
-	53, // 64: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:input_type -> aster.application.v1alpha1.AbandonEventPublicationRequest
-	55, // 65: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:input_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
-	59, // 66: aster.application.v1alpha1.AsterApplicationService.QueryEvents:input_type -> aster.application.v1alpha1.QueryEventsRequest
-	62, // 67: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:input_type -> aster.application.v1alpha1.CreateEventSubscriptionRequest
-	33, // 68: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:input_type -> aster.application.v1alpha1.GetEventClientStatusRequest
-	35, // 69: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:input_type -> aster.application.v1alpha1.ListEventSubscriptionsRequest
-	64, // 70: aster.application.v1alpha1.AsterApplicationService.PollEvents:input_type -> aster.application.v1alpha1.PollEventsRequest
-	66, // 71: aster.application.v1alpha1.AsterApplicationService.StreamEvents:input_type -> aster.application.v1alpha1.StreamEventsRequest
-	69, // 72: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:input_type -> aster.application.v1alpha1.AcknowledgeEventRequest
-	71, // 73: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:input_type -> aster.application.v1alpha1.DeleteEventSubscriptionRequest
-	73, // 74: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:input_type -> aster.application.v1alpha1.QueryEventGapsRequest
-	23, // 75: aster.application.v1alpha1.AsterApplicationService.PublishBlob:input_type -> aster.application.v1alpha1.PublishBlobRequest
-	30, // 76: aster.application.v1alpha1.AsterApplicationService.ReadBlob:input_type -> aster.application.v1alpha1.ReadBlobRequest
-	19, // 77: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:output_type -> aster.application.v1alpha1.GetBlobInterestsResponse
-	21, // 78: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:output_type -> aster.application.v1alpha1.SetBlobInterestsResponse
-	39, // 79: aster.application.v1alpha1.AsterApplicationService.GetStatus:output_type -> aster.application.v1alpha1.GetStatusResponse
-	80, // 80: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:output_type -> aster.application.v1alpha1.InspectBlobPublicationResponse
-	48, // 81: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:output_type -> aster.application.v1alpha1.BeginEventPublicationSessionResponse
-	50, // 82: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:output_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
-	52, // 83: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:output_type -> aster.application.v1alpha1.PublishNumberedEventResponse
-	46, // 84: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:output_type -> aster.application.v1alpha1.PublishNumberedEventsResponse
-	54, // 85: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:output_type -> aster.application.v1alpha1.AbandonEventPublicationResponse
-	56, // 86: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:output_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
-	60, // 87: aster.application.v1alpha1.AsterApplicationService.QueryEvents:output_type -> aster.application.v1alpha1.QueryEventsResponse
-	63, // 88: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:output_type -> aster.application.v1alpha1.CreateEventSubscriptionResponse
-	34, // 89: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:output_type -> aster.application.v1alpha1.GetEventClientStatusResponse
-	36, // 90: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:output_type -> aster.application.v1alpha1.ListEventSubscriptionsResponse
-	65, // 91: aster.application.v1alpha1.AsterApplicationService.PollEvents:output_type -> aster.application.v1alpha1.PollEventsResponse
-	67, // 92: aster.application.v1alpha1.AsterApplicationService.StreamEvents:output_type -> aster.application.v1alpha1.StreamEventsResponse
-	70, // 93: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:output_type -> aster.application.v1alpha1.AcknowledgeEventResponse
-	72, // 94: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:output_type -> aster.application.v1alpha1.DeleteEventSubscriptionResponse
-	74, // 95: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:output_type -> aster.application.v1alpha1.QueryEventGapsResponse
-	29, // 96: aster.application.v1alpha1.AsterApplicationService.PublishBlob:output_type -> aster.application.v1alpha1.PublishBlobResponse
-	31, // 97: aster.application.v1alpha1.AsterApplicationService.ReadBlob:output_type -> aster.application.v1alpha1.ReadBlobResponse
-	77, // [77:98] is the sub-list for method output_type
-	56, // [56:77] is the sub-list for method input_type
-	56, // [56:56] is the sub-list for extension type_name
-	56, // [56:56] is the sub-list for extension extendee
-	0,  // [0:56] is the sub-list for field type_name
+	24, // 3: aster.application.v1alpha1.PublishScopeRekeyRequest.recipients:type_name -> aster.application.v1alpha1.ScopeRekeyRecipient
+	6,  // 4: aster.application.v1alpha1.PublishBlobMetadata.priority:type_name -> aster.application.v1alpha1.Priority
+	27, // 5: aster.application.v1alpha1.PublishBlobRequest.metadata:type_name -> aster.application.v1alpha1.PublishBlobMetadata
+	29, // 6: aster.application.v1alpha1.PublishBlobRequest.data:type_name -> aster.application.v1alpha1.PublishBlobData
+	30, // 7: aster.application.v1alpha1.PublishBlobRequest.finish:type_name -> aster.application.v1alpha1.PublishBlobFinish
+	6,  // 8: aster.application.v1alpha1.PublishBlobReceipt.priority:type_name -> aster.application.v1alpha1.Priority
+	31, // 9: aster.application.v1alpha1.PublishBlobResponse.accepted:type_name -> aster.application.v1alpha1.PublishBlobAccepted
+	32, // 10: aster.application.v1alpha1.PublishBlobResponse.checkpoint:type_name -> aster.application.v1alpha1.PublishBlobCheckpoint
+	33, // 11: aster.application.v1alpha1.PublishBlobResponse.complete:type_name -> aster.application.v1alpha1.PublishBlobReceipt
+	6,  // 12: aster.application.v1alpha1.ReadBlobResponse.priority:type_name -> aster.application.v1alpha1.Priority
+	1,  // 13: aster.application.v1alpha1.GetEventClientStatusResponse.disposition:type_name -> aster.application.v1alpha1.EventClientDisposition
+	42, // 14: aster.application.v1alpha1.ListEventSubscriptionsResponse.subscriptions:type_name -> aster.application.v1alpha1.EventSubscription
+	7,  // 15: aster.application.v1alpha1.GetStatusResponse.sync:type_name -> aster.application.v1alpha1.SyncStatus
+	49, // 16: aster.application.v1alpha1.GetStatusResponse.peers:type_name -> aster.application.v1alpha1.PeerStatus
+	2,  // 17: aster.application.v1alpha1.GetStatusResponse.configured_emission_mode:type_name -> aster.application.v1alpha1.EmissionMode
+	2,  // 18: aster.application.v1alpha1.GetStatusResponse.effective_emission_mode:type_name -> aster.application.v1alpha1.EmissionMode
+	45, // 19: aster.application.v1alpha1.GetStatusResponse.store_capacity:type_name -> aster.application.v1alpha1.StoreCapacityStatus
+	46, // 20: aster.application.v1alpha1.GetStatusResponse.publish_operation_capacity:type_name -> aster.application.v1alpha1.PublishOperationCapacityStatus
+	48, // 21: aster.application.v1alpha1.GetStatusResponse.delivery_capacity:type_name -> aster.application.v1alpha1.DeliveryCapacityStatus
+	86, // 22: aster.application.v1alpha1.GetStatusResponse.blob_capacity:type_name -> aster.application.v1alpha1.BlobCapacityStatus
+	4,  // 23: aster.application.v1alpha1.PublishOperationCapacityStatus.warning_state:type_name -> aster.application.v1alpha1.OperationCapacityWarning
+	47, // 24: aster.application.v1alpha1.PublishOperationCapacityStatus.audit:type_name -> aster.application.v1alpha1.OperationLedgerAuditStatus
+	3,  // 25: aster.application.v1alpha1.PublishOperationCapacityStatus.ledger_mode:type_name -> aster.application.v1alpha1.PublishOperationLedgerMode
+	5,  // 26: aster.application.v1alpha1.OperationLedgerAuditStatus.state:type_name -> aster.application.v1alpha1.OperationLedgerAudit
+	8,  // 27: aster.application.v1alpha1.PeerStatus.authorization:type_name -> aster.application.v1alpha1.PeerAuthorization
+	9,  // 28: aster.application.v1alpha1.PeerStatus.last_contact:type_name -> aster.application.v1alpha1.ContactStatus
+	56, // 29: aster.application.v1alpha1.PublishNumberedEventsRequest.publication:type_name -> aster.application.v1alpha1.PublishNumberedEventRequest
+	57, // 30: aster.application.v1alpha1.PublishNumberedEventsResponse.published:type_name -> aster.application.v1alpha1.PublishNumberedEventResponse
+	16, // 31: aster.application.v1alpha1.PublishNumberedEventsResponse.failure:type_name -> aster.application.v1alpha1.PublicErrorDetail
+	62, // 32: aster.application.v1alpha1.BeginEventPublicationSessionResponse.outstanding:type_name -> aster.application.v1alpha1.CommittedPublicationResult
+	6,  // 33: aster.application.v1alpha1.PublishNumberedEventRequest.priority:type_name -> aster.application.v1alpha1.Priority
+	62, // 34: aster.application.v1alpha1.PublishNumberedEventResponse.result:type_name -> aster.application.v1alpha1.CommittedPublicationResult
+	63, // 35: aster.application.v1alpha1.CommittedPublicationResult.receipt:type_name -> aster.application.v1alpha1.CommittedEventReceipt
+	10, // 36: aster.application.v1alpha1.CommittedPublicationResult.content:type_name -> aster.application.v1alpha1.CommittedContentStatus
+	11, // 37: aster.application.v1alpha1.CommittedPublicationResult.retirement_reason:type_name -> aster.application.v1alpha1.RetirementReason
+	66, // 38: aster.application.v1alpha1.QueryEventsResponse.events:type_name -> aster.application.v1alpha1.Event
+	6,  // 39: aster.application.v1alpha1.Event.priority:type_name -> aster.application.v1alpha1.Priority
+	37, // 40: aster.application.v1alpha1.CreateEventSubscriptionRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
+	37, // 41: aster.application.v1alpha1.PollEventsRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
+	73, // 42: aster.application.v1alpha1.PollEventsResponse.deliveries:type_name -> aster.application.v1alpha1.EventDelivery
+	37, // 43: aster.application.v1alpha1.StreamEventsRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
+	66, // 44: aster.application.v1alpha1.StreamEventsResponse.event:type_name -> aster.application.v1alpha1.Event
+	66, // 45: aster.application.v1alpha1.EventDelivery.event:type_name -> aster.application.v1alpha1.Event
+	37, // 46: aster.application.v1alpha1.AcknowledgeEventRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
+	37, // 47: aster.application.v1alpha1.DeleteEventSubscriptionRequest.client:type_name -> aster.application.v1alpha1.EventClientContext
+	80, // 48: aster.application.v1alpha1.QueryEventGapsResponse.gaps:type_name -> aster.application.v1alpha1.EventGap
+	82, // 49: aster.application.v1alpha1.InspectBlobPublicationRequest.remote_progress_request:type_name -> aster.application.v1alpha1.BlobRemoteProgressRequest
+	14, // 50: aster.application.v1alpha1.BlobRemoteProgressReporter.state:type_name -> aster.application.v1alpha1.BlobRemoteProgressReporterState
+	15, // 51: aster.application.v1alpha1.BlobRemoteProgressReporter.reason:type_name -> aster.application.v1alpha1.BlobRemoteProgressReason
+	13, // 52: aster.application.v1alpha1.BlobRemoteProgressView.state:type_name -> aster.application.v1alpha1.BlobRemoteProgressState
+	15, // 53: aster.application.v1alpha1.BlobRemoteProgressView.reason:type_name -> aster.application.v1alpha1.BlobRemoteProgressReason
+	83, // 54: aster.application.v1alpha1.BlobRemoteProgressView.reporters:type_name -> aster.application.v1alpha1.BlobRemoteProgressReporter
+	12, // 55: aster.application.v1alpha1.InspectBlobPublicationResponse.phase:type_name -> aster.application.v1alpha1.BlobPublicationPhase
+	84, // 56: aster.application.v1alpha1.InspectBlobPublicationResponse.remote_progress:type_name -> aster.application.v1alpha1.BlobRemoteProgressView
+	25, // 57: aster.application.v1alpha1.AsterApplicationService.PublishScopeRekey:input_type -> aster.application.v1alpha1.PublishScopeRekeyRequest
+	22, // 58: aster.application.v1alpha1.AsterApplicationService.PublishRevocation:input_type -> aster.application.v1alpha1.PublishRevocationRequest
+	18, // 59: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:input_type -> aster.application.v1alpha1.GetBlobInterestsRequest
+	20, // 60: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:input_type -> aster.application.v1alpha1.SetBlobInterestsRequest
+	43, // 61: aster.application.v1alpha1.AsterApplicationService.GetStatus:input_type -> aster.application.v1alpha1.GetStatusRequest
+	81, // 62: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:input_type -> aster.application.v1alpha1.InspectBlobPublicationRequest
+	52, // 63: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:input_type -> aster.application.v1alpha1.BeginEventPublicationSessionRequest
+	54, // 64: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:input_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
+	56, // 65: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:input_type -> aster.application.v1alpha1.PublishNumberedEventRequest
+	50, // 66: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:input_type -> aster.application.v1alpha1.PublishNumberedEventsRequest
+	58, // 67: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:input_type -> aster.application.v1alpha1.AbandonEventPublicationRequest
+	60, // 68: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:input_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
+	64, // 69: aster.application.v1alpha1.AsterApplicationService.QueryEvents:input_type -> aster.application.v1alpha1.QueryEventsRequest
+	67, // 70: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:input_type -> aster.application.v1alpha1.CreateEventSubscriptionRequest
+	38, // 71: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:input_type -> aster.application.v1alpha1.GetEventClientStatusRequest
+	40, // 72: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:input_type -> aster.application.v1alpha1.ListEventSubscriptionsRequest
+	69, // 73: aster.application.v1alpha1.AsterApplicationService.PollEvents:input_type -> aster.application.v1alpha1.PollEventsRequest
+	71, // 74: aster.application.v1alpha1.AsterApplicationService.StreamEvents:input_type -> aster.application.v1alpha1.StreamEventsRequest
+	74, // 75: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:input_type -> aster.application.v1alpha1.AcknowledgeEventRequest
+	76, // 76: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:input_type -> aster.application.v1alpha1.DeleteEventSubscriptionRequest
+	78, // 77: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:input_type -> aster.application.v1alpha1.QueryEventGapsRequest
+	28, // 78: aster.application.v1alpha1.AsterApplicationService.PublishBlob:input_type -> aster.application.v1alpha1.PublishBlobRequest
+	35, // 79: aster.application.v1alpha1.AsterApplicationService.ReadBlob:input_type -> aster.application.v1alpha1.ReadBlobRequest
+	26, // 80: aster.application.v1alpha1.AsterApplicationService.PublishScopeRekey:output_type -> aster.application.v1alpha1.PublishScopeRekeyResponse
+	23, // 81: aster.application.v1alpha1.AsterApplicationService.PublishRevocation:output_type -> aster.application.v1alpha1.PublishRevocationResponse
+	19, // 82: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:output_type -> aster.application.v1alpha1.GetBlobInterestsResponse
+	21, // 83: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:output_type -> aster.application.v1alpha1.SetBlobInterestsResponse
+	44, // 84: aster.application.v1alpha1.AsterApplicationService.GetStatus:output_type -> aster.application.v1alpha1.GetStatusResponse
+	85, // 85: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:output_type -> aster.application.v1alpha1.InspectBlobPublicationResponse
+	53, // 86: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:output_type -> aster.application.v1alpha1.BeginEventPublicationSessionResponse
+	55, // 87: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:output_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
+	57, // 88: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:output_type -> aster.application.v1alpha1.PublishNumberedEventResponse
+	51, // 89: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:output_type -> aster.application.v1alpha1.PublishNumberedEventsResponse
+	59, // 90: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:output_type -> aster.application.v1alpha1.AbandonEventPublicationResponse
+	61, // 91: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:output_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
+	65, // 92: aster.application.v1alpha1.AsterApplicationService.QueryEvents:output_type -> aster.application.v1alpha1.QueryEventsResponse
+	68, // 93: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:output_type -> aster.application.v1alpha1.CreateEventSubscriptionResponse
+	39, // 94: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:output_type -> aster.application.v1alpha1.GetEventClientStatusResponse
+	41, // 95: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:output_type -> aster.application.v1alpha1.ListEventSubscriptionsResponse
+	70, // 96: aster.application.v1alpha1.AsterApplicationService.PollEvents:output_type -> aster.application.v1alpha1.PollEventsResponse
+	72, // 97: aster.application.v1alpha1.AsterApplicationService.StreamEvents:output_type -> aster.application.v1alpha1.StreamEventsResponse
+	75, // 98: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:output_type -> aster.application.v1alpha1.AcknowledgeEventResponse
+	77, // 99: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:output_type -> aster.application.v1alpha1.DeleteEventSubscriptionResponse
+	79, // 100: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:output_type -> aster.application.v1alpha1.QueryEventGapsResponse
+	34, // 101: aster.application.v1alpha1.AsterApplicationService.PublishBlob:output_type -> aster.application.v1alpha1.PublishBlobResponse
+	36, // 102: aster.application.v1alpha1.AsterApplicationService.ReadBlob:output_type -> aster.application.v1alpha1.ReadBlobResponse
+	80, // [80:103] is the sub-list for method output_type
+	57, // [57:80] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_aster_application_v1alpha1_aster_proto_init() }
@@ -6324,41 +6691,41 @@ func file_aster_application_v1alpha1_aster_proto_init() {
 		return
 	}
 	file_aster_application_v1alpha1_aster_proto_msgTypes[0].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[6].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[7].OneofWrappers = []any{
+	file_aster_application_v1alpha1_aster_proto_msgTypes[11].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[12].OneofWrappers = []any{
 		(*PublishBlobRequest_Metadata)(nil),
 		(*PublishBlobRequest_Data)(nil),
 		(*PublishBlobRequest_Finish)(nil),
 	}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[12].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[13].OneofWrappers = []any{
+	file_aster_application_v1alpha1_aster_proto_msgTypes[17].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[18].OneofWrappers = []any{
 		(*PublishBlobResponse_Accepted)(nil),
 		(*PublishBlobResponse_Checkpoint)(nil),
 		(*PublishBlobResponse_Complete)(nil),
 	}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[15].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[17].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[18].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[30].OneofWrappers = []any{
+	file_aster_application_v1alpha1_aster_proto_msgTypes[20].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[22].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[23].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[35].OneofWrappers = []any{
 		(*PublishNumberedEventsResponse_Published)(nil),
 		(*PublishNumberedEventsResponse_Failure)(nil),
 	}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[35].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[41].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[43].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[45].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[60].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[61].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[62].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[63].OneofWrappers = []any{}
-	file_aster_application_v1alpha1_aster_proto_msgTypes[64].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[40].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[46].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[48].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[50].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[65].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[66].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[67].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[68].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[69].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aster_application_v1alpha1_aster_proto_rawDesc), len(file_aster_application_v1alpha1_aster_proto_rawDesc)),
 			NumEnums:      16,
-			NumMessages:   66,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

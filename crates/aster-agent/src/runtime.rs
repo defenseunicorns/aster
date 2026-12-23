@@ -911,6 +911,7 @@ async fn start_prepared_generation(
         credentials.generation(),
         stream_stop_receive,
         progress_handle,
+        Some(runtime.node().selected_controls()),
     ) {
         Ok(service) => service,
         Err(_) => {

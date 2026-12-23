@@ -42,6 +42,30 @@ application subscription, and the agent does not expose the separate Rust Blob
 subscription surface. Older agents reject the new fields, so rollback must
 restore the older configuration shape as well as the executable.
 
+### Live mission controls
+
+The `PublishRevocation` and `PublishScopeRekey` RPCs call existing methods on the
+running node's control handle. Both require the API token and control authority
+in the loaded mission bundle.
+`asteradm mission revoke` and `asteradm mission rekey` provide command-line clients.
+
+Revocation takes a mission principal ID and nonzero generation.
+Rekey takes a signed public recipient registry, minimum registry generation,
+scope, nonzero epoch, and recipient permissions. The complete request must fit
+within the 1 MiB limit. The node validates the registry and enforces recipient
+limits.
+
+Responses contain `transfer_id`, `sequence`, `emitted`, and `activated`.
+The node commits and applies the change before responding. Peer delivery follows
+normal mesh synchronization. Retain the request inputs for an exact retry after
+a lost response. If the node revokes itself, recovery can require the existing
+stopped-node `aster control-revoke` command.
+
+Embedded servers enable these routes with
+`BoundAgent::with_controls(node.selected_controls())`. Each customer runtime
+generation uses its own live handle. Handles from a stopped generation reject
+further requests.
+
 ### Connect client and borrowed response
 
 `view()` borrows fields from the response buffer. Keep the response alive while

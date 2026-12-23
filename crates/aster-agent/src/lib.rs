@@ -65,6 +65,7 @@ pub const MAX_STREAM_BACKOFF_MS: u32 = 60_000;
 #[cfg(feature = "server")]
 pub struct BoundAgent {
     server: server::BoundAgent,
+    controls: Option<aster_node::control_admin::SelectedControlHandle>,
 }
 
 #[cfg(feature = "server")]
@@ -78,7 +79,17 @@ impl BoundAgent {
         }
         Ok(Self {
             server: server::BoundAgent::bind(address).await?,
+            controls: None,
         })
+    }
+
+    /// Enables mission control operations for this running node generation.
+    pub fn with_controls(
+        mut self,
+        controls: aster_node::control_admin::SelectedControlHandle,
+    ) -> Self {
+        self.controls = Some(controls);
+        self
     }
 
     /// Returns the exact address selected by the operating system.
@@ -98,6 +109,7 @@ impl BoundAgent {
             aster_node::EventEmissionPolicy::Normal,
             None,
             shutdown.clone(),
+            self.controls.clone(),
         );
         self.serve_service(service, token, shutdown).await
     }
@@ -128,6 +140,7 @@ impl BoundAgent {
                 None,
                 shutdown.clone(),
                 Some(progress.handle()),
+                self.controls.clone(),
             )?;
             let result = self.serve_service(service, token, shutdown).await;
             progress.shutdown().await;
