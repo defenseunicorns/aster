@@ -14,7 +14,7 @@
 
 - The supported profile remains Ubuntu Server 24.04 with the systemd 255.4 credential interface; Debian 13/257 device runs are development compatibility checks only.
 - Provider contract is exactly `aster-systemd-credential-store/v1`; credential name is exactly `aster-provisioning.bundle`.
-- Encryption invokes `/usr/bin/systemd-creds encrypt --with-key=host --name=aster-provisioning.bundle - -`; no automatic, TPM2, alternate-provider, or plaintext-file fallback exists.
+- Encryption invokes `/usr/bin/systemd-creds encrypt --with-key=host --name=aster-provisioning.bundle - -`; no automatic, TPM2, age, alternate-provider, or plaintext-file fallback exists.
 - Provisioning plaintext is accepted only from an already-open descriptor or standard input, never arguments, environment values, or a plaintext pathname.
 - This increment implements initial install only. Mission-reference rotation, backup/recovery, revoke/rekey, and logical destruction remain later increments.
 - Every filesystem mutation is owner-only, descriptor-relative/no-follow where supported, synchronized before visibility, and represented by an intent/completion ledger transition.

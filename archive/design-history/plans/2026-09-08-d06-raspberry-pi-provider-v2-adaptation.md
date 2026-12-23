@@ -37,7 +37,7 @@ unit, package identity, and G4 evidence in later focused increments.
 - Runtime loading still requires the systemd-managed secure credential surface,
   exact mode `0400`, effective-service ownership, regular single-link type, and
   one bounded read.
-- There is no raw-bundle, plaintext-file, TPM2, alternate-provider, old
+- There is no raw-bundle, age, plaintext-file, TPM2, alternate-provider, old
   generation, or v1 fallback.
 - v1 provider references, envelopes, manifests, and ledgers fail closed under
   the v2 binary; no in-place migration is supported for an unissued candidate.
@@ -364,7 +364,7 @@ Update the body using `.github/pull_request_template.md`. It must say:
   generation-one atomic install/retry/reconciliation;
 - open: E01 role approval, rotation, backup/recovery, revoke/rekey, logical
   destruction, hardened unit, G3 package freeze, and two-node G4 evidence;
-- no plaintext-file, TPM2, alternate-provider, or v1 fallback;
+- no age, plaintext-file, TPM2, alternate-provider, or v1 fallback;
 - focused test counts and the intentionally omitted full `mise run check`.
 
 Keep the PR draft. Do not mark E01, E09, G3, G4, or requirements evidence as

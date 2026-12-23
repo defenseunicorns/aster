@@ -51,6 +51,11 @@ Debian target is not portability evidence.
 
 ## Existing mechanisms and reuse
 
+The current `aster-provisioning-age` crate remains an engineering artifact
+protector/unprotector. It does not own persistent key custody, install/load/
+destroy operations, unattended startup, backup/recovery, or an operational
+administration path. It is not a fallback for this provider.
+
 The `aster-core` provider-neutral types and contracts are retained:
 
 - `ProvisioningSecretRef`;
@@ -123,7 +128,7 @@ A root-owned provider ledger at
 - backup identity and restore disposition; and
 - durable destruction tombstones.
 
-It contains no provisioning plaintext, bearer token, or host
+It contains no provisioning plaintext, age identity, bearer token, or host
 credential key. The provider-envelope commitment is treated as sensitive
 root-only metadata and never enters logs, public receipts, or application
 status. Because the canonical bundle contains high-entropy mission key
@@ -208,7 +213,7 @@ It is invoked exactly once after configuration prechecks and before durable
 state or listeners are opened.
 
 Missing, corrupted, insecure, mismatched, retired, or destroyed material fails
-closed. There is no raw-bundle, old-generation, or second-provider
+closed. There is no raw-bundle, age, old-generation, or second-provider
 fallback.
 
 ### 3. Rotate the application bearer token
@@ -405,6 +410,13 @@ itself close E01, E09, G3, G4, or any production requirement, and no candidate
 may qualify without the required security/deployment approvals.
 
 ## Alternatives not selected
+
+### Existing age adapter plus a host identity file
+
+This would reuse an existing encrypted format but leave the decrypting identity
+in an ordinary host file and still omit the persistent SecretStore lifecycle.
+It conflicts with the accepted v0.1 exclusion and moves rather than resolves
+the custody problem.
 
 ### TPM2-backed systemd credentials
 
