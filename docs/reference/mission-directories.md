@@ -74,8 +74,7 @@ Send SIGHUP to the agent process after changing files:
 
 ```sh
 kill -HUP "$AGENT_PID"
-asterctl --token-file /run/aster/client-token mission list
-asterctl --token-file /run/aster/client-token --json mission list
+asterctl --token-file /run/aster/client-token --json status
 ```
 
 The listener and process stay in place during a mission refresh:
@@ -90,7 +89,8 @@ The listener and process stay in place during a mission refresh:
 | Multiple bundles, invalid bundle, missing or unreadable directory | Report an error; keep the current mission. Startup fails if no service is running yet. |
 
 To change missions, remove the old bundle and send SIGHUP. Wait until
-`mission list` is empty. Then add the new bundle and send SIGHUP again.
+`status --json` shows an empty `missionAuthority`. Then add the new bundle
+and send SIGHUP again.
 SIGHUP also reloads the API token. A failed token reload keeps the previous
 token. Mission errors do not prevent token reload.
 
@@ -105,11 +105,8 @@ mission. An empty directory without SIGHUP, or a missing or unreadable source,
 does not unload the mission. During normal shutdown, the agent closes Event
 streams before waiting for HTTP requests.
 
-`mission list` uses the existing authenticated `GetStatus` RPC. JSON output is
-an array of zero or one object with Base64 `mission_authority` and `identity`
-fields. It reports the loaded mission, not every file on disk. It does not
-expose bundle bytes or credentials. With no mission, other mission operations
-are unavailable. Multiple active missions are not supported yet.
+With no mission, other mission operations are unavailable. Multiple active
+missions are not supported yet.
 
 Directory mode stores each mission under
 `state.directory/missions/<mission-authority-hex>`. The existing database
