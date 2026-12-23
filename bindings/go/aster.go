@@ -49,8 +49,6 @@ const (
 )
 
 func ABIVersion() uint32             { return uint32(C.aster_abi_version()) }
-func ProtocolVersion() uint16        { return uint16(C.aster_protocol_version()) }
-func ReplicationWireVersion() uint16 { return uint16(C.aster_replication_wire_version()) }
 func DefaultSemanticVersion() uint16 { return uint16(C.aster_default_semantic_version()) }
 func HighestSupportedSemanticVersion() uint16 {
 	return uint16(C.aster_highest_supported_semantic_version())

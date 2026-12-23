@@ -806,7 +806,7 @@ mod tests {
         let access = ProvisioningAccess::member(scope, vec![1], vec![topic]).expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
         provisioner
-            .issue_control_authority(1, &[access])
+            .issue_control_authority(&[access])
             .expect("issue control authority")
             .to_bytes()
             .expect("encode authority bundle")
@@ -1208,9 +1208,9 @@ mod tests {
         let access = ProvisioningAccess::member(scope, vec![1], vec![topic]).expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x6b; 32]).expect("provisioner");
         let authority = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("issue authority");
-        let member = provisioner.issue_node(2, &[access]).expect("issue member");
+        let member = provisioner.issue_node(&[access]).expect("issue member");
         let member_identity = ReferenceEnvelopeSealer::open(member)
             .expect("open member identity")
             .identity();

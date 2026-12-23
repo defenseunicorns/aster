@@ -15,6 +15,8 @@ use aster_crypto::btle_discovery_hmac_sha256;
 const ARTIFACT_MAGIC: &[u8; 8] = b"ASTRBD02";
 const ONE_ENTRY_BYTES: usize = 109;
 const TWO_ENTRY_BYTES: usize = 145;
+/// Maximum length of one discovery credential artifact.
+pub const MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES: usize = TWO_ENTRY_BYTES;
 const MAX_LEASE_SECONDS: u64 = 7 * 24 * 60 * 60;
 const BINDING_DOMAIN: &[u8] = b"aster/ble-l2cap/discovery-key-binding/v1\0";
 const CHECKPOINT_MAGIC: &[u8; 8] = b"ASTRDC01";
@@ -2725,6 +2727,7 @@ mod tests {
         assert!(!prepared.matches_binding(SCOPE, &foreign_root).unwrap());
 
         let authority = prepared.retire_material();
+        #[cfg(target_os = "linux")]
         let pinned_root = File::open(&root).unwrap();
         #[cfg(target_os = "linux")]
         let pinned_path = {

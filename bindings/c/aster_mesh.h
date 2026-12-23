@@ -332,8 +332,6 @@ typedef struct AsterControlReceipt {
 
 /* Exported operations. See README.md for contracts and ownership. */
 uint32_t aster_abi_version(void);
-uint16_t aster_protocol_version(void);
-uint16_t aster_replication_wire_version(void);
 uint16_t aster_default_semantic_version(void);
 uint16_t aster_highest_supported_semantic_version(void);
 uint32_t aster_last_error(AsterOwnedBuffer *out);

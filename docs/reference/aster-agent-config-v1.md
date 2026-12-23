@@ -139,6 +139,11 @@ Unsigned integer fields use their JSON integer representation.
 | `mesh.blob_interests` | array of strings | `[]` | `0..=256` unique canonical exact selectors, each encoded as one `TOPIC@SCOPE`. Topic and scope use the normal canonical Aster name rules. Empty or omitted means receive no Blob network work. Descendant-scope and wildcard intent are not supported. Changing this restart-only field requires process restart. |
 | `mesh.peers` | array of strings | none | Exact manual Iroh peers. At most 256 distinct mission identities may appear across this array and an active `btle.peer`; the array may contain 256 entries when BTLE names one of them, otherwise an additional BTLE identity limits it to 255. Each peer is `CARRIER_ID@IP:PORT=MISSION_NODE_ID_HEX64`. Carrier identities must be unique and mission identities within this array must be unique; distinct peers may share a socket address. |
 | `mesh.relay` | object or `null` | omitted/`null` | At most one controlled relay. See Relay below. |
+| `blob_progress` | object | omitted | Optional receiver progress limits. Omission uses all child defaults. Unknown fields are rejected. |
+| `blob_progress.default_request_interval_ms` | integer | `1000` | `100..=60000`. The agent uses this interval when a request does not set one. |
+| `blob_progress.minimum_report_interval_ms` | integer | `1000` | `100..=60000`. A receiver does not send changed progress more often than this interval. |
+| `blob_progress.maximum_lease_ms` | integer | `86400000` | `100..=86400000`. The agent limits each progress request and report to this life. |
+| `blob_progress.maximum_active_requests` | integer | `128` | `1..=128`. The agent limits active receiver requests and local views to this count. |
 | `btle.enabled` | boolean | `true` within object | An absent object grants no BTLE authority. `{ "enabled": false }` is the only disabled form; no other BTLE field may accompany it. |
 | `btle.peer` | string | none | Exact 64-hex mission `NodeId` for the one rostered peer. It may name the same mission peer as one `mesh.peers` entry so automatic selection can choose Iroh or BTLE for that peer; the shared distinct-identity cap remains 256. |
 | `btle.deployment_scope_id` | string | none | Exactly 64 hexadecimal characters decoding to a nonzero 32-byte discovery scope. It is not a peer identity. |

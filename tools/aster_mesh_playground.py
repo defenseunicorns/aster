@@ -924,9 +924,6 @@ class NumberedPublisher:
         self.port: Optional[int] = None
         self.token_path: Optional[Path] = None
 
-    def initialize(self) -> None:
-        self._run("publication-init", local=True)
-
     def connect(self, url: str, token_path: Path) -> None:
         parsed = urlparse(url)
         if parsed.scheme != "http" or not parsed.hostname or not parsed.port:
@@ -940,14 +937,13 @@ class NumberedPublisher:
 
     def _run(
         self, action: str, options: Sequence[str] = (), payload: Optional[bytes] = None,
-        *, local: bool = False, json_response: bool = False,
+        *, json_response: bool = False,
     ) -> Any:
         command = [str(self.cli)]
-        if not local:
-            if self.host is None or self.port is None or self.token_path is None:
-                raise RpcError("numbered publisher is not connected")
-            command += ["--token-file", str(self.token_path), "--host", self.host,
-                        "--port", str(self.port), "--timeout", "10", "--json"]
+        if self.host is None or self.port is None or self.token_path is None:
+            raise RpcError("numbered publisher is not connected")
+        command += ["--token-file", str(self.token_path), "--host", self.host,
+                    "--port", str(self.port), "--timeout", "10", "--json"]
         command += [action, "--journal", str(self.journal), "--client-id", self.client_id]
         command += list(options)
         try:
@@ -1302,7 +1298,6 @@ class PlaygroundController:
                 port = int(reservation.getsockname()[1])
                 name = HELLO_NODE_NAMES[item.index] if self.hello else ""
                 publisher = self.publisher_factory(self.cli, state / "publication.redb", "aster-playground/node-%d/v1" % item.index)
-                publisher.initialize()
                 self.nodes.append(
                     NodeState(
                         item,

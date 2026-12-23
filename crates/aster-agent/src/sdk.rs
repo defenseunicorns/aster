@@ -214,7 +214,8 @@ impl<'a, T> NumberedPipelinedEventPublisher<'a, T>
 where
     T: ClientTransport,
     T::ResponseBody: Unpin,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     /// Creates a publisher. `max_disconnect_retries` bounds consecutive
     /// transport failures and consecutive sessions that expire without one
@@ -704,7 +705,8 @@ pub struct NumberedEventSdk<T> {
 impl<T> NumberedEventSdk<T>
 where
     T: ClientTransport,
-    <T::ResponseBody as connectrpc::http_body::Body>::Error: fmt::Display,
+    <T::ResponseBody as connectrpc::http_body::Body>::Error:
+        Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     /// Opens durable state without contacting the agent. Call [`Self::recover`]
     /// before allocating, publishing, abandoning, or acknowledging work.
@@ -2273,6 +2275,51 @@ mod tests {
             .expect_err("missing durable outcome must be rejected");
         session.reconnect();
         assert_eq!(session.fill_window(1)[0].logical_key, b"unchanged".to_vec());
+    }
+
+    #[cfg(all(feature = "server", feature = "sdk-test-support"))]
+    #[tokio::test(start_paused = true)]
+    async fn numbered_transport_refills_window_on_the_same_stream() {
+        let handler = connectrpc::bidi_streaming_handler_fn(
+            |_ctx, requests: connectrpc::ServiceStream<api::PublishNumberedEventsRequest>| async {
+                connectrpc::Response::stream_ok(
+                    requests.map(|request| request.map(|_| publication_outcome())),
+                )
+            },
+        );
+        let router = connectrpc::Router::new().route_bidi_stream(
+            api::ASTER_APPLICATION_SERVICE_SERVICE_NAME,
+            "PublishNumberedEvents",
+            handler,
+        );
+        let client = api::AsterApplicationServiceClient::new(
+            ServiceTransport::new(crate::event_service::configured_service(router)),
+            ClientConfig::new("http://localhost".parse().expect("URI")),
+        );
+        let stats = Arc::new(Mutex::new(PublicationPipelineTestStats::default()));
+        let mut publisher = NumberedPipelinedEventPublisher::new(&client, 0);
+        publisher.window = 4;
+        publisher.test_stats = Some(Arc::clone(&stats));
+        let requests = (0_u8..8)
+            .map(|key| api::PublishNumberedEventRequest {
+                logical_key: vec![key],
+                ..Default::default()
+            })
+            .collect();
+
+        let responses = publisher
+            .publish_all(requests, |_, _| Ok(()))
+            .await
+            .expect("refill the four-request window");
+        assert_eq!(responses.len(), 8);
+        let stats = stats.lock().expect("pipeline test stats");
+        assert_eq!(stats.stream_sessions, 1, "refill must use the same stream");
+        assert_eq!(stats.requests_sent, 8, "all eight requests use that stream");
+        assert_eq!(stats.max_in_flight, 4, "the actual network window is four");
+        assert!(
+            stats.send_batches > 1,
+            "the stream must refill after results"
+        );
     }
 
     #[cfg(feature = "server")]

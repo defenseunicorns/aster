@@ -1,0 +1,44 @@
+image:
+  reference: registry.defenseunicorns.com/aster/aster-agent-uds:0.1.0-alpha.1@sha256:c216c569b370418c2b9e371d10fd393d6dfeee5212311cefa040e58d72a568dd
+
+imagePullSecrets: []
+
+credentialsSecret: aster-agent-credentials
+policyConfigMap: aster-agent-policy
+stateClaim: aster-agent-state
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 1
+    memory: 256Mi
+
+config:
+  schema_version: 2
+  state:
+    directory: /var/lib/aster
+  application:
+    listen: 127.0.0.1:8181
+  health:
+    listen: 127.0.0.1:8182
+  mesh:
+    bind: 0.0.0.0:8183
+    sync_interval_ms: 500
+    emission_policy: normal
+    peers: []
+  credentials:
+    client_token_file: /run/secrets/aster-client-token
+    mission_activation_file: /run/secrets/aster-mission-activation
+  storage:
+    max_items: 10000
+    max_payload_bytes: 67108864
+    blob_depot:
+      max_bytes: 67108864
+      max_chunks: 4096
+      max_variants: 64
+    operations:
+      max_records: 1000000
+      max_logical_bytes: 201326592
+      emergency_reserve: 10000

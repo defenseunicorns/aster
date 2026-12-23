@@ -14,7 +14,6 @@ use std::{
 
 pub const HELP: &str =
     "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] [COMMAND [ARGS...]]
-       asterctl publication-init --journal PATH --client-id ID
        asterctl --help
 
 Introspect and control Aster nodes through a running Aster agent.
@@ -22,7 +21,6 @@ Introspect and control Aster nodes through a running Aster agent.
 COMMANDS:
   status            Display node status (default)
   publish           Publish a journaled numbered Event
-  publication-init  Create a new journal; --journal PATH --client-id ID
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
   publication-recover  Recover journaled operations
@@ -30,10 +28,8 @@ COMMANDS:
   publication-retry Retry a journaled intent; --sequence N
   publication-abandon  Explicitly consume an unadmitted sequence; --sequence N
   publication-ack   Compact an applied committed result; --sequence N
-                    Recovery/retry/abandon/ack require --journal PATH --client-id ID
-  blob-publish      Publish a file as a Blob
-  blob-read         Read a Blob to a new file
-  blob-status       Inspect or wait for a local Blob publication
+                    Recovery/retry/abandon/ack reuse the journal and client ID
+  blob              Publish, read, or inspect Blobs; see blob --help
   query             Query stored Events
   subscribe         Create an Event subscription
   subscriptions     List Event subscriptions
@@ -49,6 +45,23 @@ OPTIONS:
   -t, --token TOKEN      Aster node API token as plain text
       --token-file PATH  Read the agent API token from a file
       --help             Show this help
+
+Event client defaults:
+  A UUID v4 is saved in $XDG_DATA_HOME/aster/asterctl/client-id.
+  Journals use $XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
+  Unset XDG roots use $HOME/.local/share and $HOME/.local/state.
+  --client-id ID and --journal PATH override these defaults on Event commands.
+";
+
+pub const BLOB_HELP: &str = "Usage: asterctl [OPTIONS] blob COMMAND [ARGS...]
+
+COMMANDS:
+  publish  Publish a file as a Blob
+  read     Read a Blob to a new file
+  status   Inspect a Blob and optional receiver save progress
+
+Use blob COMMAND --help for command options.
+Global options: see asterctl --help.
 ";
 
 #[derive(Debug, PartialEq)]
@@ -70,9 +83,11 @@ pub struct Options {
 pub enum Command {
     Help,
     PublishHelp,
+    BlobHelp,
     BlobPublishHelp,
     BlobReadHelp,
     BlobStatusHelp,
+    BlobInterestsHelp,
     QueryHelp,
     SubscribeHelp,
     SubscriptionsHelp,
@@ -81,7 +96,6 @@ pub enum Command {
     Subscriptions(Options),
     Unsubscribe(Options, Vec<u8>, crate::journal::Identity),
     Publish(Options, Box<Publication>),
-    PublicationInitialize(crate::journal::Identity),
     PublicationAction(
         Options,
         crate::journal::Identity,
@@ -91,6 +105,7 @@ pub enum Command {
     BlobPublish(Options, Box<BlobPublication>),
     BlobRead(Options, BlobRead),
     BlobStatus(Options, BlobStatus),
+    BlobInterests(Options, crate::blob_interests::Action),
     Query(Options, Query),
     Subscribe(Options, Subscription),
 }
@@ -113,6 +128,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut blob_publication: Option<BlobPublication> = None;
     let mut blob_read: Option<BlobRead> = None;
     let mut blob_status: Option<BlobStatus> = None;
+    let mut blob_interests: Option<Vec<String>> = None;
     let mut query: Option<Query> = None;
     let mut subscription: Option<Subscription> = None;
     let mut positional = false;
@@ -122,6 +138,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let arg = arg.to_str().ok_or("invalid argument; see --help")?;
         if journal_action.is_some() && !arg.starts_with('-') {
             return Err("publication journal commands accept options only; see --help".into());
+        }
+        if (positional || !arg.starts_with('-'))
+            && let Some(words) = blob_interests.as_mut()
+        {
+            words.push(arg.to_owned());
+            continue;
         }
         if unsubscribe && !arg.starts_with('-') {
             if subscription_id.is_some() {
@@ -153,7 +175,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if publication.is_some() {
+                return Ok(if blob_interests.is_some() {
+                    Command::BlobInterestsHelp
+                } else if publication.is_some() {
                     Command::PublishHelp
                 } else if blob_publication.is_some() {
                     Command::BlobPublishHelp
@@ -173,8 +197,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     Command::Help
                 });
             }
-            "publication-init"
-            | "publication-show"
+            "publication-show"
             | "publication-reconstruct"
             | "publication-recover"
             | "publication-retry"
@@ -193,7 +216,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && journal_action.is_none() =>
             {
                 journal_action = Some(match name {
-                    "publication-init" => crate::journal::Action::Initialize,
                     "client-status" => crate::journal::Action::ClientStatus,
                     "publication-reconstruct" => crate::journal::Action::Reconstruct,
                     "publication-recover" => crate::journal::Action::Recover,
@@ -290,35 +312,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             {
                 publication = Some(Publication::default())
             }
-            "blob-publish"
-                if inline.is_none()
-                    && !status
-                    && publication.is_none()
-                    && blob_publication.is_none()
-                    && query.is_none()
-                    && subscription.is_none()
-                    && !subscriptions
-                    && !unsubscribe
-                    && blob_read.is_none()
-                    && blob_status.is_none() =>
-            {
-                blob_publication = Some(BlobPublication::default())
-            }
-            "blob-read"
-                if inline.is_none()
-                    && !status
-                    && publication.is_none()
-                    && blob_read.is_none()
-                    && query.is_none()
-                    && subscription.is_none()
-                    && !subscriptions
-                    && !unsubscribe
-                    && blob_publication.is_none()
-                    && blob_status.is_none() =>
-            {
-                blob_read = Some(BlobRead::default())
-            }
-            "blob-status"
+            "blob"
                 if inline.is_none()
                     && !status
                     && publication.is_none()
@@ -330,7 +324,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && !subscriptions
                     && !unsubscribe =>
             {
-                blob_status = Some(BlobStatus::default())
+                match args.next().as_deref().and_then(|arg| arg.to_str()) {
+                    Some("publish") => blob_publication = Some(BlobPublication::default()),
+                    Some("read") => blob_read = Some(BlobRead::default()),
+                    Some("status") => blob_status = Some(BlobStatus::default()),
+                    Some("interests") => blob_interests = Some(vec!["interests".into()]),
+                    Some("--help") => return Ok(Command::BlobHelp),
+                    _ => return Err("expected a Blob command; see blob --help".into()),
+                }
             }
             "query"
                 if inline.is_none()
@@ -447,8 +448,41 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     .expect("Blob publish command")
                     .set_file(value.into())?;
             }
-            "--topic" | "--scope" | "--priority" | "--media-type" | "--schema-id" | "--ttl-ms"
-            | "--operation-key" | "--progress"
+            "--wait" if blob_publication.is_some() => {
+                if inline.is_some() {
+                    return Err("--wait does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--wait must not be repeated".into());
+                }
+                blob_publication
+                    .as_mut()
+                    .expect("Blob publish command")
+                    .set_wait();
+            }
+            "--remote-progress" if blob_publication.is_some() => {
+                if inline.is_some() {
+                    return Err("--remote-progress does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--remote-progress must not be repeated".into());
+                }
+                blob_publication
+                    .as_mut()
+                    .expect("Blob publish command")
+                    .set_remote_progress();
+            }
+            "--topic"
+            | "--scope"
+            | "--priority"
+            | "--media-type"
+            | "--schema-id"
+            | "--ttl-ms"
+            | "--operation-key"
+            | "--progress"
+            | "--remote-progress-interval"
+            | "--remote-progress-ttl-ms"
+            | "--remote-progress-timeout"
                 if blob_publication.is_some() =>
             {
                 if !command_options.insert(name.to_owned()) {
@@ -492,7 +526,27 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     .expect("Blob status command")
                     .set_wait();
             }
-            "--publication-id" | "--topic" | "--scope" | "--poll-ms" if blob_status.is_some() => {
+            "--remote-progress" if blob_status.is_some() => {
+                if inline.is_some() {
+                    return Err("--remote-progress does not take a value".into());
+                }
+                if !command_options.insert(name.to_owned()) {
+                    return Err("--remote-progress must not be repeated".into());
+                }
+                blob_status
+                    .as_mut()
+                    .expect("Blob status command")
+                    .set_remote_progress();
+            }
+            "--publication-id"
+            | "--topic"
+            | "--scope"
+            | "--poll-ms"
+            | "--remote-progress-interval"
+            | "--remote-progress-ttl-ms"
+            | "--remote-progress-timeout"
+                if blob_status.is_some() =>
+            {
                 if !command_options.insert(name.to_owned()) {
                     return Err(format!("{name} must not be repeated"));
                 }
@@ -561,8 +615,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         journal_identity.validate()?;
         if matches!(
             action,
-            crate::journal::Action::Initialize
-                | crate::journal::Action::Reconstruct
+            crate::journal::Action::Reconstruct
                 | crate::journal::Action::Recover
                 | crate::journal::Action::ClientStatus
         ) {
@@ -572,10 +625,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         } else if sequence.is_none() {
             return Err("--sequence is required".into());
         }
-        if action == crate::journal::Action::Initialize {
-            return Ok(Command::PublicationInitialize(journal_identity));
-        }
     }
+    let blob_interests = blob_interests
+        .map(crate::blob_interests::parse)
+        .transpose()?;
     let options = Options {
         host,
         port,
@@ -583,7 +636,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         json,
         token: token.ok_or("specify --token or --token-file; see --help")?,
     };
-    Ok(if let Some(action) = journal_action {
+    Ok(if let Some(action) = blob_interests {
+        Command::BlobInterests(options, action)
+    } else if let Some(action) = journal_action {
         Command::PublicationAction(options, journal_identity, action, sequence)
     } else if let Some(publication) = publication {
         Command::Publish(options, Box::new(publication))
@@ -682,7 +737,8 @@ mod tests {
     fn blob_transfer_gets_a_long_bounded_default_but_honors_explicit_timeout() {
         let parse_publish = |timeout: Option<&str>| {
             let mut args = vec![
-                "blob-publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -712,7 +768,8 @@ mod tests {
             (Some("never"), crate::progress::ProgressMode::Never),
         ] {
             let mut args = vec![
-                "blob-publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -730,7 +787,8 @@ mod tests {
         for value in ["", "sometimes", "ALWAYS"] {
             assert!(
                 arguments(&[
-                    "blob-read",
+                    "blob",
+                    "read",
                     "--id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     "--topic=x",
                     "--scope=x",
@@ -913,11 +971,12 @@ mod tests {
 
     #[test]
     fn rejects_blob_command_followed_by_publication_journal_command() {
-        for command in ["blob-publish", "blob-read"] {
+        for command in ["publish", "read"] {
             assert!(
                 arguments(&[
+                    "blob",
                     command,
-                    "publication-init",
+                    "publication-recover",
                     "--journal=/tmp/asterctl-unit-journal",
                     "--client-id=test",
                 ])
@@ -931,8 +990,10 @@ mod tests {
     fn rejects_repeated_blob_commands() {
         assert!(
             arguments(&[
-                "blob-publish",
-                "blob-publish",
+                "blob",
+                "publish",
+                "blob",
+                "publish",
                 "--file=/tmp/blob",
                 "--topic=x",
                 "--scope=x",
@@ -942,8 +1003,10 @@ mod tests {
         );
         assert!(
             arguments(&[
-                "blob-read",
-                "blob-read",
+                "blob",
+                "read",
+                "blob",
+                "read",
                 "--id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "--topic=x",
                 "--scope=x",
@@ -956,7 +1019,8 @@ mod tests {
     #[test]
     fn blob_status_requires_exact_selector() {
         let valid = [
-            "blob-status",
+            "blob",
+            "status",
             "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "--topic=imagery.maps",
             "--scope=mission/team/alpha",
@@ -973,7 +1037,8 @@ mod tests {
         }
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AA==",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -982,7 +1047,8 @@ mod tests {
         );
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -996,7 +1062,8 @@ mod tests {
         for poll_ms in ["100", "60000"] {
             assert!(
                 arguments(&[
-                    "blob-status",
+                    "blob",
+                    "status",
                     "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "--topic=imagery.maps",
                     "--scope=mission/team/alpha",
@@ -1010,7 +1077,8 @@ mod tests {
         for poll_ms in ["0", "99", "60001", "invalid"] {
             assert!(
                 arguments(&[
-                    "blob-status",
+                    "blob",
+                    "status",
                     "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                     "--topic=imagery.maps",
                     "--scope=mission/team/alpha",
@@ -1024,7 +1092,8 @@ mod tests {
         }
         assert!(
             arguments(&[
-                "blob-status",
+                "blob",
+                "status",
                 "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
                 "--topic=imagery.maps",
                 "--scope=mission/team/alpha",
@@ -1037,7 +1106,8 @@ mod tests {
     #[test]
     fn blob_status_poll_defaults_to_1000() {
         let Command::BlobStatus(_, status) = arguments(&[
-            "blob-status",
+            "blob",
+            "status",
             "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
             "--topic=imagery.maps",
             "--scope=mission/team/alpha",
@@ -1046,8 +1116,74 @@ mod tests {
         .unwrap() else {
             panic!("Blob status command")
         };
-        let (_, wait, poll) = status.into_parts();
+        let (_, wait, poll, remote_timeout) = status.into_parts();
         assert!(wait);
         assert_eq!(poll, Duration::from_millis(1_000));
+        assert_eq!(remote_timeout, None);
+    }
+
+    #[test]
+    fn blob_status_accepts_the_remote_progress_controls() {
+        let Command::BlobStatus(_, status) = arguments(&[
+            "blob",
+            "status",
+            "--publication-id=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "--topic=imagery.maps",
+            "--scope=mission/team/alpha",
+            "--remote-progress",
+            "--remote-progress-interval=1",
+            "--remote-progress-ttl-ms=5000",
+            "--remote-progress-timeout=2",
+        ])
+        .unwrap() else {
+            panic!("Blob status command")
+        };
+        let (request, wait, poll, remote_timeout) = status.into_parts();
+        let remote = request
+            .remote_progress_request
+            .as_option()
+            .expect("remote request");
+        assert_eq!(remote.interval_ms, 1_000);
+        assert_eq!(remote.ttl_ms, Some(5_000));
+        assert!(!wait);
+        assert_eq!(poll, Duration::from_secs(1));
+        assert_eq!(remote_timeout, Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn blob_publish_accepts_only_valid_remote_progress_controls() {
+        let base = [
+            "blob",
+            "publish",
+            "--file=/tmp/blob",
+            "--topic=imagery.maps",
+            "--scope=mission/team/alpha",
+            "--operation-key=test",
+        ];
+        let mut valid = base.to_vec();
+        valid.extend([
+            "--remote-progress",
+            "--remote-progress-interval=1",
+            "--remote-progress-ttl-ms=5000",
+            "--remote-progress-timeout=2",
+            "--progress=never",
+        ]);
+        assert!(matches!(arguments(&valid), Ok(Command::BlobPublish(_, _))));
+
+        for invalid in [
+            vec!["--remote-progress-interval=1"],
+            vec!["--remote-progress"],
+            vec!["--wait"],
+            vec![
+                "--remote-progress",
+                "--remote-progress-ttl-ms=5000",
+                "--wait",
+                "--remote-progress-timeout=2",
+            ],
+        ] {
+            let mut args = base.to_vec();
+            args.extend(invalid);
+            assert!(arguments(&args).is_err(), "invalid arguments were accepted");
+        }
     }
 }

@@ -588,7 +588,7 @@ mod tests {
         UnprotectedReferenceMission::persist(
             &bundle,
             provisioner
-                .issue_node(1, &[access])
+                .issue_node(&[access])
                 .unwrap()
                 .to_bytes()
                 .unwrap(),

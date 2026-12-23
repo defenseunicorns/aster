@@ -531,7 +531,7 @@ def _event_exec(docker: str, node: str, action: str, plan: dict[str, object], ev
         "--scope",
         "demo/playground",
     ]
-    if action in ("publication-init", "subscribe", "publish"):
+    if action in ("subscribe", "publish"):
         argv.extend(["--journal", journal[0], "--client-id", journal[1]])
     if action == "subscribe":
         argv.extend(["--operation-key", "path-delivery-subscription"])
@@ -640,7 +640,6 @@ def execute_direct(raw: bytes, *, docker: Path, ip: Path, run: Callable = _run_c
                 raise ExecutionError("capability-mismatch")
         receiver_journal = ("/clab/state/subscription.redb", "path-delivery-receiver")
         stage = "subscribe"
-        run(_event_exec(exe, nodes["node-b"], "publication-init", plan, journal=receiver_journal), 30)
         run(_event_exec(exe, nodes["node-b"], "subscribe", plan, journal=receiver_journal), 30)
         stage = "netem"
         observed = _strict_json(transient("wan-setup", ["--network", "container:" + wan],
@@ -655,7 +654,6 @@ def execute_direct(raw: bytes, *, docker: Path, ip: Path, run: Callable = _run_c
                 or len({row.get("interface") for row in observed}) != 2):
             raise ExecutionError("netem-readback")
         stage = "publish"
-        run(_event_exec(exe, nodes["node-a"], "publication-init", plan), 30)
         event_id = _canonical_event_id(run(_event_exec(exe, nodes["node-a"], "publish", plan), 30))
         stage = "event-oracle"
         event = _strict_json(run(_event_exec(exe, nodes["node-b"], "wait", plan, event_id), 60), "event")

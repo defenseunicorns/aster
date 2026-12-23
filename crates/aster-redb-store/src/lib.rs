@@ -48,6 +48,7 @@
 #![forbid(unsafe_code)]
 
 mod blob;
+mod blob_receive_interests;
 mod blob_subscription;
 mod bridge_event;
 mod custody;
@@ -58,6 +59,7 @@ mod record_subscription;
 mod state_subscription;
 
 pub use blob::*;
+pub use blob_receive_interests::*;
 pub use blob_subscription::*;
 pub use bridge_event::*;
 pub use custody::*;
@@ -2691,30 +2693,32 @@ pub struct EventQueryFilter {
     pub scope: Option<Scope>,
     /// Exact source-authenticated logical key, or every key when absent.
     pub logical_key: Option<Vec<u8>>,
+    /// Maximum source-authenticated content length, or any length when absent.
+    pub maximum_content_bytes: Option<u64>,
     /// Includes descendants of `scope`; ignored when `scope` is absent.
     pub include_descendant_scopes: bool,
 }
 
 impl EventQueryFilter {
-    fn matches(&self, event: &StoredEvent) -> bool {
+    fn matches(&self, header: &EnvelopeHeader) -> bool {
         if self
             .publisher
-            .is_some_and(|publisher| event.header.stamp.dot.publisher != publisher)
+            .is_some_and(|publisher| header.stamp.dot.publisher != publisher)
         {
             return false;
         }
         if self
             .topic
             .as_ref()
-            .is_some_and(|topic| event.header.topic != *topic)
+            .is_some_and(|topic| header.topic != *topic)
         {
             return false;
         }
         if let Some(scope) = &self.scope {
             let matches = if self.include_descendant_scopes {
-                scope.contains(&event.header.scope)
+                scope.contains(&header.scope)
             } else {
-                event.header.scope == *scope
+                header.scope == *scope
             };
             if !matches {
                 return false;
@@ -2723,7 +2727,13 @@ impl EventQueryFilter {
         if self
             .logical_key
             .as_ref()
-            .is_some_and(|logical_key| event.header.logical_key != *logical_key)
+            .is_some_and(|logical_key| header.logical_key != *logical_key)
+        {
+            return false;
+        }
+        if self
+            .maximum_content_bytes
+            .is_some_and(|maximum| header.content_len > maximum)
         {
             return false;
         }
@@ -2736,6 +2746,8 @@ impl EventQueryFilter {
 pub struct EventCandidatePage {
     /// Matching accepted Events in durable acceptance order.
     pub events: Vec<StoredEvent>,
+    /// Exclusive upper bound for the accepted Event set in this read.
+    pub acceptance_frontier: u64,
     /// Last acceptance marker examined, or the input marker when no row was examined.
     pub scanned_through: u64,
     /// Whether an accepted row exists after `scanned_through`, independent of matches.
@@ -3547,6 +3559,8 @@ impl SecurityProfilePolicyBinding {
 /// Failures from the durable accepted-item authority.
 #[derive(Debug)]
 pub enum StoreError {
+    /// A local Blob receive-interest snapshot is invalid or corrupt.
+    BlobReceiveInterests(&'static str),
     /// The storage engine rejected an operation.
     Backend(redb::Error),
     /// Blob publication metadata, policy, or physical-depot failure.
@@ -4585,6 +4599,9 @@ impl fmt::Display for StoreError {
                 formatter,
                 "mutable-transfer cursor row count {current} is at limit {limit}"
             ),
+            Self::BlobReceiveInterests(reason) => {
+                write!(formatter, "invalid Blob receive interests: {reason}")
+            }
             Self::MutableTransferCursorInvariant(reason) => write!(
                 formatter,
                 "durable mutable-transfer cursor invariant failed: {reason}"
@@ -5330,6 +5347,14 @@ pub struct Store {
     live: AtomicBool,
     blob_depot_lock: std::sync::RwLock<()>,
     blob_completion_authority: std::sync::Arc<()>,
+    blob_upload_publication_keys:
+        std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
+    blob_operation_publication_keys:
+        std::sync::Mutex<Option<std::collections::BTreeMap<[u8; 32], Vec<u8>>>>,
+    #[cfg(test)]
+    blob_upload_publication_scans: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    blob_operation_publication_scans: std::sync::atomic::AtomicU64,
     blob_depot_owner_token: [u8; 32],
     blob_depot_owner_binding: [u8; 32],
     #[cfg(test)]
@@ -6713,6 +6738,12 @@ impl Store {
             live: AtomicBool::new(true),
             blob_depot_lock: std::sync::RwLock::new(()),
             blob_completion_authority: std::sync::Arc::new(()),
+            blob_upload_publication_keys: std::sync::Mutex::new(None),
+            blob_operation_publication_keys: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            blob_upload_publication_scans: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            blob_operation_publication_scans: std::sync::atomic::AtomicU64::new(0),
             blob_depot_owner_token,
             blob_depot_owner_binding,
             #[cfg(test)]
@@ -7084,6 +7115,12 @@ impl Store {
             live: _,
             blob_depot_lock: _,
             blob_completion_authority: _,
+            blob_upload_publication_keys: _,
+            blob_operation_publication_keys: _,
+            #[cfg(test)]
+                blob_upload_publication_scans: _,
+            #[cfg(test)]
+                blob_operation_publication_scans: _,
             blob_depot_owner_token: _,
             blob_depot_owner_binding: _,
             #[cfg(test)]
@@ -11316,8 +11353,8 @@ impl Store {
     /// Returns one bounded acceptance-ordered page of matching Event candidates.
     ///
     /// At most `scan_limit` accepted rows after `after_acceptance_marker` are
-    /// examined, even when the filter matches none of them. `scanned_through`
-    /// therefore advances by examined rows rather than returned rows, and
+    /// examined. `scanned_through` advances by examined rows rather than
+    /// returned rows, and
     /// `has_more` reports continuation independently of match count, within the
     /// exclusive `before_acceptance_marker` bound when present. Empty intervals
     /// leave `scanned_through` at the lower bound and have no continuation.
@@ -11350,6 +11387,9 @@ impl Store {
             .get(LAST_SEMANTIC_ACCEPTANCE_MARKER)?
             .map_or(0, |value| value.value());
         let mut page = EventCandidatePage {
+            acceptance_frontier: last_acceptance_marker
+                .checked_add(1)
+                .ok_or(StoreError::AcceptanceMarkerExhausted)?,
             scanned_through: after_acceptance_marker,
             ..EventCandidatePage::default()
         };
@@ -11378,22 +11418,24 @@ impl Store {
             if !custody::sender_row_live_read(&read, CustodyObjectKey::event(transfer_id))? {
                 continue;
             }
-            let Some(event) = load_event_from_read(&read, transfer_id)? else {
+            let Some(metadata) = load_event_metadata_from_read(&read, transfer_id)? else {
                 if custody::retired_event_read(&read, transfer_id)?.is_none() {
                     return Err(StoreError::SemanticInvariant(
-                        "Event acceptance-order index points to missing non-retired bytes",
+                        "Event acceptance-order index points to missing non-retired metadata",
                     ));
                 }
                 continue;
             };
+            if !filter.matches(&metadata.header) {
+                continue;
+            }
+            let event = load_event_from_metadata_read(&read, transfer_id, metadata)?;
             if event.acceptance_marker != marker {
                 return Err(StoreError::SemanticInvariant(
                     "Event acceptance-order index differs from its forward marker",
                 ));
             }
-            if filter.matches(&event) {
-                page.events.push(event);
-            }
+            page.events.push(event);
         }
         if visited < scan_limit && page.scanned_through < last_acceptance_marker {
             return Err(StoreError::SemanticInvariant(
@@ -15614,6 +15656,15 @@ fn decode_stored_event(
     acceptance_marker: u64,
 ) -> Result<StoredEvent, StoreError> {
     let metadata = decode_event_metadata(encoded)?;
+    stored_event_from_metadata(transfer_id, metadata, sealed, acceptance_marker)
+}
+
+fn stored_event_from_metadata(
+    transfer_id: EventTransferId,
+    metadata: EventMetadata,
+    sealed: Vec<u8>,
+    acceptance_marker: u64,
+) -> Result<StoredEvent, StoreError> {
     if metadata.transfer_id != transfer_id {
         return Err(StoreError::SemanticInvariant(
             "Event metadata transfer identity differs from its table key",
@@ -15634,10 +15685,10 @@ fn decode_stored_event(
     })
 }
 
-fn load_event_from_read(
+fn load_event_metadata_from_read(
     read: &redb::ReadTransaction,
     transfer_id: EventTransferId,
-) -> Result<Option<StoredEvent>, StoreError> {
+) -> Result<Option<EventMetadata>, StoreError> {
     let encoded = read
         .open_table(EVENTS)?
         .get(transfer_id.as_bytes().as_slice())?
@@ -15648,6 +15699,20 @@ fn load_event_from_read(
     if custody::retired_event_read(read, transfer_id)?.is_some() {
         return Ok(None);
     }
+    let metadata = decode_event_metadata(&encoded)?;
+    if metadata.transfer_id != transfer_id {
+        return Err(StoreError::SemanticInvariant(
+            "Event metadata transfer identity differs from its table key",
+        ));
+    }
+    Ok(Some(metadata))
+}
+
+fn load_event_from_metadata_read(
+    read: &redb::ReadTransaction,
+    transfer_id: EventTransferId,
+    metadata: EventMetadata,
+) -> Result<StoredEvent, StoreError> {
     let sealed = read
         .open_table(EVENT_BYTES)?
         .get(transfer_id.as_bytes().as_slice())?
@@ -15662,7 +15727,17 @@ fn load_event_from_read(
         .ok_or(StoreError::SemanticInvariant(
             "Event metadata is missing its acceptance marker",
         ))?;
-    decode_stored_event(transfer_id, &encoded, sealed, marker).map(Some)
+    stored_event_from_metadata(transfer_id, metadata, sealed, marker)
+}
+
+fn load_event_from_read(
+    read: &redb::ReadTransaction,
+    transfer_id: EventTransferId,
+) -> Result<Option<StoredEvent>, StoreError> {
+    let Some(metadata) = load_event_metadata_from_read(read, transfer_id)? else {
+        return Ok(None);
+    };
+    load_event_from_metadata_read(read, transfer_id, metadata).map(Some)
 }
 
 fn load_state_from_write(
@@ -25246,6 +25321,7 @@ fn parse_id(table: &'static str, bytes: &[u8]) -> Result<ItemId, StoreError> {
 
 #[cfg(test)]
 mod tests {
+    mod blob_receive_interests;
     mod event_client_ownership;
     mod event_operation_audit;
     mod event_operation_migration;
@@ -25548,19 +25624,19 @@ mod tests {
         let member = ProvisioningAccess::member(state_scope(), vec![1, 2], vec![state_topic()])
             .expect("State member access");
         let authority_signer = provisioner
-            .issue_control_authority(99, std::slice::from_ref(&member))
+            .issue_control_authority(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("State control authority");
         let first = provisioner
-            .issue_node(1, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("first State publisher");
         let second = provisioner
-            .issue_node(2, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second State publisher");
         let reader = provisioner
-            .issue_node(3, &[member])
+            .issue_node(&[member])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("State reader");
         let authority = first.mission_authority_id();
@@ -25583,15 +25659,15 @@ mod tests {
         .expect("member access");
         let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let publisher = provisioner
-            .issue_node(1, std::slice::from_ref(&member))
+            .issue_node(std::slice::from_ref(&member))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let reader = provisioner
-            .issue_node(2, &[member])
+            .issue_node(&[member])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(3, &[relay])
+            .issue_node(&[relay])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         let authority = publisher.mission_authority_id();
@@ -25612,15 +25688,15 @@ mod tests {
             .expect("child member access");
         let relay = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let publisher = provisioner
-            .issue_node(1, &[parent.clone(), child.clone()])
+            .issue_node(&[parent.clone(), child.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let reader = provisioner
-            .issue_node(2, &[parent, child])
+            .issue_node(&[parent, child])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(3, &[relay])
+            .issue_node(&[relay])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         let authority = publisher.mission_authority_id();
@@ -25645,10 +25721,10 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("control test access");
         let authority_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("control authority bundle");
         let verifier_bundle = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .expect("control verifier bundle");
         let registry = provisioner.export_rekey_registry().expect("rekey registry");
         let verifier_bundle_bytes = verifier_bundle.to_bytes().expect("persist verifier bundle");
@@ -30072,6 +30148,7 @@ mod tests {
                     topic: Some(event_topic()),
                     scope: Some(event_scope()),
                     logical_key: Some(b"alpha".to_vec()),
+                    maximum_content_bytes: None,
                     include_descendant_scopes: true,
                 },
                 0,
@@ -30268,6 +30345,80 @@ mod tests {
             store.query_event_candidates_with_policy(&policy, &filter, 0, Some(0), 0),
             Err(StoreError::EventPageLimitExceeded { .. })
         ));
+    }
+
+    #[test]
+    fn event_candidate_query_checks_content_length_before_loading_bytes() {
+        let file = TestFile::new("event-candidate-query-content-bound");
+        let mut services = event_services(0x45);
+        let store = Store::open_for_mission(&file.0, services.authority).unwrap();
+        let publisher = services.publisher.identity();
+        let small_payload = [1u8];
+        let small = accept_event(
+            &store,
+            &mut services,
+            event_header(
+                publisher,
+                1,
+                1,
+                VersionVector::default(),
+                b"small",
+                &small_payload,
+                None,
+            ),
+            &small_payload,
+        );
+        let large_payload = [2u8; 32];
+        let large = accept_event(
+            &store,
+            &mut services,
+            event_header(
+                publisher,
+                2,
+                2,
+                VersionVector::default(),
+                b"large",
+                &large_payload,
+                None,
+            ),
+            &large_payload,
+        );
+        let policy = store.control_policy_snapshot().unwrap();
+
+        let write = store.database.begin_write().unwrap();
+        write
+            .open_table(EVENT_BYTES)
+            .unwrap()
+            .remove(large.transfer_id.as_bytes().as_slice())
+            .unwrap();
+        write.commit().unwrap();
+
+        let page = store
+            .query_event_candidates_with_policy(
+                &policy,
+                &EventQueryFilter {
+                    maximum_content_bytes: Some(1),
+                    ..EventQueryFilter::default()
+                },
+                0,
+                None,
+                2,
+            )
+            .expect("oversize content must be excluded before its bytes are loaded");
+        assert_eq!(page.events, vec![small]);
+        assert_eq!(page.scanned_through, 2);
+        assert!(!page.has_more);
+        assert!(
+            store
+                .query_event_candidates_with_policy(
+                    &policy,
+                    &EventQueryFilter::default(),
+                    0,
+                    None,
+                    2,
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -33054,12 +33205,12 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("access");
         let old_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("old signer");
         let recovery_bundle = provisioner
-            .issue_control_authority(2, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("recovery signer");
-        let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+        let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
         let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old signer service");
         let mut recovery =
             ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery service");
@@ -34466,17 +34617,17 @@ mod tests {
             .expect("member access");
         let relay_access = ProvisioningAccess::relay(event_scope(), vec![1]).expect("relay access");
         let authority_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&member_access))
+            .issue_control_authority(std::slice::from_ref(&member_access))
             .expect("authority bundle");
         let verifier_bundle = provisioner
-            .issue_node(2, std::slice::from_ref(&member_access))
+            .issue_node(std::slice::from_ref(&member_access))
             .expect("verifier bundle");
         let mut authority =
             ReferenceEnvelopeSealer::open(authority_bundle).expect("authority sealer");
         let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier sealer");
-        for serial in 3..=MAX_CONTROL_INTENT_RECIPIENTS as u64 {
+        for _ in 3..=MAX_CONTROL_INTENT_RECIPIENTS {
             let relay_bundle = provisioner
-                .issue_node(serial, std::slice::from_ref(&relay_access))
+                .issue_node(std::slice::from_ref(&relay_access))
                 .expect("relay recipient");
             drop(relay_bundle);
         }
@@ -35197,12 +35348,12 @@ mod tests {
         let access = ProvisioningAccess::member(event_scope(), vec![1], vec![event_topic()])
             .expect("access");
         let old_bundle = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("old signer");
         let recovery_bundle = provisioner
-            .issue_control_authority(2, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .expect("recovery signer");
-        let verifier_bundle = provisioner.issue_node(3, &[access]).expect("verifier");
+        let verifier_bundle = provisioner.issue_node(&[access]).expect("verifier");
         let mut old = ReferenceEnvelopeSealer::open(old_bundle).expect("old");
         let mut recovery = ReferenceEnvelopeSealer::open(recovery_bundle).expect("recovery");
         let mut verifier = ReferenceEnvelopeSealer::open(verifier_bundle).expect("verifier");

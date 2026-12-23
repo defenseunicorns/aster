@@ -862,6 +862,14 @@ mod tests {
         }
 
         assert_unary_rejected!(
+            client.get_blob_interests(api::GetBlobInterestsRequest::default()),
+            "GetBlobInterests"
+        );
+        assert_unary_rejected!(
+            client.set_blob_interests(api::SetBlobInterestsRequest::default()),
+            "SetBlobInterests"
+        );
+        assert_unary_rejected!(
             client.get_status(api::GetStatusRequest::default()),
             "GetStatus"
         );

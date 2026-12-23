@@ -607,54 +607,41 @@ fn lost_publication_receipt_is_recovered_and_acknowledged_across_cli_processes()
 }
 
 #[test]
-fn journal_initialization_and_missing_or_corrupt_state_fail_closed_before_rpc() {
+fn invalid_journals_and_missing_recovery_state_fail_closed_before_rpc() {
     let journal = support::Journal::new();
-    std::fs::remove_file(&journal.path).unwrap();
-    let initialize = || {
-        Command::new(env!("CARGO_BIN_EXE_asterctl"))
-            .arg("publication-init")
-            .arg("--journal")
-            .arg(&journal.path)
-            .args(["--client-id", "asterctl-test"])
-            .output()
-            .unwrap()
-    };
-    assert!(
-        initialize().status.success(),
-        "local initialization requires no token"
-    );
-    let original = std::fs::read(&journal.path).unwrap();
-    assert_eq!(initialize().status.code(), Some(1));
-    assert_eq!(
-        std::fs::read(&journal.path).unwrap(),
-        original,
-        "initialization must not overwrite established state"
-    );
-
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let missing = support::Journal {
-        path: journal.path.with_extension("missing"),
-    };
+    let port = listener.local_addr().unwrap().port();
     let args = ["publish", "--topic=x", "--scope=x"];
-    let output = run_with_journal(listener.local_addr().unwrap().port(), &args, None, &missing);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        !missing.path.exists(),
-        "opening must not recreate a missing journal"
-    );
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
 
-    std::fs::write(&journal.path, b"corrupt publication state").unwrap();
-    let output = run_with_journal(listener.local_addr().unwrap().port(), &args, None, &journal);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        std::fs::read(&journal.path).unwrap(),
-        b"corrupt publication state"
-    );
+    // A valid journal for another client must not be replaced or reach RPC.
+    std::fs::remove_file(&journal.path).unwrap();
+    aster_agent::sdk::PublicationJournal::initialize(&journal.path, b"another-client").unwrap();
     assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        !run_with_journal(port, &args, None, &journal)
+            .status
+            .success()
     );
+    drop(aster_agent::sdk::PublicationJournal::open(&journal.path, b"another-client").unwrap());
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+
+    for bytes in [b"".as_slice(), b"corrupt publication state"] {
+        std::fs::write(&journal.path, bytes).unwrap();
+        assert!(
+            !run_with_journal(port, &args, None, &journal)
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(&journal.path).unwrap(), bytes);
+        assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    }
+
+    std::fs::remove_file(&journal.path).unwrap();
+    assert!(
+        !run_with_journal(port, &["publication-recover"], None, &journal)
+            .status
+            .success()
+    );
+    assert!(!journal.path.exists());
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
 }

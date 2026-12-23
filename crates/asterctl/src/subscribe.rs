@@ -1,14 +1,13 @@
 use crate::{api, operation_key, validation};
 
 pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] subscribe
-                --journal PATH --client-id ID
                 --scope SCOPE --operation-key KEY|auto [SUBSCRIBE-OPTIONS] TOPIC
 
 Create a persistent Event subscription and print its ID.
 
 SUBSCRIBE OPTIONS:
-      --journal PATH            Required existing durable client journal
-      --client-id ID            Required stable owning client identity
+      --journal PATH            Override the default client journal
+      --client-id ID            Override the saved UUID; UTF-8, 1–64 bytes
       --scope SCOPE             Required Event scope; append '/*' to include all sub-scopes
       --operation-key KEY|auto  Required UTF-8 key, 1–256 bytes; auto generates a key
       --help                    Show this help
