@@ -114,7 +114,7 @@ The exact handoff path and ownership setup,
 service UID, hardened unit/control values, readiness check, native package
 integration, protected authority issuance, cross-host recovery,
 snapshot rollback, physical erasure, production, and general-platform support
-remain open. There is no age, plaintext-file, TPM2, or alternate-provider
+remain open. There is no plaintext-file, TPM2, or alternate-provider
 fallback.
 
 Run the focused provider checks with:

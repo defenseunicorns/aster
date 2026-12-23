@@ -225,7 +225,6 @@ reported two unmaintained warnings.
 | RUSTSEC-2026-0118, `hickory-proto` 0.25.2 | present; raw audit fails | libp2p provider mDNS only | Cargo's package/advisory match is active. Its described DNSSEC validation path is not feature-reachable because no DNSSEC feature is enabled, but the normal policy still fails and grants no waiver. |
 | RUSTSEC-2026-0119, `hickory-proto` 0.25.2 | present; raw audit fails | libp2p provider mDNS only | Message encoding is in the active mDNS package; blocks this profile. Upgrade requires a published compatible libp2p mDNS graph using Hickory 0.26.1 or later. |
 | RUSTSEC-2024-0436, `paste` 1.0.15 | present; unmaintained | both libp2p profiles through TCP → `if-watch`; both Iroh profiles through `netwatch` | No provider exception exists; production selection is blocked pending removal, replacement, or an explicit bounded disposition. |
-| RUSTSEC-2026-0173, `proc-macro-error2` 2.0.1 | present; unmaintained | absent from all five `aster-lab` profiles | Existing Decision 0002 exception applies only to the age pilot and is not a provider waiver. |
 
 Feature-specific `cargo deny` advisory checks against Linux ARM64 metadata
 produced:

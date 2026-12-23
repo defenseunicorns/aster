@@ -35,7 +35,7 @@ ext4, native `arm64` package.
 - `/usr/bin/systemd-creds encrypt --with-key=host
   --name=aster-provisioning.bundle - -` remains the only plaintext-to-
   ciphertext provider call. The admin must never invoke provider decrypt.
-- No age, plaintext-file, TPM2, alternate-provider, generic Debian, v1
+- No plaintext-file, TPM2, alternate-provider, generic Debian, v1
   fallback, automatic rollback, or physical-erasure behavior is added.
 - Plaintext enters install and rotation only through standard input, remains
   bounded and zeroizing, and never enters arguments, environment, logs,

@@ -100,7 +100,6 @@ design chose its major boundaries.
 - [0011 — Recipient-filtered rekey](decisions/0011-recipient-filtered-rekey.md)
 - [0012 — Content-committing post-quantum batches](decisions/0012-content-committing-pq-batches.md)
 - [0013 — Protected provisioning boundary](decisions/0013-protected-provisioning-boundary.md)
-- [0018 — age X25519 provisioning-provider pilot](decisions/0018-age-provisioning-provider.md)
 - [0022 — No IP mesh substrate selected from Proposal 0001](decisions/0022-ip-mesh-experiment-no-selection.md)
 - [0023 — Retain the mesh-host contract without selecting rust-libp2p](decisions/0023-mesh-host-contract-no-libp2p-selection.md)
 - [0024 — Refactor durable node ownership before selecting an IP provider](decisions/0024-refactor-durable-node-ownership-before-ip-provider-selection.md)

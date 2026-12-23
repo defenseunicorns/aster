@@ -33,7 +33,7 @@ descriptor-relative Linux filesystem APIs, `zeroize`, Tokio.
 - Target only the approved Ubuntu 24.04/systemd 255.4 profile boundary.
 - Use provider contract `aster-systemd-credential-store/v1`, fixed credential
   name `aster-provisioning.bundle`, and no runtime provider selection.
-- Never invoke `systemd-creds` from the runtime and never add raw, age, file,
+- Never invoke `systemd-creds` from the runtime and never add raw, file,
   TPM2, or alternate-provider fallback.
 - Treat `ramfs` plus exact mode `0400` as `secure`; reject `tmpfs`/other mounts
   as weak and any other mode as insecure.
