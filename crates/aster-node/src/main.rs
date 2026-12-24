@@ -376,6 +376,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         "zeroize" => {
             let state = arguments.required_path("--state")?;
+            let paths = aster_mesh::paths::Paths::new(arguments.switch("--system")?);
+            let identity_file = arguments
+                .optional("--identity-key-file")?
+                .map(PathBuf::from)
+                .map_or_else(|| paths.identity_file(), Ok)?;
             let mission_bundle =
                 arguments.required_path("--mission-bundle-unprotected-reference")?;
             let wait = Duration::from_secs(
@@ -384,7 +389,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .map_or(Ok(120u64), |value| value.parse())?,
             );
             arguments.finish()?;
-            let receipt = zeroize_node(&state, &mission_bundle, wait).await?;
+            let receipt = zeroize_node(&state, &mission_bundle, &identity_file, wait).await?;
             println!(
                 "ZEROIZE status=pass mode={} state={} mission_destroyed={} carrier_identity_destroyed={} mission_pathname={} carrier_identity_pathname={} data_rows_preserved=true opaque_items={} events={} route_cached_events={} controls={} assurance=bounded-software physical_sanitization=not-claimed local_authority=same-uid-operator state_root={}",
                 if receipt.live_request {
@@ -785,7 +790,7 @@ const HELP: &str = "Aster selected-stack mesh CLI\n\n\
            aster event-client-retire --state DIR (--client-id ID | --client-id-hex HEX) --expected-session N --irreversible\n\
            aster inspect --state DIR [--audit-event-operations]\n\
            aster playground-init --nodes N --root DIR\n\
-           aster zeroize --state DIR \\
+           aster zeroize [--system] --state DIR [--identity-key-file FILE] \\
              --mission-bundle-unprotected-reference FILE [--wait-seconds SEC]\n\
            aster control-revoke --state DIR \\
              --mission-bundle-unprotected-reference FILE \\

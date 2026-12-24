@@ -1,58 +1,37 @@
 .\" Copyright 2026 Defense Unicorns, Inc.
 .\" SPDX-License-Identifier: Apache-2.0
-.\" Clean Room - Privileged
+.\" Clean Room — Privileged
 .TH ASTERADM-NODE 1 "" "Aster" "User Commands"
 .SH NAME
-asteradm-node \- manage local node state
+asteradm-node \- initialize or inspect a node
 .SH SYNOPSIS
-.SY "asteradm node"
+.SY asteradm
 .RI [ OPTIONS ]
+.B node
 .I COMMAND
 .YS
 .SH DESCRIPTION
-.B asteradm node
-manages local node state.
+Create node keys and an API token, or inspect a node database.
 .SH COMMANDS
-.TP 4
-.BI "init \-\-state " PATH " \fR[\fB\-\-force\fR]"
-Create the node keys and API token in the specified directory.
-Use
-.B \-\-force
-to replace existing key and token files.
-.IP
-.BI \-\-state " PATH"
-specifies the node directory to create or use. Its parent directory must exist.
-.IP
-.B \-\-force
-replaces the private key, public key and API token.
-Without this option, init fails if any of these files exists.
-.IP
-The command creates:
-.TS
-allbox tab(|);
-lb lb
-l l.
-File|Description
-PATH/identity.key|Private node key
-PATH/identity.key.pub|Public node key
-PATH/api-token|API access token
-.TE
 .PP
-.BI "inspect \-\-state " PATH
+.B init [\-\-state DIR] [\-\-force]
 .RS 4
-Show statistics from the node database.
-The node must be stopped.
+Create identity.key, identity.key.pub, and api-token with permissions 0600.
+Print the directory and file creation results.
+The default directory is $XDG_DATA_HOME/aster/keys, or /var/lib/aster/keys
+with the system layout. New directories have permissions 0700.
 .PP
-.BI \-\-state " PATH"
-Path to the node directory.
+\-\-state DIR selects a different directory for these three files.
+Set state.identity_key_file and credentials.client_token_file in agent.json
+to use these paths. The state.directory field selects the node data directory.
+.PP
+If any target name exists, the command fails before it writes any target.
+\-\-force replaces existing key and token files.
 .RE
-.SH OPTIONS
-See
-.BR asteradm (1)
-for the shared
-.B \-\-help
-and
-.B \-\-json
-options.
+.PP
+.B inspect \-\-state DIR
+.RS 4
+Print statistics from DIR/mesh.redb. Stop the node before inspection.
+.RE
 .SH SEE ALSO
 .BR asteradm (1)

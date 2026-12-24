@@ -11,15 +11,28 @@ use zeroize::Zeroizing;
 
 mod issue;
 
-pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
+pub(crate) fn run(
+    command: MissionCommand,
+    json: bool,
+    paths: aster_mesh::paths::Paths,
+) -> Result<String, Error> {
     let path = match &command {
-        MissionCommand::Init { authority } => match authority {
+        MissionCommand::Init {
+            authority,
+            mission_name,
+        } => match authority {
             Some(path) => path.clone(),
-            None => default_authority()?,
+            None => paths.mission_directory(mission_name)?,
         },
-        MissionCommand::Issue { root_secret, .. } => match root_secret {
+        MissionCommand::Issue {
+            root_secret,
+            mission_name,
+            ..
+        } => match root_secret {
             Some(path) => path.clone(),
-            None => default_authority()?.join("root-secret.cred"),
+            None => paths
+                .mission_directory(mission_name)?
+                .join("root-secret.cred"),
         },
     };
     let path = std::path::absolute(path)?;
@@ -61,24 +74,7 @@ fn issue_output_path(node: &str, out: Option<PathBuf>) -> PathBuf {
     out.unwrap_or_else(|| PathBuf::from(format!("./{node}.bundle")))
 }
 
-fn default_authority() -> Result<PathBuf, Error> {
-    let data = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty());
-    let data = match data {
-        Some(data) => PathBuf::from(data),
-        None => PathBuf::from(
-            std::env::var_os("HOME")
-                .filter(|value| !value.is_empty())
-                .ok_or("HOME is not set")?,
-        )
-        .join(".local/share"),
-    };
-    Ok(data.join("aster/authority"))
-}
-
 fn init(path: &Path) -> Result<(), Error> {
-    if !rustix::process::geteuid().is_root() {
-        return Err("mission init requires root".into());
-    }
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let directory = File::from(open(
         path,
@@ -115,7 +111,7 @@ fn init(path: &Path) -> Result<(), Error> {
 }
 
 fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
-    let mut child = Command::new("systemd-creds")
+    let mut child = credential_command()
         .args([
             "--with-key=host",
             "--name=root-secret.cred",
@@ -125,7 +121,7 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::inherit())
         .spawn()?;
     let written = child
         .stdin
@@ -134,12 +130,7 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
         .write_all(seed);
     let output = child.wait_with_output()?;
     if !output.status.success() {
-        return Err(format!(
-            "systemd-creds host encryption failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )
-        .into());
+        return Err(format!("systemd-creds host encryption failed ({})", output.status).into());
     }
     written?;
     if output.stdout.is_empty() {
@@ -148,50 +139,30 @@ fn encrypt(seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
     Ok(output.stdout)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cli::{Cli, Command};
-    use clap::Parser;
-
-    #[test]
-    fn issue_output_defaults_to_label_and_preserves_explicit_paths() {
-        for output in [
-            None,
-            Some("../custom name.bundle"),
-            Some("/var/tmp/custom.bundle"),
-        ] {
-            let mut args = vec![
-                "asteradm",
-                "mission",
-                "issue",
-                "--node",
-                "Node-1.example",
-                "--grant",
-                "relay:team:1",
-            ];
-            if let Some(path) = output {
-                args.extend(["--out", path]);
-            }
-            let Command::Mission {
-                command: MissionCommand::Issue { node, out, .. },
-            } = Cli::try_parse_from(args).unwrap().command
-            else {
-                panic!("expected mission issue")
-            };
-            let path = issue_output_path(&node, out);
-            assert_eq!(
-                path.as_os_str(),
-                output.unwrap_or("./Node-1.example.bundle")
-            );
-            if output.is_none() {
-                assert_eq!(
-                    std::path::absolute(path).unwrap(),
-                    std::env::current_dir()
-                        .unwrap()
-                        .join("Node-1.example.bundle")
-                );
-            }
-        }
-    }
+// sudo reads authentication from the controlling terminal, not piped stdin.
+fn credential_command() -> Command {
+    credential_command_for(
+        rustix::process::geteuid().is_root(),
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .is_ok(),
+    )
 }
+
+fn credential_command_for(root: bool, terminal: bool) -> Command {
+    if root {
+        return Command::new("systemd-creds");
+    }
+    let mut command = Command::new("sudo");
+    if !terminal {
+        command.arg("-n");
+    }
+    command.args(["--", "systemd-creds"]);
+    command
+}
+
+#[cfg(test)]
+#[path = "tests/mission.rs"]
+mod tests;

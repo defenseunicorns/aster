@@ -1,8 +1,7 @@
 use crate::{api, auth::Token, client, output, validation};
 use std::{io, net::SocketAddr, time::Duration};
 
-pub const HELP: &str =
-    "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] query [QUERY-OPTIONS]
+pub const HELP: &str = "Usage: asterctl [OPTIONS] query [QUERY-OPTIONS]
 
 Query locally stored Events through a running Aster agent.
 

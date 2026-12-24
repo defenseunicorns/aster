@@ -39,7 +39,7 @@ impl Fixture {
     }
     fn journal(&self, id: &str, endpoint: &str) -> PathBuf {
         self.0
-            .join("state/aster/asterctl")
+            .join("data/aster/asterctl")
             .join(id)
             .join(endpoint)
             .join("journal.redb")
@@ -58,10 +58,17 @@ fn default_identity_publishes_and_reconstructs_lost_state() {
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
     let f = Fixture::new();
+    let keys = f.0.join("data/aster/keys");
+    fs::create_dir_all(&keys).unwrap();
+    fs::write(
+        keys.join("api-token"),
+        b"automatic-identity-test-token-00000",
+    )
+    .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port().to_string();
-    let state_root = f.0.join("state");
+    let state_root = f.0.join("data");
     let server = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut ids = Vec::new();
@@ -93,6 +100,9 @@ fn default_identity_publishes_and_reconstructs_lost_state() {
                 assert!(headers.len() < 16384);
             }
             let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+            assert!(
+                headers.contains("authorization: bearer automatic-identity-test-token-00000\r\n")
+            );
             let size: usize = headers
                 .lines()
                 .find_map(|s| s.strip_prefix("content-length: "))
@@ -205,14 +215,7 @@ fn default_identity_publishes_and_reconstructs_lost_state() {
     });
     let run = |args: &[&str]| {
         f.command()
-            .args([
-                "--token",
-                "automatic-identity-test-token-00000",
-                "--port",
-                &port,
-                "--timeout",
-                "2",
-            ])
+            .args(["--port", &port, "--timeout", "2"])
             .args(args)
             .output()
             .unwrap()
@@ -237,7 +240,7 @@ fn default_identity_publishes_and_reconstructs_lost_state() {
     );
     assert!(run(&["client-status"]).status.success());
     let id = fs::read_to_string(f.id_path()).unwrap();
-    fs::remove_dir_all(f.0.join("state")).unwrap();
+    fs::remove_dir_all(f.0.join("data/aster/asterctl").join(id.trim())).unwrap();
     let reconstructed = run(&["publication-reconstruct"]);
     assert!(
         reconstructed.status.success(),
@@ -407,7 +410,7 @@ fn automatic_state_root_can_be_a_directory_alias() {
     let f = Fixture::new();
     let real = f.0.join("real-state");
     fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink(&real, f.0.join("state")).unwrap();
+    std::os::unix::fs::symlink(&real, f.0.join("data")).unwrap();
     assert!(!f.ordinary().output().unwrap().status.success());
     let id = fs::read_to_string(f.id_path()).unwrap();
     drop(
@@ -437,23 +440,22 @@ fn default_identity_allows_an_existing_traversal_only_ancestor() {
         eprintln!("permission scenario unavailable: process can read execute-only directories");
         return;
     }
-    let output = f.ordinary().env("XDG_DATA_HOME", &data).output();
+    // The SDK requires readable journal ancestors; this case exercises the
+    // saved client ID under a traversal-only ancestor with an explicit journal.
+    let journal = f.0.join("explicit.redb");
+    let output = f
+        .ordinary()
+        .env("XDG_DATA_HOME", &data)
+        .arg("--journal")
+        .arg(&journal)
+        .output();
     // Restore traversal permissions before assertions or fixture cleanup.
     fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
     let output = output.unwrap();
     assert_eq!(output.status.code(), Some(1));
     let id = fs::read_to_string(data.join("aster/asterctl/client-id"))
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
-    drop(
-        PublicationJournal::open(
-            f.journal(
-                id.trim(),
-                &format!("127.0.0.1_{}", f.1.local_addr().unwrap().port()),
-            ),
-            id.trim().as_bytes(),
-        )
-        .unwrap(),
-    );
+    drop(PublicationJournal::open(journal, id.trim().as_bytes()).unwrap());
 }
 
 #[test]
@@ -467,7 +469,7 @@ fn home_fallback_keeps_the_same_uuid() {
     let id = fs::read_to_string(f.0.join(".local/share/aster/asterctl/client-id")).unwrap();
     drop(
         PublicationJournal::open(
-            f.0.join(".local/state/aster/asterctl")
+            f.0.join(".local/share/aster/asterctl")
                 .join(id.trim())
                 .join(format!(
                     "127.0.0.1_{}/journal.redb",

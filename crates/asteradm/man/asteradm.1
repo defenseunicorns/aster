@@ -1,6 +1,6 @@
 .\" Copyright 2026 Defense Unicorns, Inc.
 .\" SPDX-License-Identifier: Apache-2.0
-.\" Clean Room - Privileged
+.\" Clean Room — Privileged
 .TH ASTERADM 1 "" "Aster" "User Commands"
 .SH NAME
 asteradm \- administer Aster
@@ -10,26 +10,26 @@ asteradm \- administer Aster
 .I COMMAND
 .YS
 .SH DESCRIPTION
-.B asteradm
-is the Aster administration utility.
+Administer local nodes and mission authorities.
+Use \-\-json for JSON output or \-\-help for command help.
+.PP
+User data is stored below $XDG_DATA_HOME/aster.
+Empty or relative XDG_DATA_HOME uses $HOME/.local/share.
+Use \-\-system to select /var/lib/aster.
+Files are written as the invoking user.
 .SH COMMANDS
-.TP 4
-.B mission
-Manage a mission authority. See
-.BR asteradm-mission (1).
-.TP 4
+.PP
 .B node
-Manage local node state. See
+.RS 4
+Create node keys or inspect a stopped node. See
 .BR asteradm-node (1).
-.SH OPTIONS
-.TP 4
-.B \-\-json
-Show the result as JSON. This option can appear before or after the subcommands.
-.TP 4
-.BR \-h ", " \-\-help
-Show help for the selected command and exit.
-.SH EXIT STATUS
-0 on success or help, 1 on command failure, 2 for invalid or missing arguments.
+.RE
+.PP
+.B mission
+.RS 4
+Create mission secrets and issue node bundles. See
+.BR asteradm-mission (1).
+.RE
 .SH SEE ALSO
-.BR asteradm-mission (1),
-.BR asteradm-node (1)
+.BR asteradm-node (1),
+.BR asteradm-mission (1)

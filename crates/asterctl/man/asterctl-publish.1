@@ -37,13 +37,6 @@ Each journal retains at most eight entries within a 1 MiB logical serialized-sta
 budget, including metadata and reserved result/recovery space.
 Apply committed results and use publication-ack to free capacity.
 The logical journal budget does not cap the physical database file size.
-.PP
-Exactly one of
-.B \-\-token
-or
-.B \-\-token\-file
-is required; see
-.BR asterctl (1).
 .SH OPTIONS
 .TP
 .BI \-\-topic " TOPIC"

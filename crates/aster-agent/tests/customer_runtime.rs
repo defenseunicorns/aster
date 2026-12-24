@@ -266,12 +266,24 @@ async fn receive_only_starts_ready_and_accepts_local_publication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_transport_generation_reaches_ready_and_stops_cleanly() {
     let fixture = CustomerFixture::new();
+    let key = fixture.root.join("keys/identity.key");
+    let identity = aster_node::NodeIdentity::load_existing_file(&key).unwrap();
+    let expected = identity.id();
+    drop(identity);
     let running = RunningFixture::start(&fixture).await;
+    assert!(aster_node::NodeIdentity::load_existing_file(&key).is_err());
+    assert!(!fixture.root.join("state/identity.key").exists());
 
     assert_eq!(health_status(fixture.health(), "/livez").await, 200);
     assert_eq!(health_status(fixture.health(), "/readyz").await, 200);
     assert_eq!(application_status(&fixture).await, 200);
     assert_eq!(running.stop().await, AgentExit::Clean);
+    assert_eq!(
+        aster_node::NodeIdentity::load_existing_file(&key)
+            .unwrap()
+            .id(),
+        expected
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -357,11 +369,23 @@ async fn disabled_hangup_retains_the_current_token() {
 async fn iroh_only_generation_reaches_ready_and_stops_cleanly() {
     let fixture = CustomerFixture::new();
     fixture.add_iroh_peer();
+    let key = fixture.root.join("keys/identity.key");
+    let identity = aster_node::NodeIdentity::load_existing_file(&key).unwrap();
+    let expected = identity.id();
+    drop(identity);
     let running = RunningFixture::start(&fixture).await;
+    assert!(aster_node::NodeIdentity::load_existing_file(&key).is_err());
+    assert!(!fixture.root.join("state/identity.key").exists());
 
     assert_eq!(health_status(fixture.health(), "/readyz").await, 200);
     assert_eq!(application_status(&fixture).await, 200);
     assert_eq!(running.stop().await, AgentExit::Clean);
+    assert_eq!(
+        aster_node::NodeIdentity::load_existing_file(&key)
+            .unwrap()
+            .id(),
+        expected
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1022,6 +1046,11 @@ impl CustomerFixture {
         let state = root.join("state");
         fs::create_dir(&state).expect("create state");
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("protect state");
+        let identity_file = root.join("keys/identity.key");
+        drop(
+            aster_node::NodeIdentity::load_or_create_file(&identity_file)
+                .expect("fixture identity"),
+        );
         let token = root.join("client-token");
         let mission_reference = root.join("mission-reference");
         let reference = ProvisioningSecretRef::from_opaque(b"customer-generation".to_vec())
@@ -1044,7 +1073,7 @@ impl CustomerFixture {
             &fixture.config,
             serde_json::to_vec(&serde_json::json!({
                 "schema_version": 1,
-                "state": {"directory": state},
+                "state": {"directory": state, "identity_key_file": identity_file},
                 "application": {"listen": application},
                 "health": {"listen": health},
                 "mesh": {

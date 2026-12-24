@@ -1,6 +1,6 @@
 use crate::{api, operation_key, validation};
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] subscribe
+pub const HELP: &str = "Usage: asterctl [OPTIONS] subscribe
                 --scope SCOPE --operation-key KEY|auto [SUBSCRIBE-OPTIONS] TOPIC
 
 Create a persistent Event subscription and print its ID.

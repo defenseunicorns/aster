@@ -1,3 +1,41 @@
+## Local paths
+
+`aster-agent` reads `$XDG_CONFIG_HOME/aster/agent.json` by default.
+Empty or relative XDG roots use `$HOME/.config` for configuration and
+`$HOME/.local/share` for data. Select the system layout with `--system`.
+
+| Path | User layout | System layout |
+| --- | --- | --- |
+| Configuration | CONFIG/aster/agent.json | /etc/aster/agent.json |
+| Identity | DATA/aster/keys/identity.key | /var/lib/aster/keys/identity.key |
+| API token | DATA/aster/keys/api-token | /var/lib/aster/keys/api-token |
+| Database and Blobs | DATA/aster/node | /var/lib/aster/node |
+
+CONFIG means `$XDG_CONFIG_HOME` or `$HOME/.config`. DATA means
+`$XDG_DATA_HOME` or `$HOME/.local/share`.
+
+In schema 1, omitted `state.directory`, `state.identity_key_file`, and
+`credentials.client_token_file` use this layout. The `state` object may be
+omitted. Mission references and load IDs remain explicit.
+Run `asteradm node init` to create the identity, public key, and API token.
+The agent opens that existing identity for each mission runtime.
+
+`--config FILE` selects the configuration. `--state DIR`,
+`--identity-key-file FILE`, and `--client-token-file FILE` override its path
+fields. `--check-config FILE` validates the resulting configuration.
+
+For unprotected-reference invocations, `--state DIR` selects only the node data
+directory. `--identity-key-file FILE` selects an existing identity. Omitted
+paths use the standard directories above.
+
+`aster zeroize` uses the standard identity path (or the system path with
+`--system`). For a custom configured identity, pass the same file:
+
+```sh
+aster zeroize --state /chosen/node --identity-key-file /chosen/keys/identity.key \
+  --mission-bundle-unprotected-reference /chosen/mission.bundle
+```
+
 ## Checked Rust API examples
 
 <!-- ASTER-BLOB-CAPABILITY:BEGIN -->

@@ -2,7 +2,7 @@ use crate::{api, journal, validation};
 use buffa::Message;
 use std::io::Read;
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] publish
+pub const HELP: &str = "Usage: asterctl [OPTIONS] publish
                 --topic TOPIC --scope SCOPE [PUBLISH-OPTIONS] [MSG]
 
 Publish an Event through a running Aster agent.
@@ -191,6 +191,7 @@ mod tests {
                 ..Default::default()
             },
             identity: journal::Identity {
+                system: false,
                 path: "unused-test-journal.redb".into(),
                 client_id: vec![b'c'; 64],
             },

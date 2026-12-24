@@ -228,7 +228,12 @@ fn wait_for_ready(child: &mut std::process::Child, lines: &mpsc::Receiver<String
             return;
         }
         if let Some(status) = child.try_wait().expect("poll live node") {
-            panic!("node exited before READY with {status}");
+            let mut stderr = String::new();
+            if let Some(output) = child.stderr.as_mut() {
+                use std::io::Read as _;
+                output.read_to_string(&mut stderr).expect("node stderr");
+            }
+            panic!("node exited before READY with {status}: {stderr}");
         }
     }
     panic!("live node did not emit READY before deadline");
@@ -2063,6 +2068,8 @@ fn live_zeroization_drains_node_blocks_restored_credentials_and_preserves_rows()
     let mission_path = root.join("mission.bundle");
     let payload_path = root.join("payload.bin");
     std::fs::create_dir_all(&root).expect("root");
+    std::fs::create_dir(&state).expect("state");
+    make_owner_only_directory(&state);
     let mission_bytes = persist_zeroization_bundle(&mission_path, 0xd1);
     std::fs::write(&payload_path, b"preserved-through-zeroization").expect("payload");
     let put = Command::new(env!("CARGO_BIN_EXE_aster"))
@@ -2114,6 +2121,8 @@ fn live_zeroization_drains_node_blocks_restored_credentials_and_preserves_rows()
     let zeroize = Command::new(env!("CARGO_BIN_EXE_aster"))
         .args(["zeroize", "--state"])
         .arg(&state)
+        .arg("--identity-key-file")
+        .arg(state.join("identity.key"))
         .arg("--mission-bundle-unprotected-reference")
         .arg(&mission_path)
         .args(["--wait-seconds", "20"])
@@ -2209,6 +2218,8 @@ fn live_zeroization_drains_node_blocks_restored_credentials_and_preserves_rows()
     let replay = Command::new(env!("CARGO_BIN_EXE_aster"))
         .args(["zeroize", "--state"])
         .arg(&state)
+        .arg("--identity-key-file")
+        .arg(state.join("identity.key"))
         .arg("--mission-bundle-unprotected-reference")
         .arg(&mission_path)
         .output()
@@ -2458,6 +2469,8 @@ fn live_zeroization_stops_a_configured_protected_edge_and_blocks_recontact() {
     let zeroize = Command::new(env!("CARGO_BIN_EXE_aster"))
         .args(["zeroize", "--state"])
         .arg(&target_state)
+        .arg("--identity-key-file")
+        .arg(target_state.join("identity.key"))
         .arg("--mission-bundle-unprotected-reference")
         .arg(&target_mission_path)
         .args(["--wait-seconds", "6"])
@@ -2917,6 +2930,8 @@ fn interrupted_terminal_marker_resumes_without_losing_data_rows() {
     let resumed = Command::new(env!("CARGO_BIN_EXE_aster"))
         .args(["zeroize", "--state"])
         .arg(&state)
+        .arg("--identity-key-file")
+        .arg(state.join("identity.key"))
         .arg("--mission-bundle-unprotected-reference")
         .arg(&mission_path)
         .output()

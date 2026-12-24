@@ -15,6 +15,7 @@ mod blob_progress;
 #[cfg(any(test, feature = "server"))]
 mod blob_service;
 pub mod config;
+pub use aster_mesh::paths;
 pub mod credentials;
 pub mod error;
 #[cfg(any(test, feature = "server"))]

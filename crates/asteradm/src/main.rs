@@ -10,8 +10,12 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let result = match cli.command {
-        cli::Command::Mission { command } => mission::run(command, cli.json),
-        cli::Command::Node { command } => node::run(command, cli.json),
+        cli::Command::Mission { command } => {
+            mission::run(command, cli.json, aster_mesh::paths::Paths::new(cli.system))
+        }
+        cli::Command::Node { command } => {
+            node::run(command, cli.json, aster_mesh::paths::Paths::new(cli.system))
+        }
     }
     .and_then(|text| {
         use std::io::Write;

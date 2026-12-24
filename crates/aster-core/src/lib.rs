@@ -45,6 +45,7 @@ mod link;
 pub mod model;
 #[cfg(not(feature = "adapter-sdk"))]
 mod model;
+pub mod paths;
 pub mod provisioning;
 mod source_blob;
 #[cfg(feature = "reference-session")]
