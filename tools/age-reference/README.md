@@ -12,7 +12,7 @@ experimental Rust X25519 provisioning provider. `check.sh` verifies:
 - Rust-produced age ciphertext decrypts to byte-identical plaintext in Go; and
 - Go-produced age ciphertext decrypts to byte-identical plaintext in Rust.
 
-The binary fixture is exactly Aster's 125,877-byte unprotected provisioning
+The binary fixture is exactly Aster's 125,885-byte unprotected provisioning
 ceiling and crosses age's 64 KiB streaming-chunk boundary. The wrapper rejects
 larger plaintext, artifacts over one MiB, empty input, malformed key text, and
 failed authentication without retaining partial output. It creates new files

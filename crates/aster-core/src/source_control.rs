@@ -627,16 +627,16 @@ mod tests {
     fn services(seed: [u8; 32]) -> Services {
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
         let authority_bundle = provisioner
-            .issue_control_authority(1, &[member_access()])
+            .issue_control_authority(&[member_access()])
             .expect("authority bundle");
         let member_bundle = provisioner
-            .issue_node(2, &[member_access()])
+            .issue_node(&[member_access()])
             .expect("member bundle");
         let relay_bundle = provisioner
-            .issue_node(3, &[relay_access()])
+            .issue_node(&[relay_access()])
             .expect("relay bundle");
         let excluded_bundle = provisioner
-            .issue_node(4, &[member_access()])
+            .issue_node(&[member_access()])
             .expect("excluded bundle");
         let registry = provisioner
             .export_rekey_registry()

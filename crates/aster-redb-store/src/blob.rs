@@ -20976,19 +20976,15 @@ mod tests {
     }
 
     fn blob_services(seed: u8) -> BlobServices {
-        blob_services_with_nodes(seed, 1, 2)
-    }
-
-    fn blob_services_with_nodes(seed: u8, publisher_node: u64, reader_node: u64) -> BlobServices {
         let mut provisioner = ReferenceProvisioner::from_seed([seed; 32]).expect("provisioner");
         let access = ProvisioningAccess::member(blob_scope(), vec![1, 2, 3], vec![blob_topic()])
             .expect("Blob member access");
         let publisher = provisioner
-            .issue_control_authority(publisher_node, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("Blob publisher");
         let reader = provisioner
-            .issue_node(reader_node, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("Blob reader");
         let authority = publisher.mission_authority_id();
@@ -21298,7 +21294,7 @@ mod tests {
             .expect("second publisher access");
         let second_publisher = services
             .provisioner
-            .issue_node(3, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second Blob publisher");
         let store = Store::open_for_mission(&root.database, services.authority)
@@ -30654,7 +30650,7 @@ mod tests {
                 .expect("migration pending access");
         let pending_publisher = services
             .provisioner
-            .issue_node(3, &[pending_access])
+            .issue_node(&[pending_access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("migration pending publisher");
         let live_publisher = std::mem::replace(&mut services.publisher, pending_publisher);
@@ -38094,7 +38090,7 @@ mod tests {
             .expect("second publisher access");
         let second_publisher = services
             .provisioner
-            .issue_node(3, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("second publisher");
         let plaintext = b"shared content survives one policy retirement".to_vec();
@@ -42343,7 +42339,7 @@ mod tests {
         let source_root = BlobTestRoot::new("durable-contact-source");
         let target_root = BlobTestRoot::new("durable-contact-target");
         let mut services = blob_services(0x5a);
-        let mut pending_services = blob_services_with_nodes(0x5a, 3, 4);
+        let mut pending_services = blob_services(0x5a);
         assert_eq!(services.authority, pending_services.authority);
         let source = Store::open_for_mission(&source_root.database, services.authority)
             .expect("durable-contact source store");
@@ -48025,7 +48021,7 @@ mod tests {
         let target_root = BlobTestRoot::new("pressure-old-v5-upgrade-target");
         let source_root = BlobTestRoot::new("pressure-old-v5-upgrade-source");
         let mut services = blob_services(0x65);
-        let mut pending_services = blob_services_with_nodes(0x65, 3, 4);
+        let mut pending_services = blob_services(0x65);
         assert_eq!(services.authority, pending_services.authority);
         let source = Store::open_for_mission(&source_root.database, services.authority)
             .expect("old-v5 source store");

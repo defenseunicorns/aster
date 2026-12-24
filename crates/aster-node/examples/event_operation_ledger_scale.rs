@@ -813,7 +813,7 @@ mod tests {
         let access =
             ProvisioningAccess::member(o.scope.clone(), vec![1], vec![o.topic.clone()]).unwrap();
         let mut p = ReferenceProvisioner::from_seed([0x73; 32]).unwrap();
-        let bytes = p.issue_node(1, &[access]).unwrap().to_bytes().unwrap();
+        let bytes = p.issue_node(&[access]).unwrap().to_bytes().unwrap();
         UnprotectedReferenceMission::persist(&o.mission, bytes).unwrap();
     }
 

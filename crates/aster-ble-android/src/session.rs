@@ -1124,7 +1124,7 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([seed; 32]).expect("validator mission provisioner");
         provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("validator mission bundle")
             .to_bytes()
             .expect("encode validator mission bundle")

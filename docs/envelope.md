@@ -183,13 +183,15 @@ AuthorityID = HD(
 
 The raw public keys are concatenated here without their usual length prefixes.
 
+Each issuance generates a fresh UUID v4 serial and new node keys.
+
 An authority credential body is:
 
 ```text
 protocol_version                 u16 = 1
 suite_id                         u16 = 0x0001
 mission                          32 bytes
-serial                           u64, nonzero
+serial                           UUID v4, 16 bytes
 roles                            u32, only registered bits
 identity_hybrid_verifying_key    encoded hybrid verifying key
 identity_p256_ecdh_public        b16(exactly 33 bytes)
@@ -242,7 +244,7 @@ mission                          32 bytes                       32
 authority_id                     32 bytes                       32
 authority_hybrid_verifying_key   encoded hybrid verifying key  variable
 node_identity_seed               32 secret bytes                32
-serial                           u64, nonzero                    8
+serial                           UUID v4                        16
 roles                            u32                             4
 authority_credential_signature   encoded hybrid signature       variable
 has_control_route_key            u8 = 0 or 1                     1
@@ -273,7 +275,7 @@ HD("aster/provisioning-check/v3", every preceding bundle byte)
 ```
 
 The checksum detects accidental damage; it does not make this secret bundle
-safe for an untrusted store. The exact maximum v3 bundle is 125,877 bytes under
+safe for an untrusted store. The exact maximum v3 bundle is 125,885 bytes under
 the fixed key/signature sizes, 256 route grants, 256 content grants, and
 128-byte scope/topic limits. The reference rejects larger input before checksum
 work.
@@ -779,16 +781,11 @@ HD("aster/rekey-registry/v1",
    every registry byte from magic through the final entry)
 ```
 
-An initialized authority accepts an equal generation only when the exact
-`NodeID -> credential wrapper` map is identical; the outer registry signature
-bytes need not be identical. It accepts a greater generation only when every
-prior NodeID maps to the identical credential wrapper. It rejects rollback,
-replacement, omission, wrong authority, duplicates, and noncanonical order
-atomically. On a fresh authority instance, the artifact alone cannot prove that
-a newer registry was deleted. A deployment MUST persist the last accepted
-generation in independent durable state and supply it as the minimum generation
-on import; using the zero-minimum convenience import after losing that state
-does not provide rollback detection.
+Rekey planning verifies the registry signature, each credential, and canonical
+entry order. It rejects a registry whose generation is below the supplied
+minimum. Callers MUST retain that minimum independently of the registry to
+reject older generations after restart. The artifact alone cannot prove that a
+newer registry was deleted.
 
 ### 6.2 Semantic-v2/v3/v4/v5/v6/v7/v8 bridge delegated control authentication
 
