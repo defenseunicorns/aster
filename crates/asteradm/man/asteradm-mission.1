@@ -107,31 +107,27 @@ asteradm mission issue \e
 .PP
 .B install \-\-store=systemd-creds [\-\-output PATH]
 .RS 4
-Read a bundle from stdin and encrypt it for systemd credential storage.
-Requires root, systemd 255 or later, and an existing systemd host key.
-.PP
+Read a node bundle from stdin and encrypt it with systemd-creds.
+Requires root and systemd 255 or later.
+.TP 4
 .B \-\-output PATH
-selects the encrypted output file. The default is
+Write the encrypted bundle to this file. The default is
 .BR /etc/credstore.encrypted/aster-provisioning.bundle .
-The parent directory must exist on ext4, be root-owned, and have mode 0700.
-The output file has mode 0600.
-.PP
-Installation refuses an existing output file. To replace a bundle, remove
-that file and install the replacement.
-.PP
-Encryption uses the system host key. Recovery requires this key and the
-original machine ID.
-.PP
-The consuming service must read raw bundles from its systemd credential directory.
-The packaged agent's reference-based provider cannot read this output.
-Mission-directory service support is a separate change.
-For a compatible service, set
-.B LoadCredentialEncrypted=aster-provisioning.bundle:PATH
-in its configuration and restart it after credential changes.
-SIGHUP does not refresh systemd credentials.
-.PP
+The parent directory must exist.
+The file has permissions 0600.
+.TP 4
 .B \-\-json
-reports the output path.
+Print the output path in JSON.
+.PP
+The command rejects existing output files.
+To replace a bundle, remove the output file and run the command again.
+Decryption requires the keys selected by systemd-creds.
+.PP
+The service must support raw bundles in its systemd credential directory.
+The packaged agent requires the separate mission-directory update to use this output.
+Configure the service with
+.BR LoadCredentialEncrypted=aster-provisioning.bundle:PATH .
+Restart the service after replacing the credential.
 .PP
 .B Example
 .PP

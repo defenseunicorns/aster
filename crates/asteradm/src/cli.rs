@@ -39,7 +39,8 @@ pub(crate) enum MissionCommand {
     Install {
         #[arg(long, value_enum)]
         store: MissionStore,
-        /// Encrypted output file. Defaults to /etc/credstore.encrypted/aster-provisioning.bundle.
+        /// Encrypted output file. The parent directory must exist.
+        /// Defaults to /etc/credstore.encrypted/aster-provisioning.bundle.
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
     },

@@ -26,7 +26,10 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
             return if json {
                 Ok(format!("{}\n", serde_json::json!({"path": output})))
             } else {
-                Ok(format!("Installed mission credential at {}\n", output.display()))
+                Ok(format!(
+                    "Installed mission credential at {}\n",
+                    output.display()
+                ))
             };
         }
     }
