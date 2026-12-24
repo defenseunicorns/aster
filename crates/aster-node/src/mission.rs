@@ -2851,10 +2851,8 @@ mod tests {
         .expect("access")
     }
 
-    fn issue(provisioner: &mut ReferenceProvisioner, serial: u64) -> IssuedNode {
-        let bundle = provisioner
-            .issue_node(serial, &[access()])
-            .expect("issue node");
+    fn issue(provisioner: &mut ReferenceProvisioner) -> IssuedNode {
+        let bundle = provisioner.issue_node(&[access()]).expect("issue node");
         let encoded = bundle.to_bytes().expect("encode bundle");
         let identity = ReferenceEnvelopeSealer::open(
             ProvisioningBundle::from_bytes(&encoded).expect("identity bundle"),
@@ -2968,8 +2966,8 @@ mod tests {
     #[tokio::test]
     async fn locator_contact_authenticates_only_mission_identity_with_four_flights() {
         let mut provisioner = ReferenceProvisioner::from_seed([0xa1; 32]).unwrap();
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (left, right) = locator_contact_pair();
         let responder_task = tokio::spawn({
             let right = Arc::clone(&right);
@@ -3021,9 +3019,9 @@ mod tests {
     #[tokio::test]
     async fn wrong_rostered_mission_identity_is_rejected_by_responder() {
         let mut provisioner = ReferenceProvisioner::from_seed([0xa2; 32]).unwrap();
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
-        let other = issue(&mut provisioner, 3);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
+        let other = issue(&mut provisioner);
         let (left, right) = locator_contact_pair();
         let responder_task = tokio::spawn({
             let right = Arc::clone(&right);
@@ -3054,8 +3052,8 @@ mod tests {
     #[tokio::test]
     async fn stable_carrier_mismatch_fails_before_flight_one() {
         let mut provisioner = ReferenceProvisioner::from_seed([0xa3; 32]).unwrap();
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let contact = EvidenceOnlyContact {
             evidence: CarrierPeerEvidence::AuthenticatedCarrier {
                 stable_carrier_id: StableCarrierId::new([1; 32]),
@@ -3099,7 +3097,7 @@ mod tests {
     #[test]
     fn protected_state_witness_is_lexical_and_clone_local() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x63; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 1);
+        let issued = issue(&mut provisioner);
         let mission = UnprotectedReferenceMission::from_bytes(issued.bundle)
             .expect("parse unprotected reference mission");
         let witnessed = mission
@@ -3191,8 +3189,8 @@ mod tests {
         .expect("client endpoint");
 
         let mut provisioner = ReferenceProvisioner::from_seed([0x85; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let initiator_identity = initiator.identity;
         let responder_identity = responder.identity;
         let client_id = client.id();
@@ -3282,8 +3280,8 @@ mod tests {
             ReferenceProvisioner::from_seed([0x86; 32]).expect("initiator authority");
         let mut responder_authority =
             ReferenceProvisioner::from_seed([0x87; 32]).expect("responder authority");
-        let initiator = issue(&mut initiator_authority, 1);
-        let responder = issue(&mut responder_authority, 1);
+        let initiator = issue(&mut initiator_authority);
+        let responder = issue(&mut responder_authority);
         let allowed = BTreeSet::from([client.id()]);
         let server_task = tokio::spawn({
             let server = server.clone();
@@ -3331,8 +3329,8 @@ mod tests {
         .expect("client endpoint");
 
         let mut provisioner = ReferenceProvisioner::from_seed([0x40; 32]).expect("provisioner");
-        let mut initiator = issue(&mut provisioner, 1);
-        let mut responder = issue(&mut provisioner, 2);
+        let mut initiator = issue(&mut provisioner);
+        let mut responder = issue(&mut provisioner);
         initiator.carrier = client.id();
         responder.carrier = server.id();
 
@@ -3448,8 +3446,8 @@ mod tests {
     #[test]
     fn semantic_v7_application_records_bind_profile_lane_and_direction() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x40; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (mut initiator_session, mut responder_session) =
             establish(&initiator, &responder).expect("establish session");
         let offer = crate::event_pages::TransferProfileOfferV1::current();
@@ -3532,8 +3530,8 @@ mod tests {
         const RECORD_SEQUENCE_OFFSET: usize = 8 + 2 + 2;
 
         let mut provisioner = ReferenceProvisioner::from_seed([0x42; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (mut sender, mut receiver) =
             establish(&initiator, &responder).expect("establish session");
         let offer = crate::event_pages::TransferProfileOfferV1::current();
@@ -3607,8 +3605,8 @@ mod tests {
     #[test]
     fn semantic_v8_lane_records_bind_the_v8_domain_and_reject_v7_substitution() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x44; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (mut sender, mut receiver) = establish_with_semantic_version(
             &initiator,
             &responder,
@@ -3664,8 +3662,8 @@ mod tests {
     fn contextual_application_frame_v9_binds_attempt_and_record_sequence() {
         const RECORD_SEQUENCE_OFFSET: usize = 8 + 2 + 2;
         let mut provisioner = ReferenceProvisioner::from_seed([0x45; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (mut sender, mut receiver) = establish_with_semantic_version(
             &initiator,
             &responder,
@@ -4007,8 +4005,8 @@ mod tests {
         for (finite_entries, durable_entries) in [(127, 0), (127, 1), (128, 0), (128, 1)] {
             let mut provisioner =
                 ReferenceProvisioner::from_seed([finite_entries as u8; 32]).expect("provisioner");
-            let initiator = issue(&mut provisioner, 1);
-            let responder = issue(&mut provisioner, 2);
+            let initiator = issue(&mut provisioner);
+            let responder = issue(&mut provisioner);
             let (mut sender, mut receiver) =
                 establish(&initiator, &responder).expect("establish session");
 
@@ -4021,8 +4019,8 @@ mod tests {
     #[test]
     fn four_flights_gate_bidirectional_replay_protected_application_frames() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x41; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
         let (mut initiator_session, mut responder_session) =
             establish(&initiator, &responder).expect("establish session");
 
@@ -4068,9 +4066,9 @@ mod tests {
     #[test]
     fn carrier_and_mission_identities_are_independent_exact_checks() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x42; 32]).expect("provisioner");
-        let initiator = issue(&mut provisioner, 1);
-        let responder = issue(&mut provisioner, 2);
-        let other = issue(&mut provisioner, 3);
+        let initiator = issue(&mut provisioner);
+        let responder = issue(&mut provisioner);
+        let other = issue(&mut provisioner);
 
         let wrong_carrier =
             MissionSessionInitiator::start(initiator.bundle(), binding(&responder), other.carrier);
@@ -4140,8 +4138,8 @@ mod tests {
     fn different_mission_and_handshake_tamper_fail_closed() {
         let mut mission_a = ReferenceProvisioner::from_seed([0x43; 32]).expect("mission A");
         let mut mission_b = ReferenceProvisioner::from_seed([0x44; 32]).expect("mission B");
-        let initiator = issue(&mut mission_a, 1);
-        let responder = issue(&mut mission_b, 1);
+        let initiator = issue(&mut mission_a);
+        let responder = issue(&mut mission_b);
 
         let (initiator_state, first) = MissionSessionInitiator::start(
             initiator.bundle(),
@@ -4162,8 +4160,8 @@ mod tests {
         drop(initiator_state);
 
         let mut same_mission = ReferenceProvisioner::from_seed([0x45; 32]).expect("mission");
-        let initiator = issue(&mut same_mission, 1);
-        let responder = issue(&mut same_mission, 2);
+        let initiator = issue(&mut same_mission);
+        let responder = issue(&mut same_mission);
         let (_initiator_state, first) = MissionSessionInitiator::start(
             initiator.bundle(),
             binding(&responder),
@@ -4187,7 +4185,7 @@ mod tests {
     #[test]
     fn protected_reference_bundle_invokes_provider_once_without_plaintext_fallback() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x66; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 1);
+        let issued = issue(&mut provisioner);
         let expected_identity = issued.identity;
         let mut unprotector = TestProvisioningUnprotector::new(issued.bundle.clone());
 
@@ -4243,7 +4241,7 @@ mod tests {
     #[test]
     fn persistent_secret_reference_is_exactly_bound_and_not_software_erasure() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x69; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 1);
+        let issued = issue(&mut provisioner);
         let operation = ProvisioningLoadId::new([0x6a; 32]);
         let secret_ref =
             ProvisioningSecretRef::from_opaque(b"provider-secret-handle-canary".to_vec())
@@ -4319,7 +4317,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create root");
 
         let mut provisioner = ReferenceProvisioner::from_seed([0x67; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 1);
+        let issued = issue(&mut provisioner);
         let mut unprotector = TestProvisioningUnprotector::new(issued.bundle.clone());
 
         assert!(matches!(
@@ -4376,9 +4374,8 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create root");
         let path = root.join("mission.bundle");
         let mut provisioner = ReferenceProvisioner::from_seed([0x47; 32]).expect("provisioner");
-        let mission =
-            UnprotectedReferenceMission::persist(&path, issue(&mut provisioner, 1).bundle)
-                .expect("persist mission");
+        let mission = UnprotectedReferenceMission::persist(&path, issue(&mut provisioner).bundle)
+            .expect("persist mission");
         let identity = mission.identity();
         let clone = mission.clone();
         let duplicate = mission
@@ -4498,7 +4495,7 @@ mod tests {
         ));
 
         let mut provisioner = ReferenceProvisioner::from_seed([0x46; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 1);
+        let issued = issue(&mut provisioner);
         let persisted = root.join("valid.bundle");
         let expected = UnprotectedReferenceMission::persist(&persisted, issued.bundle)
             .expect("persist owner-only bundle");
@@ -4544,7 +4541,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("create root");
         let mut provisioner = ReferenceProvisioner::from_seed([0x47; 32]).expect("provisioner");
-        let issued = issue(&mut provisioner, 7);
+        let issued = issue(&mut provisioner);
         let path = root.join("mission.bundle");
         let mission =
             UnprotectedReferenceMission::persist(&path, issued.bundle).expect("persist mission");
@@ -4594,9 +4591,8 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create root");
         let mut provisioner = ReferenceProvisioner::from_seed([0x48; 32]).expect("provisioner");
         let path = root.join("mission.bundle");
-        let mission =
-            UnprotectedReferenceMission::persist(&path, issue(&mut provisioner, 8).bundle)
-                .expect("persist mission");
+        let mission = UnprotectedReferenceMission::persist(&path, issue(&mut provisioner).bundle)
+            .expect("persist mission");
         let mut prepared = mission.prepare_software_erasure().expect("prepare");
         let target = prepared.target().clone();
         let mut truncated_descriptor = target.to_bytes();
@@ -4642,9 +4638,8 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create root");
         let mut provisioner = ReferenceProvisioner::from_seed([0x49; 32]).expect("provisioner");
         let path = root.join("mission.bundle");
-        let mission =
-            UnprotectedReferenceMission::persist(&path, issue(&mut provisioner, 9).bundle)
-                .expect("persist mission");
+        let mission = UnprotectedReferenceMission::persist(&path, issue(&mut provisioner).bundle)
+            .expect("persist mission");
 
         let hardlink = root.join("mission.hardlink");
         std::fs::hard_link(&path, &hardlink).expect("hardlink");

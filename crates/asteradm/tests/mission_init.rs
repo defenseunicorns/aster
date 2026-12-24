@@ -109,16 +109,17 @@ fn non_root_init_leaves_directory_unchanged() {
 }
 
 #[test]
-fn preserves_each_existing_target() {
-    for occupied in ["root-secret.cred", "state.json"] {
-        let temp = Temp::privileged();
-        fs::write(temp.0.join(occupied), b"existing").unwrap();
-        fs::write(temp.0.join("unrelated"), b"keep").unwrap();
-        assert!(!init(&temp.0).status.success());
-        assert_eq!(fs::read(temp.0.join(occupied)).unwrap(), b"existing");
-        assert_eq!(fs::read(temp.0.join("unrelated")).unwrap(), b"keep");
-        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
-    }
+fn preserves_existing_root_secret() {
+    let temp = Temp::privileged();
+    fs::write(temp.0.join("root-secret.cred"), b"existing").unwrap();
+    fs::write(temp.0.join("unrelated"), b"keep").unwrap();
+    assert!(!init(&temp.0).status.success());
+    assert_eq!(
+        fs::read(temp.0.join("root-secret.cred")).unwrap(),
+        b"existing"
+    );
+    assert_eq!(fs::read(temp.0.join("unrelated")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
 }
 
 #[test]
@@ -206,18 +207,15 @@ fn creates_private_random_recoverable_seed() {
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        for name in ["root-secret.cred", "state.json"] {
-            assert_eq!(
-                fs::metadata(path.join(name)).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        let state: serde_json::Value =
-            serde_json::from_slice(&fs::read(path.join("state.json")).unwrap()).unwrap();
         assert_eq!(
-            state,
-            serde_json::json!({"version":1,"next_serial":1,"issued":[]})
+            fs::metadata(path.join("root-secret.cred"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
         );
+        assert!(!path.join("state.json").exists());
         let seed = decrypt(path);
         assert_eq!(seed.len(), 32);
         assert!(seed.iter().any(|byte| *byte != 0));

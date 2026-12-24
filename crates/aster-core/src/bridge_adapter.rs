@@ -1063,34 +1063,27 @@ mod tests {
         let parent = relay("demo/parent", 2);
         let bravo = relay("demo/bravo", 3);
         let authority = provisioner
-            .issue_control_authority(1, &[alpha.clone(), parent.clone(), bravo.clone()])
+            .issue_control_authority(&[alpha.clone(), parent.clone(), bravo.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap_or_else(|error| panic!("authority failed: {error}"));
         let publisher = provisioner
-            .issue_node(2, &[member("demo/alpha", 1, vec![topic("ops")])])
+            .issue_node(&[member("demo/alpha", 1, vec![topic("ops")])])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap_or_else(|error| panic!("publisher failed: {error}"));
         let first_bridge = provisioner
-            .issue_node(3, &[alpha.clone(), parent.clone()])
+            .issue_node(&[alpha.clone(), parent.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap_or_else(|error| panic!("first bridge failed: {error}"));
         let second_bridge = provisioner
-            .issue_node(4, &[alpha, parent, bravo])
+            .issue_node(&[alpha, parent, bravo])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap_or_else(|error| panic!("second bridge failed: {error}"));
         let target = provisioner
-            .issue_node(
-                5,
-                &[
-                    member("demo/bravo", 3, vec![topic("ops")]),
-                    ProvisioningAccess::content_only(
-                        scope("demo/alpha"),
-                        vec![1],
-                        vec![topic("ops")],
-                    )
+            .issue_node(&[
+                member("demo/bravo", 3, vec![topic("ops")]),
+                ProvisioningAccess::content_only(scope("demo/alpha"), vec![1], vec![topic("ops")])
                     .unwrap_or_else(|error| panic!("target content failed: {error}")),
-                ],
-            )
+            ])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap_or_else(|error| panic!("target failed: {error}"));
         Services {

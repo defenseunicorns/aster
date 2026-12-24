@@ -31425,10 +31425,6 @@ pub fn run_demo_scenario(
     let controlled_demo = matches!(scenario, DemoScenario::Control);
     let mut missions = Vec::with_capacity(nodes);
     for (index, state) in states.iter().enumerate() {
-        let serial = u64::try_from(index)
-            .map_err(|_| NodeError::Configuration("demo node index overflows u64".into()))?
-            .checked_add(1)
-            .ok_or_else(|| NodeError::Configuration("demo serial overflow".into()))?;
         let member = if controlled_demo {
             matches!(index, 0 | 2 | 3)
         } else {
@@ -31441,9 +31437,9 @@ pub fn run_demo_scenario(
         }
         .map_err(MissionSessionError::from)?;
         let bundle = if controlled_demo && index == 0 {
-            provisioner.issue_control_authority(serial, &[access])
+            provisioner.issue_control_authority(&[access])
         } else {
-            provisioner.issue_node(serial, &[access])
+            provisioner.issue_node(&[access])
         }
         .map_err(MissionSessionError::from)?;
         let bytes = bundle.to_bytes().map_err(MissionSessionError::from)?;
@@ -37440,9 +37436,9 @@ mod tests {
         .expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x72; 32]).expect("provisioner");
         (1..=count)
-            .map(|serial| {
+            .map(|_| {
                 let bundle = provisioner
-                    .issue_node(serial, std::slice::from_ref(&access))
+                    .issue_node(std::slice::from_ref(&access))
                     .expect("issue node");
                 let credentials = UnprotectedReferenceMission::from_bytes(
                     bundle.to_bytes().expect("encode bundle"),
@@ -45868,12 +45864,12 @@ mod tests {
         .expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0xb7; 32]).expect("provisioner");
         let first_bytes = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("first bundle")
             .to_bytes()
             .expect("encode first bundle");
         let aliased_bytes = provisioner
-            .issue_node(2, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("aliased bundle")
             .to_bytes()
             .expect("encode aliased bundle");
@@ -46110,7 +46106,7 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([seed; 32]).expect("zeroization provisioner");
         let bundle = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("zeroization bundle")
             .to_bytes()
             .expect("encode zeroization bundle");
@@ -46867,7 +46863,7 @@ mod tests {
         .expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x71; 32]).expect("provisioner");
         let bundle = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue local mission");
         UnprotectedReferenceMission::from_bytes(bundle.to_bytes().expect("encode bundle"))
             .expect("parse local mission")
@@ -53087,7 +53083,7 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x94; 32]).expect("demo test provisioner");
         let bundle = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue demo member");
         UnprotectedReferenceMission::from_bytes(bundle.to_bytes().expect("encode demo bundle"))
             .expect("parse demo member")
@@ -53125,21 +53121,21 @@ mod tests {
         }
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("control provisioner");
         let authority_bytes = provisioner
-            .issue_control_authority(1, &accesses)
+            .issue_control_authority(&accesses)
             .expect("issue authority")
             .to_bytes()
             .expect("encode authority");
         let authority = UnprotectedReferenceMission::from_bytes(authority_bytes)
             .expect("parse authority mission");
         let member_bytes = provisioner
-            .issue_node(2, &accesses)
+            .issue_node(&accesses)
             .expect("issue member")
             .to_bytes()
             .expect("encode member");
         let member =
             UnprotectedReferenceMission::from_bytes(member_bytes).expect("parse member mission");
         let other_bytes = provisioner
-            .issue_node(3, &accesses)
+            .issue_node(&accesses)
             .expect("issue other")
             .to_bytes()
             .expect("encode other");
@@ -53149,7 +53145,7 @@ mod tests {
             .export_rekey_registry()
             .expect("signed registry");
         let excluded_bytes = provisioner
-            .issue_node(4, &accesses)
+            .issue_node(&accesses)
             .expect("issue excluded registry member")
             .to_bytes()
             .expect("encode excluded");
@@ -55085,7 +55081,7 @@ mod tests {
             .expect("future epoch provisioning");
         let mut provisioner = ReferenceProvisioner::from_seed([0x5a; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(7, &[access])
+            .issue_node(&[access])
             .expect("issue future-capable member")
             .to_bytes()
             .expect("encode mission");
@@ -56327,19 +56323,19 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0xe8; 32]).expect("bridge provisioner");
         let mut authority = provisioner
-            .issue_control_authority(1, &[source_route.clone(), target_route.clone()])
+            .issue_control_authority(&[source_route.clone(), target_route.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("bridge authority");
         let source_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, &[source_member, target_route])
+                .issue_node(&[source_member, target_route])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("source bridge bundle"),
         )
         .expect("source bridge mission");
         let receiver_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(3, &[target_member, receiver_source_member])
+                .issue_node(&[target_member, receiver_source_member])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("receiver bundle"),
         )
@@ -61276,21 +61272,21 @@ mod tests {
             ReferenceProvisioner::from_seed([0x94; 32]).expect("interest provisioner");
         let server_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("server bundle"),
         )
         .expect("server mission");
         let beta_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("beta receiver bundle"),
         )
         .expect("beta receiver mission");
         let empty_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(3, &[access])
+                .issue_node(&[access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("empty receiver bundle"),
         )
@@ -62493,14 +62489,14 @@ mod tests {
             ReferenceProvisioner::from_seed([0x95; 32]).expect("interruption provisioner");
         let source_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("source bundle"),
         )
         .expect("source mission");
         let receiver_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, &[access])
+                .issue_node(&[access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("receiver bundle"),
         )
@@ -62634,21 +62630,21 @@ mod tests {
             ReferenceProvisioner::from_seed([0xb1; 32]).expect("route-forward provisioner");
         let source_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("source bundle"),
         )
         .expect("source mission");
         let relay_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("relay bundle"),
         )
         .expect("relay mission");
         let consumer_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(3, &[access])
+                .issue_node(&[access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("consumer bundle"),
         )
@@ -62942,14 +62938,14 @@ mod tests {
             ReferenceProvisioner::from_seed([0x9a; 32]).expect("mode provisioner");
         let server_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("mode server bundle"),
         )
         .expect("mode server mission");
         let receiver_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, &[access])
+                .issue_node(&[access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("mode receiver bundle"),
         )
@@ -63172,14 +63168,14 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
         let source_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, std::slice::from_ref(&member_access))
+                .issue_node(std::slice::from_ref(&member_access))
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("source bundle"),
         )
         .expect("source mission");
         let receiver_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, &[member_access])
+                .issue_node(&[member_access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("receiver bundle"),
         )
@@ -65184,14 +65180,14 @@ mod tests {
             ReferenceProvisioner::from_seed([0x93; 32]).expect("route ACL provisioner");
         let server_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, &[server_access])
+                .issue_node(&[server_access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("server bundle"),
         )
         .expect("server mission");
         let client_mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(2, &[client_access])
+                .issue_node(&[client_access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("client bundle"),
         )
@@ -66257,7 +66253,7 @@ mod tests {
             ReferenceProvisioner::from_seed([0x74; 32]).expect("other provisioner");
         let other_mission = UnprotectedReferenceMission::from_bytes(
             other_authority
-                .issue_node(1, &[access])
+                .issue_node(&[access])
                 .and_then(|bundle| bundle.to_bytes())
                 .expect("other bundle"),
         )

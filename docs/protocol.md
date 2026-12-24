@@ -269,7 +269,7 @@ signs `H_batch-signature(exact_manifest)`.
 
 A hybrid signature is exactly `u16(64) || p256_signature[64] || u32(3309) ||
 ml_dsa_65_signature[3309]`, for 3,379 bytes. Verification is AND. A credential
-with `g` route groups has an exact body length `B(g) = 3264 + 32g`, where
+with `g` route groups has an exact body length `B(g) = 3272 + 32g`, where
 `1 <= g <= 256`. Its batch credential identifier is
 `H_credential(exact_credential_body || exact_authority_hybrid_signature)`.
 The fixed-binary parser MUST validate both embedded length prefixes; checking
@@ -375,11 +375,11 @@ retry completion, custody, and garbage-collection references. ItemID
 deduplication occurs only at application semantics; it must not collapse stable
 transfer objects.
 
-The exact proof-envelope overhead is `P(g,s,t) = 10230 + 32g + s + t` bytes.
+The exact proof-envelope overhead is `P(g,s,t) = 10238 + 32g + s + t` bytes.
 For `n` items the compact authentication total is
-`P + n*(132 + 32*ceil(log2(n)))`. At `n=64`, `s=t=128`, the totals are 39,414
-bytes for `g=256` and 31,254 bytes for `g=1`; dual publication with all
-format-2 singletons is respectively 1,207,414 and 677,014 bytes. These are
+`P + n*(132 + 32*ceil(log2(n)))`. At `n=64`, `s=t=128`, the totals are 39,422
+bytes for `g=256` and 31,262 bytes for `g=1`; dual publication with all
+format-2 singletons is respectively 1,207,934 and 677,534 bytes. These are
 serialized-byte equations, not transport-throughput or independent-
 interoperability claims.
 

@@ -190,10 +190,8 @@ mod reference_session_feature_tests {
         .expect("access")
     }
 
-    fn encoded_bundle(provisioner: &mut ReferenceProvisioner, serial: u64) -> (Vec<u8>, NodeId) {
-        let bundle = provisioner
-            .issue_node(serial, &[access()])
-            .expect("issue bundle");
+    fn encoded_bundle(provisioner: &mut ReferenceProvisioner) -> (Vec<u8>, NodeId) {
+        let bundle = provisioner.issue_node(&[access()]).expect("issue bundle");
         let encoded = bundle.to_bytes().expect("encode bundle");
         let identity = ReferenceEnvelopeSealer::open(
             ProvisioningBundle::from_bytes(&encoded).expect("parse identity bundle"),
@@ -206,8 +204,8 @@ mod reference_session_feature_tests {
     #[test]
     fn minimal_feature_runs_proven_handshake_and_replay_protection() {
         let mut provisioner = ReferenceProvisioner::from_seed([0xa5; 32]).expect("provisioner");
-        let (initiator_bundle, initiator_id) = encoded_bundle(&mut provisioner, 1);
-        let (responder_bundle, responder_id) = encoded_bundle(&mut provisioner, 2);
+        let (initiator_bundle, initiator_id) = encoded_bundle(&mut provisioner);
+        let (responder_bundle, responder_id) = encoded_bundle(&mut provisioner);
 
         let (initiator, first) = ReferenceSessionInitiator::start(
             ProvisioningBundle::from_bytes(&initiator_bundle).expect("initiator bundle"),
@@ -288,8 +286,8 @@ mod reference_session_feature_tests {
     fn minimal_feature_rejects_cross_mission_handshake() {
         let mut mission_a = ReferenceProvisioner::from_seed([0xa6; 32]).expect("mission A");
         let mut mission_b = ReferenceProvisioner::from_seed([0xa7; 32]).expect("mission B");
-        let initiator = mission_a.issue_node(1, &[access()]).expect("initiator");
-        let responder = mission_b.issue_node(1, &[access()]).expect("responder");
+        let initiator = mission_a.issue_node(&[access()]).expect("initiator");
+        let responder = mission_b.issue_node(&[access()]).expect("responder");
         let (_initiator, first) =
             ReferenceSessionInitiator::start(initiator).expect("start initiator");
         let responder = ReferenceSessionResponder::open(responder).expect("open responder");

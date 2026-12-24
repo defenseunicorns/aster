@@ -499,11 +499,7 @@ fn initialize_playground(
         let state = root.join(format!("node-{index}"));
         create_owner_only_directory(&state)?;
         let identity = NodeIdentity::load_or_create(&state)?;
-        let serial = u64::try_from(index)
-            .map_err(|_| "playground node index overflows u64")?
-            .checked_add(1)
-            .ok_or("playground node serial overflow")?;
-        let bundle = provisioner.issue_node(serial, std::slice::from_ref(&access))?;
+        let bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
         let mission = UnprotectedReferenceMission::persist(
             state.join(PLAYGROUND_MISSION_BUNDLE_FILE),
             bundle.to_bytes()?,

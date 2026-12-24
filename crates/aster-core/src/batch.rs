@@ -29,10 +29,10 @@ pub(crate) const HYBRID_SIGNATURE_BYTES: usize = 3_379;
 pub(crate) const ITEM_SIGNATURE_BYTES: usize = 64;
 pub(crate) const MIN_CREDENTIAL_GROUPS: u16 = 1;
 pub(crate) const MAX_CREDENTIAL_GROUPS: u16 = 256;
-pub(crate) const CREDENTIAL_BODY_BASE_BYTES: usize = 3_264;
+pub(crate) const CREDENTIAL_BODY_BASE_BYTES: usize = 3_272;
 pub(crate) const CREDENTIAL_BODY_GROUP_BYTES: usize = 32;
 pub(crate) const PROOF_ENVELOPE_FIXED_OVERHEAD: usize = 60;
-pub(crate) const SINGLETON_AUTH_BASE_BYTES: usize = 10_058;
+pub(crate) const SINGLETON_AUTH_BASE_BYTES: usize = 10_066;
 
 const _: () =
     assert!(HYBRID_SIGNATURE_BYTES == 2 + P256_SIGNATURE_BYTES + 4 + ML_DSA_65_SIGNATURE_BYTES);
@@ -968,7 +968,7 @@ pub mod conformance {
     pub const REJECTED_VECTOR_COUNT: usize = 38;
     /// SHA-256 of the exact checked-in vector document.
     pub const VECTOR_DOCUMENT_SHA256_HEX: &str =
-        "46b94199042576fdcbbfd7713f47d60995740e8cbdbb04e6459fef813a364979";
+        "f069d357e6ee72eaf8b8813936fc090d85fd7bb4a06f8b0aaa668b67775cda52";
 
     const ENVELOPE3_MAGIC: &[u8; 8] = b"ASTRENV3";
     const ENVELOPE3_PUBLIC_HEADER_BYTES: usize = 44;
@@ -1216,10 +1216,10 @@ pub mod conformance {
         }
 
         let claims = [
-            (expected_proof_envelope_len(256, 128, 128), 18_678usize),
+            (expected_proof_envelope_len(256, 128, 128), 18_686usize),
             (expected_compact_auth_len(64), 324),
-            (expected_batch_auth_len(256, 128, 128, 64), 39_414),
-            (expected_batch_auth_len(1, 128, 128, 64), 31_254),
+            (expected_batch_auth_len(256, 128, 128, 64), 39_422),
+            (expected_batch_auth_len(1, 128, 128, 64), 31_262),
         ];
         for (actual, expected) in claims {
             if actual.map_err(show)? != expected {
@@ -1228,7 +1228,7 @@ pub mod conformance {
         }
         let singleton_256 = singleton_auth_len(256).map_err(show)? * 64;
         let singleton_1 = singleton_auth_len(1).map_err(show)? * 64;
-        if singleton_256 != 1_168_000 || singleton_1 != 645_760 {
+        if singleton_256 != 1_168_512 || singleton_1 != 646_272 {
             return Err("singleton comparison claim changed".to_owned());
         }
         Ok("n=2..64; g=1/256; exact serialized overhead claims match".to_owned())
@@ -1779,7 +1779,7 @@ pub mod conformance {
                 VectorKind::ProofRoute,
                 &proof_bytes,
                 1,
-                3_295,
+                3_303,
             ),
             reject_truncated(
                 "proof-route-truncated",
@@ -2502,11 +2502,11 @@ mod tests {
         );
         assert_eq!(
             credential_group_count(credential_body_len(1).unwrap() - 1),
-            Err(BatchError::InvalidCredentialLength(3_295))
+            Err(BatchError::InvalidCredentialLength(3_303))
         );
         assert_eq!(
             credential_group_count(credential_body_len(256).unwrap() + 1),
-            Err(BatchError::InvalidCredentialLength(11_457))
+            Err(BatchError::InvalidCredentialLength(11_465))
         );
     }
 
@@ -2600,16 +2600,16 @@ mod tests {
         }
 
         let batch_256 = expected_batch_auth_len(256, 128, 128, 64).unwrap();
-        assert_eq!(expected_proof_envelope_len(256, 128, 128).unwrap(), 18_678);
+        assert_eq!(expected_proof_envelope_len(256, 128, 128).unwrap(), 18_686);
         assert_eq!(expected_compact_auth_len(64).unwrap(), 324);
-        assert_eq!(batch_256, 39_414);
-        assert_eq!(singleton_auth_len(256).unwrap() * 64, 1_168_000);
-        assert_eq!(batch_256 + singleton_auth_len(256).unwrap() * 64, 1_207_414);
+        assert_eq!(batch_256, 39_422);
+        assert_eq!(singleton_auth_len(256).unwrap() * 64, 1_168_512);
+        assert_eq!(batch_256 + singleton_auth_len(256).unwrap() * 64, 1_207_934);
 
         let batch_1 = expected_batch_auth_len(1, 128, 128, 64).unwrap();
-        assert_eq!(batch_1, 31_254);
-        assert_eq!(singleton_auth_len(1).unwrap() * 64, 645_760);
-        assert_eq!(batch_1 + singleton_auth_len(1).unwrap() * 64, 677_014);
+        assert_eq!(batch_1, 31_262);
+        assert_eq!(singleton_auth_len(1).unwrap() * 64, 646_272);
+        assert_eq!(batch_1 + singleton_auth_len(1).unwrap() * 64, 677_534);
     }
 
     #[test]

@@ -540,19 +540,19 @@ mod tests {
     fn services() -> Services {
         let mut provisioner = ReferenceProvisioner::from_seed([0x5a; 32]).expect("provisioner");
         let publisher = provisioner
-            .issue_node(1, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let other = provisioner
-            .issue_node(2, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("other publisher");
         let reader = provisioner
-            .issue_node(3, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(4, &[relay_access()])
+            .issue_node(&[relay_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         Services {
@@ -567,7 +567,7 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x6b; 32]).expect("wrong mission provisioner");
         provisioner
-            .issue_node(1, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("wrong mission reader")
     }
