@@ -7,9 +7,10 @@
 - `node` — manage local node state.
   - `init` — create node identity keys and an API token.
   - `inspect` — show a stopped node's store summary.
-- `mission` — manage a mission authority.
+- `mission` — manage mission secrets and install node bundles.
   - `init` — generate and encrypt the mission root secret.
   - `issue` — create a fresh node bundle with explicit grants.
+  - `install --store=systemd-creds` — encrypt a bundle from stdin for a systemd service.
 
 ## Build
 

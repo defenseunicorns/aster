@@ -12,7 +12,29 @@ use zeroize::Zeroizing;
 mod issue;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
+    if let MissionCommand::Install {
+        store: crate::cli::MissionStore::SystemdCreds,
+        output,
+    } = command
+    {
+        #[cfg(not(target_os = "linux"))]
+        return Err("systemd credential installation requires Linux".into());
+        #[cfg(target_os = "linux")]
+        {
+            let output = output.unwrap_or_else(|| crate::mission_install::DEFAULT_OUTPUT.into());
+            crate::mission_install::install(&output)?;
+            return if json {
+                Ok(format!("{}\n", serde_json::json!({"path": output})))
+            } else {
+                Ok(format!(
+                    "Installed mission credential at {}\n",
+                    output.display()
+                ))
+            };
+        }
+    }
     let path = match &command {
+        MissionCommand::Install { .. } => unreachable!(),
         MissionCommand::Init { authority } => match authority {
             Some(path) => path.clone(),
             None => default_authority()?,
@@ -24,6 +46,7 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
     };
     let path = std::path::absolute(path)?;
     match command {
+        MissionCommand::Install { .. } => unreachable!(),
         MissionCommand::Init { .. } => {
             init(&path)?;
             let display = path.to_string_lossy();
