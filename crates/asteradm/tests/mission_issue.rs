@@ -16,26 +16,9 @@ impl Temp {
     }
     fn init(&self) {
         assert_success(
-            Command::new("sudo")
-                .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
-                .args(["mission", "init", "--authority"])
+            Command::new(env!("CARGO_BIN_EXE_asteradm"))
+                .args(["mission", "init", "sample", "--authority"])
                 .arg(self.0.join("authority"))
-                .output()
-                .unwrap(),
-        );
-        self.reclaim();
-    }
-    fn reclaim(&self) {
-        assert_success(
-            Command::new("sudo")
-                .args(["-n", "chown", "-R"])
-                .arg(format!(
-                    "{}:{}",
-                    rustix::process::geteuid().as_raw(),
-                    rustix::process::getegid().as_raw()
-                ))
-                .arg("--")
-                .arg(&self.0)
                 .output()
                 .unwrap(),
         );
@@ -45,10 +28,9 @@ impl Temp {
         self.issue_grants(node, out, &["member:team/alpha:1:telemetry,messages"])
     }
     fn issue_grants(&self, node: &str, out: &str, grants: &[&str]) -> Command {
-        let mut command = Command::new("sudo");
-        command.args(["-n", env!("CARGO_BIN_EXE_asteradm")]);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
         command
-            .args(["mission", "issue", "--root-secret"])
+            .args(["mission", "issue", "sample", "--root-secret"])
             .arg(self.0.join("authority/root-secret.cred"))
             .args(["--node", node, "--out"])
             .arg(self.0.join(out));
@@ -58,25 +40,17 @@ impl Temp {
         command
     }
     fn limited(&self, command: &Command) -> Command {
-        let mut limited = Command::new("sudo");
+        let mut limited = Command::new("sh");
         limited
-            .args([
-                "-n",
-                "sh",
-                "-c",
-                "ulimit -f 0; trap '' XFSZ; exec \"$@\"",
-                "sh",
-            ])
-            .args(command.get_args().skip(1));
+            .args(["-c", "ulimit -f 0; trap '' XFSZ; exec \"$@\"", "sh"])
+            .arg(command.get_program())
+            .args(command.get_args());
         limited
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        if fs::remove_dir_all(&self.0).is_err() {
-            self.reclaim();
-            fs::remove_dir_all(&self.0).unwrap();
-        }
+        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 fn private(path: &std::path::Path) {
@@ -132,10 +106,9 @@ fn issue_uses_root_secret_file_override() {
     )
     .unwrap();
     assert_success(
-        Command::new("sudo")
-            .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
+        Command::new(env!("CARGO_BIN_EXE_asteradm"))
             .current_dir(&temp.0)
-            .args(["mission", "issue", "--root-secret", "custom.cred"])
+            .args(["mission", "issue", "sample", "--root-secret", "custom.cred"])
             .args([
                 "--node",
                 "node",
@@ -196,7 +169,6 @@ fn concurrent_processes_create_distinct_bundles() {
         let _ = child.wait();
     }
     assert!(succeeded);
-    temp.reclaim();
     let identities = ["a", "b", "c", "d"].map(|name| open(&temp, name).identity());
     assert_eq!(
         identities
@@ -228,7 +200,6 @@ fn output_failure_and_existing_output_leave_authority_unchanged() {
             .status
             .success()
     );
-    temp.reclaim();
     private(&temp.0.join("partial"));
     assert_eq!(fs::metadata(temp.0.join("partial")).unwrap().len(), 0);
     assert!(
@@ -261,13 +232,13 @@ fn creates_private_output() {
     temp.init();
     let command = temp.issue("node", "bundle");
     assert_success(
-        Command::new("sudo")
-            .args(["-n", "sh", "-c", "umask 000; exec \"$@\"", "sh"])
-            .args(command.get_args().skip(1))
+        Command::new("sh")
+            .args(["-c", "umask 000; exec \"$@\"", "sh"])
+            .arg(command.get_program())
+            .args(command.get_args())
             .output()
             .unwrap(),
     );
-    temp.reclaim();
     private(&temp.0.join("bundle"));
     open(&temp, "bundle");
 }
@@ -281,30 +252,28 @@ fn issue_resolves_default_root_secret() {
             _ => temp.0.join(".local/share"),
         };
         assert_success(
-            Command::new("sudo")
-                .args(["-n", env!("CARGO_BIN_EXE_asteradm")])
-                .args(["mission", "init", "--authority"])
-                .arg(data.join("aster/authority"))
+            Command::new(env!("CARGO_BIN_EXE_asteradm"))
+                .args(["mission", "init", "sample", "--authority"])
+                .arg(data.join("aster/missions/sample"))
                 .output()
                 .unwrap(),
         );
-        let mut command = Command::new("sudo");
-        command.args(["-n", "env", "-u", "XDG_DATA_HOME"]);
-        command.arg(format!("HOME={}", temp.0.display()));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
+        command.env_remove("XDG_DATA_HOME").env("HOME", &temp.0);
         match data_home {
             None => (),
             Some("") => {
-                command.arg("XDG_DATA_HOME=");
+                command.env("XDG_DATA_HOME", "");
             }
             _ => {
-                command.arg(format!("XDG_DATA_HOME={}", data.display()));
+                command.env("XDG_DATA_HOME", &data);
             }
         }
         command
-            .arg(env!("CARGO_BIN_EXE_asteradm"))
             .args([
                 "mission",
                 "issue",
+                "sample",
                 "--node",
                 "default",
                 "--grant",
@@ -318,7 +287,6 @@ fn issue_resolves_default_root_secret() {
 }
 
 fn open(temp: &Temp, name: &str) -> ReferenceEnvelopeSealer {
-    temp.reclaim();
     let bytes = Zeroizing::new(fs::read(temp.0.join(name)).unwrap());
     ReferenceEnvelopeSealer::open(ProvisioningBundle::from_bytes(&bytes).unwrap()).unwrap()
 }
@@ -332,7 +300,6 @@ fn repeated_label_creates_fresh_bundle_and_uuid() {
     let mut identities = std::collections::BTreeSet::new();
     for out in ["one.bundle", "two.bundle", "three.bundle"] {
         assert_success(temp.issue("same-node", out).output().unwrap());
-        temp.reclaim();
         let bytes = Zeroizing::new(fs::read(temp.0.join(out)).unwrap());
         let bundle = ProvisioningBundle::from_bytes(&bytes).unwrap();
         let serial = bundle.serial();
@@ -355,7 +322,7 @@ fn assert_success(output: std::process::Output) -> std::process::Output {
 }
 
 #[test]
-fn non_root_issue_preserves_authority_and_output() {
+fn unavailable_elevation_preserves_authority_and_output() {
     assert!(!rustix::process::geteuid().is_root());
     let temp = Temp::new();
     fs::create_dir(temp.0.join("authority")).unwrap();
@@ -363,7 +330,8 @@ fn non_root_issue_preserves_authority_and_output() {
     let seed = fs::read(temp.0.join("authority/root-secret.cred")).unwrap();
     let output = temp.0.join("rejected");
     let result = Command::new(env!("CARGO_BIN_EXE_asteradm"))
-        .args(["mission", "issue", "--root-secret"])
+        .env("PATH", "")
+        .args(["mission", "issue", "sample", "--root-secret"])
         .arg(temp.0.join("authority/root-secret.cred"))
         .args(["--node", "node", "--grant", "relay:team/alpha:1", "--out"])
         .arg(&output)

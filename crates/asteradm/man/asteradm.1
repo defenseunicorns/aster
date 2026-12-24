@@ -23,6 +23,11 @@ Manage local node state. See
 .BR asteradm-node (1).
 .SH OPTIONS
 .TP 4
+.B \-\-system
+Use /var/lib/aster for default data paths.
+Without this option, use $XDG_DATA_HOME/aster.
+If XDG_DATA_HOME is unset, empty, or relative, use $HOME/.local/share/aster.
+.TP 4
 .B \-\-json
 Show the result as JSON. This option can appear before or after the subcommands.
 .TP 4

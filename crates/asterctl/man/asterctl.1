@@ -7,11 +7,6 @@ asterctl \- introspect and control Aster nodes
 .SH SYNOPSIS
 .SY asterctl
 .RI [ OPTIONS ]
-.RB ( \-\-token
-.I TOKEN
-|
-.B \-\-token\-file
-.IR PATH )
 .RI [ COMMAND
 .RI [ COMMAND-OPTIONS ]]
 .YS
@@ -113,9 +108,9 @@ Display usage information and exit.
 .TP
 .BR \-t ", " "\-\-token TOKEN"
 Use TOKEN to authenticate with the agent.
-Either this option or
-.B \-\-token\-file
-is required to run a command; they cannot be used together.
+This option overrides the default token file.
+It cannot be combined with
+.BR \-\-token\-file .
 .IP
 Command-line tokens may be visible in process listings or saved in shell
 history.
@@ -124,9 +119,14 @@ Consider using
 .TP
 .BI \-\-token\-file " PATH"
 Read the API token from PATH.
-Either this option or
-.B \-\-token
-is required to run a command; they cannot be used together.
+This option overrides the default token file.
+It cannot be combined with
+.BR \-\-token .
+.TP
+.B \-\-system
+Use /var/lib/aster for default token, client ID, and journal paths.
+.PP
+The default API token file is $XDG_DATA_HOME/aster/keys/api-token.
 .SH CLIENT ID AND JOURNAL
 By default, publish, subscribe, unsubscribe, and client-status create a client ID
 and a journal on first use. Later runs reuse them.
@@ -136,11 +136,10 @@ The CLI saves the client ID as a UUID v4 in
 It selects a separate journal for each client ID and agent address:
 .PP
 .nf
-$XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb
+$XDG_DATA_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb
 .fi
 .PP
 If XDG_DATA_HOME is unset, empty, or relative, the CLI uses $HOME/.local/share.
-If XDG_STATE_HOME is unset, empty, or relative, it uses $HOME/.local/state.
 The first-use commands create missing default directories.
 .PP
 For a lowercase UUID v4, <client_id> is the UUID.

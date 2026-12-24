@@ -6,6 +6,7 @@
 asteradm-mission \- create mission secrets and node bundles
 .SH SYNOPSIS
 .SY "asteradm mission"
+.RI [ OPTIONS ]
 .I COMMAND
 .YS
 .SH DESCRIPTION
@@ -16,16 +17,21 @@ Then use
 .B mission issue
 to create node bundles with the required permissions.
 The authority directory stores the encrypted root secret.
+Both commands require MISSION_NAME to select the mission.
+Requires systemd 255 or later.
+Unless the invoking user is root, the commands run systemd-creds through sudo.
+Password prompts require a terminal.
 .SH COMMANDS
 .PP
-.B init [\-\-authority PATH]
+.B init MISSION_NAME [\-\-authority PATH]
 .RS 4
 Generate and encrypt the root secret for a mission.
 .PP
 The default directory is
-.BR $XDG_DATA_HOME/aster/authority .
-If XDG_DATA_HOME is unset or empty, the default is
-.BR $HOME/.local/share/aster/authority .
+.BR $XDG_DATA_HOME/aster/missions/MISSION_NAME .
+With
+.BR \-\-system ,
+use /var/lib/aster/missions/MISSION_NAME.
 Use
 .B \-\-authority PATH
 to select another directory.
@@ -41,20 +47,16 @@ File|Description
 root-secret.cred|Encrypted root secret
 .TE
 .PP
-Requires root and systemd 255 or later.
-.PP
 Encryption uses the system host key.
 Recovery requires this key and the original machine ID.
 A backup of the authority directory alone is insufficient.
 .RE
 .PP
-.B issue \-\-node LABEL \-\-grant GRANT... [\-\-root-secret PATH] \%[\-\-control-authority] [\-\-out PATH]
+.B issue MISSION_NAME \-\-node LABEL \-\-grant GRANT... [\-\-root-secret PATH] \%[\-\-control-authority] [\-\-out PATH]
 .RS 4
 Create a node bundle using the root secret created by
 .BR "mission init" .
 Each run creates new node keys and a new UUID serial.
-.PP
-Requires root and systemd 255 or later.
 Recovery requires the system host key and the original machine ID.
 .TP 4
 .B \-\-node LABEL
@@ -95,7 +97,7 @@ in the current directory.
 .B Example
 .PP
 .nf
-asteradm mission issue \e
+asteradm mission issue example \e
   \-\-node node-1 \e
   \-\-grant 'member:team/alpha:1:telemetry,messages' \e
   \-\-grant 'relay:team/bravo:1'

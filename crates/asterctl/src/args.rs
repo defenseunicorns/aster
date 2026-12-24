@@ -12,8 +12,7 @@ use std::{
     time::Duration,
 };
 
-pub const HELP: &str =
-    "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] [COMMAND [ARGS...]]
+pub const HELP: &str = "Usage: asterctl [OPTIONS] [COMMAND [ARGS...]]
        asterctl --help
 
 Introspect and control Aster nodes through a running Aster agent.
@@ -44,12 +43,15 @@ OPTIONS:
   -j, --json             Print output in JSON (when possible)
   -t, --token TOKEN      Aster node API token as plain text
       --token-file PATH  Read the agent API token from a file
+      --system           Use /var/lib/aster for automatic paths
       --help             Show this help
 
 Event client defaults:
   A UUID v4 is saved in $XDG_DATA_HOME/aster/asterctl/client-id.
-  Journals use $XDG_STATE_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
-  Unset XDG roots use $HOME/.local/share and $HOME/.local/state.
+  Journals use $XDG_DATA_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
+  If XDG_DATA_HOME is unset, empty, or relative, use $HOME/.local/share.
+  The API token defaults to $XDG_DATA_HOME/aster/keys/api-token.
+  --token TOKEN (-t) or --token-file PATH overrides the default token file.
   --client-id ID and --journal PATH override these defaults on Event commands.
 ";
 
@@ -66,6 +68,7 @@ Global options: see asterctl --help.
 
 #[derive(Debug, PartialEq)]
 pub enum TokenSource {
+    Automatic { system: bool },
     Plain(Token),
     File(PathBuf),
 }
@@ -116,6 +119,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut timeout = crate::client::DEFAULT_TIMEOUT;
     let mut timeout_explicit = false;
     let mut json = false;
+    let mut system = false;
     let mut token = None;
     let mut status = false;
     let mut subscriptions = false;
@@ -171,6 +175,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             .split_once('=')
             .map_or((arg, None), |(name, value)| (name, Some(value)));
         match name {
+            "--system" if inline.is_none() => system = true,
             "--help" => {
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
@@ -629,12 +634,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let blob_interests = blob_interests
         .map(crate::blob_interests::parse)
         .transpose()?;
+    journal_identity.system = system;
+    if let Some(publication) = &mut publication {
+        publication.identity.system = system;
+    }
     let options = Options {
         host,
         port,
         timeout,
         json,
-        token: token.ok_or("specify --token or --token-file; see --help")?,
+        token: token.unwrap_or(TokenSource::Automatic { system }),
     };
     Ok(if let Some(action) = blob_interests {
         Command::BlobInterests(options, action)
@@ -863,9 +872,9 @@ mod tests {
             assert!(!error.contains("invalid-secret"));
             assert!(!error.contains("asterctl-test-token-00000000000000"));
         }
-        assert!(raw_arguments(&["status"]).is_err());
-        assert!(raw_arguments(&[]).is_err());
-        assert!(raw_arguments(&["--json"]).is_err());
+        assert!(raw_arguments(&["status"]).is_ok());
+        assert!(raw_arguments(&[]).is_ok());
+        assert!(raw_arguments(&["--json"]).is_ok());
         assert_eq!(raw_arguments(&["--help"]), Ok(Command::Help));
     }
 
@@ -1187,3 +1196,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/args_defaults.rs"]
+mod defaults_tests;

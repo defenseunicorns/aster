@@ -1,7 +1,7 @@
 use crate::{api, auth::Token, client, remote_progress, validation};
 use std::{future::Future, net::SocketAddr, time::Duration};
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob status
+pub const HELP: &str = "Usage: asterctl [OPTIONS] blob status
                 --publication-id ID --topic TOPIC --scope SCOPE [OPTIONS]
 
 Inspect local Blob state. Use remote progress to request receiver save progress.

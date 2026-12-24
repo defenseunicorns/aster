@@ -1616,6 +1616,7 @@ impl EventEmissionPolicy {
 /// [`run_node_with_forwarding`] to select non-default behavior.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedForwardingConfig {
+    identity_file: Option<PathBuf>,
     emission_policy: EventEmissionPolicy,
     store_limits: StoreLimits,
     operation_limits: EventOperationLimits,
@@ -1651,6 +1652,7 @@ impl SelectedForwardingConfig {
     /// Creates a forwarding configuration with explicit aggregate store limits.
     pub const fn new(emission_policy: EventEmissionPolicy, store_limits: StoreLimits) -> Self {
         Self {
+            identity_file: None,
             emission_policy,
             store_limits,
             operation_limits: EventOperationLimits::DEFAULT,
@@ -1661,6 +1663,17 @@ impl SelectedForwardingConfig {
             #[cfg(feature = "nearby-discovery")]
             nearby_discovery: None,
         }
+    }
+
+    /// Selects an existing identity file independently of the node data directory.
+    pub fn with_identity_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.identity_file = Some(path.into());
+        self
+    }
+
+    /// Returns the explicitly configured identity file, if supplied.
+    pub fn identity_file(&self) -> Option<&Path> {
+        self.identity_file.as_deref()
     }
 
     /// Returns the initial Event emission policy.
@@ -5734,6 +5747,7 @@ impl RunningNode {
             sender
                 .send(Ok(LocalZeroizationRequest {
                     response: LocalZeroizationResponse::Embedded(response),
+                    identity_file: None,
                     binding: LocalZeroizationBinding {
                         state,
                         store_device,
@@ -6817,11 +6831,12 @@ impl IdentityErasureHandle {
 pub async fn zeroize_node(
     state: &Path,
     mission_bundle: &Path,
+    identity_file: &Path,
     wait: Duration,
 ) -> Result<SoftwareZeroizationReceipt, NodeError> {
     #[cfg(not(unix))]
     {
-        let _ = (state, mission_bundle, wait);
+        let _ = (state, mission_bundle, identity_file, wait);
         return Err(SoftwareErasureError::PlatformUnavailable.into());
     }
     #[cfg(unix)]
@@ -6830,11 +6845,13 @@ pub async fn zeroize_node(
         let discovery_deadline = Instant::now().checked_add(wait).ok_or_else(|| {
             NodeError::Configuration("local zeroization wait exceeds the monotonic clock".into())
         })?;
-        if let Some(response) = request_live_zeroization(state, mission_bundle, wait).await? {
+        if let Some(response) =
+            request_live_zeroization(state, mission_bundle, identity_file, wait).await?
+        {
             require_live_zeroization_success(&response)?;
-            return completed_zeroization_receipt(state, mission_bundle, true);
+            return completed_zeroization_receipt(state, mission_bundle, identity_file, true);
         }
-        match zeroize_stopped_node(state, mission_bundle) {
+        match zeroize_stopped_node(state, mission_bundle, identity_file) {
             Err(error) if is_zeroization_discovery_contention(&error) => loop {
                 let now = Instant::now();
                 if now >= discovery_deadline {
@@ -6845,12 +6862,18 @@ pub async fn zeroize_node(
                 }
                 let remaining = discovery_deadline.duration_since(now);
                 if let Some(response) =
-                    request_live_zeroization(state, mission_bundle, remaining).await?
+                    request_live_zeroization(state, mission_bundle, identity_file, remaining)
+                        .await?
                 {
                     require_live_zeroization_success(&response)?;
-                    break completed_zeroization_receipt(state, mission_bundle, true);
+                    break completed_zeroization_receipt(
+                        state,
+                        mission_bundle,
+                        identity_file,
+                        true,
+                    );
                 }
-                match zeroize_stopped_node(state, mission_bundle) {
+                match zeroize_stopped_node(state, mission_bundle, identity_file) {
                     Err(error) if is_zeroization_discovery_contention(&error) => {}
                     result => break result,
                 }
@@ -6895,6 +6918,7 @@ fn is_zeroization_discovery_contention(error: &NodeError) -> bool {
 fn zeroize_stopped_node(
     state: &Path,
     mission_bundle: &Path,
+    identity_file: &Path,
 ) -> Result<SoftwareZeroizationReceipt, NodeError> {
     let store_path = state.join(STORE_FILE);
     // Clean state is classified without a writable open. Only redb's exact
@@ -6925,14 +6949,14 @@ fn zeroize_stopped_node(
         let expected_store = expected_store.expect("an inspected store has an exact identity");
         require_store_backing_identity(cleanup.backing_identity(), expected_store)?;
         require_local_store_identity(&store_path, expected_store)?;
-        drive_zeroization_cleanup(&mut cleanup, None, state, mission_bundle)?;
+        drive_zeroization_cleanup(&mut cleanup, None, identity_file, mission_bundle)?;
         require_store_path_matches_backing(&store_path, cleanup.backing_identity())?;
         return completed_zeroization_receipt_from_cleanup(&cleanup, false);
     }
 
     // Both exact secret handles are retained before acquiring/creating the
     // store writer. A failure here leaves no terminal marker and erases nothing.
-    let plan = prepare_stopped_zeroization(state, mission_bundle)?;
+    let plan = prepare_stopped_zeroization(identity_file, mission_bundle)?;
     if let Some(bound) = status
         .as_ref()
         .and_then(|status| status.mission_authority())
@@ -6985,19 +7009,19 @@ fn zeroize_stopped_node(
         require_local_store_identity(&store_path, expected_store)?;
         cleanup
     };
-    drive_zeroization_cleanup(&mut cleanup, Some(plan), state, mission_bundle)?;
+    drive_zeroization_cleanup(&mut cleanup, Some(plan), identity_file, mission_bundle)?;
     require_store_path_matches_backing(&store_path, cleanup.backing_identity())?;
     completed_zeroization_receipt_from_cleanup(&cleanup, false)
 }
 
 #[cfg(unix)]
 fn prepare_stopped_zeroization(
-    state: &Path,
+    identity_file: &Path,
     mission_bundle: &Path,
 ) -> Result<PreparedSoftwareZeroization, NodeError> {
     let mission = UnprotectedReferenceMission::load(mission_bundle)?;
     let mission_authority = mission.mission_authority_id();
-    let identity = NodeIdentity::load_existing(state)?;
+    let identity = NodeIdentity::load_existing_file(identity_file)?;
     let mission = mission.prepare_software_erasure()?;
     let mut identity = identity.prepare_software_erasure()?;
     identity.stabilize_recovery_target()?;
@@ -7021,6 +7045,9 @@ fn prepare_live_zeroization(
     let mission = mission.prepare_software_erasure()?;
     let mut identity = identity.prepare_software_erasure()?;
     identity.stabilize_recovery_target()?;
+    if let Some(identity_file) = &request.identity_file {
+        require_operator_target(identity_file, identity.target(), "carrier identity")?;
+    }
     let mission_path = fs::canonicalize(mission.target().path())?;
     if !request.mission_matches(
         &mission_path,
@@ -7054,7 +7081,7 @@ fn prepare_live_zeroization(
 fn drive_zeroization_cleanup(
     cleanup: &mut ZeroizationStore,
     prepared: Option<PreparedSoftwareZeroization>,
-    state: &Path,
+    identity_file: &Path,
     mission_bundle: &Path,
 ) -> Result<(), NodeError> {
     let intent = cleanup
@@ -7074,11 +7101,7 @@ fn drive_zeroization_cleanup(
         SoftwareSecretArtifact::CarrierIdentity,
     )?;
     require_operator_target(mission_bundle, &mission_target, "mission bundle")?;
-    require_operator_target(
-        &state.join("identity.key"),
-        &identity_target,
-        "carrier identity",
-    )?;
+    require_operator_target(identity_file, &identity_target, "carrier identity")?;
 
     let (prepared_mission, prepared_identity) = match prepared {
         Some(plan) => {
@@ -7187,7 +7210,8 @@ fn finish_live_zeroization(
         }
         .into());
     }
-    drive_zeroization_cleanup(&mut cleanup, Some(plan), state, mission_bundle)?;
+    let identity_file = plan.identity.target().path().to_path_buf();
+    drive_zeroization_cleanup(&mut cleanup, Some(plan), &identity_file, mission_bundle)?;
     require_store_path_matches_backing(&store_path, cleanup.backing_identity())?;
     completed_zeroization_receipt_from_cleanup(&cleanup, true)
 }
@@ -7240,6 +7264,7 @@ fn require_operator_target(
 fn completed_zeroization_receipt(
     state: &Path,
     mission_bundle: &Path,
+    identity_file: &Path,
     live_request: bool,
 ) -> Result<SoftwareZeroizationReceipt, NodeError> {
     let store_path = state.join(STORE_FILE);
@@ -7263,11 +7288,7 @@ fn completed_zeroization_receipt(
         SoftwareSecretArtifact::CarrierIdentity,
     )?;
     require_operator_target(mission_bundle, &mission_target, "mission bundle")?;
-    require_operator_target(
-        &state.join("identity.key"),
-        &identity_target,
-        "carrier identity",
-    )?;
+    require_operator_target(identity_file, &identity_target, "carrier identity")?;
     completed_zeroization_receipt_from_cleanup(&cleanup, live_request)
 }
 
@@ -14284,6 +14305,8 @@ struct LocalZeroizationControl {
 
 #[cfg(unix)]
 struct LocalZeroizationRequest {
+    // Socket callers supply a path; embedded callers use the retained identity.
+    identity_file: Option<PathBuf>,
     response: LocalZeroizationResponse,
     binding: LocalZeroizationBinding,
 }
@@ -14423,7 +14446,7 @@ impl LocalZeroizationControl {
                 ),
             ));
         }
-        let binding = timeout(
+        let (binding, identity_file) = timeout(
             LOCAL_ZEROIZATION_IO_DEADLINE,
             read_local_zeroization_request(&mut stream),
         )
@@ -14448,6 +14471,7 @@ impl LocalZeroizationControl {
         }
         Ok(LocalZeroizationRequest {
             response: LocalZeroizationResponse::Socket(stream),
+            identity_file: Some(identity_file),
             binding,
         })
     }
@@ -14594,6 +14618,7 @@ impl LocalZeroizationRequest {
 async fn request_live_zeroization(
     state: &Path,
     mission_bundle: &Path,
+    identity_file: &Path,
     wait: Duration,
 ) -> Result<Option<String>, NodeError> {
     if wait.is_zero() {
@@ -14625,6 +14650,7 @@ async fn request_live_zeroization(
         Err(error) => return Err(error.into()),
     };
     let mission = local_mission_request_identity(mission_bundle)?;
+    let identity_file = fs::canonicalize(identity_file)?;
     let mut stream = match timeout(wait, UnixStream::connect(&socket_path)).await {
         Err(_) => {
             return Err(NodeError::Configuration(
@@ -14660,9 +14686,12 @@ async fn request_live_zeroization(
         store_inode,
         mission,
     };
-    timeout(wait, write_local_zeroization_request(&mut stream, &binding))
-        .await
-        .map_err(|_| NodeError::Configuration("local zeroization request timed out".into()))??;
+    timeout(
+        wait,
+        write_local_zeroization_request(&mut stream, &binding, &identity_file),
+    )
+    .await
+    .map_err(|_| NodeError::Configuration("local zeroization request timed out".into()))??;
     timeout(wait, read_local_zeroization_response(&mut stream))
         .await
         .map_err(|_| NodeError::Configuration("local zeroization cleanup timed out".into()))?
@@ -14673,6 +14702,7 @@ async fn request_live_zeroization(
 async fn request_live_zeroization(
     _state: &Path,
     _mission_bundle: &Path,
+    _identity_file: &Path,
     _wait: Duration,
 ) -> Result<Option<String>, NodeError> {
     Err(NodeError::Configuration(
@@ -14933,6 +14963,7 @@ fn remove_owned_stale_local_socket(path: &Path) -> Result<(), NodeError> {
 async fn write_local_zeroization_request(
     stream: &mut UnixStream,
     binding: &LocalZeroizationBinding,
+    identity_file: &Path,
 ) -> io::Result<()> {
     stream.write_all(LOCAL_ZEROIZATION_REQUEST_MAGIC).await?;
     write_local_path(stream, &binding.state.canonical_path).await?;
@@ -14951,13 +14982,14 @@ async fn write_local_zeroization_request(
     stream
         .write_all(&binding.mission.inode.to_be_bytes())
         .await?;
+    write_local_path(stream, identity_file).await?;
     stream.flush().await
 }
 
 #[cfg(unix)]
 async fn read_local_zeroization_request(
     stream: &mut UnixStream,
-) -> Result<LocalZeroizationBinding, NodeError> {
+) -> Result<(LocalZeroizationBinding, PathBuf), NodeError> {
     let mut magic = vec![0u8; LOCAL_ZEROIZATION_REQUEST_MAGIC.len()];
     stream.read_exact(&mut magic).await?;
     if magic != LOCAL_ZEROIZATION_REQUEST_MAGIC {
@@ -14973,20 +15005,24 @@ async fn read_local_zeroization_request(
     let mission_path = read_local_path(stream, "mission bundle").await?;
     let mission_device = read_local_u64(stream).await?;
     let mission_inode = read_local_u64(stream).await?;
-    Ok(LocalZeroizationBinding {
-        state: LocalPathIdentity {
-            canonical_path: state_path,
-            device: state_device,
-            inode: state_inode,
+    let identity_file = read_local_path(stream, "carrier identity").await?;
+    Ok((
+        LocalZeroizationBinding {
+            state: LocalPathIdentity {
+                canonical_path: state_path,
+                device: state_device,
+                inode: state_inode,
+            },
+            store_device,
+            store_inode,
+            mission: LocalPathIdentity {
+                canonical_path: mission_path,
+                device: mission_device,
+                inode: mission_inode,
+            },
         },
-        store_device,
-        store_inode,
-        mission: LocalPathIdentity {
-            canonical_path: mission_path,
-            device: mission_device,
-            inode: mission_inode,
-        },
-    })
+        identity_file,
+    ))
 }
 
 #[cfg(unix)]
@@ -17723,7 +17759,10 @@ async fn run_node_actor_inner(
         ))
     })?;
     let initial_status_metrics = SelectedEventStoreMetrics::read(&store)?;
-    let identity = NodeIdentity::load_or_create(&state_root.path)?;
+    let identity = match forwarding.identity_file() {
+        Some(path) => NodeIdentity::load_existing_file(path)?,
+        None => NodeIdentity::load_or_create(&state_root.path)?,
+    };
     let local_id = identity.id();
     if allowed.contains(&local_id) {
         return Err(NodeError::Configuration(
@@ -45682,6 +45721,7 @@ mod tests {
         let response = request_live_zeroization(
             &state,
             &state.join("mission.bundle"),
+            &state.join("mission.bundle"),
             Duration::from_secs(5),
         )
         .await
@@ -45808,7 +45848,13 @@ mod tests {
         let zeroize_state = state.clone();
         let zeroize_mission = mission_path.clone();
         let zeroize_task = tokio::spawn(async move {
-            zeroize_node(&zeroize_state, &zeroize_mission, Duration::from_secs(3)).await
+            zeroize_node(
+                &zeroize_state,
+                &zeroize_mission,
+                &zeroize_state.join("identity.key"),
+                Duration::from_secs(3),
+            )
+            .await
         });
 
         // Match the CLI's real startup ordering: main has retained the mission
@@ -45899,6 +45945,7 @@ mod tests {
         let zeroize_error = zeroize_node(
             &aliased_state,
             &aliased_mission_path,
+            &aliased_identity_path,
             Duration::from_secs(1),
         )
         .await
@@ -46186,9 +46233,14 @@ mod tests {
             .await
             .expect("publish Blob before zeroization");
 
-        let zeroized = zeroize_node(&state, &mission_path, Duration::from_secs(5))
-            .await
-            .expect("live zeroization");
+        let zeroized = zeroize_node(
+            &state,
+            &mission_path,
+            &state.join("identity.key"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("live zeroization");
         assert_eq!(zeroized.state, SoftwareZeroizationState::Complete);
         assert!(
             automatic
@@ -46437,7 +46489,13 @@ mod tests {
         let zeroize_state = state.clone();
         let zeroize_mission = mission_path.clone();
         let zeroization = tokio::spawn(async move {
-            zeroize_node(&zeroize_state, &zeroize_mission, Duration::from_secs(5)).await
+            zeroize_node(
+                &zeroize_state,
+                &zeroize_mission,
+                &zeroize_state.join("identity.key"),
+                Duration::from_secs(5),
+            )
+            .await
         });
         timeout(Duration::from_secs(5), zeroization_queued_receiver)
             .await
@@ -46722,9 +46780,14 @@ mod tests {
         persist_zeroization_test_mission(&mission_path, 0xa1);
         assert!(!state.join(STORE_FILE).exists());
 
-        let receipt = zeroize_node(&state, &mission_path, Duration::from_secs(2))
-            .await
-            .expect("zeroize initialized state");
+        let receipt = zeroize_node(
+            &state,
+            &mission_path,
+            &state.join("identity.key"),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("zeroize initialized state");
         assert_eq!(receipt.state, SoftwareZeroizationState::Complete);
         assert!(receipt.mission_destroyed && receipt.identity_destroyed);
         assert_eq!(
@@ -46784,9 +46847,14 @@ mod tests {
         let wrong_before = fs::read(&wrong_path).expect("wrong bytes");
         let identity_before = fs::read(&identity_path).expect("identity bytes");
 
-        let error = zeroize_node(&state, &wrong_path, Duration::from_secs(2))
-            .await
-            .expect_err("wrong authority must fail");
+        let error = zeroize_node(
+            &state,
+            &wrong_path,
+            &state.join("identity.key"),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("wrong authority must fail");
         assert!(matches!(
             error,
             NodeError::Store(StoreError::MissionAuthorityMismatch { .. })
@@ -46828,16 +46896,22 @@ mod tests {
             .mode(0o700)
             .create(&state)
             .expect("owner-only state");
-        let identity = NodeIdentity::load_or_create(&state).expect("identity");
+        let identity_file = state.join("keys/identity.key");
+        let identity = NodeIdentity::load_or_create_file(&identity_file).expect("identity");
         drop(identity);
         let mission_path = state.join("mission.bundle");
         persist_zeroization_test_mission(&mission_path, 0xa3);
         let opaque_id = ItemId::new([0xd3; 32]);
         assert!(put_opaque(&state, opaque_id, b"preserved-row").expect("put row"));
 
-        let first = zeroize_node(&state, &mission_path, Duration::from_secs(2))
-            .await
-            .expect("first zeroization");
+        let first = zeroize_node(
+            &state,
+            &mission_path,
+            &identity_file,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("first zeroization");
         assert_eq!(first.preserved.items, 1);
         assert_eq!(first.preserved.acceptance_markers, 1);
         assert_eq!(first.preserved.ids, vec![opaque_id]);
@@ -46846,9 +46920,14 @@ mod tests {
             SoftwareZeroizationState::Complete
         );
 
-        let replay = zeroize_node(&state, &mission_path, Duration::from_secs(2))
-            .await
-            .expect("idempotent replay");
+        let replay = zeroize_node(
+            &state,
+            &mission_path,
+            &identity_file,
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("idempotent replay");
         assert_eq!(replay.state, SoftwareZeroizationState::Complete);
         assert_eq!(replay.preserved.items, 1);
         assert_eq!(replay.preserved.ids, vec![opaque_id]);
@@ -46878,28 +46957,40 @@ mod tests {
         const CHILD: &str = "ASTER_TEST_LIVE_ZEROIZATION_CRASH_CHILD";
         const STATE: &str = "ASTER_TEST_LIVE_ZEROIZATION_CRASH_STATE";
         const AUTHORITY: &str = "ASTER_TEST_LIVE_ZEROIZATION_CRASH_AUTHORITY";
+        const KEY: &str = "ASTER_TEST_LIVE_ZEROIZATION_CRASH_KEY";
         const MISSION: &str = "ASTER_TEST_LIVE_ZEROIZATION_CRASH_MISSION";
 
         if std::env::var_os(CHILD).is_some_and(|value| value == "1") {
             let configured = PathBuf::from(std::env::var_os(STATE).expect("child state"));
             let authority = PathBuf::from(std::env::var_os(AUTHORITY).expect("child authority"));
+            let identity_file = PathBuf::from(std::env::var_os(KEY).expect("child identity"));
             let mission_path = PathBuf::from(std::env::var_os(MISSION).expect("child mission"));
             let mission =
                 UnprotectedReferenceMission::load(&mission_path).expect("child mission load");
-            let node = start_node(NodeConfig {
-                state: configured.clone(),
-                bind: "127.0.0.1:0".parse().expect("child bind"),
-                mission,
-                peers: Vec::new(),
-                mutable_interests: MutableSourceInterests::default(),
-                sync_interval: Duration::from_millis(50),
-                run_for: None,
-                application: NodeApplication::Relay,
-            })
+            let node = start_node_with_forwarding(
+                NodeConfig {
+                    state: configured.clone(),
+                    bind: "127.0.0.1:0".parse().expect("child bind"),
+                    mission,
+                    peers: Vec::new(),
+                    mutable_interests: MutableSourceInterests::default(),
+                    sync_interval: Duration::from_millis(50),
+                    run_for: None,
+                    application: NodeApplication::Relay,
+                },
+                SelectedForwardingConfig::default().with_identity_file(&identity_file),
+            )
             .await
             .expect("child production node startup");
             assert!(node.state_root().starts_with("/proc/self/fd/"));
-            match zeroize_node(&authority, &mission_path, Duration::from_secs(5)).await {
+            match zeroize_node(
+                &authority,
+                &mission_path,
+                &identity_file,
+                Duration::from_secs(5),
+            )
+            .await
+            {
                 Ok(receipt) => {
                     panic!("crash hook did not terminate the child process: {receipt:?}")
                 }
@@ -46917,6 +47008,8 @@ mod tests {
             .create(&target)
             .expect("state target");
         symlink(&target, &configured).expect("accepted configured state symlink");
+        let identity_file = fixture.join("keys/identity.key");
+        drop(NodeIdentity::load_or_create_file(&identity_file).expect("configured identity"));
         persist_zeroization_test_mission(&mission_path, 0xc7);
 
         let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
@@ -46927,6 +47020,7 @@ mod tests {
             .env(STATE, &configured)
             .env(AUTHORITY, &target)
             .env(MISSION, &mission_path)
+            .env(KEY, &identity_file)
             .env("ASTER_TEST_CRASH_AFTER_MISSION_ERASURE", "1")
             .output()
             .expect("run crash-boundary child");
@@ -46949,7 +47043,7 @@ mod tests {
             SoftwareSecretArtifact::CarrierIdentity,
         )
         .expect("decode durable identity target");
-        assert_eq!(identity_target.path(), target.join("identity.key"));
+        assert_eq!(identity_target.path(), identity_file.clone());
         assert!(
             !identity_target.path().starts_with("/proc/self/fd/"),
             "durable intent must not retain one process's descriptor namespace"
@@ -46966,19 +47060,24 @@ mod tests {
             0
         );
         assert_eq!(
-            fs::metadata(target.join("identity.key"))
+            fs::metadata(identity_file.clone())
                 .expect("pending identity")
                 .len(),
             32
         );
 
-        let resumed = zeroize_node(&target, &mission_path, Duration::from_secs(5))
-            .await
-            .expect("new process authority resumes exact terminal cleanup");
+        let resumed = zeroize_node(
+            &target,
+            &mission_path,
+            &identity_file,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("new process authority resumes exact terminal cleanup");
         assert_eq!(resumed.state, SoftwareZeroizationState::Complete);
         assert!(resumed.mission_destroyed && resumed.identity_destroyed);
         assert_eq!(
-            fs::metadata(target.join("identity.key"))
+            fs::metadata(identity_file.clone())
                 .expect("identity tombstone")
                 .len(),
             0
@@ -47573,7 +47672,13 @@ mod tests {
         let zeroize_state = state.clone();
         let zeroize_mission = mission_path.clone();
         let zeroization = tokio::spawn(async move {
-            zeroize_node(&zeroize_state, &zeroize_mission, Duration::from_secs(10)).await
+            zeroize_node(
+                &zeroize_state,
+                &zeroize_mission,
+                &zeroize_state.join("identity.key"),
+                Duration::from_secs(10),
+            )
+            .await
         });
         timeout(Duration::from_secs(10), zeroization_observer)
             .await
@@ -66660,3 +66765,7 @@ mod tests {
         fs::remove_dir_all(state).expect("cleanup");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "tests/standard_identity.rs"]
+mod standard_identity_tests;

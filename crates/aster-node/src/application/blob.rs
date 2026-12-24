@@ -12298,10 +12298,14 @@ pub(crate) mod tests {
             .expect("publish before terminal zeroization");
         drop(node);
 
-        let receipt =
-            crate::zeroize_node(root.path(), &root.mission_path(), Duration::from_secs(2))
-                .await
-                .expect("zeroize stopped Blob state");
+        let receipt = crate::zeroize_node(
+            root.path(),
+            &root.mission_path(),
+            &root.path().join("identity.key"),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("zeroize stopped Blob state");
         assert!(receipt.mission_destroyed && receipt.identity_destroyed);
         let error =
             match SelectedBlobNode::open_unprotected_reference(root.path(), root.mission_path()) {

@@ -40,12 +40,12 @@ fn run() -> Result<(), (u8, String)> {
     let text = match command {
         args::Command::SubscriptionsHelp => {
             return write_output(
-                "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] subscriptions\n\nList Event subscriptions.\nGlobal options: see asterctl --help.\n",
+                "Usage: asterctl [OPTIONS] subscriptions\n\nList Event subscriptions.\nGlobal options: see asterctl --help.\n",
             );
         }
         args::Command::UnsubscribeHelp => {
             return write_output(
-                "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] unsubscribe SUBSCRIPTION_ID [--journal PATH] [--client-id CLIENT_ID]\n\nRemove an Event subscription using its Base64 32-byte ID.\nGlobal options: see asterctl --help.\n",
+                "Usage: asterctl [OPTIONS] unsubscribe SUBSCRIPTION_ID [--journal PATH] [--client-id CLIENT_ID]\n\nRemove an Event subscription using its Base64 32-byte ID.\nGlobal options: see asterctl --help.\n",
             );
         }
         args::Command::Help => return write_output(args::HELP),
@@ -489,6 +489,12 @@ impl RpcContext {
     fn new(options: args::Options) -> Result<Self, (u8, String)> {
         let token = match options.token {
             args::TokenSource::Plain(token) => token,
+            args::TokenSource::Automatic { system } => {
+                let path = aster_agent::paths::Paths::new(system)
+                    .token_file()
+                    .map_err(|e| (1, e))?;
+                auth::Token::load(&path).map_err(|e| (1, e.to_owned()))?
+            }
             args::TokenSource::File(path) => {
                 auth::Token::load(&path).map_err(|e| (1, e.to_owned()))?
             }

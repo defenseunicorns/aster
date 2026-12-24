@@ -11,7 +11,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt as _;
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob publish
+pub const HELP: &str = "Usage: asterctl [OPTIONS] blob publish
                 --file PATH --topic TOPIC --scope SCOPE
                 --operation-key KEY|auto [BLOB-OPTIONS]
 
