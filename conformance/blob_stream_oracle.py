@@ -34,8 +34,8 @@ AUTHENTICATED_NATIVE_RECORD = bytes.fromhex(
     + 'c50825dfe99c1441f251ced1ee650141c18d32dd250a3168a102f11f6e067efcc7'
 )
 PROTECTED_HEADER_SHA256 = {
-    'profile5-protected-data-header.bin': '8b9401d11aa038741805715586df5cbf438fbba74746a9b290c31e62d6854c88',
-    'profile5-protected-data-header-maximum.bin': '10bc837c1182113a5970baeb20d178b98e0c35d83ab06eef08c94672e909829d',
+    'profile5-protected-data-header.bin': 'f905ff436d6abc430565f262b23d527bd6c7b2accc5c830a75b3bd7b31ca1609',
+    'profile5-protected-data-header-maximum.bin': '0bbbf720caea2cdd28abaca0605883979b5c75eefa341d308b6d3f5f473c8835',
 }
 
 

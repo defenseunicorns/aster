@@ -41,7 +41,7 @@ use std::{collections::BTreeSet, fmt};
 use zeroize::Zeroize;
 
 const PROTOCOL_VERSION: u16 = super::PROTOCOL_VERSION;
-const SEMANTIC_VERSION: u16 = super::SEMANTIC_PROTOCOL_V1;
+const SEMANTIC_VERSION: u16 = 1;
 
 const BUNDLE_MAGIC: &[u8; 8] = b"ASTRPB04";
 const BUNDLE_VERSION: u16 = 4;
@@ -4156,9 +4156,9 @@ mod tests {
         let hybrid_total: usize = hybrid_lengths.iter().sum();
         assert_eq!(classical_lengths, [259, 712, 499, 78]);
         assert_eq!(classical_total, 1_548);
-        // Semantic v9 adds another u16 version offer to the first hybrid flight.
-        assert_eq!(hybrid_lengths, [1_325, 11_345, 10_150, 78]);
-        assert_eq!(hybrid_total, 22_898);
+        // The first hybrid flight offers only semantic v9.
+        assert_eq!(hybrid_lengths, [1_309, 11_345, 10_150, 78]);
+        assert_eq!(hybrid_total, 22_882);
         assert!(
             classical_total < hybrid_total,
             "classical flights {classical_lengths:?} total {classical_total} bytes; legacy hybrid flights {hybrid_lengths:?} total {hybrid_total} bytes"

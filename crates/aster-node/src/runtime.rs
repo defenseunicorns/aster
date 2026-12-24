@@ -57,14 +57,13 @@ use aster_mesh::{
     BlobPublicationStreamId, ContentVerifiedBlobEnvelope, ContentVerifiedEventEnvelope,
     CustodyClaims, CustodyError, CustodyExpectation, CustodyHop, CustodySample,
     CustodyTransferClaims, CustodyTransferId, EventContentVerification, EventRouteLineage,
-    MAX_CUSTODY_WRAPPER_BYTES, MIN_CUSTODY_SEMANTIC_VERSION, NodeId, Priority, ProvisioningAccess,
-    ProvisioningLoadId, ProvisioningProtectionError, ProvisioningSecretLoader,
-    ProvisioningSecretRef, ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES,
-    RecordContentVerification, ReferenceEnvelopeSealer, ReferenceProvisioner,
-    RouteVerifiedEventEnvelope, RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope,
-    ScopeRekeyRecipient, SourceRouteLineage, StateContentVerification, Topic,
-    VerifiedBlobStreamPublicationSource, VerifiedControlEnvelope, VerifiedControlKind,
-    VerifiedCustodyClaims, engine::EnvelopeError,
+    MAX_CUSTODY_WRAPPER_BYTES, NodeId, Priority, ProvisioningAccess, ProvisioningLoadId,
+    ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
+    ProvisioningUnprotector, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES, RecordContentVerification,
+    ReferenceEnvelopeSealer, ReferenceProvisioner, RouteVerifiedEventEnvelope,
+    RouteVerifiedRecordEnvelope, RouteVerifiedStateEnvelope, Scope, ScopeRekeyRecipient,
+    SourceRouteLineage, StateContentVerification, Topic, VerifiedBlobStreamPublicationSource,
+    VerifiedControlEnvelope, VerifiedControlKind, VerifiedCustodyClaims, engine::EnvelopeError,
 };
 use aster_negentropy::{
     DEFAULT_FRAME_SIZE_LIMIT, Difference, Initiator, InitiatorStep, MAX_CARDINALITY_LIMIT,
@@ -76,22 +75,21 @@ use aster_redb_store::{
     BlobLifecycleLimits, BlobMaintenanceBudget, BlobMaintenanceProgress, BlobSemanticId,
     BlobSourceProjection, BlobSourceRetention, BlobStoreError, BlobTransferId, BlobVariantId,
     ControlOutcome, ControlPolicySnapshot, ControlRejectionReason, ControlTransferId,
-    CustodyObjectKey, CustodyPeerApplyDisposition, CustodyPeerApplyEvidence,
-    CustodyPeerSelectorRevision, CustodyPolicyRevision, CustodyPressureDemand, CustodyQuota,
-    CustodyReconciliationEvidence, CustodyReconciliationSelection, CustodySendAuthorization,
-    CustodySenderProjection, CustodyStoreError, CustodyUsage, EventOperationAuditProgress,
-    EventOperationAuditState, EventOperationAuditStatus, EventOperationLimits,
-    EventPageAttemptCursor, EventPageAttemptCursorUpdate, EventPublicationIntent,
-    EventPublicationSpec, EventReplicationPolicySnapshot, EventSemanticId, EventSubscriptionKey,
-    EventSubscriptionMode, EventSubscriptionSpec, EventTransferId, LocalCustodyCheckpoint,
-    MAX_BLOB_NETWORK_STAGING_ROWS, MAX_CUSTODY_PAGE, MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE,
-    MAX_MUTABLE_TRANSFER_CURSOR_PEERS, MAX_ROUTE_CACHE_ITEMS, MutableTransferCursorClass,
-    MutableTransferCursorMode, NumberedEventOperationRequest, NumberedEventPublishOutcome,
-    RecordSenderProjection, RecordTransferId, RejectedControl, ReservedNumberedEventCommit,
-    RouteCacheOutcome, ScopeRekeyPublicationIntent, StateSenderProjection, StateTransferId, Store,
+    CustodyObjectKey, CustodyPeerSelectorRevision, CustodyPolicyRevision, CustodyPressureDemand,
+    CustodyQuota, CustodySendAuthorization, CustodySenderProjection, CustodyStoreError,
+    CustodyUsage, EventOperationAuditProgress, EventOperationAuditState, EventOperationAuditStatus,
+    EventOperationLimits, EventPageAttemptCursor, EventPageAttemptCursorUpdate,
+    EventPublicationIntent, EventPublicationSpec, EventReplicationPolicySnapshot, EventSemanticId,
+    EventSubscriptionKey, EventSubscriptionMode, EventSubscriptionSpec, EventTransferId,
+    LocalCustodyCheckpoint, MAX_BLOB_NETWORK_STAGING_ROWS, MAX_CUSTODY_PAGE,
+    MAX_CUSTODY_RETIREMENTS, MAX_EVENT_PAGE, MAX_MUTABLE_TRANSFER_CURSOR_PEERS,
+    MAX_ROUTE_CACHE_ITEMS, MutableTransferCursorClass, MutableTransferCursorMode,
+    NumberedEventOperationRequest, NumberedEventPublishOutcome, RecordSenderProjection,
+    RecordTransferId, RejectedControl, ReservedNumberedEventCommit, RouteCacheOutcome,
+    ScopeRekeyPublicationIntent, StateSenderProjection, StateTransferId, Store,
     StoreBackingIdentity, StoreError, StoreInspection, StoreLimits, StoreZeroizationState,
     StoredBlob, StoredControl, StoredControlEffect, StoredEvent, StoredEventTransfer, StoredRecord,
-    StoredState, TransferLease, ZeroizationArtifact, ZeroizationIntent, ZeroizationStore,
+    StoredState, ZeroizationArtifact, ZeroizationIntent, ZeroizationStore,
 };
 use sha2::{Digest as _, Sha256};
 #[cfg(unix)]
@@ -123,8 +121,6 @@ mod convergence_test;
 
 #[cfg(test)]
 use crate::event_pages::empty_set_commitment;
-#[cfg(test)]
-use crate::mission::initiate_over_iroh_metered_for_semantic_version;
 #[cfg(feature = "nearby-discovery")]
 use crate::mission::{initiate_discovered_over_iroh_metered, respond_discovered_over_iroh_metered};
 use crate::{
@@ -150,11 +146,10 @@ use crate::{
         ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventPagePackingState, EventPageScheduleLimits,
         EventPageSchedulePosition, EventTurnPlanV1, LaneId, LocalEventSendDifference,
         MAX_CHANGE_PAGE_CODEC_BYTES, MAX_EVENT_TURN_PLAN_CODEC_BYTES, NegotiatedTransferProfiles,
-        SEMANTIC_PROTOCOL_V7, SEMANTIC_PROTOCOL_V8, SEMANTIC_PROTOCOL_V9, TransferProfileId,
-        TransferProfileOfferV1, blind_set_commitment, build_local_event_send_plan_with_limits,
-        negotiate_transfer_profiles_for_semantic_version, pack_event_page_entry, schedule_digest,
-        transfer_profile_digest, validate_remote_event_page_budget,
-        validate_remote_event_send_plan,
+        SEMANTIC_PROTOCOL_V9, TransferProfileId, TransferProfileOfferV1, blind_set_commitment,
+        build_local_event_send_plan_with_limits, negotiate_transfer_profiles_for_semantic_version,
+        pack_event_page_entry, schedule_digest, transfer_profile_digest,
+        validate_remote_event_page_budget, validate_remote_event_send_plan,
     },
     event_transport::{
         AuthorizedEventRoster, AutomaticEventTransportHandle, ContactDisposition, ContactOutcome,
@@ -167,9 +162,9 @@ use crate::{
     format_node_id, format_path_field, format_receipt_field,
     frame::{
         BlobInterest, BlobInterestSelector, BlobStreamSourceOfferV1, BridgeRouteDisposition,
-        EventApplyDisposition, EventDirection, EventInterest, EventInterestSelector, Frame,
-        FrameEmissionPolicy, MAX_EVENT_INTEREST_BYTES, MAX_OBJECT_BYTES, MutableApplyDisposition,
-        MutableClass, MutableTransferId,
+        EventDirection, EventInterest, EventInterestSelector, Frame, FrameEmissionPolicy,
+        MAX_EVENT_INTEREST_BYTES, MAX_OBJECT_BYTES, MutableApplyDisposition, MutableClass,
+        MutableTransferId,
     },
     mission::{
         HybridMissionSession, MissionHandshakeReceipt, MissionPeerBinding, MissionPeerExpectation,
@@ -293,22 +288,7 @@ fn inherit_node_output<F>(future: F) -> impl Future<Output = F::Output>
 where
     F: Future,
 {
-    let output = current_node_output();
-    #[cfg(test)]
-    let semantic_version = TEST_SEMANTIC_VERSION
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten();
-    async move {
-        let future = NODE_OPERATOR_OUTPUT.scope(output, future);
-        #[cfg(test)]
-        if let Some(semantic_version) = semantic_version {
-            return TEST_SEMANTIC_VERSION
-                .scope(std::cell::Cell::new(Some(semantic_version)), future)
-                .await;
-        }
-        future.await
-    }
+    NODE_OPERATOR_OUTPUT.scope(current_node_output(), future)
 }
 
 macro_rules! node_stdout {
@@ -384,23 +364,16 @@ const MAX_CONTACT_FRAMES: usize = 8_192;
 const MAX_CONTACT_BYTES: usize = 64 * 1024 * 1024;
 // Exact selected codecs: Frame magic/tag/direction/id/exchange/two lengths plus
 // the maximum bounded custody wrapper. Source Event bytes are charged separately.
-const OFFER_V3_PLAINTEXT_OVERHEAD_BYTES: usize =
-    4 + 1 + 1 + 32 + 8 + 4 + MAX_CUSTODY_WRAPPER_BYTES + 4;
 // Reference session record: magic/version/suite/sequence/nonce/length/GCM tag.
 const APPLICATION_PROTECTION_OVERHEAD_BYTES: usize = REFERENCE_SESSION_FRAME_OVERHEAD_BYTES;
-const APPLY_RESULT_V3_PLAINTEXT_BYTES: usize = 4 + 1 + 1 + 32 + 8 + 1 + 1;
 const DIRECTION_ONLY_PLAINTEXT_BYTES: usize = 4 + 1 + 1;
-const FINISH_V3_PLAINTEXT_BYTES: usize = DIRECTION_ONLY_PLAINTEXT_BYTES + 8;
 const RECONCILIATION_FRAME_OVERHEAD_BYTES: usize = 4 + 1 + 1 + 4;
-const OFFER_V3_EXCHANGE_OVERHEAD_BYTES: usize = OFFER_V3_PLAINTEXT_OVERHEAD_BYTES
-    + APPLICATION_PROTECTION_OVERHEAD_BYTES
-    + APPLY_RESULT_V3_PLAINTEXT_BYTES
-    + APPLICATION_PROTECTION_OVERHEAD_BYTES;
-const FINISH_EXCHANGE_BYTES: usize =
-    2 * (FINISH_V3_PLAINTEXT_BYTES + APPLICATION_PROTECTION_OVERHEAD_BYTES);
 const EVENT_LANE_DEFER_EXCHANGE_BYTES: usize =
     2 * (DIRECTION_ONLY_PLAINTEXT_BYTES + APPLICATION_PROTECTION_OVERHEAD_BYTES);
 const EXCHANGE_FRAMES: usize = 2;
+// Historical calculation selectors are retained only for numerical safety margins.
+// They do not admit or negotiate older session protocols.
+const MUTABLE_LANE_BUDGET_BASELINE: u16 = 7;
 const MIN_MUTABLE_SEMANTIC_VERSION: u16 = 4;
 const MIN_EVENT_BRIDGE_SEMANTIC_VERSION: u16 = 6;
 const MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION: usize = 8;
@@ -410,12 +383,8 @@ const MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION: usize = 8;
 // rejection limit, so receivers retain the inherited v6 bound above.
 const V7_EVENT_BRIDGE_ROUTES_PER_DIRECTION: usize = 1;
 
-const fn event_bridge_route_send_limit(semantic_version: u16) -> usize {
-    if semantic_version >= SEMANTIC_PROTOCOL_V7 {
-        V7_EVENT_BRIDGE_ROUTES_PER_DIRECTION
-    } else {
-        MAX_EVENT_BRIDGE_ROUTES_PER_DIRECTION
-    }
+const fn event_bridge_route_send_limit(_semantic_version: u16) -> usize {
+    V7_EVENT_BRIDGE_ROUTES_PER_DIRECTION
 }
 
 const EVENT_BRIDGE_HELLO_PLAINTEXT_BYTES: usize = 4 + 1 + 1;
@@ -595,7 +564,7 @@ const MAX_EVENT_PUBLISH_RETRIES: usize = 4;
 const MAX_CUSTODY_MAINTENANCE_RETRIES: usize = 4;
 const CUSTODY_FINALIZATION_FIXED_MS: u64 = 32;
 const CUSTODY_FINALIZATION_BYTES_PER_MS: u64 = 1_024;
-/// Conservative authenticated age charged for the synchronous v3 send-finalization path.
+/// Conservative authenticated age charged for synchronous Event page finalization.
 ///
 /// The bound budgets one millisecond per KiB of the maximum selected Event
 /// object plus 32 milliseconds for frame construction, both AEAD records,
@@ -616,37 +585,6 @@ fn custody_finalization_charge_ms(exact_len: u64) -> Result<u64, NodeError> {
         ));
     }
     Ok(charge)
-}
-
-fn custody_age_at_sample(
-    checkpoint_age_ms: u64,
-    checkpoint: CustodySample,
-    sample: CustodySample,
-    finite_ttl_ms: Option<u64>,
-) -> Result<(u64, CustodySample), NodeError> {
-    if sample.clock_id != checkpoint.clock_id {
-        return Err(NodeError::Store(StoreError::Custody(
-            CustodyStoreError::ContinuityLost,
-        )));
-    }
-    let sample = CustodySample {
-        clock_id: checkpoint.clock_id,
-        tick_ms: sample.tick_ms.max(checkpoint.tick_ms),
-    };
-    let elapsed_ms = sample
-        .tick_ms
-        .checked_sub(checkpoint.tick_ms)
-        .ok_or_else(|| {
-            NodeError::Protocol("custody clock regressed while preparing a send".into())
-        })?;
-    let age_ms = if finite_ttl_ms.is_some() {
-        checkpoint_age_ms.checked_add(elapsed_ms).ok_or_else(|| {
-            NodeError::Protocol("custody age overflowed while preparing a send".into())
-        })?
-    } else {
-        checkpoint_age_ms
-    };
-    Ok((age_ms, sample))
 }
 
 fn charged_custody_finalization_age(
@@ -752,10 +690,6 @@ fn selected_reconciliation_limits() -> Result<ReconciliationLimits, NodeError> {
     )?)
 }
 
-const fn supports_mutable_semantic(semantic_version: u16) -> bool {
-    semantic_version >= MIN_MUTABLE_SEMANTIC_VERSION
-}
-
 const MUTABLE_V4_CLASSES: [MutableClass; 2] = [MutableClass::State, MutableClass::Record];
 const MUTABLE_V5_CLASSES: [MutableClass; 3] = [
     MutableClass::State,
@@ -763,11 +697,8 @@ const MUTABLE_V5_CLASSES: [MutableClass; 3] = [
     MutableClass::Blob,
 ];
 
-fn mutable_classes_for_semantic(semantic_version: u16) -> &'static [MutableClass] {
-    match semantic_version {
-        MIN_MUTABLE_SEMANTIC_VERSION.. => &MUTABLE_V4_CLASSES,
-        _ => &[],
-    }
+fn mutable_classes_for_semantic(_semantic_version: u16) -> &'static [MutableClass] {
+    &MUTABLE_V4_CLASSES
 }
 
 const ACTIVE_RECONCILIATION_CLASSES: &str = "event,state,record,blob-v9-profile5";
@@ -775,14 +706,8 @@ const READY_RECONCILIATION_CLASSES: &str =
     "event,state,record,blob-v9-profile5,event-bridge-v6-opt-in";
 const ORDERED_EVENT_RECONCILIATION_CLASSES: &str = "event";
 
-const fn contact_reconciliation_classes(semantic_version: u16) -> &'static str {
-    if semantic_version >= SEMANTIC_PROTOCOL_V9 {
-        "event,state,record,blob,event-bridge-opt-in"
-    } else if semantic_version >= MIN_EVENT_BRIDGE_SEMANTIC_VERSION {
-        "event,state,record,event-bridge-opt-in"
-    } else {
-        "event,state,record"
-    }
+const fn contact_reconciliation_classes(_semantic_version: u16) -> &'static str {
+    "event,state,record,blob,event-bridge-opt-in"
 }
 
 /// Caller-computed capacity held for later lanes in this contact.
@@ -2710,7 +2635,6 @@ tokio::task_local! {
     static TEST_RECONCILIATION_EXCHANGES_BEFORE_DEFER: std::cell::Cell<Option<usize>>;
     static TEST_CUSTODY_PREOPEN_RACES: std::cell::RefCell<Vec<TestCustodyPreopenRace>>;
     static TEST_TRANSFER_PROFILE_OFFER: std::cell::RefCell<Option<TransferProfileOfferV1>>;
-    static TEST_SEMANTIC_VERSION: std::cell::Cell<Option<u16>>;
     static TEST_PREACCOUNTED_CONTACT_ITEMS: std::cell::Cell<usize>;
     static TEST_BLOB_FINALIZATION_DELAY_MS: std::cell::Cell<Option<u64>>;
 }
@@ -2718,21 +2642,9 @@ tokio::task_local! {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 enum TestCustodyPreopenRace {
-    Expire {
-        transfer_id: EventTransferId,
-        tick_ms: u64,
-    },
-    ItemChanged(EventTransferId),
-    LeaseLimitExceeded(EventTransferId),
-    RetryLimitExceeded(EventTransferId),
-    RetryNotDue(EventTransferId),
     ForceRouteOnly(EventTransferId),
     FinalPolicyChange,
     FinalCustodyPolicyChange,
-    HoldWriterAfterLease {
-        transfer_id: EventTransferId,
-        state: Arc<TestCustodyWriterHold>,
-    },
     CountAuthorizations {
         transfer_id: EventTransferId,
         count: Arc<AtomicU64>,
@@ -2757,111 +2669,6 @@ enum TestCustodyPreopenRace {
     FailEventPageStoreBeforePages(usize),
     FailEventPageValidationAfterEntries(usize),
     ExhaustEventCapacityBeforePages(usize),
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestCustodyWriterHold {
-    writer_held: AtomicBool,
-    offer_built_while_held: AtomicBool,
-    acquired: (StdMutex<bool>, std::sync::Condvar),
-    release: (StdMutex<bool>, std::sync::Condvar),
-    completed: (StdMutex<bool>, std::sync::Condvar),
-    error: StdMutex<Option<String>>,
-}
-
-#[cfg(test)]
-impl TestCustodyWriterHold {
-    fn new() -> Self {
-        Self {
-            writer_held: AtomicBool::new(false),
-            offer_built_while_held: AtomicBool::new(false),
-            acquired: (StdMutex::new(false), std::sync::Condvar::new()),
-            release: (StdMutex::new(false), std::sync::Condvar::new()),
-            completed: (StdMutex::new(false), std::sync::Condvar::new()),
-            error: StdMutex::new(None),
-        }
-    }
-
-    fn set_error(&self, message: String) {
-        *self.error.lock().expect("writer-hold error mutex") = Some(message);
-    }
-
-    fn signal(pair: &(StdMutex<bool>, std::sync::Condvar)) {
-        *pair.0.lock().expect("writer-hold signal mutex") = true;
-        pair.1.notify_all();
-    }
-
-    fn wait(
-        pair: &(StdMutex<bool>, std::sync::Condvar),
-        phase: &'static str,
-    ) -> Result<(), NodeError> {
-        let ready = pair.0.lock().map_err(|_| {
-            NodeError::Protocol(format!("custody writer-hold {phase} mutex is poisoned"))
-        })?;
-        let (ready, _) = pair
-            .1
-            .wait_timeout_while(ready, Duration::from_secs(5), |ready| !*ready)
-            .map_err(|_| {
-                NodeError::Protocol(format!("custody writer-hold {phase} mutex is poisoned"))
-            })?;
-        if !*ready {
-            return Err(NodeError::Protocol(format!(
-                "custody writer-hold timed out during {phase}"
-            )));
-        }
-        Ok(())
-    }
-
-    fn start(self: &Arc<Self>, store: Arc<Store>) -> Result<(), NodeError> {
-        let state = self.clone();
-        thread::spawn(move || {
-            let held = store.with_test_uncommitted_write_transaction(|| {
-                state.writer_held.store(true, Ordering::SeqCst);
-                Self::signal(&state.acquired);
-                let released = Self::wait(&state.release, "release");
-                state.writer_held.store(false, Ordering::SeqCst);
-                released
-            });
-            match held {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => state.set_error(error.to_string()),
-                Err(error) => {
-                    state.set_error(error.to_string());
-                    Self::signal(&state.acquired);
-                }
-            }
-            Self::signal(&state.completed);
-        });
-        Self::wait(&self.acquired, "acquisition")?;
-        self.require_success()
-    }
-
-    fn finish_offer(&self) -> Result<(), NodeError> {
-        if !self.writer_held.load(Ordering::SeqCst) {
-            return Err(NodeError::Protocol(
-                "custody offer build did not overlap the held writer".into(),
-            ));
-        }
-        self.offer_built_while_held.store(true, Ordering::SeqCst);
-        Self::signal(&self.release);
-        Self::wait(&self.completed, "completion")?;
-        self.require_success()
-    }
-
-    fn require_success(&self) -> Result<(), NodeError> {
-        if let Some(error) = self
-            .error
-            .lock()
-            .map_err(|_| NodeError::Protocol("custody writer-hold error mutex is poisoned".into()))?
-            .as_ref()
-        {
-            return Err(NodeError::Protocol(format!(
-                "custody writer-hold failed: {error}"
-            )));
-        }
-        Ok(())
-    }
 }
 
 fn require_contact_policy_current() -> Result<Option<EmissionPolicySnapshot>, NodeError> {
@@ -4669,19 +4476,12 @@ fn mark_event_contact_authenticated() {
 }
 
 fn require_event_contact_semantic_v9(
-    native_iroh: bool,
+    _native_iroh: bool,
     semantic_version: u16,
 ) -> Result<(), NodeError> {
-    if !native_iroh && semantic_version != SEMANTIC_PROTOCOL_V9 {
+    if semantic_version != SEMANTIC_PROTOCOL_V9 {
         return Err(NodeError::Protocol(
-            "ordered Event contacts require semantic protocol v9".into(),
-        ));
-    }
-    if COORDINATED_IROH_EVENT_V9.try_with(|_| ()).is_ok()
-        && semantic_version != SEMANTIC_PROTOCOL_V9
-    {
-        return Err(NodeError::Protocol(
-            "coordinated Iroh Event contacts require semantic protocol v9".into(),
+            "Event contacts require semantic protocol v9".into(),
         ));
     }
     Ok(())
@@ -8868,13 +8668,6 @@ impl EventInterestSnapshot {
             selector_revision: CustodyPeerSelectorRevision::new(selector_revision),
         })
     }
-
-    fn legacy(interest: EventInterest) -> Self {
-        Self {
-            interest,
-            selector_revision: CustodyPeerSelectorRevision::new(0),
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -8891,13 +8684,6 @@ struct EventReceiveAuthority<'a> {
     peer_route_commitments: &'a [[u8; 32]],
     receiver_interest: &'a EventInterest,
     local_replication_policy: &'a EventReplicationPolicySnapshot,
-}
-
-struct ReceivedCustody<'a> {
-    mission: &'a mut HybridMissionSession,
-    exchange_id: u64,
-    expected_policy_revision: u64,
-    wrapper: &'a [u8],
 }
 
 fn activate_committed_controls(
@@ -9426,36 +9212,6 @@ fn load_verified_transfer_for_peer_with_claims(
 ) -> Result<(RouteVerifiedEventEnvelope, Vec<u8>, EventTransferState), NodeError> {
     let (verified, sealed, state) =
         load_route_verified_transfer(store, policy, verifier, transfer_id)?;
-    ensure_event_epoch_active(store, &verified)?;
-    if !receiver_interest.matches(verified.topic(), verified.scope()) {
-        return Err(NodeError::Protocol(
-            "outbound Event is outside the peer's protected receive interest".into(),
-        ));
-    }
-    if !verifier.peer_can_route(
-        peer,
-        peer_route_commitments,
-        verified.scope(),
-        verified.key_epoch(),
-    ) {
-        return Err(NodeError::Protocol(
-            "authenticated peer no longer has the Event route grant for this scope and epoch"
-                .into(),
-        ));
-    }
-    Ok((verified, sealed, state))
-}
-
-fn load_scheduled_transfer_for_peer_with_claims(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    scheduled: ScheduledCustodyTransfer,
-    peer: NodeId,
-    peer_route_commitments: &[[u8; 32]],
-    receiver_interest: &EventInterest,
-) -> Result<(RouteVerifiedEventEnvelope, Vec<u8>, EventTransferState), NodeError> {
-    let (verified, sealed, state) =
-        load_scheduled_route_verified_transfer(store, verifier, scheduled)?;
     ensure_event_epoch_active(store, &verified)?;
     if !receiver_interest.matches(verified.topic(), verified.scope()) {
         return Err(NodeError::Protocol(
@@ -10884,77 +10640,6 @@ impl AuthenticatedEventRouteCache {
     }
 }
 
-/// Cancellation-safe owner of one durable async-transfer lease.
-///
-/// Dropping a contact future at any await point synchronously releases the
-/// exact lease. A successful authenticated receipt consumes it atomically in
-/// the store before disarming this guard.
-struct CustodyLeaseGuard {
-    store: Arc<Store>,
-    lease: Option<TransferLease>,
-}
-
-impl CustodyLeaseGuard {
-    fn begin(
-        store: Arc<Store>,
-        peer: NodeId,
-        object: CustodyObjectKey,
-        peer_selector_revision: CustodyPeerSelectorRevision,
-        sample: CustodySample,
-        policy_revision: CustodyPolicyRevision,
-    ) -> Result<Self, NodeError> {
-        let lease = store.begin_custody_send(
-            peer,
-            object,
-            peer_selector_revision,
-            Some(sample),
-            0,
-            policy_revision,
-        )?;
-        Ok(Self {
-            store,
-            lease: Some(lease),
-        })
-    }
-
-    fn lease(&self) -> Result<&TransferLease, NodeError> {
-        self.lease.as_ref().ok_or_else(|| {
-            NodeError::Protocol("custody transfer lease was already consumed".into())
-        })
-    }
-
-    fn require_send(
-        &self,
-        sample: CustodySample,
-        policy_revision: CustodyPolicyRevision,
-    ) -> Result<CustodySendAuthorization, NodeError> {
-        #[cfg(test)]
-        record_test_custody_send_authorization(&self.lease()?.object);
-        Ok(self
-            .store
-            .require_custody_send(self.lease()?, Some(sample), policy_revision)?)
-    }
-
-    fn settle_apply(
-        mut self,
-        disposition: CustodyPeerApplyDisposition,
-        peer_selector_revision: CustodyPeerSelectorRevision,
-        authenticated_age_ms: u64,
-        sample: CustodySample,
-        policy_revision: CustodyPolicyRevision,
-    ) -> Result<(), NodeError> {
-        self.store.settle_peer_custody_apply(
-            self.lease()?,
-            CustodyPeerApplyEvidence::new(disposition, peer_selector_revision),
-            authenticated_age_ms,
-            Some(sample),
-            policy_revision,
-        )?;
-        self.lease = None;
-        Ok(())
-    }
-}
-
 fn map_preopen_custody_expiry(error: NodeError) -> NodeError {
     if matches!(
         error,
@@ -10975,14 +10660,6 @@ fn map_preopen_custody_expiry(error: NodeError) -> NodeError {
     }
 }
 
-impl Drop for CustodyLeaseGuard {
-    fn drop(&mut self) {
-        if let Some(lease) = self.lease.take() {
-            let _ = self.store.release_transfer_lease(lease.id);
-        }
-    }
-}
-
 #[derive(Debug)]
 struct CustodyExchangeSequence(u64);
 
@@ -10998,16 +10675,6 @@ impl CustodyExchangeSequence {
         })?;
         Ok(current)
     }
-}
-
-struct PreparedOutboundCustody {
-    exchange_id: u64,
-    transfer: CustodyTransferClaims,
-    finite_ttl_ms: Option<u64>,
-    emission_revision: u64,
-    peer_selector_revision: CustodyPeerSelectorRevision,
-    policy_revision: CustodyPolicyRevision,
-    lease: CustodyLeaseGuard,
 }
 
 struct PreparedPageCustody {
@@ -11052,6 +10719,8 @@ fn require_event_page_final_send(
         .iter()
         .map(|prepared| prepared.object)
         .collect::<Vec<_>>();
+    #[cfg(test)]
+    apply_test_custody_policy_change_during_final_send(store)?;
     let authorizations = store.authorize_receipt_free_custody_sends(
         &objects,
         Some(sample),
@@ -11286,374 +10955,8 @@ fn require_event_page_entries_fit(
     Ok(())
 }
 
-impl PreparedOutboundCustody {
-    fn build_offer(
-        &self,
-        mission: &mut HybridMissionSession,
-        direction: EventDirection,
-        transfer_id: EventTransferId,
-        bytes: Vec<u8>,
-    ) -> Result<(Frame, (u64, CustodySample)), NodeError> {
-        require_contact_policy_current()?;
-        let sample = contact_custody_sample()?.ok_or_else(|| {
-            NodeError::Protocol("authenticated custody send lacks a local clock sample".into())
-        })?;
-        let lease = self.lease.lease()?;
-        let (observed_age_ms, sample) =
-            custody_age_at_sample(lease.age_ms, lease.sample, sample, self.finite_ttl_ms)?;
-        let authenticated_age_ms = charged_custody_finalization_age(
-            observed_age_ms,
-            self.transfer.exact_len(),
-            self.finite_ttl_ms,
-        )?;
-        let prior_age_ms = lease.age_ms;
-        let hop_delta_ms = authenticated_age_ms
-            .checked_sub(prior_age_ms)
-            .ok_or_else(|| {
-                NodeError::Protocol("custody age regressed while preparing a send".into())
-            })?;
-        let hop =
-            CustodyHop::new(prior_age_ms, sample, hop_delta_ms).map_err(custody_claim_error)?;
-        let claims =
-            CustodyClaims::new(self.transfer, self.exchange_id, self.emission_revision, hop)
-                .map_err(custody_claim_error)?;
-        let wrapper = mission.seal_custody_wrapper(&claims)?;
-        let offer = Frame::OfferV3 {
-            direction,
-            id: transfer_id,
-            exchange_id: self.exchange_id,
-            custody: wrapper,
-            bytes,
-        };
-        #[cfg(test)]
-        finish_test_custody_writer_hold(transfer_id)?;
-        Ok((offer, (authenticated_age_ms, sample)))
-    }
-
-    fn require_final_send(
-        &self,
-        bound: (u64, CustodySample),
-    ) -> Result<(u64, CustodySample), NodeError> {
-        require_contact_policy_current()?;
-        let sample = contact_custody_sample()?.ok_or_else(|| {
-            NodeError::Protocol("final custody send lacks a local clock sample".into())
-        })?;
-        #[cfg(test)]
-        apply_test_custody_policy_change_during_final_send(&self.lease.store)?;
-        let authorization = self.lease.require_send(sample, self.policy_revision)?;
-        let authorization_sample = authorization.sample.ok_or_else(|| {
-            NodeError::Protocol("custody store omitted the normalized final-send checkpoint".into())
-        })?;
-        let post_check_sample = contact_custody_sample()?.ok_or_else(|| {
-            NodeError::Protocol("final custody send lacks a post-check clock sample".into())
-        })?;
-        if post_check_sample.clock_id != authorization_sample.clock_id {
-            return Err(NodeError::Protocol(
-                "custody clock continuity changed during the final durable send check".into(),
-            ));
-        }
-        let post_check_delta_ms = post_check_sample
-            .tick_ms
-            .checked_sub(authorization_sample.tick_ms)
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "custody clock regressed during the final durable send check".into(),
-                )
-            })?;
-        let observed_age_ms = authorization
-            .age_ms
-            .checked_add(post_check_delta_ms)
-            .ok_or_else(|| {
-                NodeError::Protocol(
-                    "custody age overflowed during the final durable send check".into(),
-                )
-            })?;
-        require_finalization_within_charge(observed_age_ms, bound.0)?;
-        #[cfg(test)]
-        apply_test_policy_change_during_final_send()?;
-        // This is deliberately the last operation before the carrier invokes
-        // `write_all`: emission policy can change while the synchronous store
-        // authorization and post-check clock sampling above are in progress.
-        require_contact_policy_current()?;
-        Ok((bound.0, post_check_sample))
-    }
-
-    fn settle_apply(
-        self,
-        disposition: EventApplyDisposition,
-        authenticated_age_ms: u64,
-        sample: CustodySample,
-    ) -> Result<(), NodeError> {
-        let disposition = match disposition {
-            EventApplyDisposition::Satisfied => CustodyPeerApplyDisposition::Satisfied,
-            EventApplyDisposition::ContentAcceptancePending => {
-                CustodyPeerApplyDisposition::ContentAcceptancePending
-            }
-        };
-        self.lease.settle_apply(
-            disposition,
-            self.peer_selector_revision,
-            authenticated_age_ms,
-            sample,
-            self.policy_revision,
-        )
-    }
-}
-
 fn custody_claim_error(error: CustodyError) -> NodeError {
     NodeError::Protocol(format!("invalid custody transfer claim: {error}"))
-}
-
-struct OutboundCustodySource<'a> {
-    peer: NodeId,
-    transfer_id: EventTransferId,
-    object: CustodyObjectKey,
-    policy_revision: CustodyPolicyRevision,
-    verified: &'a RouteVerifiedEventEnvelope,
-    exact_len: usize,
-    exchange_id: u64,
-    peer_selector_revision: CustodyPeerSelectorRevision,
-}
-
-fn prepare_outbound_custody(
-    store: Arc<Store>,
-    mission: &HybridMissionSession,
-    source: OutboundCustodySource<'_>,
-) -> Result<PreparedOutboundCustody, NodeError> {
-    let OutboundCustodySource {
-        peer,
-        transfer_id,
-        object,
-        policy_revision,
-        verified,
-        exact_len,
-        exchange_id,
-        peer_selector_revision,
-    } = source;
-    if mission.semantic_version() < MIN_CUSTODY_SEMANTIC_VERSION {
-        return Err(NodeError::Protocol(
-            "custody wrappers require authenticated semantic protocol v3".into(),
-        ));
-    }
-    if verified.ttl_ms().is_some() && !verified.tombstone() && !contact_supports_finite_ttl() {
-        return Err(NodeError::Protocol(
-            "finite-TTL forwarding requires a suspend-inclusive custody clock".into(),
-        ));
-    }
-    let emission = contact_policy_or_normal()?;
-    if !emission.policy.permits_event(verified.priority()) {
-        return Err(NodeError::EmissionPolicyChanged);
-    }
-    let initial_sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("authenticated custody send lacks a local clock sample".into())
-    })?;
-    let lease = CustodyLeaseGuard::begin(
-        store.clone(),
-        peer,
-        object,
-        peer_selector_revision,
-        initial_sample,
-        policy_revision,
-    )
-    .map_err(map_preopen_custody_expiry)?;
-    #[cfg(test)]
-    start_test_custody_writer_hold(store, transfer_id)?;
-    let exact_len = u64::try_from(exact_len)
-        .map_err(|_| NodeError::Protocol("Event transfer length exceeds u64".into()))?;
-    let transfer = CustodyTransferClaims::new(
-        CustodyTransferId::from_exact_hash(*transfer_id.as_bytes()),
-        exact_len,
-        verified.ttl_ms(),
-        verified.priority(),
-    )
-    .map_err(custody_claim_error)?;
-    Ok(PreparedOutboundCustody {
-        exchange_id,
-        transfer,
-        finite_ttl_ms: verified.ttl_ms().filter(|_| !verified.tombstone()),
-        emission_revision: emission.revision,
-        peer_selector_revision,
-        policy_revision,
-        lease,
-    })
-}
-
-fn minimum_emission_priority(policy: EventEmissionPolicy) -> Result<Priority, NodeError> {
-    match policy {
-        EventEmissionPolicy::Normal => Ok(Priority::Routine),
-        EventEmissionPolicy::AtLeast(minimum) => Ok(minimum),
-        EventEmissionPolicy::ReceiveOnly => Err(NodeError::Protocol(
-            "receive-only policy has no outbound Event schedule".into(),
-        )),
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct V3CustodyScheduleBudget {
-    max_offers: usize,
-    offer_wire_bytes: u64,
-}
-
-fn v3_custody_schedule_budget(
-    receipt: &PeerReceipt,
-    requested_offers: usize,
-    reserve_future_defer: bool,
-    post_event_semantic: Option<u16>,
-) -> Result<V3CustodyScheduleBudget, NodeError> {
-    let post_event = post_event_semantic.and_then(post_event_reserve);
-    let used_frames = receipt
-        .handshake_frames
-        .checked_add(receipt.protected_frames)
-        .ok_or_else(|| NodeError::Protocol("contact frame count overflow".into()))?;
-    let remaining_frames = MAX_CONTACT_FRAMES
-        .checked_sub(used_frames)
-        .ok_or_else(|| NodeError::Protocol("contact frame budget is exhausted".into()))?;
-    let reserved_frames = EXCHANGE_FRAMES
-        .checked_mul(1usize + usize::from(reserve_future_defer))
-        .and_then(|frames| {
-            frames.checked_add(post_event.map_or(0, |reserve| reserve.protected_frames))
-        })
-        .ok_or_else(|| NodeError::Protocol("contact frame reserve overflow".into()))?;
-    let offer_frames = remaining_frames
-        .checked_sub(reserved_frames)
-        .ok_or_else(|| {
-            NodeError::Protocol("contact lacks the reserved Event finish exchange".into())
-        })?;
-    let max_offers = requested_offers.min(offer_frames / EXCHANGE_FRAMES);
-
-    let used_bytes = receipt
-        .handshake_bytes
-        .checked_add(receipt.protected_bytes)
-        .ok_or_else(|| NodeError::Protocol("contact byte count overflow".into()))?;
-    let remaining_bytes = MAX_CONTACT_BYTES
-        .checked_sub(used_bytes)
-        .ok_or_else(|| NodeError::Protocol("contact byte budget is exhausted".into()))?;
-    let reserved_bytes = FINISH_EXCHANGE_BYTES
-        .checked_add(if reserve_future_defer {
-            EVENT_LANE_DEFER_EXCHANGE_BYTES
-        } else {
-            0
-        })
-        .and_then(|bytes| {
-            bytes.checked_add(post_event.map_or(0, |reserve| reserve.protected_bytes))
-        })
-        .ok_or_else(|| NodeError::Protocol("contact byte reserve overflow".into()))?;
-    let offer_wire_bytes = remaining_bytes.checked_sub(reserved_bytes).ok_or_else(|| {
-        NodeError::Protocol("contact lacks the reserved Event continuation exchanges".into())
-    })?;
-    Ok(V3CustodyScheduleBudget {
-        max_offers,
-        offer_wire_bytes: u64::try_from(offer_wire_bytes)
-            .map_err(|_| NodeError::Protocol("contact byte budget exceeds u64".into()))?,
-    })
-}
-
-fn v3_offer_exchange_wire_bytes(accounted_bytes: u64) -> Result<u64, NodeError> {
-    accounted_bytes
-        .checked_add(
-            u64::try_from(OFFER_V3_EXCHANGE_OVERHEAD_BYTES)
-                .map_err(|_| NodeError::Protocol("v3 Event framing overhead exceeds u64".into()))?,
-        )
-        .ok_or_else(|| NodeError::Protocol("v3 Event exchange byte charge overflow".into()))
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ScheduledCustodyTransfer {
-    transfer_id: EventTransferId,
-    object: CustodyObjectKey,
-    peer_selector_revision: CustodyPeerSelectorRevision,
-    policy_revision: CustodyPolicyRevision,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PlannedEventTransfer {
-    Legacy(EventTransferId),
-    Custody(ScheduledCustodyTransfer),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct CustodyScheduleReserve {
-    future_defer: bool,
-    post_event_semantic: Option<u16>,
-}
-
-impl PlannedEventTransfer {
-    const fn transfer_id(self) -> EventTransferId {
-        match self {
-            Self::Legacy(transfer_id) => transfer_id,
-            Self::Custody(scheduled) => scheduled.transfer_id,
-        }
-    }
-
-    const fn custody(self) -> Option<ScheduledCustodyTransfer> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Custody(scheduled) => Some(scheduled),
-        }
-    }
-}
-
-fn ordered_due_custody_transfers(
-    store: &Store,
-    peer: NodeId,
-    candidates: &[EventTransferId],
-    limit: usize,
-    receipt: &PeerReceipt,
-    evidence: CustodyReconciliationEvidence,
-    reserve: CustodyScheduleReserve,
-) -> Result<Vec<ScheduledCustodyTransfer>, NodeError> {
-    let budget = v3_custody_schedule_budget(
-        receipt,
-        limit,
-        reserve.future_defer,
-        reserve.post_event_semantic,
-    )?;
-    if candidates.is_empty() || budget.max_offers == 0 {
-        return Ok(Vec::new());
-    }
-    let emission = contact_policy_or_normal()?;
-    let minimum = minimum_emission_priority(emission.policy)?;
-    let sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("custody scheduling lacks a local clock sample".into())
-    })?;
-    let policy_revision = store.custody_policy_revision()?;
-    let peer_selector_revision = match evidence {
-        CustodyReconciliationEvidence::Blind(revision)
-        | CustodyReconciliationEvidence::AuthenticatedPeerMissing(revision) => revision,
-    };
-    // One store transaction normalizes continuity once and selects the global
-    // metadata-only top-K across the full negotiated difference. This avoids
-    // both payload cloning and thousands of page-sized writer commits.
-    let due = store.next_custody_outbound_bulk_from_transfers(
-        peer,
-        candidates,
-        CustodyReconciliationSelection::new(minimum, evidence),
-        budget.max_offers,
-        Some(sample),
-        policy_revision,
-    )?;
-    let mut selected_bytes = 0u64;
-    let mut ordered = Vec::new();
-    for candidate in due {
-        let exchange_bytes = v3_offer_exchange_wire_bytes(candidate.accounted_bytes)?;
-        let Some(next_bytes) = selected_bytes.checked_add(exchange_bytes) else {
-            break;
-        };
-        // A contact never skips a higher-ranked due item to send a lower one.
-        // This makes partial progress deterministic and preserves priority/FIFO
-        // order under both item and wire-byte pressure.
-        if next_bytes > budget.offer_wire_bytes {
-            break;
-        }
-        selected_bytes = next_bytes;
-        ordered.push(ScheduledCustodyTransfer {
-            transfer_id: EventTransferId::new(candidate.object.transfer_id()),
-            object: candidate.object,
-            peer_selector_revision,
-            policy_revision,
-        });
-    }
-    Ok(ordered)
 }
 
 fn verify_borrowed_stored_event_transfer(
@@ -12089,28 +11392,6 @@ fn load_route_verified_transfer(
         .get_transfer_with_policy(policy, transfer_id)?
         .ok_or(NodeError::CustodySendSkipped)?;
     verify_stored_event_transfer(verifier, transfer)
-}
-
-fn load_scheduled_route_verified_transfer(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    scheduled: ScheduledCustodyTransfer,
-) -> Result<(RouteVerifiedEventEnvelope, Vec<u8>, EventTransferState), NodeError> {
-    let sample = contact_custody_sample()?.ok_or_else(|| {
-        NodeError::Protocol("scheduled custody load lacks a local clock sample".into())
-    })?;
-    let transfer = store
-        .load_scheduled_custody_transfer(scheduled.object, Some(sample), scheduled.policy_revision)?
-        .ok_or(NodeError::CustodySendSkipped)?;
-    let (verified, sealed, state) = verify_stored_event_transfer(verifier, transfer)?;
-    if EventTransferId::new(verified.envelope_id()) != scheduled.transfer_id
-        || state.custody_key(scheduled.transfer_id) != scheduled.object
-    {
-        return Err(NodeError::Protocol(
-            "scheduled custody source differs from its exact store authorization".into(),
-        ));
-    }
-    Ok((verified, sealed, state))
 }
 
 #[cfg(test)]
@@ -12947,28 +12228,16 @@ fn ensure_event_epoch_active(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ReceivedEventApply {
     inserted: bool,
-    disposition: EventApplyDisposition,
 }
 
 impl ReceivedEventApply {
     const fn accepted(inserted: bool) -> Self {
-        Self {
-            inserted,
-            disposition: EventApplyDisposition::Satisfied,
-        }
+        Self { inserted }
     }
 
     const fn from_route_cache(outcome: RouteCacheOutcome) -> Self {
-        let inserted = matches!(outcome, RouteCacheOutcome::Inserted { .. });
-        let disposition = match outcome.custody_disposition() {
-            CustodyPeerApplyDisposition::Satisfied => EventApplyDisposition::Satisfied,
-            CustodyPeerApplyDisposition::ContentAcceptancePending => {
-                EventApplyDisposition::ContentAcceptancePending
-            }
-        };
         Self {
-            inserted,
-            disposition,
+            inserted: matches!(outcome, RouteCacheOutcome::Inserted { .. }),
         }
     }
 }
@@ -13410,205 +12679,6 @@ fn apply_prepared_event_page(
         }
     }
     Ok(applied)
-}
-
-fn accept_received_transfer(
-    store: &Store,
-    verifier: &mut ReferenceEnvelopeSealer,
-    authority: EventReceiveAuthority<'_>,
-    transfer_id: EventTransferId,
-    sealed: &[u8],
-    custody: Option<ReceivedCustody<'_>>,
-) -> Result<ReceivedEventApply, NodeError> {
-    let route_verified = verifier.verify_event(sealed)?;
-    if EventTransferId::new(route_verified.envelope_id()) != transfer_id {
-        return Err(NodeError::Protocol(
-            "received Event bytes do not match their exact transfer identity".into(),
-        ));
-    }
-    let finite = route_verified.ttl_ms().is_some() && !route_verified.tombstone();
-    if finite && !contact_supports_finite_ttl() {
-        return Err(NodeError::Protocol(
-            "finite-TTL admission requires a suspend-inclusive custody clock".into(),
-        ));
-    }
-    // Capture the exact durable policy generation before opening the wrapper;
-    // the atomic store call rechecks it after all cryptographic work.
-    let expected_custody_revision = if custody.is_some() {
-        Some(store.custody_policy_revision()?)
-    } else {
-        None
-    };
-    let verified_custody = if let Some(custody) = custody {
-        let exact_len = u64::try_from(sealed.len())
-            .map_err(|_| NodeError::Protocol("received Event length exceeds u64".into()))?;
-        let transfer = CustodyTransferClaims::new(
-            CustodyTransferId::from_exact_hash(*transfer_id.as_bytes()),
-            exact_len,
-            route_verified.ttl_ms(),
-            route_verified.priority(),
-        )
-        .map_err(custody_claim_error)?;
-        let expected = CustodyExpectation::new(transfer, custody.exchange_id);
-        let verified = custody
-            .mission
-            .open_custody_wrapper(custody.wrapper, expected)?;
-        if verified.policy_revision() != custody.expected_policy_revision {
-            return Err(NodeError::Protocol(
-                "custody claim policy revision differs from the authenticated sender snapshot"
-                    .into(),
-            ));
-        }
-        if finite
-            && let Some(ttl_ms) = route_verified.ttl_ms()
-            && verified.forwarding_age_ms() >= ttl_ms
-        {
-            return Err(NodeError::Protocol(
-                "received Event is expired at its authenticated cumulative age".into(),
-            ));
-        }
-        Some(verified)
-    } else {
-        if finite {
-            return Err(NodeError::Protocol(
-                "finite-TTL Event arrived without an authenticated v3 custody wrapper".into(),
-            ));
-        }
-        None
-    };
-    ensure_event_epoch_active(store, &route_verified)?;
-    if !authority
-        .receiver_interest
-        .matches(route_verified.topic(), route_verified.scope())
-    {
-        return Err(NodeError::Protocol(
-            "received Event is outside the durable receive interest captured for this contact"
-                .into(),
-        ));
-    }
-    if !verifier.peer_can_route(
-        authority.peer,
-        authority.peer_route_commitments,
-        route_verified.scope(),
-        route_verified.key_epoch(),
-    ) {
-        return Err(NodeError::Protocol(
-            "authenticated peer lacks the Event route grant for this scope and epoch".into(),
-        ));
-    }
-    let Some(mode) = authority
-        .local_replication_policy
-        .effective_mode(route_verified.topic(), route_verified.scope())
-    else {
-        return Err(NodeError::Protocol(
-            "received Event is outside the durable local receive-mode snapshot".into(),
-        ));
-    };
-    if mode == EventSubscriptionMode::Carry {
-        let route_claim = AuthenticatedEventRouteClaim::from_verified(
-            &route_verified,
-            EventTransferState::RouteCached,
-            sealed.len(),
-        )?;
-        let outcome = if let Some(claims) = verified_custody.as_ref() {
-            require_contact_policy_current()?;
-            let receiver_sample = contact_custody_sample()?.ok_or_else(|| {
-                NodeError::Protocol("v3 Event admission lacks a receiver clock sample".into())
-            })?;
-            store.cache_route_verified_event_with_custody_policy(
-                authority.local_replication_policy,
-                expected_custody_revision.ok_or_else(|| {
-                    NodeError::Protocol("v3 custody revision was not captured".into())
-                })?,
-                claims,
-                receiver_sample,
-                &route_verified,
-                sealed,
-            )?
-        } else {
-            store.cache_route_verified_event_with_replication_policy(
-                authority.local_replication_policy,
-                &route_verified,
-                sealed,
-            )?
-        };
-        let apply = ReceivedEventApply::from_route_cache(outcome);
-        record_contact_event_insertion(apply.inserted);
-        if apply.inserted {
-            cache_contact_verified_event(verifier, route_claim)?;
-        }
-        return Ok(apply);
-    }
-    let accepted_claim = AuthenticatedEventRouteClaim::from_verified(
-        &route_verified,
-        EventTransferState::Accepted,
-        sealed.len(),
-    )?;
-    match verify_received_event_content(verifier, route_verified, sealed, transfer_id)? {
-        EventContentVerification::ContentVerified { event, .. } => {
-            let outcome = if let Some(claims) = verified_custody.as_ref() {
-                require_contact_policy_current()?;
-                let receiver_sample = contact_custody_sample()?.ok_or_else(|| {
-                    NodeError::Protocol("v3 Event admission lacks a receiver clock sample".into())
-                })?;
-                store.apply_verified_event_with_custody_policy(
-                    authority.local_replication_policy,
-                    expected_custody_revision.ok_or_else(|| {
-                        NodeError::Protocol("v3 custody revision was not captured".into())
-                    })?,
-                    claims,
-                    receiver_sample,
-                    &event,
-                    sealed,
-                )?
-            } else {
-                store.apply_verified_event_with_replication_policy(
-                    authority.local_replication_policy,
-                    &event,
-                    sealed,
-                )?
-            };
-            let inserted = outcome.inserted();
-            record_contact_event_insertion(inserted);
-            cache_contact_verified_event(verifier, accepted_claim)?;
-            Ok(ReceivedEventApply::accepted(inserted))
-        }
-        EventContentVerification::RouteOnly(event) => {
-            let route_claim = AuthenticatedEventRouteClaim::from_verified(
-                &event,
-                EventTransferState::RouteCached,
-                sealed.len(),
-            )?;
-            let outcome = if let Some(claims) = verified_custody.as_ref() {
-                require_contact_policy_current()?;
-                let receiver_sample = contact_custody_sample()?.ok_or_else(|| {
-                    NodeError::Protocol("v3 Event admission lacks a receiver clock sample".into())
-                })?;
-                store.cache_route_verified_event_with_custody_policy(
-                    authority.local_replication_policy,
-                    expected_custody_revision.ok_or_else(|| {
-                        NodeError::Protocol("v3 custody revision was not captured".into())
-                    })?,
-                    claims,
-                    receiver_sample,
-                    &event,
-                    sealed,
-                )?
-            } else {
-                store.cache_route_verified_event_with_replication_policy(
-                    authority.local_replication_policy,
-                    &event,
-                    sealed,
-                )?
-            };
-            let apply = ReceivedEventApply::from_route_cache(outcome);
-            record_contact_event_insertion(apply.inserted);
-            if apply.inserted {
-                cache_contact_verified_event(verifier, route_claim)?;
-            }
-            Ok(apply)
-        }
-    }
 }
 
 fn verify_stored_state_claim(
@@ -20996,7 +20066,6 @@ async fn sync_control_lane(
     let limits = ReconciliationLimits::default();
     let mut initiator = Initiator::new(&inventory, limits)?;
     let mut query = initiator.initiate()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
     let mut remote_emission = None;
     let difference = loop {
         ensure_control_lane_state(store, local, peer, verifier_head)?;
@@ -21012,11 +20081,10 @@ async fn sync_control_lane(
                 bytes,
                 policy,
                 policy_revision,
-            } if semantic_v3 => {
+            } => {
                 observe_remote_emission_policy(&mut remote_emission, policy, policy_revision)?;
                 bytes
             }
-            Frame::ControlInventoryReply(bytes) if !semantic_v3 => bytes,
             _ => {
                 return Err(NodeError::Protocol(
                     "control inventory query received a version-incompatible response".into(),
@@ -21244,17 +20312,12 @@ async fn sync_event_interests(
         event_guard.interest()?,
         event_guard.replication_policy().selector_revision(),
     )?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
     let local_emission = contact_policy_or_normal()?;
-    let request = if semantic_v3 {
-        Frame::EventInterestV3 {
-            interest: local_interest.interest.clone(),
-            selector_revision: local_interest.selector_revision.value(),
-            policy: frame_emission_policy(local_emission.policy),
-            policy_revision: local_emission.revision,
-        }
-    } else {
-        Frame::EventInterest(local_interest.interest.clone())
+    let request = Frame::EventInterestV3 {
+        interest: local_interest.interest.clone(),
+        selector_revision: local_interest.selector_revision.value(),
+        policy: frame_emission_policy(local_emission.policy),
+        policy_revision: local_emission.revision,
     };
     let response = request_mission_frame(connection, mission, request, receipt).await?;
     let peer_interest = match response {
@@ -21263,13 +20326,10 @@ async fn sync_event_interests(
             selector_revision,
             policy,
             policy_revision,
-        } if semantic_v3 => {
+        } => {
             let mut observed = Some(expected_remote_emission);
             observe_remote_emission_policy(&mut observed, policy, policy_revision)?;
             EventInterestSnapshot::protected(interest, selector_revision)?
-        }
-        Frame::EventInterestReply(interest) if !semantic_v3 => {
-            EventInterestSnapshot::legacy(interest)
         }
         _ => {
             return Err(NodeError::Protocol(
@@ -21319,7 +20379,6 @@ fn settle_authenticated_event_common_set(
     store: &Store,
     event_guard: &EventLaneGuard,
     peer: NodeId,
-    semantic_v3: bool,
     remote_emission: EmissionPolicySnapshot,
     receiver_selector_revision: CustodyPeerSelectorRevision,
     reconciliation: &CompletedEventReconciliation,
@@ -21327,7 +20386,7 @@ fn settle_authenticated_event_common_set(
     let Some(local_sender_inventory) = reconciliation.local_sender_inventory.as_deref() else {
         return Ok(());
     };
-    if !semantic_v3 || matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly) {
+    if matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly) {
         return Ok(());
     }
     event_guard.check(store)?;
@@ -21448,11 +20507,9 @@ async fn sync_event_reconciliation_lane(
         direction,
     } = lane;
     event_guard.check(store)?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
-        && !matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
-    let allow_finite_ttl = semantic_v3 && contact_supports_finite_ttl();
+    let post_event_semantic = (!matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly))
+        .then_some(mission.semantic_version());
+    let allow_finite_ttl = contact_supports_finite_ttl();
     let inventory = match direction {
         EventDirection::ToSessionResponder => transfer_inventory_for_peer(
             store,
@@ -21476,14 +20533,12 @@ async fn sync_event_reconciliation_lane(
     let mut query = initiator.initiate()?;
     let difference = loop {
         event_guard.check(store)?;
-        if semantic_v3
-            && !reconciliation_exchange_preserves_defer(
-                receipt,
-                reconciliation_query_plaintext_bytes(query.len())?,
-                reconciliation_query_plaintext_bytes(limits.frame_size())?,
-                post_event_semantic,
-            )?
-        {
+        if !reconciliation_exchange_preserves_defer(
+            receipt,
+            reconciliation_query_plaintext_bytes(query.len())?,
+            reconciliation_query_plaintext_bytes(limits.frame_size())?,
+            post_event_semantic,
+        )? {
             defer_event_lane(connection, mission, direction, receipt).await?;
             return Ok(EventReconciliationOutcome::Deferred);
         }
@@ -21520,14 +20575,12 @@ async fn sync_event_reconciliation_lane(
     };
     let first_rounds = initiator.rounds();
     event_guard.check(store)?;
-    if semantic_v3
-        && !reconciliation_exchange_preserves_defer(
-            receipt,
-            DIRECTION_ONLY_PLAINTEXT_BYTES,
-            DIRECTION_ONLY_PLAINTEXT_BYTES,
-            post_event_semantic,
-        )?
-    {
+    if !reconciliation_exchange_preserves_defer(
+        receipt,
+        DIRECTION_ONLY_PLAINTEXT_BYTES,
+        DIRECTION_ONLY_PLAINTEXT_BYTES,
+        post_event_semantic,
+    )? {
         defer_event_lane(connection, mission, direction, receipt).await?;
         return Ok(EventReconciliationOutcome::Deferred);
     }
@@ -21595,7 +20648,7 @@ async fn sync_event_reconciliation_lane(
                 )),
                 Frame::EventLaneDeferred {
                     direction: request_direction,
-                } if semantic_v3 && request_direction == direction => {
+                } if request_direction == direction => {
                     event_guard.check(store)?;
                     deferred = true;
                     Ok((Frame::EventLaneDeferredAck { direction }, true))
@@ -21804,7 +20857,7 @@ fn directional_event_schedule_limits(
 ) -> Result<(EventPageScheduleLimits, EventPageScheduleLimits), NodeError> {
     let total_items = event_transfer_capacity(
         receipt,
-        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+        Some(receipt.semantic_version.max(MUTABLE_LANE_BUDGET_BASELINE)),
     )?;
     let (to_responder_items, to_initiator_items) =
         split_directional_capacity(total_items, to_responder_count, to_initiator_count);
@@ -21888,80 +20941,6 @@ fn add_unscheduled_mutable(receipt: &mut PeerReceipt, remaining: usize) -> Resul
     Ok(())
 }
 
-fn event_lane_remaining_wire(remaining: usize) -> Result<u64, NodeError> {
-    if remaining > MAX_CARDINALITY_LIMIT {
-        return Err(NodeError::Protocol(
-            "Event lane remaining count exceeds the selected cardinality bound".into(),
-        ));
-    }
-    u64::try_from(remaining)
-        .map_err(|_| NodeError::Protocol("Event lane remaining count exceeds u64".into()))
-}
-
-fn event_lane_remaining_since(
-    receipt: &PeerReceipt,
-    remaining_before: usize,
-) -> Result<u64, NodeError> {
-    let lane_remaining = receipt
-        .remaining
-        .checked_sub(remaining_before)
-        .ok_or_else(|| NodeError::Protocol("Event lane remaining count regressed".into()))?;
-    event_lane_remaining_wire(lane_remaining)
-}
-
-async fn finish_v3_event_lane(
-    connection: &aster_iroh::Connection,
-    mission: &mut HybridMissionSession,
-    direction: EventDirection,
-    remaining: u64,
-    receipt: &mut PeerReceipt,
-) -> Result<(), NodeError> {
-    let response = request_mission_frame(
-        connection,
-        mission,
-        Frame::FinishV3 {
-            direction,
-            remaining,
-        },
-        receipt,
-    )
-    .await?;
-    if response
-        != (Frame::FinishedV3 {
-            direction,
-            remaining,
-        })
-    {
-        return Err(NodeError::Protocol(
-            "v3 directional finish acknowledgement differs".into(),
-        ));
-    }
-    Ok(())
-}
-
-struct V3OfferIo<'a> {
-    store: Arc<Store>,
-    connection: &'a aster_iroh::Connection,
-    mission: &'a mut HybridMissionSession,
-    event_guard: &'a EventLaneGuard,
-    exchanges: &'a mut CustodyExchangeSequence,
-    receipt: &'a mut PeerReceipt,
-}
-
-struct V3OfferSource<'a> {
-    peer: NodeId,
-    direction: EventDirection,
-    scheduled: ScheduledCustodyTransfer,
-    verified: &'a RouteVerifiedEventEnvelope,
-    bytes: Vec<u8>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum V3OfferOutcome {
-    Applied(bool),
-    Skipped,
-}
-
 #[cfg(test)]
 fn record_test_custody_send_authorization(object: &CustodyObjectKey) {
     let _ = TEST_CUSTODY_PREOPEN_RACES.try_with(|races| {
@@ -21973,121 +20952,6 @@ fn record_test_custody_send_authorization(object: &CustodyObjectKey) {
             }
         }
     });
-}
-
-#[cfg(test)]
-fn test_custody_writer_hold(transfer_id: EventTransferId) -> Option<Arc<TestCustodyWriterHold>> {
-    TEST_CUSTODY_PREOPEN_RACES
-        .try_with(|races| {
-            races.borrow().iter().find_map(|race| match race {
-                TestCustodyPreopenRace::HoldWriterAfterLease {
-                    transfer_id: target,
-                    state,
-                } if *target == transfer_id => Some(state.clone()),
-                _ => None,
-            })
-        })
-        .ok()
-        .flatten()
-}
-
-#[cfg(test)]
-fn start_test_custody_writer_hold(
-    store: Arc<Store>,
-    transfer_id: EventTransferId,
-) -> Result<(), NodeError> {
-    if let Some(state) = test_custody_writer_hold(transfer_id) {
-        state.start(store)?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn finish_test_custody_writer_hold(transfer_id: EventTransferId) -> Result<(), NodeError> {
-    if let Some(state) = test_custody_writer_hold(transfer_id) {
-        state.finish_offer()?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn take_test_custody_preopen_race(transfer_id: EventTransferId) -> Option<TestCustodyPreopenRace> {
-    TEST_CUSTODY_PREOPEN_RACES
-        .try_with(|races| {
-            let mut races = races.borrow_mut();
-            let index = races.iter().position(|race| match race {
-                TestCustodyPreopenRace::Expire { .. } => false,
-                TestCustodyPreopenRace::ItemChanged(target)
-                | TestCustodyPreopenRace::LeaseLimitExceeded(target)
-                | TestCustodyPreopenRace::RetryLimitExceeded(target)
-                | TestCustodyPreopenRace::RetryNotDue(target) => *target == transfer_id,
-                TestCustodyPreopenRace::ForceRouteOnly(_) => false,
-                TestCustodyPreopenRace::FinalPolicyChange
-                | TestCustodyPreopenRace::FinalCustodyPolicyChange
-                | TestCustodyPreopenRace::CountAuthorizations { .. }
-                | TestCustodyPreopenRace::HoldWriterAfterLease { .. }
-                | TestCustodyPreopenRace::FinalPolicyChangeBeforeEventPage(_)
-                | TestCustodyPreopenRace::PageControlChangeBeforeEventPage { .. }
-                | TestCustodyPreopenRace::PageSelectorChangeBeforeEventPage { .. }
-                | TestCustodyPreopenRace::EventPageSourcePreparationDelayMs(_)
-                | TestCustodyPreopenRace::EventPageFinalPostBatchDelayMs(_)
-                | TestCustodyPreopenRace::EventPageTargetEntries(_)
-                | TestCustodyPreopenRace::FailEventPageReceiveAfterPages(_)
-                | TestCustodyPreopenRace::FailEventPageStoreBeforePages(_)
-                | TestCustodyPreopenRace::FailEventPageValidationAfterEntries(_)
-                | TestCustodyPreopenRace::ExhaustEventCapacityBeforePages(_) => false,
-            })?;
-            Some(races.remove(index))
-        })
-        .ok()
-        .flatten()
-}
-
-#[cfg(test)]
-fn apply_test_expiry_before_scheduled_load(transfer_id: EventTransferId) -> Result<(), NodeError> {
-    let tick_ms = TEST_CUSTODY_PREOPEN_RACES
-        .try_with(|races| {
-            let mut races = races.borrow_mut();
-            let index = races.iter().position(|race| {
-                matches!(
-                    race,
-                    TestCustodyPreopenRace::Expire {
-                        transfer_id: target,
-                        ..
-                    } if *target == transfer_id
-                )
-            })?;
-            match races.remove(index) {
-                TestCustodyPreopenRace::Expire { tick_ms, .. } => Some(tick_ms),
-                TestCustodyPreopenRace::ItemChanged(_)
-                | TestCustodyPreopenRace::LeaseLimitExceeded(_)
-                | TestCustodyPreopenRace::RetryLimitExceeded(_)
-                | TestCustodyPreopenRace::RetryNotDue(_)
-                | TestCustodyPreopenRace::ForceRouteOnly(_) => None,
-                TestCustodyPreopenRace::FinalPolicyChange
-                | TestCustodyPreopenRace::FinalCustodyPolicyChange
-                | TestCustodyPreopenRace::HoldWriterAfterLease { .. }
-                | TestCustodyPreopenRace::CountAuthorizations { .. }
-                | TestCustodyPreopenRace::FinalPolicyChangeBeforeEventPage(_)
-                | TestCustodyPreopenRace::PageControlChangeBeforeEventPage { .. }
-                | TestCustodyPreopenRace::PageSelectorChangeBeforeEventPage { .. }
-                | TestCustodyPreopenRace::EventPageSourcePreparationDelayMs(_)
-                | TestCustodyPreopenRace::EventPageFinalPostBatchDelayMs(_)
-                | TestCustodyPreopenRace::EventPageTargetEntries(_)
-                | TestCustodyPreopenRace::FailEventPageReceiveAfterPages(_)
-                | TestCustodyPreopenRace::FailEventPageStoreBeforePages(_)
-                | TestCustodyPreopenRace::FailEventPageValidationAfterEntries(_)
-                | TestCustodyPreopenRace::ExhaustEventCapacityBeforePages(_) => None,
-            }
-        })
-        .ok()
-        .flatten();
-    if let Some(tick_ms) = tick_ms {
-        CONTACT_EMISSION_GUARD
-            .try_with(|guard| guard.custody_clock.set_injected_tick(tick_ms))
-            .map_err(|_| NodeError::Protocol("custody test hook lacks a contact clock".into()))??;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -22446,214 +21310,6 @@ fn apply_test_event_page_failure_after_receive() -> Result<(), NodeError> {
     Ok(())
 }
 
-fn require_v3_apply_result(
-    response: Frame,
-    expected_direction: EventDirection,
-    expected_transfer: EventTransferId,
-    expected_exchange: u64,
-) -> Result<(bool, EventApplyDisposition), NodeError> {
-    let Frame::ApplyResultV3 {
-        direction,
-        id,
-        exchange_id,
-        inserted,
-        disposition,
-    } = response
-    else {
-        return Err(NodeError::Protocol(
-            "v3 directional offer acknowledgement differs".into(),
-        ));
-    };
-    if direction != expected_direction
-        || id != expected_transfer
-        || exchange_id != expected_exchange
-    {
-        return Err(NodeError::Protocol(
-            "v3 offer acknowledgement crossed Event lanes, exchanges, or items".into(),
-        ));
-    }
-    Ok((inserted, disposition))
-}
-
-fn require_legacy_apply_result(
-    response: Frame,
-    expected_direction: EventDirection,
-    expected_transfer: EventTransferId,
-) -> Result<bool, NodeError> {
-    let Frame::ApplyResult {
-        direction,
-        id,
-        inserted,
-    } = response
-    else {
-        return Err(NodeError::Protocol(
-            "directional offer acknowledgement differs".into(),
-        ));
-    };
-    if direction != expected_direction || id != expected_transfer {
-        return Err(NodeError::Protocol(
-            "offer acknowledgement crossed Event lanes or identifies another item".into(),
-        ));
-    }
-    Ok(inserted)
-}
-
-async fn send_v3_offer(
-    io: V3OfferIo<'_>,
-    source: V3OfferSource<'_>,
-) -> Result<V3OfferOutcome, NodeError> {
-    let V3OfferIo {
-        store,
-        connection,
-        mission,
-        event_guard,
-        exchanges,
-        receipt,
-    } = io;
-    let V3OfferSource {
-        peer,
-        direction,
-        scheduled,
-        verified,
-        bytes,
-    } = source;
-    let transfer_id = scheduled.transfer_id;
-    event_guard.check(&store)?;
-    let exchange_id = exchanges.take()?;
-    #[cfg(test)]
-    let competing_lease = match take_test_custody_preopen_race(transfer_id) {
-        Some(
-            action @ (TestCustodyPreopenRace::ItemChanged(_)
-            | TestCustodyPreopenRace::RetryNotDue(_)),
-        ) => {
-            let sample = contact_custody_sample()?.ok_or_else(|| {
-                NodeError::Protocol("custody test race lacks a local sample".into())
-            })?;
-            let lease = store.begin_custody_send(
-                peer,
-                scheduled.object,
-                scheduled.peer_selector_revision,
-                Some(sample),
-                0,
-                scheduled.policy_revision,
-            )?;
-            if matches!(action, TestCustodyPreopenRace::RetryNotDue(_)) {
-                store.release_transfer_lease(lease.id)?;
-                None
-            } else {
-                Some(lease.id)
-            }
-        }
-        Some(TestCustodyPreopenRace::Expire { .. }) => {
-            unreachable!("expiry is applied before load")
-        }
-        Some(TestCustodyPreopenRace::LeaseLimitExceeded(_)) => {
-            let error = map_preopen_custody_expiry(NodeError::Store(StoreError::Custody(
-                CustodyStoreError::LeaseLimitExceeded {
-                    current: 1,
-                    limit: 1,
-                },
-            )));
-            return match error {
-                NodeError::CustodySendSkipped => Ok(V3OfferOutcome::Skipped),
-                error => Err(error),
-            };
-        }
-        Some(TestCustodyPreopenRace::RetryLimitExceeded(_)) => {
-            let error = map_preopen_custody_expiry(NodeError::Store(StoreError::Custody(
-                CustodyStoreError::RetryLimitExceeded {
-                    current: 1,
-                    limit: 1,
-                },
-            )));
-            return match error {
-                NodeError::CustodySendSkipped => Ok(V3OfferOutcome::Skipped),
-                error => Err(error),
-            };
-        }
-        Some(TestCustodyPreopenRace::FinalPolicyChange) => {
-            unreachable!("final policy change is applied at the carrier-adjacent check")
-        }
-        Some(TestCustodyPreopenRace::FinalCustodyPolicyChange) => {
-            unreachable!("final custody policy change is applied at the carrier-adjacent check")
-        }
-        Some(TestCustodyPreopenRace::HoldWriterAfterLease { .. }) => {
-            unreachable!("writer holds are applied after lease acquisition")
-        }
-        Some(TestCustodyPreopenRace::FinalPolicyChangeBeforeEventPage(_)) => {
-            unreachable!("page policy change is applied at the page-adjacent check")
-        }
-        Some(TestCustodyPreopenRace::ForceRouteOnly(_)) => {
-            unreachable!("route-only receive hook is not a sender pre-open race")
-        }
-        Some(TestCustodyPreopenRace::CountAuthorizations { .. }) => {
-            unreachable!("authorization counters are not pre-open races")
-        }
-        Some(
-            TestCustodyPreopenRace::PageControlChangeBeforeEventPage { .. }
-            | TestCustodyPreopenRace::PageSelectorChangeBeforeEventPage { .. }
-            | TestCustodyPreopenRace::EventPageSourcePreparationDelayMs(_)
-            | TestCustodyPreopenRace::EventPageFinalPostBatchDelayMs(_)
-            | TestCustodyPreopenRace::EventPageTargetEntries(_)
-            | TestCustodyPreopenRace::FailEventPageReceiveAfterPages(_)
-            | TestCustodyPreopenRace::FailEventPageValidationAfterEntries(_)
-            | TestCustodyPreopenRace::FailEventPageStoreBeforePages(_)
-            | TestCustodyPreopenRace::ExhaustEventCapacityBeforePages(_),
-        ) => {
-            unreachable!("Event-page hook is not a custody race")
-        }
-        None => None,
-    };
-    let prepared_result = prepare_outbound_custody(
-        store.clone(),
-        mission,
-        OutboundCustodySource {
-            peer,
-            transfer_id,
-            object: scheduled.object,
-            policy_revision: scheduled.policy_revision,
-            verified,
-            exact_len: bytes.len(),
-            exchange_id,
-            peer_selector_revision: scheduled.peer_selector_revision,
-        },
-    );
-    #[cfg(test)]
-    if let Some(lease) = competing_lease {
-        store.release_transfer_lease(lease)?;
-    }
-    let prepared = match prepared_result {
-        Ok(prepared) => prepared,
-        Err(NodeError::CustodySendSkipped) => return Ok(V3OfferOutcome::Skipped),
-        Err(error) => return Err(error),
-    };
-    let exchange = request_mission_frame_built_checked(
-        connection,
-        mission,
-        receipt,
-        |mission| {
-            event_guard.check(&store)?;
-            prepared.build_offer(mission, direction, transfer_id, bytes)
-        },
-        |bound| {
-            event_guard.check(&store)?;
-            prepared.require_final_send(*bound)
-        },
-    )
-    .await;
-    let (response, (_, (age_ms, _))) = match exchange {
-        Ok(exchange) => exchange,
-        Err(NodeError::CustodySendSkipped) => return Ok(V3OfferOutcome::Skipped),
-        Err(error) => return Err(error),
-    };
-    let (inserted, disposition) =
-        require_v3_apply_result(response, direction, transfer_id, exchange_id)?;
-    let receipt_sample = contact_custody_sample()?
-        .ok_or_else(|| NodeError::Protocol("custody receipt lacks a local clock sample".into()))?;
-    prepared.settle_apply(disposition, age_ms, receipt_sample)?;
-    Ok(V3OfferOutcome::Applied(inserted))
-}
-
 // Provisional implementation-local packing target. It is neither advertised
 // nor receiver-enforced and must be tuned only from retained device evidence.
 const EVENT_PAGE_SENDER_TARGET_ENTRIES: usize = 256;
@@ -22665,21 +21321,9 @@ const EVENT_TURN_PLAN_MAX_PROTECTED_BYTES: usize = crate::frame::MECHANICS_FRAME
     + MAX_EVENT_TURN_PLAN_CODEC_BYTES
     + REFERENCE_SESSION_FRAME_OVERHEAD_BYTES;
 
-fn record_receiptful_event_offer(receipt: &mut PeerReceipt) -> Result<(), NodeError> {
-    receipt.receiptful_event_offers = receipt
-        .receiptful_event_offers
-        .checked_add(1)
-        .ok_or_else(|| NodeError::Protocol("receiptful Event offer count overflow".into()))?;
-    receipt.offered = receipt
-        .offered
-        .checked_add(1)
-        .ok_or_else(|| NodeError::Protocol("offered Event count overflow".into()))?;
-    Ok(())
-}
-
 fn event_turn_reserve(semantic_version: u16) -> ContactReserve {
     let mut reserve =
-        post_event_reserve(semantic_version.max(SEMANTIC_PROTOCOL_V7)).unwrap_or_default();
+        post_event_reserve(semantic_version.max(MUTABLE_LANE_BUDGET_BASELINE)).unwrap_or_default();
     if semantic_version >= SEMANTIC_PROTOCOL_V9 {
         // Keep the existing profile5 Event-page allocation.
         reserve.protected_bytes =
@@ -23784,7 +22428,6 @@ async fn receive_event_page_turn(
 
 struct EventTransferLaneContext<'io, 'lane> {
     store: &'io Store,
-    lease_store: Arc<Store>,
     contact: &'io SelectedContact,
     mission: &'io mut HybridMissionSession,
     event_verifier: &'io mut ReferenceEnvelopeSealer,
@@ -23816,9 +22459,9 @@ async fn sync_event_transfer_lane_planned(
     remote_plan: Option<&EventTurnPlanV1>,
     remote_page_limits: Option<EventPageScheduleLimits>,
 ) -> Result<(), NodeError> {
-    let Some(profiles) = profiles else {
-        return sync_event_transfer_lane(context, difference).await;
-    };
+    let profiles = profiles.ok_or_else(|| {
+        NodeError::Protocol("EventPages requires authenticated transfer profiles".into())
+    })?;
     match context.lane.direction {
         EventDirection::ToSessionResponder => {
             let local_plan = local_plan.ok_or_else(|| {
@@ -23842,15 +22485,6 @@ async fn sync_event_transfer_lane_planned(
                         local_plan,
                         context.exchanges,
                         context.receipt,
-                    )
-                    .await
-                }
-                EventTurnPlanV1::LegacyActive { .. } => {
-                    skip_selected_event_turn(context.contact)?;
-                    sync_event_transfer_lane_bounded(
-                        context,
-                        difference,
-                        local_plan.schedule_limits,
                     )
                     .await
                 }
@@ -23892,15 +22526,6 @@ async fn sync_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => {
-                    let limits = remote_page_limits.ok_or_else(|| {
-                        NodeError::Protocol(
-                            "legacy Event receiver lacks direction-local limits".into(),
-                        )
-                    })?;
-                    skip_selected_event_turn(context.contact)?;
-                    sync_event_transfer_lane_bounded(context, difference, limits).await
-                }
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -23918,9 +22543,9 @@ async fn serve_event_transfer_lane_planned(
     remote_plan: Option<&EventTurnPlanV1>,
     remote_page_limits: Option<EventPageScheduleLimits>,
 ) -> Result<(), NodeError> {
-    let Some(profiles) = profiles else {
-        return serve_event_transfer_lane(context, difference).await;
-    };
+    let profiles = profiles.ok_or_else(|| {
+        NodeError::Protocol("EventPages requires authenticated transfer profiles".into())
+    })?;
     match context.lane.direction {
         EventDirection::ToSessionResponder => {
             let plan = remote_plan.ok_or_else(|| {
@@ -23954,15 +22579,6 @@ async fn serve_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => {
-                    let limits = remote_page_limits.ok_or_else(|| {
-                        NodeError::Protocol(
-                            "legacy Event receiver lacks direction-local limits".into(),
-                        )
-                    })?;
-                    skip_selected_event_turn(context.contact)?;
-                    serve_event_transfer_lane_bounded(context, difference, limits).await
-                }
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -23994,15 +22610,6 @@ async fn serve_event_transfer_lane_planned(
                     )
                     .await
                 }
-                EventTurnPlanV1::LegacyActive { .. } => {
-                    skip_selected_event_turn(context.contact)?;
-                    serve_event_transfer_lane_bounded(
-                        context,
-                        difference,
-                        local_plan.schedule_limits,
-                    )
-                    .await
-                }
                 EventTurnPlanV1::Empty { .. } | EventTurnPlanV1::Suppressed { .. } => {
                     skip_selected_event_turn(context.contact)?;
                     Ok(())
@@ -24010,465 +22617,6 @@ async fn serve_event_transfer_lane_planned(
             }
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct EventDirectionContactAdjustment {
-    handshake_frames: usize,
-    handshake_bytes: usize,
-}
-
-fn apply_event_direction_contact_limit(
-    receipt: &mut PeerReceipt,
-    limits: EventPageScheduleLimits,
-) -> Result<EventDirectionContactAdjustment, NodeError> {
-    let reserve = event_turn_reserve(receipt.semantic_version);
-    let used_frames = receipt
-        .handshake_frames
-        .checked_add(receipt.protected_frames)
-        .ok_or_else(|| NodeError::Protocol("contact frame count overflow".into()))?;
-    let remaining_frames = MAX_CONTACT_FRAMES
-        .checked_sub(used_frames)
-        .ok_or_else(|| NodeError::Protocol("contact frame budget is exhausted".into()))?;
-    let allowed_frames = limits
-        .frame_capacity
-        .checked_add(reserve.protected_frames)
-        .ok_or_else(|| NodeError::Protocol("directional Event frame allowance overflow".into()))?;
-    let hidden_frames = remaining_frames.saturating_sub(allowed_frames);
-
-    let used_bytes = receipt
-        .handshake_bytes
-        .checked_add(receipt.protected_bytes)
-        .ok_or_else(|| NodeError::Protocol("contact byte count overflow".into()))?;
-    let remaining_bytes = MAX_CONTACT_BYTES
-        .checked_sub(used_bytes)
-        .ok_or_else(|| NodeError::Protocol("contact byte budget is exhausted".into()))?;
-    let allowed_bytes = limits
-        .turn_bytes
-        .checked_add(reserve.protected_bytes)
-        .ok_or_else(|| NodeError::Protocol("directional Event byte allowance overflow".into()))?;
-    let hidden_bytes = remaining_bytes.saturating_sub(allowed_bytes);
-
-    receipt.handshake_frames = receipt
-        .handshake_frames
-        .checked_add(hidden_frames)
-        .ok_or_else(|| NodeError::Protocol("directional Event frame adjustment overflow".into()))?;
-    receipt.handshake_bytes = receipt
-        .handshake_bytes
-        .checked_add(hidden_bytes)
-        .ok_or_else(|| NodeError::Protocol("directional Event byte adjustment overflow".into()))?;
-    Ok(EventDirectionContactAdjustment {
-        handshake_frames: hidden_frames,
-        handshake_bytes: hidden_bytes,
-    })
-}
-
-fn remove_event_direction_contact_limit(
-    receipt: &mut PeerReceipt,
-    adjustment: EventDirectionContactAdjustment,
-) -> Result<(), NodeError> {
-    receipt.handshake_frames = receipt
-        .handshake_frames
-        .checked_sub(adjustment.handshake_frames)
-        .ok_or_else(|| {
-            NodeError::Protocol("directional Event frame adjustment underflow".into())
-        })?;
-    receipt.handshake_bytes = receipt
-        .handshake_bytes
-        .checked_sub(adjustment.handshake_bytes)
-        .ok_or_else(|| NodeError::Protocol("directional Event byte adjustment underflow".into()))?;
-    Ok(())
-}
-
-async fn sync_event_transfer_lane_bounded(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-    limits: EventPageScheduleLimits,
-) -> Result<(), NodeError> {
-    let EventTransferLaneContext {
-        store,
-        lease_store,
-        contact,
-        mission,
-        event_verifier,
-        lane,
-        remote_emission,
-        exchanges,
-        receipt,
-    } = context;
-    let mut bounded_receipt = receipt.clone();
-    let adjustment = apply_event_direction_contact_limit(&mut bounded_receipt, limits)?;
-    let result = sync_event_transfer_lane_inner(
-        EventTransferLaneContext {
-            store,
-            lease_store,
-            contact,
-            mission,
-            event_verifier,
-            lane,
-            remote_emission,
-            exchanges,
-            receipt: &mut bounded_receipt,
-        },
-        difference,
-        Some(limits.item_capacity),
-    )
-    .await;
-    remove_event_direction_contact_limit(&mut bounded_receipt, adjustment)?;
-    *receipt = bounded_receipt;
-    result
-}
-
-async fn sync_event_transfer_lane(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-) -> Result<(), NodeError> {
-    sync_event_transfer_lane_inner(context, difference, None).await
-}
-
-async fn sync_event_transfer_lane_inner(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-    item_capacity: Option<usize>,
-) -> Result<(), NodeError> {
-    let EventTransferLaneContext {
-        store,
-        lease_store,
-        contact,
-        mission,
-        event_verifier,
-        lane,
-        remote_emission,
-        exchanges,
-        receipt,
-    } = context;
-    let connection = contact.require_iroh()?;
-    let DirectedEventLane {
-        guard: event_guard,
-        receiver_interest,
-        receiver_selector_revision,
-        direction,
-    } = lane;
-    let authenticated_peer = mission.peer_observation().mission_id();
-    let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
-        && !matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
-    let capacity = event_transfer_capacity(receipt, post_event_semantic)?;
-    let capacity = item_capacity.map_or(capacity, |limit| capacity.min(limit));
-    let lane_remaining_before = receipt.remaining;
-    match direction {
-        EventDirection::ToSessionResponder => {
-            let ordered: Vec<PlannedEventTransfer> = if semantic_v3 {
-                ordered_due_custody_transfers(
-                    store,
-                    authenticated_peer,
-                    &difference.local_only,
-                    capacity,
-                    receipt,
-                    if matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly) {
-                        CustodyReconciliationEvidence::Blind(receiver_selector_revision)
-                    } else {
-                        CustodyReconciliationEvidence::AuthenticatedPeerMissing(
-                            receiver_selector_revision,
-                        )
-                    },
-                    CustodyScheduleReserve {
-                        future_defer: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        post_event_semantic,
-                    },
-                )?
-                .into_iter()
-                .map(PlannedEventTransfer::Custody)
-                .collect()
-            } else {
-                difference
-                    .local_only
-                    .iter()
-                    .take(capacity)
-                    .copied()
-                    .map(PlannedEventTransfer::Legacy)
-                    .collect()
-            };
-            add_unscheduled_events(receipt, difference.local_only.len() - ordered.len())?;
-            for planned in ordered {
-                let id = planned.transfer_id();
-                event_guard.check(store)?;
-                let loaded = if let Some(scheduled) = planned.custody() {
-                    #[cfg(test)]
-                    apply_test_expiry_before_scheduled_load(id)?;
-                    load_scheduled_transfer_for_peer_with_claims(
-                        store,
-                        event_verifier,
-                        scheduled,
-                        authenticated_peer,
-                        &peer_route_commitments,
-                        receiver_interest,
-                    )
-                } else {
-                    load_verified_transfer_for_peer_with_claims(
-                        store,
-                        event_guard.policy(),
-                        event_verifier,
-                        id,
-                        authenticated_peer,
-                        &peer_route_commitments,
-                        receiver_interest,
-                    )
-                };
-                let (verified, bytes, _state) = match loaded {
-                    Ok(transfer) => transfer,
-                    Err(NodeError::CustodySendSkipped) => {
-                        add_unscheduled_events(receipt, 1)?;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let inserted = if semantic_v3 {
-                    match send_v3_offer(
-                        V3OfferIo {
-                            store: lease_store.clone(),
-                            connection,
-                            mission,
-                            event_guard,
-                            exchanges,
-                            receipt,
-                        },
-                        V3OfferSource {
-                            peer: authenticated_peer,
-                            direction,
-                            scheduled: planned.custody().ok_or_else(|| {
-                                NodeError::Protocol(
-                                    "semantic v3 Event offer lacks a custody schedule".into(),
-                                )
-                            })?,
-                            verified: &verified,
-                            bytes,
-                        },
-                    )
-                    .await?
-                    {
-                        V3OfferOutcome::Applied(inserted) => inserted,
-                        V3OfferOutcome::Skipped => {
-                            add_unscheduled_events(receipt, 1)?;
-                            continue;
-                        }
-                    }
-                } else {
-                    if verified.ttl_ms().is_some() && !verified.tombstone() {
-                        return Err(NodeError::Protocol(
-                            "finite-TTL Event cannot be sent on semantic protocol v1/v2".into(),
-                        ));
-                    }
-                    let response = request_mission_frame(
-                        connection,
-                        mission,
-                        Frame::Offer {
-                            direction,
-                            id,
-                            bytes,
-                        },
-                        receipt,
-                    )
-                    .await?;
-                    require_legacy_apply_result(response, direction, id)?
-                };
-                record_receiptful_event_offer(receipt)?;
-                if !inserted {
-                    receipt.duplicates += 1;
-                }
-            }
-        }
-        EventDirection::ToSessionInitiator => {
-            if semantic_v3 {
-                let mut authorization =
-                    TransferAuthorization::new(&difference.remote_only, capacity)?;
-                loop {
-                    event_guard.check(store)?;
-                    let wire_budget = exchange_wire_budget(receipt)?;
-                    let (complete, request_bytes, response_bytes) = respond_mission_frame(
-                        connection,
-                        mission,
-                        wire_budget,
-                        |frame, request_wire_len, mission| match frame {
-                            Frame::OfferV3 {
-                                direction: request_direction,
-                                id,
-                                exchange_id,
-                                custody,
-                                bytes,
-                            } if request_direction == direction && authorization.authorize(id) => {
-                                if bytes.len() > MAX_OBJECT_BYTES {
-                                    return Err(NodeError::Protocol(format!(
-                                        "offered object exceeds {MAX_OBJECT_BYTES} bytes"
-                                    )));
-                                }
-                                check_account(receipt, request_wire_len, 4_096)?;
-                                event_guard.check(store)?;
-                                let apply = accept_received_transfer(
-                                    store,
-                                    event_verifier,
-                                    EventReceiveAuthority {
-                                        peer: authenticated_peer,
-                                        peer_route_commitments: &peer_route_commitments,
-                                        receiver_interest,
-                                        local_replication_policy: event_guard.replication_policy(),
-                                    },
-                                    id,
-                                    &bytes,
-                                    Some(ReceivedCustody {
-                                        mission,
-                                        exchange_id,
-                                        expected_policy_revision: remote_emission.revision,
-                                        wrapper: &custody,
-                                    }),
-                                )?;
-                                if apply.inserted {
-                                    receipt.inserted += 1;
-                                } else {
-                                    receipt.duplicates += 1;
-                                }
-                                receipt.fetched += 1;
-                                event_guard.check(store)?;
-                                Ok((
-                                    Frame::ApplyResultV3 {
-                                        direction,
-                                        id,
-                                        exchange_id,
-                                        inserted: apply.inserted,
-                                        disposition: apply.disposition,
-                                    },
-                                    false,
-                                ))
-                            }
-                            Frame::OfferV3 { .. } => Err(NodeError::Protocol(
-                                "v3 Event offer crossed lanes or was outside the authenticated difference"
-                                    .into(),
-                            )),
-                            Frame::FinishV3 {
-                                direction: request_direction,
-                                remaining,
-                            } if request_direction == direction => {
-                                let expected = event_lane_remaining_wire(
-                                    authorization.finish_remaining(),
-                                )?;
-                                if remaining != expected {
-                                    return Err(NodeError::Protocol(
-                                        "v3 Event finish remaining count differs from the authenticated difference"
-                                            .into(),
-                                    ));
-                                }
-                                add_unscheduled_events(
-                                    receipt,
-                                    usize::try_from(remaining).map_err(|_| {
-                                        NodeError::Protocol(
-                                            "v3 Event finish remaining count exceeds usize".into(),
-                                        )
-                                    })?,
-                                )?;
-                                Ok((
-                                    Frame::FinishedV3 {
-                                        direction,
-                                        remaining,
-                                    },
-                                    true,
-                                ))
-                            }
-                            Frame::Offer { .. }
-                            | Frame::Fetch { .. }
-                            | Frame::Object { .. }
-                            => Err(NodeError::Protocol(
-                                "semantic-v3 receive lane accepts only custody-bound offers".into(),
-                            )),
-                            _ => Err(NodeError::Protocol(
-                                "v3 transfer crossed Event lanes or phases".into(),
-                            )),
-                        },
-                    )
-                    .await?;
-                    account(receipt, request_bytes, response_bytes)?;
-                    if complete {
-                        return Ok(());
-                    }
-                }
-            }
-            let limit = difference.remote_only.len().min(capacity);
-            add_unscheduled_events(receipt, difference.remote_only.len() - limit)?;
-            for id in difference.remote_only.iter().take(limit) {
-                event_guard.check(store)?;
-                let response = request_mission_frame(
-                    connection,
-                    mission,
-                    Frame::Fetch { direction, id: *id },
-                    receipt,
-                )
-                .await?;
-                let Frame::Object {
-                    direction: response_direction,
-                    id: received,
-                    bytes,
-                } = response
-                else {
-                    return Err(NodeError::Protocol(
-                        "directional fetch response differs".into(),
-                    ));
-                };
-                if response_direction != direction
-                    || received != *id
-                    || bytes.len() > MAX_OBJECT_BYTES
-                {
-                    return Err(NodeError::Protocol(
-                        "fetched Event crossed lanes or its identity or bound differs".into(),
-                    ));
-                }
-                event_guard.check(store)?;
-                if accept_received_transfer(
-                    store,
-                    event_verifier,
-                    EventReceiveAuthority {
-                        peer: authenticated_peer,
-                        peer_route_commitments: &peer_route_commitments,
-                        receiver_interest,
-                        local_replication_policy: event_guard.replication_policy(),
-                    },
-                    received,
-                    &bytes,
-                    None,
-                )?
-                .inserted
-                {
-                    receipt.inserted += 1;
-                } else {
-                    receipt.duplicates += 1;
-                }
-                receipt.fetched += 1;
-                event_guard.check(store)?;
-            }
-        }
-    }
-    event_guard.check(store)?;
-    if semantic_v3 {
-        finish_v3_event_lane(
-            connection,
-            mission,
-            direction,
-            event_lane_remaining_since(receipt, lane_remaining_before)?,
-            receipt,
-        )
-        .await?;
-    } else if request_mission_frame(connection, mission, Frame::Finish { direction }, receipt)
-        .await?
-        != (Frame::Finished { direction })
-    {
-        return Err(NodeError::Protocol(
-            "directional finish acknowledgement differs".into(),
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -24510,7 +22658,6 @@ struct MutableClassContact<'a> {
 /// Authenticated Blob lane selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BlobTransferMode {
-    Absent,
     StreamV1,
 }
 
@@ -24519,19 +22666,10 @@ impl BlobTransferMode {
         semantic_version: u16,
         profiles: Option<&V7TransferProfiles>,
     ) -> Result<Self, NodeError> {
-        if semantic_version < SEMANTIC_PROTOCOL_V7 {
-            if profiles.is_some() {
-                return Err(NodeError::Protocol(
-                    "legacy semantic contact unexpectedly negotiated transfer profiles".into(),
-                ));
-            }
-            return Ok(Self::Absent);
-        }
         let profiles = profiles.ok_or_else(|| {
             NodeError::Protocol("contact has no authenticated transfer profiles".into())
         })?;
         match (semantic_version, profiles.negotiated.profile(LaneId::Blob)) {
-            (SEMANTIC_PROTOCOL_V7 | SEMANTIC_PROTOCOL_V8, None) => Ok(Self::Absent),
             (SEMANTIC_PROTOCOL_V9, Some(TransferProfileId::BlobStreamV1)) => Ok(Self::StreamV1),
             _ => Err(NodeError::Protocol(
                 "Blob lane selected an incompatible semantic/profile pair".into(),
@@ -26561,9 +24699,6 @@ async fn sync_selected_event_bridge(
     bridge: Option<&SelectedEventBridgeHandle>,
     receipt: &mut PeerReceipt,
 ) -> Result<(), NodeError> {
-    if mission.semantic_version() < MIN_EVENT_BRIDGE_SEMANTIC_VERSION {
-        return Ok(());
-    }
     let local_enabled = bridge.is_some();
     let response = request_mission_frame(
         connection,
@@ -26595,9 +24730,6 @@ async fn serve_selected_event_bridge(
     bridge: Option<&SelectedEventBridgeHandle>,
     receipt: &mut PeerReceipt,
 ) -> Result<(), NodeError> {
-    if mission.semantic_version() < MIN_EVENT_BRIDGE_SEMANTIC_VERSION {
-        return Ok(());
-    }
     let local_enabled = bridge.is_some();
     let mut peer_enabled = None;
     let wire_budget = exchange_wire_budget(receipt)?;
@@ -26714,9 +24846,6 @@ async fn sync_transfer_profiles(
     mission: &mut HybridMissionSession,
     receipt: &mut PeerReceipt,
 ) -> Result<Option<V7TransferProfiles>, NodeError> {
-    if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
-        return Ok(None);
-    }
     let initiator = local_transfer_profile_offer(mission.semantic_version())?;
     require_contact_frame_initiation()?;
     let wire_budget = exchange_wire_budget(receipt)?;
@@ -26761,9 +24890,6 @@ async fn serve_transfer_profiles(
     mission: &mut HybridMissionSession,
     receipt: &mut PeerReceipt,
 ) -> Result<Option<V7TransferProfiles>, NodeError> {
-    if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
-        return Ok(None);
-    }
     let responder = TransferProfileOfferV1::for_semantic_version(mission.semantic_version())
         .map_err(|error| NodeError::Protocol(error.to_string()))?;
     let wire_budget = exchange_wire_budget(receipt)?;
@@ -27811,26 +25937,6 @@ async fn sync_authenticated_event_session(
             let connection = contact.require_iroh()?;
             let (mission, handshake) = match peer.expected_mission() {
                 Some(expected) => {
-                    #[cfg(test)]
-                    if let Ok(Some(semantic_version)) =
-                        TEST_SEMANTIC_VERSION.try_with(std::cell::Cell::get)
-                    {
-                        initiate_over_iroh_metered_for_semantic_version(
-                            connection,
-                            credentials.fresh_bundle()?,
-                            MissionPeerBinding::new(peer.carrier(), expected),
-                            semantic_version,
-                        )
-                        .await?
-                    } else {
-                        initiate_over_iroh_metered(
-                            connection,
-                            credentials.fresh_bundle()?,
-                            MissionPeerBinding::new(peer.carrier(), expected),
-                        )
-                        .await?
-                    }
-                    #[cfg(not(test))]
                     initiate_over_iroh_metered(
                         connection,
                         credentials.fresh_bundle()?,
@@ -27903,15 +26009,6 @@ async fn sync_authenticated_event_session(
         mission.peer_observation().mission_id(),
         receipt.controls_remaining,
     )?;
-    if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
-        sync_selected_event_bridge(
-            contact.require_iroh()?,
-            &mut mission,
-            event_bridge.as_ref(),
-            &mut receipt,
-        )
-        .await?;
-    }
     let (local_interest, peer_interest, local_emission) = sync_event_interests(
         store,
         &contact,
@@ -27983,143 +26080,10 @@ async fn sync_authenticated_event_session(
         store,
         &event_guard,
         mission.peer_observation().mission_id(),
-        mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION,
         remote_emission,
         to_responder_lane.receiver_selector_revision,
         &to_responder,
     )?;
-    if transfer_profiles.is_none() {
-        sync_event_transfer_lane(
-            EventTransferLaneContext {
-                store,
-                lease_store: lease_store.clone(),
-                contact: &contact,
-                mission: &mut mission,
-                event_verifier: &mut event_verifier,
-                lane: to_responder_lane,
-                remote_emission,
-                exchanges: &mut custody_exchanges,
-                receipt: &mut receipt,
-            },
-            &to_responder.difference,
-        )
-        .await?;
-
-        if matches!(remote_emission.policy, EventEmissionPolicy::ReceiveOnly) {
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store: lease_store,
-                    contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge,
-                    run_event_bridge: false,
-                    local_emission_enabled: !matches!(
-                        local_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    remote_emission_enabled: false,
-                    receipt,
-                },
-            )));
-        }
-
-        let to_initiator_lane = DirectedEventLane {
-            guard: &event_guard,
-            receiver_interest: &local_interest.interest,
-            receiver_selector_revision: local_interest.selector_revision,
-            direction: EventDirection::ToSessionInitiator,
-        };
-        let to_initiator = match sync_event_reconciliation_lane(
-            store,
-            &contact,
-            &mut mission,
-            &mut event_verifier,
-            to_initiator_lane,
-            remote_emission,
-            &mut receipt,
-        )
-        .await?
-        {
-            EventReconciliationOutcome::Complete(reconciliation) => reconciliation,
-            EventReconciliationOutcome::Deferred => {
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store: lease_store,
-                        contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge,
-                        run_event_bridge: false,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
-            }
-        };
-        settle_authenticated_event_common_set(
-            store,
-            &event_guard,
-            mission.peer_observation().mission_id(),
-            mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION,
-            remote_emission,
-            to_initiator_lane.receiver_selector_revision,
-            &to_initiator,
-        )?;
-        sync_event_transfer_lane(
-            EventTransferLaneContext {
-                store,
-                lease_store: Arc::clone(&lease_store),
-                contact: &contact,
-                mission: &mut mission,
-                event_verifier: &mut event_verifier,
-                lane: to_initiator_lane,
-                remote_emission,
-                exchanges: &mut custody_exchanges,
-                receipt: &mut receipt,
-            },
-            &to_initiator.difference,
-        )
-        .await?;
-        return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-            IrohPostEventContext {
-                store: lease_store,
-                contact,
-                mission,
-                profiles: transfer_profiles,
-                blob_transfer_mode,
-                event_guard,
-                event_verifier,
-                mutable_interests,
-                event_bridge,
-                run_event_bridge: false,
-                local_emission_enabled: !matches!(
-                    local_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                remote_emission_enabled: !matches!(
-                    remote_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                receipt,
-            },
-        )));
-    }
 
     let profiles = transfer_profiles
         .as_ref()
@@ -28182,7 +26146,6 @@ async fn sync_authenticated_event_session(
             store,
             &event_guard,
             mission.peer_observation().mission_id(),
-            true,
             remote_emission,
             to_initiator_lane.receiver_selector_revision,
             &reconciliation,
@@ -28256,7 +26219,6 @@ async fn sync_authenticated_event_session(
     sync_event_transfer_lane_planned(
         EventTransferLaneContext {
             store,
-            lease_store: lease_store.clone(),
             contact: &contact,
             mission: &mut mission,
             event_verifier: &mut event_verifier,
@@ -28285,7 +26247,6 @@ async fn sync_authenticated_event_session(
     sync_event_transfer_lane_planned(
         EventTransferLaneContext {
             store,
-            lease_store: Arc::clone(&lease_store),
             contact: &contact,
             mission: &mut mission,
             event_verifier: &mut event_verifier,
@@ -28463,12 +26424,6 @@ async fn serve_control_lane(
     let local = verifier.identity();
     let peer = mission.peer_observation().mission_id();
     let emission = contact_policy_or_normal()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    if matches!(emission.policy, EventEmissionPolicy::ReceiveOnly) && !semantic_v3 {
-        return Err(NodeError::Protocol(
-            "receive-only contacts require authenticated semantic protocol v3".into(),
-        ));
-    }
     let mut verifier_head = store.control_head()?;
     ensure_control_lane_state(store, local, peer, verifier_head)?;
     let inventory = if matches!(emission.policy, EventEmissionPolicy::ReceiveOnly) {
@@ -28491,14 +26446,10 @@ async fn serve_control_lane(
                 match frame {
                     Frame::ControlInventoryQuery(query) => {
                         let bytes = responder.reconcile_query(&query)?;
-                        let reply = if semantic_v3 {
-                            Frame::ControlInventoryReplyV3 {
-                                bytes,
-                                policy: frame_emission_policy(emission.policy),
-                                policy_revision: emission.revision,
-                            }
-                        } else {
-                            Frame::ControlInventoryReply(bytes)
+                        let reply = Frame::ControlInventoryReplyV3 {
+                            bytes,
+                            policy: frame_emission_policy(emission.policy),
+                            policy_revision: emission.revision,
                         };
                         Ok((reply, false))
                     }
@@ -28723,7 +26674,6 @@ async fn serve_event_interests(
 > {
     event_guard.check(store)?;
     let emission = contact_policy_or_normal()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
     let local_interest = EventInterestSnapshot::protected(
         event_guard.interest()?,
         event_guard.replication_policy().selector_revision(),
@@ -28741,7 +26691,7 @@ async fn serve_event_interests(
                 selector_revision,
                 policy,
                 policy_revision,
-            } if semantic_v3 => {
+            } => {
                 observe_remote_emission_policy(&mut peer_emission, policy, policy_revision)?;
                 peer_interest = Some(EventInterestSnapshot::protected(
                     interest,
@@ -28754,17 +26704,6 @@ async fn serve_event_interests(
                         policy: frame_emission_policy(emission.policy),
                         policy_revision: emission.revision,
                     },
-                    true,
-                ))
-            }
-            Frame::EventInterest(interest) if !semantic_v3 => {
-                peer_interest = Some(EventInterestSnapshot::legacy(interest));
-                peer_emission = Some(EmissionPolicySnapshot {
-                    policy: EventEmissionPolicy::Normal,
-                    revision: 0,
-                });
-                Ok((
-                    Frame::EventInterestReply(local_interest.interest.clone()),
                     true,
                 ))
             }
@@ -28808,11 +26747,9 @@ async fn serve_event_reconciliation_lane(
     } = lane;
     event_guard.check(store)?;
     let emission = contact_policy_or_normal()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
-        && !matches!(emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
-    let allow_finite_ttl = semantic_v3 && contact_supports_finite_ttl();
+    let post_event_semantic = (!matches!(emission.policy, EventEmissionPolicy::ReceiveOnly))
+        .then_some(mission.semantic_version());
+    let allow_finite_ttl = contact_supports_finite_ttl();
     let inventory = if matches!(emission.policy, EventEmissionPolicy::ReceiveOnly) {
         InventorySnapshot::default()
     } else {
@@ -28872,7 +26809,7 @@ async fn serve_event_reconciliation_lane(
                 )),
                 Frame::EventLaneDeferred {
                     direction: request_direction,
-                } if semantic_v3 && request_direction == direction => {
+                } if request_direction == direction => {
                     event_guard.check(store)?;
                     deferred = true;
                     Ok((Frame::EventLaneDeferredAck { direction }, true))
@@ -28919,14 +26856,12 @@ async fn serve_event_reconciliation_lane(
     let mut query = reverse.initiate()?;
     let difference = loop {
         event_guard.check(store)?;
-        if semantic_v3
-            && !reconciliation_exchange_preserves_defer(
-                receipt,
-                reconciliation_query_plaintext_bytes(query.len())?,
-                reconciliation_query_plaintext_bytes(limits.frame_size())?,
-                post_event_semantic,
-            )?
-        {
+        if !reconciliation_exchange_preserves_defer(
+            receipt,
+            reconciliation_query_plaintext_bytes(query.len())?,
+            reconciliation_query_plaintext_bytes(limits.frame_size())?,
+            post_event_semantic,
+        )? {
             defer_event_lane(connection, mission, direction, receipt).await?;
             return Ok(EventReconciliationOutcome::Deferred);
         }
@@ -28962,14 +26897,12 @@ async fn serve_event_reconciliation_lane(
         }
     };
     event_guard.check(store)?;
-    if semantic_v3
-        && !reconciliation_exchange_preserves_defer(
-            receipt,
-            DIRECTION_ONLY_PLAINTEXT_BYTES,
-            DIRECTION_ONLY_PLAINTEXT_BYTES,
-            post_event_semantic,
-        )?
-    {
+    if !reconciliation_exchange_preserves_defer(
+        receipt,
+        DIRECTION_ONLY_PLAINTEXT_BYTES,
+        DIRECTION_ONLY_PLAINTEXT_BYTES,
+        post_event_semantic,
+    )? {
         defer_event_lane(connection, mission, direction, receipt).await?;
         return Ok(EventReconciliationOutcome::Deferred);
     }
@@ -28998,478 +26931,6 @@ async fn serve_event_reconciliation_lane(
             direction == EventDirection::ToSessionInitiator,
         ),
     ))
-}
-
-async fn serve_event_transfer_lane_bounded(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-    limits: EventPageScheduleLimits,
-) -> Result<(), NodeError> {
-    let EventTransferLaneContext {
-        store,
-        lease_store,
-        contact,
-        mission,
-        event_verifier,
-        lane,
-        remote_emission,
-        exchanges,
-        receipt,
-    } = context;
-    let mut bounded_receipt = receipt.clone();
-    let adjustment = apply_event_direction_contact_limit(&mut bounded_receipt, limits)?;
-    let result = serve_event_transfer_lane_inner(
-        EventTransferLaneContext {
-            store,
-            lease_store,
-            contact,
-            mission,
-            event_verifier,
-            lane,
-            remote_emission,
-            exchanges,
-            receipt: &mut bounded_receipt,
-        },
-        difference,
-        Some(limits.item_capacity),
-    )
-    .await;
-    remove_event_direction_contact_limit(&mut bounded_receipt, adjustment)?;
-    *receipt = bounded_receipt;
-    result
-}
-
-async fn serve_event_transfer_lane(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-) -> Result<(), NodeError> {
-    serve_event_transfer_lane_inner(context, difference, None).await
-}
-
-async fn serve_event_transfer_lane_inner(
-    context: EventTransferLaneContext<'_, '_>,
-    difference: &EventDifference,
-    item_capacity: Option<usize>,
-) -> Result<(), NodeError> {
-    let EventTransferLaneContext {
-        store,
-        lease_store,
-        contact,
-        mission,
-        event_verifier,
-        lane,
-        remote_emission,
-        exchanges,
-        receipt,
-    } = context;
-    let connection = contact.require_iroh()?;
-    let DirectedEventLane {
-        guard: event_guard,
-        receiver_interest,
-        receiver_selector_revision,
-        direction,
-    } = lane;
-    let emission = contact_policy_or_normal()?;
-    let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
-    let post_event_semantic = (supports_mutable_semantic(mission.semantic_version())
-        && !matches!(emission.policy, EventEmissionPolicy::ReceiveOnly))
-    .then_some(mission.semantic_version());
-    let capacity = event_transfer_capacity(receipt, post_event_semantic)?;
-    let capacity = item_capacity.map_or(capacity, |limit| capacity.min(limit));
-    if matches!(emission.policy, EventEmissionPolicy::ReceiveOnly) {
-        if direction != EventDirection::ToSessionResponder {
-            return Err(NodeError::Protocol(
-                "receive-only responder has no outbound Event lane".into(),
-            ));
-        }
-        // Receive-only reconciliation deliberately presents an empty local
-        // universe and never initiates the reverse query needed for the
-        // responder to learn the peer's exact difference. Authorize the
-        // initiator's source-push phase as bounded, unique blind offers; each
-        // source is still independently authenticated and rechecked against
-        // the protected interest, route grant, custody wrapper, and store
-        // policy before admission.
-        let mut blind_offers = BTreeSet::new();
-        let authenticated_peer = mission.peer_observation().mission_id();
-        let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
-        loop {
-            event_guard.check(store)?;
-            let wire_budget = exchange_wire_budget(receipt)?;
-            let (complete, request_bytes, response_bytes) = respond_mission_frame(
-                connection,
-                mission,
-                wire_budget,
-                |frame, request_wire_len, mission| match frame {
-                    Frame::OfferV3 {
-                        direction: request_direction,
-                        id,
-                        exchange_id,
-                        custody,
-                        bytes,
-                    } if request_direction == direction
-                        && blind_offers.len() < capacity
-                        && blind_offers.insert(id) =>
-                    {
-                        if bytes.len() > MAX_OBJECT_BYTES {
-                            return Err(NodeError::Protocol(format!(
-                                "offered object exceeds {MAX_OBJECT_BYTES} bytes"
-                            )));
-                        }
-                        check_account(receipt, request_wire_len, 4_096)?;
-                        event_guard.check(store)?;
-                        require_contact_policy_current()?;
-                        let apply = accept_received_transfer(
-                            store,
-                            event_verifier,
-                            EventReceiveAuthority {
-                                peer: authenticated_peer,
-                                peer_route_commitments: &peer_route_commitments,
-                                receiver_interest,
-                                local_replication_policy: event_guard.replication_policy(),
-                            },
-                            id,
-                            &bytes,
-                            Some(ReceivedCustody {
-                                mission,
-                                exchange_id,
-                                expected_policy_revision: remote_emission.revision,
-                                wrapper: &custody,
-                            }),
-                        )?;
-                        if apply.inserted {
-                            receipt.inserted += 1;
-                        } else {
-                            receipt.duplicates += 1;
-                        }
-                        receipt.fetched += 1;
-                        event_guard.check(store)?;
-                        Ok((
-                            Frame::ApplyResultV3 {
-                                direction,
-                                id,
-                                exchange_id,
-                                inserted: apply.inserted,
-                                disposition: apply.disposition,
-                            },
-                            false,
-                        ))
-                    }
-                    Frame::OfferV3 { .. } => Err(NodeError::Protocol(
-                        "receive-only v3 Event offer crossed lanes or exceeded its bound".into(),
-                    )),
-                    Frame::FinishV3 {
-                        direction: request_direction,
-                        remaining,
-                    } if request_direction == direction => {
-                        let remaining = usize::try_from(remaining).map_err(|_| {
-                            NodeError::Protocol(
-                                "receive-only v3 remaining count exceeds usize".into(),
-                            )
-                        })?;
-                        let disclosed_total =
-                            blind_offers.len().checked_add(remaining).ok_or_else(|| {
-                                NodeError::Protocol(
-                                    "receive-only v3 lane cardinality overflows".into(),
-                                )
-                            })?;
-                        if disclosed_total > MAX_CARDINALITY_LIMIT {
-                            return Err(NodeError::Protocol(
-                                "receive-only v3 lane exceeds the selected cardinality bound"
-                                    .into(),
-                            ));
-                        }
-                        add_unscheduled_events(receipt, remaining)?;
-                        Ok((
-                            Frame::FinishedV3 {
-                                direction,
-                                remaining: event_lane_remaining_wire(remaining)?,
-                            },
-                            true,
-                        ))
-                    }
-                    Frame::Offer { .. } | Frame::Fetch { .. } | Frame::Object { .. } => {
-                        Err(NodeError::Protocol(
-                            "receive-only responder never serves Event objects".into(),
-                        ))
-                    }
-                    _ => Err(NodeError::Protocol(
-                        "receive-only Event phase accepts only blind offers and finish".into(),
-                    )),
-                },
-            )
-            .await?;
-            account(receipt, request_bytes, response_bytes)?;
-            if complete {
-                return Ok(());
-            }
-        }
-    }
-    if semantic_v3 && direction == EventDirection::ToSessionInitiator {
-        let lane_remaining_before = receipt.remaining;
-        let authenticated_peer = mission.peer_observation().mission_id();
-        let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
-        let ordered = ordered_due_custody_transfers(
-            store,
-            authenticated_peer,
-            &difference.local_only,
-            capacity,
-            receipt,
-            CustodyReconciliationEvidence::AuthenticatedPeerMissing(receiver_selector_revision),
-            CustodyScheduleReserve {
-                future_defer: false,
-                post_event_semantic,
-            },
-        )?;
-        add_unscheduled_events(receipt, difference.local_only.len() - ordered.len())?;
-        for scheduled in ordered {
-            event_guard.check(store)?;
-            #[cfg(test)]
-            apply_test_expiry_before_scheduled_load(scheduled.transfer_id)?;
-            let loaded = load_scheduled_transfer_for_peer_with_claims(
-                store,
-                event_verifier,
-                scheduled,
-                authenticated_peer,
-                &peer_route_commitments,
-                receiver_interest,
-            );
-            let (verified, bytes, _state) = match loaded {
-                Ok(transfer) => transfer,
-                Err(NodeError::CustodySendSkipped) => {
-                    add_unscheduled_events(receipt, 1)?;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            let outcome = send_v3_offer(
-                V3OfferIo {
-                    store: lease_store.clone(),
-                    connection,
-                    mission,
-                    event_guard,
-                    exchanges,
-                    receipt,
-                },
-                V3OfferSource {
-                    peer: authenticated_peer,
-                    direction,
-                    scheduled,
-                    verified: &verified,
-                    bytes,
-                },
-            )
-            .await?;
-            let V3OfferOutcome::Applied(inserted) = outcome else {
-                add_unscheduled_events(receipt, 1)?;
-                continue;
-            };
-            record_receiptful_event_offer(receipt)?;
-            if !inserted {
-                receipt.duplicates += 1;
-            }
-        }
-        event_guard.check(store)?;
-        finish_v3_event_lane(
-            connection,
-            mission,
-            direction,
-            event_lane_remaining_since(receipt, lane_remaining_before)?,
-            receipt,
-        )
-        .await?;
-        return Ok(());
-    }
-    let mut authorization = TransferAuthorization::for_peer(difference, direction, capacity)?;
-    let authenticated_peer = mission.peer_observation().mission_id();
-    let peer_route_commitments = mission.peer_route_grant_commitments().to_vec();
-    loop {
-        event_guard.check(store)?;
-        let wire_budget = exchange_wire_budget(receipt)?;
-        let (complete, request_bytes, response_bytes) = respond_mission_frame(
-            connection,
-            mission,
-            wire_budget,
-            |frame, request_wire_len, mission| match frame {
-                Frame::OfferV3 {
-                    direction: request_direction,
-                    id,
-                    exchange_id,
-                    custody,
-                    bytes,
-                } if semantic_v3
-                    && direction == EventDirection::ToSessionResponder
-                    && request_direction == direction =>
-                {
-                    event_guard.check(store)?;
-                    authorize_transfer_item(authorization.authorize(id), receipt, "v3 offer")?;
-                    if bytes.len() > MAX_OBJECT_BYTES {
-                        return Err(NodeError::Protocol(format!(
-                            "offered object exceeds {MAX_OBJECT_BYTES} bytes"
-                        )));
-                    }
-                    check_account(receipt, request_wire_len, 4_096)?;
-                    event_guard.check(store)?;
-                    let apply = accept_received_transfer(
-                        store,
-                        event_verifier,
-                        EventReceiveAuthority {
-                            peer: authenticated_peer,
-                            peer_route_commitments: &peer_route_commitments,
-                            receiver_interest,
-                            local_replication_policy: event_guard.replication_policy(),
-                        },
-                        id,
-                        &bytes,
-                        Some(ReceivedCustody {
-                            mission,
-                            exchange_id,
-                            expected_policy_revision: remote_emission.revision,
-                            wrapper: &custody,
-                        }),
-                    )?;
-                    if apply.inserted {
-                        receipt.inserted += 1;
-                    } else {
-                        receipt.duplicates += 1;
-                    }
-                    receipt.fetched += 1;
-                    event_guard.check(store)?;
-                    Ok((
-                        Frame::ApplyResultV3 {
-                            direction,
-                            id,
-                            exchange_id,
-                            inserted: apply.inserted,
-                            disposition: apply.disposition,
-                        },
-                        false,
-                    ))
-                }
-                Frame::Offer {
-                    direction: request_direction,
-                    id,
-                    bytes,
-                } if !semantic_v3
-                    && direction == EventDirection::ToSessionResponder
-                    && request_direction == direction =>
-                {
-                    event_guard.check(store)?;
-                    authorize_transfer_item(authorization.authorize(id), receipt, "offer")?;
-                    if bytes.len() > MAX_OBJECT_BYTES {
-                        return Err(NodeError::Protocol(format!(
-                            "offered object exceeds {MAX_OBJECT_BYTES} bytes"
-                        )));
-                    }
-                    check_account(receipt, request_wire_len, 4_096)?;
-                    event_guard.check(store)?;
-                    let apply = accept_received_transfer(
-                        store,
-                        event_verifier,
-                        EventReceiveAuthority {
-                            peer: authenticated_peer,
-                            peer_route_commitments: &peer_route_commitments,
-                            receiver_interest,
-                            local_replication_policy: event_guard.replication_policy(),
-                        },
-                        id,
-                        &bytes,
-                        None,
-                    )?;
-                    if apply.inserted {
-                        receipt.inserted += 1;
-                    } else {
-                        receipt.duplicates += 1;
-                    }
-                    receipt.fetched += 1;
-                    event_guard.check(store)?;
-                    Ok((
-                        Frame::ApplyResult {
-                            direction,
-                            id,
-                            inserted: apply.inserted,
-                        },
-                        false,
-                    ))
-                }
-                Frame::Fetch {
-                    direction: request_direction,
-                    id,
-                } if !semantic_v3
-                    && direction == EventDirection::ToSessionInitiator
-                    && request_direction == direction =>
-                {
-                    event_guard.check(store)?;
-                    authorize_transfer_item(authorization.authorize(id), receipt, "fetch")?;
-                    let (verified, bytes, _) = load_verified_transfer_for_peer_with_claims(
-                        store,
-                        event_guard.policy(),
-                        event_verifier,
-                        id,
-                        authenticated_peer,
-                        &peer_route_commitments,
-                        receiver_interest,
-                    )?;
-                    if verified.ttl_ms().is_some() && !verified.tombstone() {
-                        return Err(NodeError::Protocol(
-                            "finite-TTL Event cannot be sent on semantic protocol v1/v2".into(),
-                        ));
-                    }
-                    record_receiptful_event_offer(receipt)?;
-                    Ok((
-                        Frame::Object {
-                            direction,
-                            id,
-                            bytes,
-                        },
-                        false,
-                    ))
-                }
-                Frame::FinishV3 {
-                    direction: request_direction,
-                    remaining,
-                } if semantic_v3 && request_direction == direction => {
-                    event_guard.check(store)?;
-                    let expected = event_lane_remaining_wire(authorization.finish_remaining())?;
-                    if remaining != expected {
-                        return Err(NodeError::Protocol(
-                            "v3 Event finish remaining count differs from the authenticated difference"
-                                .into(),
-                        ));
-                    }
-                    add_unscheduled_events(
-                        receipt,
-                        usize::try_from(remaining).map_err(|_| {
-                            NodeError::Protocol(
-                                "v3 Event finish remaining count exceeds usize".into(),
-                            )
-                        })?,
-                    )?;
-                    Ok((
-                        Frame::FinishedV3 {
-                            direction,
-                            remaining,
-                        },
-                        true,
-                    ))
-                }
-                Frame::Finish {
-                    direction: request_direction,
-                } if !semantic_v3 && request_direction == direction => {
-                    event_guard.check(store)?;
-                    add_unscheduled_events(receipt, authorization.finish_remaining())?;
-                    Ok((Frame::Finished { direction }, true))
-                }
-                _ => Err(NodeError::Protocol(
-                    "transfer crossed Event lanes or used an unauthorized phase operation".into(),
-                )),
-            },
-        )
-        .await?;
-        account(receipt, request_bytes, response_bytes)?;
-        if complete {
-            return Ok(());
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -30136,7 +27597,6 @@ async fn serve_selected_event_session(
     policy_lock: Arc<RwLock<()>>,
     mutable_interests: MutableSourceInterests,
 ) -> Result<EventSessionOutcome, NodeError> {
-    let lease_store = store.clone();
     require_contact_policy_current()?;
     // No inventory is even loaded until the independent mission handshake and
     // either exact configured identity validation or discovered-peer mission admission
@@ -30182,13 +27642,6 @@ async fn serve_selected_event_session(
         transfer_profiles.as_ref(),
     )?;
     let local_emission = contact_policy_or_normal()?;
-    if matches!(local_emission.policy, EventEmissionPolicy::ReceiveOnly)
-        && mission.semantic_version() < MIN_CUSTODY_SEMANTIC_VERSION
-    {
-        return Err(NodeError::Protocol(
-            "receive-only contacts require authenticated semantic protocol v3".into(),
-        ));
-    }
 
     let policy_write = policy_lock.clone().write_owned().await;
     let mut control_verifier = open_replayed_verifier(&store, &credentials)?;
@@ -30224,15 +27677,6 @@ async fn serve_selected_event_session(
         mission.peer_observation().mission_id(),
         receipt.controls_remaining,
     )?;
-    if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
-        serve_selected_event_bridge(
-            selected_contact.require_iroh()?,
-            &mut mission,
-            pre_inventory.event_bridge.as_ref(),
-            &mut receipt,
-        )
-        .await?;
-    }
     let (local_interest, peer_interest, remote_emission) = serve_event_interests(
         &store,
         &selected_contact,
@@ -30305,142 +27749,10 @@ async fn serve_selected_event_session(
         &store,
         &event_guard,
         mission.peer_observation().mission_id(),
-        mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION,
         remote_emission,
         to_responder_lane.receiver_selector_revision,
         &to_responder,
     )?;
-    if transfer_profiles.is_none() {
-        serve_event_transfer_lane(
-            EventTransferLaneContext {
-                store: &store,
-                lease_store: lease_store.clone(),
-                contact: &selected_contact,
-                mission: &mut mission,
-                event_verifier: &mut event_verifier,
-                lane: to_responder_lane,
-                remote_emission,
-                exchanges: &mut custody_exchanges,
-                receipt: &mut receipt,
-            },
-            &to_responder.difference,
-        )
-        .await?;
-
-        if matches!(local_emission.policy, EventEmissionPolicy::ReceiveOnly) {
-            return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                IrohPostEventContext {
-                    store,
-                    contact: selected_contact,
-                    mission,
-                    profiles: transfer_profiles,
-                    blob_transfer_mode,
-                    event_guard,
-                    event_verifier,
-                    mutable_interests,
-                    event_bridge: pre_inventory.event_bridge,
-                    run_event_bridge: false,
-                    local_emission_enabled: false,
-                    remote_emission_enabled: !matches!(
-                        remote_emission.policy,
-                        EventEmissionPolicy::ReceiveOnly
-                    ),
-                    receipt,
-                },
-            )));
-        }
-
-        let to_initiator_lane = DirectedEventLane {
-            guard: &event_guard,
-            receiver_interest: &peer_interest.interest,
-            receiver_selector_revision: peer_interest.selector_revision,
-            direction: EventDirection::ToSessionInitiator,
-        };
-        let to_initiator = match serve_event_reconciliation_lane(
-            &store,
-            &selected_contact,
-            &mut mission,
-            &mut event_verifier,
-            to_initiator_lane,
-            &mut receipt,
-        )
-        .await?
-        {
-            EventReconciliationOutcome::Complete(reconciliation) => reconciliation,
-            EventReconciliationOutcome::Deferred => {
-                return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-                    IrohPostEventContext {
-                        store,
-                        contact: selected_contact,
-                        mission,
-                        profiles: transfer_profiles,
-                        blob_transfer_mode,
-                        event_guard,
-                        event_verifier,
-                        mutable_interests,
-                        event_bridge: pre_inventory.event_bridge,
-                        run_event_bridge: false,
-                        local_emission_enabled: !matches!(
-                            local_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        remote_emission_enabled: !matches!(
-                            remote_emission.policy,
-                            EventEmissionPolicy::ReceiveOnly
-                        ),
-                        receipt,
-                    },
-                )));
-            }
-        };
-        settle_authenticated_event_common_set(
-            &store,
-            &event_guard,
-            mission.peer_observation().mission_id(),
-            mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION,
-            remote_emission,
-            to_initiator_lane.receiver_selector_revision,
-            &to_initiator,
-        )?;
-        serve_event_transfer_lane(
-            EventTransferLaneContext {
-                store: &store,
-                lease_store,
-                contact: &selected_contact,
-                mission: &mut mission,
-                event_verifier: &mut event_verifier,
-                lane: to_initiator_lane,
-                remote_emission,
-                exchanges: &mut custody_exchanges,
-                receipt: &mut receipt,
-            },
-            &to_initiator.difference,
-        )
-        .await?;
-        return Ok(EventSessionOutcome::IrohPostEvent(Box::new(
-            IrohPostEventContext {
-                store,
-                contact: selected_contact,
-                mission,
-                profiles: transfer_profiles,
-                blob_transfer_mode,
-                event_guard,
-                event_verifier,
-                mutable_interests,
-                event_bridge: pre_inventory.event_bridge,
-                run_event_bridge: false,
-                local_emission_enabled: !matches!(
-                    local_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                remote_emission_enabled: !matches!(
-                    remote_emission.policy,
-                    EventEmissionPolicy::ReceiveOnly
-                ),
-                receipt,
-            },
-        )));
-    }
 
     let profiles = transfer_profiles
         .as_ref()
@@ -30507,7 +27819,6 @@ async fn serve_selected_event_session(
             &store,
             &event_guard,
             mission.peer_observation().mission_id(),
-            true,
             remote_emission,
             to_initiator_lane.receiver_selector_revision,
             &reconciliation,
@@ -30581,7 +27892,6 @@ async fn serve_selected_event_session(
     serve_event_transfer_lane_planned(
         EventTransferLaneContext {
             store: &store,
-            lease_store: lease_store.clone(),
             contact: &selected_contact,
             mission: &mut mission,
             event_verifier: &mut event_verifier,
@@ -30610,7 +27920,6 @@ async fn serve_selected_event_session(
     serve_event_transfer_lane_planned(
         EventTransferLaneContext {
             store: &store,
-            lease_store,
             contact: &selected_contact,
             mission: &mut mission,
             event_verifier: &mut event_verifier,
@@ -30703,13 +28012,6 @@ impl EventDifference {
 }
 
 #[derive(Debug)]
-struct TransferAuthorization<'a> {
-    allowed: &'a [EventTransferId],
-    seen: BTreeSet<EventTransferId>,
-    limit: usize,
-}
-
-#[derive(Debug)]
 struct ControlTransferAuthorization {
     offers_from_peer: BTreeSet<ControlTransferId>,
     fetches_by_peer: BTreeSet<ControlTransferId>,
@@ -30748,52 +28050,6 @@ impl ControlTransferAuthorization {
     }
 }
 
-impl<'a> TransferAuthorization<'a> {
-    fn for_peer(
-        local_difference: &'a EventDifference,
-        direction: EventDirection,
-        capacity: usize,
-    ) -> Result<Self, NodeError> {
-        let allowed = match direction {
-            EventDirection::ToSessionResponder => {
-                // The responder is the receiver, so only initiator-only items
-                // (remote-only from this endpoint's view) may arrive as offers.
-                local_difference.remote_only.as_slice()
-            }
-            EventDirection::ToSessionInitiator => {
-                // The initiator is the receiver, so it may fetch only items
-                // local to this responder in the independently derived lane.
-                local_difference.local_only.as_slice()
-            }
-        };
-        Self::new(allowed, capacity)
-    }
-
-    fn new(allowed: &'a [EventTransferId], capacity: usize) -> Result<Self, NodeError> {
-        if !allowed.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(NodeError::Protocol(
-                "authenticated Event difference is not strictly ordered".into(),
-            ));
-        }
-        let limit = allowed.len().min(capacity);
-        Ok(Self {
-            allowed,
-            seen: BTreeSet::new(),
-            limit,
-        })
-    }
-
-    fn authorize(&mut self, id: EventTransferId) -> bool {
-        self.seen.len() < self.limit
-            && self.allowed.binary_search(&id).is_ok()
-            && self.seen.insert(id)
-    }
-
-    fn finish_remaining(&self) -> usize {
-        self.allowed.len().saturating_sub(self.seen.len())
-    }
-}
-
 fn transfer_limits(local_only: usize, remote_only: usize) -> (usize, usize) {
     let local_limit = local_only.min(MAX_CONTACT_ITEMS / 2);
     let remote_limit = remote_only.min(MAX_CONTACT_ITEMS - local_limit);
@@ -30827,7 +28083,7 @@ fn authorize_event_page_entry(receipt: &PeerReceipt) -> Result<(), NodeError> {
     authorize_transfer_item(true, receipt, "Event page")?;
     if event_transfer_capacity(
         receipt,
-        Some(receipt.semantic_version.max(SEMANTIC_PROTOCOL_V7)),
+        Some(receipt.semantic_version.max(MUTABLE_LANE_BUDGET_BASELINE)),
     )? == 0
     {
         return Err(NodeError::Protocol(
@@ -35234,18 +32490,22 @@ mod tests {
     fn mutable_full_contact_reserve_guarantees_one_item_in_every_directed_class_lane() {
         let exact = PeerReceipt {
             handshake_frames: MAX_CONTACT_FRAMES
-                - MUTABLE_CONTACT_RESERVE_EXCHANGES * EXCHANGE_FRAMES,
-            handshake_bytes: MAX_CONTACT_BYTES - MUTABLE_CONTACT_RESERVE_BYTES,
+                - PROFILE5_POST_EVENT_RESERVE_EXCHANGES * EXCHANGE_FRAMES,
+            handshake_bytes: MAX_CONTACT_BYTES - PROFILE5_POST_EVENT_RESERVE_BYTES,
             ..PeerReceipt::default()
         };
-        assert!(mutable_class_can_start(&exact, 4, MutableClass::State).expect("exact reserve"));
+        assert!(
+            mutable_class_can_start(&exact, SEMANTIC_PROTOCOL_V9, MutableClass::State)
+                .expect("exact reserve")
+        );
 
         let byte_short = PeerReceipt {
             handshake_bytes: exact.handshake_bytes + 1,
             ..exact.clone()
         };
         assert!(
-            !mutable_class_can_start(&byte_short, 4, MutableClass::State).expect("short reserve")
+            !mutable_class_can_start(&byte_short, SEMANTIC_PROTOCOL_V9, MutableClass::State)
+                .expect("short reserve")
         );
         let mut skipped = byte_short;
         record_mutable_lane_deferred(&mut skipped).expect("first class lane deferral");
@@ -35267,7 +32527,8 @@ mod tests {
             (MutableClass::Record, EventDirection::ToSessionInitiator),
         ] {
             assert_eq!(
-                mutable_transfer_capacity(&fair, 4, class, direction).expect("fair lane capacity"),
+                mutable_transfer_capacity(&fair, SEMANTIC_PROTOCOL_V9, class, direction)
+                    .expect("fair lane capacity"),
                 1
             );
             fair.offered += 1;
@@ -35277,7 +32538,7 @@ mod tests {
 
     #[test]
     fn received_event_page_entry_preserves_later_lane_item_reserve() {
-        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
+        let reserve = event_turn_reserve(MUTABLE_LANE_BUDGET_BASELINE);
         let mut receipt = PeerReceipt {
             fetched: MAX_CONTACT_ITEMS - reserve.items - 1,
             ..PeerReceipt::default()
@@ -35311,81 +32572,68 @@ mod tests {
 
     #[test]
     fn directional_event_limits_reserve_plan_exchange_and_later_lanes() {
-        for semantic_version in [
-            SEMANTIC_PROTOCOL_V7,
-            SEMANTIC_PROTOCOL_V8,
-            SEMANTIC_PROTOCOL_V9,
-        ] {
-            let receipt = PeerReceipt {
-                semantic_version,
-                ..PeerReceipt::default()
-            };
-            let reserve = event_turn_reserve(semantic_version);
-            assert_eq!(
-                mutable_classes_for_semantic(semantic_version),
-                &MUTABLE_V4_CLASSES
-            );
-            let (mutable_exchanges, mutable_bytes) =
-                mutable_interest_reserve(semantic_version, MutableClass::State).unwrap();
-            let (expected_exchanges, expected_bytes) = if semantic_version == SEMANTIC_PROTOCOL_V9 {
-                (
-                    PROFILE5_POST_EVENT_RESERVE_EXCHANGES,
-                    PROFILE5_POST_EVENT_RESERVE_BYTES,
-                )
-            } else {
-                (
-                    MUTABLE_CONTACT_RESERVE_EXCHANGES,
-                    MUTABLE_CONTACT_RESERVE_BYTES,
-                )
-            };
-            assert_eq!(mutable_exchanges + 1, expected_exchanges);
-            assert_eq!(
-                mutable_bytes + MUTABLE_INTEREST_EXCHANGE_MAX_BYTES,
-                expected_bytes
-            );
-            let (to_responder, to_initiator) = directional_event_schedule_limits(
-                &receipt,
-                MAX_CONTACT_ITEMS,
-                MAX_CONTACT_ITEMS,
-                1_024,
-            )
-            .expect("directional Event limits");
+        let semantic_version = SEMANTIC_PROTOCOL_V9;
+        let receipt = PeerReceipt {
+            semantic_version,
+            ..PeerReceipt::default()
+        };
+        let reserve = event_turn_reserve(semantic_version);
+        assert_eq!(
+            mutable_classes_for_semantic(semantic_version),
+            &MUTABLE_V4_CLASSES
+        );
+        let (mutable_exchanges, mutable_bytes) =
+            mutable_interest_reserve(semantic_version, MutableClass::State).unwrap();
+        let (expected_exchanges, expected_bytes) = (
+            PROFILE5_POST_EVENT_RESERVE_EXCHANGES,
+            PROFILE5_POST_EVENT_RESERVE_BYTES,
+        );
+        assert_eq!(mutable_exchanges + 1, expected_exchanges);
+        assert_eq!(
+            mutable_bytes + MUTABLE_INTEREST_EXCHANGE_MAX_BYTES,
+            expected_bytes
+        );
+        let (to_responder, to_initiator) = directional_event_schedule_limits(
+            &receipt,
+            MAX_CONTACT_ITEMS,
+            MAX_CONTACT_ITEMS,
+            1_024,
+        )
+        .expect("directional Event limits");
 
-            assert_eq!(
-                to_responder.item_capacity + to_initiator.item_capacity,
-                event_transfer_capacity(&receipt, Some(semantic_version))
-                    .expect("Event item capacity")
-            );
-            assert_eq!(
-                to_responder.frame_capacity
-                    + to_initiator.frame_capacity
-                    + reserve.protected_frames
-                    + 2,
-                MAX_CONTACT_FRAMES
-            );
-            assert_eq!(
-                to_responder.turn_bytes
-                    + to_initiator.turn_bytes
-                    + reserve.protected_bytes
-                    + 2 * EVENT_TURN_PLAN_MAX_PROTECTED_BYTES,
-                MAX_CONTACT_BYTES
-            );
-            assert_eq!(to_responder.max_protected_frame_bytes, 1_024);
-            assert_eq!(to_initiator.max_protected_frame_bytes, 1_024);
+        assert_eq!(
+            to_responder.item_capacity + to_initiator.item_capacity,
+            event_transfer_capacity(&receipt, Some(semantic_version)).expect("Event item capacity")
+        );
+        assert_eq!(
+            to_responder.frame_capacity
+                + to_initiator.frame_capacity
+                + reserve.protected_frames
+                + 2,
+            MAX_CONTACT_FRAMES
+        );
+        assert_eq!(
+            to_responder.turn_bytes
+                + to_initiator.turn_bytes
+                + reserve.protected_bytes
+                + 2 * EVENT_TURN_PLAN_MAX_PROTECTED_BYTES,
+            MAX_CONTACT_BYTES
+        );
+        assert_eq!(to_responder.max_protected_frame_bytes, 1_024);
+        assert_eq!(to_initiator.max_protected_frame_bytes, 1_024);
 
-            let (only_responder, inactive) = directional_event_schedule_limits(&receipt, 7, 0, 512)
-                .expect("one active Event direction");
-            assert_eq!(only_responder.item_capacity, 7);
-            assert_eq!(inactive.item_capacity, 0);
-            assert_eq!(inactive.frame_capacity, 0);
-            assert_eq!(inactive.turn_bytes, 0);
-        }
+        let (only_responder, inactive) = directional_event_schedule_limits(&receipt, 7, 0, 512)
+            .expect("one active Event direction");
+        assert_eq!(only_responder.item_capacity, 7);
+        assert_eq!(inactive.item_capacity, 0);
+        assert_eq!(inactive.frame_capacity, 0);
+        assert_eq!(inactive.turn_bytes, 0);
     }
 
     #[test]
     fn v7_receiver_caps_actual_turn_bytes_and_pathological_page_splitting_per_direction() {
         let receipt = PeerReceipt::default();
-        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
+        let reserve = event_turn_reserve(MUTABLE_LANE_BUDGET_BASELINE);
         let (to_responder, to_initiator) = directional_event_schedule_limits(
             &receipt,
             MAX_CONTACT_ITEMS,
@@ -35431,39 +32679,6 @@ mod tests {
     }
 
     #[test]
-    fn v7_legacy_direction_limit_hides_other_direction_and_restores_receipt() {
-        let planning_receipt = PeerReceipt::default();
-        let reserve = event_turn_reserve(SEMANTIC_PROTOCOL_V7);
-        let (to_responder, _) = directional_event_schedule_limits(
-            &planning_receipt,
-            MAX_CONTACT_ITEMS,
-            MAX_CONTACT_ITEMS,
-            1_024,
-        )
-        .expect("directional Event limits");
-        let mut receipt = PeerReceipt {
-            protected_frames: 2,
-            protected_bytes: 2 * EVENT_TURN_PLAN_MAX_PROTECTED_BYTES,
-            ..PeerReceipt::default()
-        };
-        let original = receipt.clone();
-
-        let adjustment = apply_event_direction_contact_limit(&mut receipt, to_responder)
-            .expect("apply direction-local legacy limit");
-        assert_eq!(
-            MAX_CONTACT_FRAMES - receipt.handshake_frames - receipt.protected_frames,
-            to_responder.frame_capacity + reserve.protected_frames
-        );
-        assert_eq!(
-            MAX_CONTACT_BYTES - receipt.handshake_bytes - receipt.protected_bytes,
-            to_responder.turn_bytes + reserve.protected_bytes
-        );
-        remove_event_direction_contact_limit(&mut receipt, adjustment)
-            .expect("remove direction-local legacy limit");
-        assert_eq!(receipt, original);
-    }
-
-    #[test]
     fn custody_finalization_charge_is_exact_length_bounded_and_ttl_strict() {
         let tiny_charge = custody_finalization_charge_ms(1).expect("tiny charge");
         assert_eq!(tiny_charge, CUSTODY_FINALIZATION_FIXED_MS + 1);
@@ -35487,237 +32702,6 @@ mod tests {
         require_finalization_within_charge(authenticated, authenticated)
             .expect("exact finalization boundary");
         assert!(require_finalization_within_charge(authenticated + 1, authenticated).is_err());
-    }
-
-    #[test]
-    fn custody_offer_age_uses_fresh_sample_from_the_lease_checkpoint() {
-        let clock_id = [0x55; 16];
-        let checkpoint = CustodySample {
-            clock_id,
-            tick_ms: 1_000,
-        };
-        let fresh = CustodySample {
-            clock_id,
-            tick_ms: 1_017,
-        };
-        assert_eq!(
-            custody_age_at_sample(100, checkpoint, fresh, Some(151))
-                .expect("fresh same-clock sample"),
-            (117, fresh)
-        );
-        assert_eq!(
-            custody_age_at_sample(100, checkpoint, fresh, None).expect("durable same-clock sample"),
-            (100, fresh),
-            "durable custody must preserve cumulative age while retaining a fresh sample"
-        );
-
-        assert_eq!(
-            custody_age_at_sample(
-                100,
-                checkpoint,
-                CustodySample {
-                    clock_id,
-                    tick_ms: 999,
-                },
-                Some(151),
-            )
-            .expect("delayed same-clock sample"),
-            (100, checkpoint),
-            "the lease's durable high-water must normalize a delayed local sample"
-        );
-
-        assert!(matches!(
-            custody_age_at_sample(
-                100,
-                checkpoint,
-                CustodySample {
-                    clock_id: [0x56; 16],
-                    tick_ms: 1_017,
-                },
-                Some(151),
-            ),
-            Err(NodeError::Store(StoreError::Custody(
-                CustodyStoreError::ContinuityLost
-            )))
-        ));
-        assert!(
-            custody_age_at_sample(
-                u64::MAX,
-                checkpoint,
-                CustodySample {
-                    clock_id,
-                    tick_ms: 1_001,
-                },
-                Some(151),
-            )
-            .is_err()
-        );
-
-        let charged = charged_custody_finalization_age(117, 256, Some(151))
-            .expect("freshly observed age remains strictly before TTL after charge");
-        assert_eq!(charged, 150);
-        assert!(charged_custody_finalization_age(117, 256, Some(150)).is_err());
-    }
-
-    #[test]
-    fn v3_custody_schedule_uses_exact_codec_overheads_and_reserves_finish() {
-        let id = EventTransferId::new([0x5a; 32]);
-        assert_eq!(
-            Frame::OfferV3 {
-                direction: EventDirection::ToSessionResponder,
-                id,
-                exchange_id: 1,
-                custody: vec![0; MAX_CUSTODY_WRAPPER_BYTES],
-                bytes: Vec::new(),
-            }
-            .encode()
-            .expect("maximum-wrapper offer encoding")
-            .len(),
-            OFFER_V3_PLAINTEXT_OVERHEAD_BYTES
-        );
-        assert_eq!(
-            Frame::ApplyResultV3 {
-                direction: EventDirection::ToSessionResponder,
-                id,
-                exchange_id: 1,
-                inserted: true,
-                disposition: EventApplyDisposition::Satisfied,
-            }
-            .encode()
-            .expect("v3 apply-result encoding")
-            .len(),
-            APPLY_RESULT_V3_PLAINTEXT_BYTES
-        );
-        assert_eq!(
-            Frame::Finish {
-                direction: EventDirection::ToSessionResponder,
-            }
-            .encode()
-            .expect("finish encoding")
-            .len(),
-            DIRECTION_ONLY_PLAINTEXT_BYTES
-        );
-        assert_eq!(
-            Frame::FinishV3 {
-                direction: EventDirection::ToSessionResponder,
-                remaining: 7,
-            }
-            .encode()
-            .expect("v3 finish encoding")
-            .len(),
-            FINISH_V3_PLAINTEXT_BYTES
-        );
-        assert_eq!(OFFER_V3_EXCHANGE_OVERHEAD_BYTES, 462);
-        assert_eq!(FINISH_EXCHANGE_BYTES, 132);
-        assert_eq!(EVENT_LANE_DEFER_EXCHANGE_BYTES, 116);
-
-        let frame_limited = PeerReceipt {
-            handshake_frames: MAX_CONTACT_FRAMES - EXCHANGE_FRAMES,
-            ..PeerReceipt::default()
-        };
-        assert_eq!(
-            v3_custody_schedule_budget(&frame_limited, 1, false, None)
-                .expect("exact finish frame reserve")
-                .max_offers,
-            0
-        );
-        let first_lane_frame_limited = PeerReceipt {
-            handshake_frames: MAX_CONTACT_FRAMES - 2 * EXCHANGE_FRAMES,
-            ..PeerReceipt::default()
-        };
-        assert_eq!(
-            v3_custody_schedule_budget(&first_lane_frame_limited, 1, true, None)
-                .expect("first lane reserves its finish and the future defer")
-                .max_offers,
-            0
-        );
-        assert_eq!(
-            v3_custody_schedule_budget(&first_lane_frame_limited, 1, false, None)
-                .expect("last lane reserves only finish")
-                .max_offers,
-            1
-        );
-        let no_finish_frame = PeerReceipt {
-            handshake_frames: MAX_CONTACT_FRAMES - 1,
-            ..PeerReceipt::default()
-        };
-        assert!(v3_custody_schedule_budget(&no_finish_frame, 1, false, None).is_err());
-
-        let byte_limited = PeerReceipt {
-            handshake_bytes: MAX_CONTACT_BYTES - FINISH_EXCHANGE_BYTES,
-            ..PeerReceipt::default()
-        };
-        assert_eq!(
-            v3_custody_schedule_budget(&byte_limited, 1, false, None)
-                .expect("exact finish byte reserve")
-                .offer_wire_bytes,
-            0
-        );
-        assert_eq!(
-            v3_offer_exchange_wire_bytes(7).expect("bounded offer cost"),
-            7 + u64::try_from(OFFER_V3_EXCHANGE_OVERHEAD_BYTES).expect("constant fits u64")
-        );
-    }
-
-    #[test]
-    fn apply_acknowledgements_are_version_and_exchange_bound() {
-        let direction = EventDirection::ToSessionResponder;
-        let id = EventTransferId::new([0x2a; 32]);
-        let v3 = Frame::ApplyResultV3 {
-            direction,
-            id,
-            exchange_id: 41,
-            inserted: true,
-            disposition: EventApplyDisposition::Satisfied,
-        };
-        assert_eq!(
-            require_v3_apply_result(v3, direction, id, 41).expect("bound v3 apply result"),
-            (true, EventApplyDisposition::Satisfied)
-        );
-        assert!(
-            require_v3_apply_result(
-                Frame::ApplyResultV3 {
-                    direction,
-                    id,
-                    exchange_id: 42,
-                    inserted: true,
-                    disposition: EventApplyDisposition::Satisfied,
-                },
-                direction,
-                id,
-                41,
-            )
-            .is_err()
-        );
-        assert!(
-            require_v3_apply_result(
-                Frame::ApplyResult {
-                    direction,
-                    id,
-                    inserted: true,
-                },
-                direction,
-                id,
-                41,
-            )
-            .is_err(),
-            "semantic v3 must not accept the legacy acknowledgement"
-        );
-        assert!(
-            require_legacy_apply_result(
-                Frame::ApplyResultV3 {
-                    direction,
-                    id,
-                    exchange_id: 41,
-                    inserted: true,
-                    disposition: EventApplyDisposition::Satisfied,
-                },
-                direction,
-                id,
-            )
-            .is_err(),
-            "semantic v1/v2 must not accept the v3 acknowledgement"
-        );
     }
 
     #[test]
@@ -36845,61 +33829,6 @@ mod tests {
     }
 
     #[test]
-    fn v3_receiver_authorizes_a_priority_winner_beyond_contact_capacity() {
-        let ids = (0..=MAX_CONTACT_ITEMS)
-            .map(|index| {
-                let mut bytes = [0u8; 32];
-                bytes[28..].copy_from_slice(
-                    &u32::try_from(index)
-                        .expect("test index fits u32")
-                        .to_be_bytes(),
-                );
-                EventTransferId::new(bytes)
-            })
-            .collect::<Vec<_>>();
-        let priority_tail = *ids.last().expect("nonempty difference");
-
-        // Initiator source -> responder receiver. The globally priority-ordered
-        // sender may choose the final canonical ID instead of the lexicographic
-        // prefix, and the receiver authorizes it from the full mirror set.
-        let to_responder = EventDifference {
-            local_only: Vec::new(),
-            remote_only: ids.clone(),
-        };
-        let mut responder = TransferAuthorization::for_peer(
-            &to_responder,
-            EventDirection::ToSessionResponder,
-            MAX_CONTACT_ITEMS,
-        )
-        .expect("ordered responder difference");
-        assert_eq!(responder.finish_remaining(), MAX_CONTACT_ITEMS + 1);
-        assert!(responder.authorize(priority_tail));
-        assert!(
-            !responder.authorize(priority_tail),
-            "replay is not authorized"
-        );
-        for id in ids.iter().take(MAX_CONTACT_ITEMS - 1).copied() {
-            assert!(responder.authorize(id));
-        }
-        assert_eq!(responder.finish_remaining(), 1);
-        assert!(
-            !responder.authorize(ids[MAX_CONTACT_ITEMS - 1]),
-            "full-difference membership must not bypass the separate contact cap"
-        );
-
-        // Responder source -> initiator receiver uses the same full-set check
-        // in its v3 source-push branch, independently of canonical ID rank.
-        let mut initiator = TransferAuthorization::new(&ids, MAX_CONTACT_ITEMS)
-            .expect("ordered initiator difference");
-        assert_eq!(initiator.finish_remaining(), MAX_CONTACT_ITEMS + 1);
-        assert!(initiator.authorize(priority_tail));
-        assert!(
-            !initiator.authorize(priority_tail),
-            "replay is not authorized"
-        );
-    }
-
-    #[test]
     fn protected_emission_snapshot_rejects_zero_and_mid_contact_change() {
         let mut observed = None;
         assert!(
@@ -37927,117 +34856,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blob_stream_rejects_authenticated_legacy_offer_before_inventory() {
-        let mut issued = issue_missions(2);
-        let client_mission = issued.remove(0);
-        let server_mission = issued.remove(0);
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
-        let client_id = client.id();
-        let expected_client = MissionPeerBinding::new(client_id, client_mission.identity);
-        let expected_server = MissionPeerBinding::new(server.id(), server_mission.identity);
-
-        let server_task = tokio::spawn({
-            let server = server.clone();
-            let credentials = server_mission.credentials.clone();
-            async move {
-                let connection = server
-                    .accept(&BTreeSet::from([client_id]))
-                    .await
-                    .expect("accept carrier");
-                let (mut mission, handshake) = respond_over_iroh_metered(
-                    &connection,
-                    credentials.fresh_bundle().expect("server bundle"),
-                    expected_client,
-                )
-                .await
-                .expect("server handshake");
-                let mut receipt = authenticated_receipt(
-                    &SelectedContact::from_iroh(connection.clone()),
-                    &mission,
-                    handshake,
-                )
-                .expect("server receipt");
-                let _error = serve_transfer_profiles(&connection, &mut mission, &mut receipt)
-                    .await
-                    .expect_err("legacy Blob offer must fail");
-                assert_eq!(
-                    receipt.offered + receipt.fetched + receipt.blob_ranges_fetched,
-                    0
-                );
-                connection.close();
-            }
-        });
-
-        let connection = client
-            .connect(ExpectedPeer {
-                id: server.id(),
-                address: loopback(&server),
-            })
-            .await
-            .expect("connect carrier");
-        let (mut mission, handshake) = initiate_over_iroh_metered(
-            &connection,
-            client_mission
-                .credentials
-                .fresh_bundle()
-                .expect("client bundle"),
-            expected_server,
-        )
-        .await
-        .expect("client handshake");
-        let mut receipt = authenticated_receipt(
-            &SelectedContact::from_iroh(connection.clone()),
-            &mission,
-            handshake,
-        )
-        .expect("client receipt");
-        assert_eq!(receipt.protected_frames, 0);
-        // Historical offer is readable, but cannot select a Blob data path.
-        let legacy = TransferProfileOfferV1::decode(&[
-            1, 5, 0, 5, 1, 0, 1, 0, 4, 1, 0, 1, 0, 3, 1, 0, 1, 0, 2, 1, 0, 1, 0, 1, 1, 0, 1,
-        ])
-        .unwrap();
-        if let Ok(response) = request_mission_frame(
-            &connection,
-            &mut mission,
-            Frame::TransferProfileOffer(legacy.clone()),
-            &mut receipt,
-        )
-        .await
-        {
-            let Frame::TransferProfileOffer(peer) = response else {
-                panic!("profile exchange returned another grammar");
-            };
-            assert!(
-                negotiate_transfer_profiles_for_semantic_version(
-                    SEMANTIC_PROTOCOL_V9,
-                    &legacy,
-                    &peer,
-                )
-                .is_err()
-            );
-        }
-        server_task.await.unwrap();
-        assert_eq!(
-            receipt.offered + receipt.fetched + receipt.blob_ranges_fetched,
-            0
-        );
-        client.close().await;
-        server.close().await;
-    }
-
-    #[tokio::test]
     async fn v7_profile_offer_is_first_protected_exchange_after_four_flight_handshake() {
         let mut issued = issue_missions(2);
         let client_mission = issued.remove(0);
@@ -38232,9 +35050,20 @@ mod tests {
                 let (complete, request_bytes, response_bytes) =
                     respond_mission_frame(&right, &mut mission, wire_budget, |frame, _, _| {
                         match frame {
-                            Frame::EventInterest(interest) => {
-                                Ok((Frame::EventInterestReply(interest), false))
-                            }
+                            Frame::EventInterestV3 {
+                                interest,
+                                selector_revision,
+                                policy,
+                                policy_revision,
+                            } => Ok((
+                                Frame::EventInterestReplyV3 {
+                                    interest,
+                                    selector_revision,
+                                    policy,
+                                    policy_revision,
+                                },
+                                false,
+                            )),
                             _ => Err(NodeError::Protocol(
                                 "locator Event exchange received another frame".into(),
                             )),
@@ -38284,12 +35113,25 @@ mod tests {
         let response = request_mission_frame(
             &left,
             &mut mission,
-            Frame::EventInterest(event_interest.clone()),
+            Frame::EventInterestV3 {
+                interest: event_interest.clone(),
+                selector_revision: 0,
+                policy: FrameEmissionPolicy::Normal,
+                policy_revision: 1,
+            },
             &mut receipt,
         )
         .await
         .unwrap();
-        assert_eq!(response, Frame::EventInterestReply(event_interest));
+        assert_eq!(
+            response,
+            Frame::EventInterestReplyV3 {
+                interest: event_interest,
+                selector_revision: 0,
+                policy: FrameEmissionPolicy::Normal,
+                policy_revision: 1
+            }
+        );
         let (server_profiles, server_request_plan, server_receipt) = responder_task.await.unwrap();
 
         assert_eq!(profiles, server_profiles);
@@ -43190,234 +40032,6 @@ mod tests {
         assert!(!outcome.permits_reselection());
     }
 
-    async fn assert_uncoordinated_iroh_contact_completes(
-        semantic_version: u16,
-        version_label: &str,
-    ) {
-        let test_root = root(&format!("uncoordinated-iroh-{version_label}"));
-        let left_state = test_root.join("left");
-        let right_state = test_root.join("right");
-        for state in [&left_state, &right_state] {
-            fs::create_dir_all(state).expect("uncoordinated Iroh state");
-            #[cfg(unix)]
-            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
-                .expect("owner-only uncoordinated Iroh state");
-        }
-        let left_carrier = NodeIdentity::load_or_create(&left_state)
-            .expect("uncoordinated Iroh left carrier")
-            .id();
-        let right_carrier = NodeIdentity::load_or_create(&right_state)
-            .expect("uncoordinated Iroh right carrier")
-            .id();
-        let mut issued = issue_missions(2);
-        let left = issued.remove(0);
-        let right = issued.remove(0);
-        let placeholder = SocketAddr::from(([127, 0, 0, 1], 0));
-        let left_config = NodeConfig {
-            state: left_state,
-            bind: placeholder,
-            mission: left.credentials,
-            peers: vec![MissionExpectedPeer {
-                carrier: ExpectedPeer {
-                    id: right_carrier,
-                    address: placeholder,
-                },
-                mission: right.identity,
-            }],
-            mutable_interests: MutableSourceInterests::default(),
-            sync_interval: Duration::from_millis(20),
-            run_for: None,
-            application: NodeApplication::Relay,
-        };
-        let right_config = NodeConfig {
-            state: right_state,
-            bind: placeholder,
-            mission: right.credentials,
-            peers: vec![MissionExpectedPeer {
-                carrier: ExpectedPeer {
-                    id: left_carrier,
-                    address: placeholder,
-                },
-                mission: left.identity,
-            }],
-            mutable_interests: MutableSourceInterests::default(),
-            sync_interval: Duration::from_millis(20),
-            run_for: None,
-            application: NodeApplication::Relay,
-        };
-
-        let (left_node, right_node) = with_test_semantic_version(
-            semantic_version,
-            start_test_pair(left_config, right_config, left_carrier, right_carrier),
-        )
-        .await;
-        wait_for_authenticated_contacts(&left_node.selected_events(), 1, "Iroh left").await;
-        wait_for_authenticated_contacts(&right_node.selected_events(), 1, "Iroh right").await;
-
-        let (left_receipt, right_receipt) =
-            tokio::join!(left_node.shutdown(), right_node.shutdown());
-        assert_direct_contact_receipt(left_receipt, "uncoordinated Iroh left");
-        assert_direct_contact_receipt(right_receipt, "uncoordinated Iroh right");
-        fs::remove_dir_all(test_root).expect("uncoordinated Iroh cleanup");
-    }
-
-    #[tokio::test]
-    async fn uncoordinated_iroh_v7_contact_completes() {
-        assert_uncoordinated_iroh_contact_completes(SEMANTIC_PROTOCOL_V7, "v7").await;
-    }
-
-    #[tokio::test]
-    async fn uncoordinated_iroh_v8_contact_completes() {
-        assert_uncoordinated_iroh_contact_completes(SEMANTIC_PROTOCOL_V8, "v8").await;
-    }
-
-    #[tokio::test]
-    async fn coordinated_iroh_v8_is_rejected_by_the_actor_contact_path() {
-        let local_state = root("coordinated-iroh-v8-local");
-        let peer_state = root("coordinated-iroh-v8-peer");
-        let local_cleanup = local_state.clone();
-        let peer_cleanup = peer_state.clone();
-        for state in [&local_state, &peer_state] {
-            fs::create_dir_all(state).expect("coordinated v8 state");
-            #[cfg(unix)]
-            fs::set_permissions(state, fs::Permissions::from_mode(0o700))
-                .expect("owner-only coordinated v8 state");
-        }
-        let local_carrier = NodeIdentity::load_or_create(&local_state)
-            .expect("coordinated v8 local carrier")
-            .id();
-        let peer_carrier = NodeIdentity::load_or_create(&peer_state)
-            .expect("coordinated v8 peer carrier")
-            .id();
-        let mut issued = issue_missions(2);
-        let local = issued.remove(0);
-        let peer = issued.remove(0);
-        let local_identity = local.identity;
-        let peer_identity = peer.identity;
-
-        let (peer_node, local_node) =
-            with_test_semantic_version(SEMANTIC_PROTOCOL_V8, async move {
-                let peer_node = start_supervised_node_with_forwarding_and_output_policy(
-                    NodeConfig {
-                        state: peer_state,
-                        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-                        mission: peer.credentials,
-                        peers: vec![MissionExpectedPeer {
-                            carrier: ExpectedPeer {
-                                id: local_carrier,
-                                address: SocketAddr::from(([127, 0, 0, 1], 9)),
-                            },
-                            mission: local_identity,
-                        }],
-                        mutable_interests: MutableSourceInterests::default(),
-                        sync_interval: Duration::from_secs(60),
-                        run_for: None,
-                        application: NodeApplication::Relay,
-                    },
-                    SelectedForwardingConfig::default()
-                        .with_emission_policy(EventEmissionPolicy::ReceiveOnly),
-                    NodeOperatorOutputPolicy::default(),
-                )
-                .await
-                .expect("start coordinated v8 peer");
-                let peer_address = peer_node
-                    .bound_sockets
-                    .iter()
-                    .copied()
-                    .find(SocketAddr::is_ipv4)
-                    .expect("coordinated v8 peer IPv4 socket");
-                let local_node = start_supervised_node_with_automatic_iroh_event_peer(
-                    NodeConfig {
-                        state: local_state,
-                        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-                        mission: local.credentials,
-                        peers: vec![MissionExpectedPeer {
-                            carrier: ExpectedPeer {
-                                id: peer_carrier,
-                                address: peer_address,
-                            },
-                            mission: peer_identity,
-                        }],
-                        mutable_interests: MutableSourceInterests::default(),
-                        sync_interval: Duration::from_secs(60),
-                        run_for: None,
-                        application: NodeApplication::Relay,
-                    },
-                    SelectedForwardingConfig::default(),
-                    NodeOperatorOutputPolicy::default(),
-                    peer_identity,
-                )
-                .await
-                .expect("start coordinated v8 local node");
-                (peer_node, local_node)
-            })
-            .await;
-
-        assert!(peer_node.open_transport_admission());
-        let automatic = local_node.automatic_event_transports();
-        let (_btle_control, _btle_attempts) = automatic
-            .register(EventAdapterSnapshot::new(
-                EventTransportKind::BLE_L2CAP_V1,
-                1,
-                EventAdapterState::Unavailable,
-                true,
-                DEFAULT_IROH_EVENT_PRIORITY + 1,
-            ))
-            .expect("register unavailable coordinated v8 BTLE adapter");
-        assert_eq!(
-            automatic.replace_eligibility(vec![
-                EventPeerEligibility::provisioned_exact_peer(
-                    local_node.selected_events().mission_authority(),
-                    peer_identity,
-                    EventTransportKind::IROH_QUIC_V1,
-                    true,
-                    1,
-                    0,
-                    None,
-                ),
-                EventPeerEligibility::provisioned_exact_peer(
-                    local_node.selected_events().mission_authority(),
-                    peer_identity,
-                    EventTransportKind::BLE_L2CAP_V1,
-                    true,
-                    1,
-                    0,
-                    None,
-                ),
-            ]),
-            Some(AutomaticEventRosterStatus::Scheduled)
-        );
-        assert!(local_node.open_transport_admission());
-
-        let outcome = timeout(
-            Duration::from_secs(5),
-            automatic.run_peer_attempt(peer_identity),
-        )
-        .await
-        .expect("coordinated v8 actor contact deadline");
-        let AutomaticEventAttemptOutcome::Completed(Err(outcome)) = outcome else {
-            panic!("coordinated v8 must fail through the production actor path: {outcome:?}")
-        };
-        assert_eq!(outcome.stage(), ContactStage::AuthenticatedSession);
-        assert_eq!(
-            outcome.provenance(),
-            ContactProvenance::AuthenticatedMission
-        );
-        assert_eq!(outcome.disposition(), ContactDisposition::Suppress);
-        assert_eq!(outcome.reason(), ContactReason::ProtocolViolation);
-
-        local_node
-            .shutdown()
-            .await
-            .expect("coordinated v8 local shutdown");
-        peer_node
-            .shutdown()
-            .await
-            .expect("coordinated v8 peer shutdown");
-        fs::remove_dir_all(local_cleanup).expect("coordinated v8 local cleanup");
-        fs::remove_dir_all(peer_cleanup).expect("coordinated v8 peer cleanup");
-    }
-
     #[tokio::test]
     async fn ordered_handle_caller_cancellation_closes_active_contact() {
         let test_root = root("ordered-handle-caller-cancellation");
@@ -45085,7 +41699,6 @@ mod tests {
             .await
             .expect("transfer-profile exchange");
         let control_inventory = InventorySnapshot::default();
-        let semantic_v3 = mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION;
         let mut remote_emission = None;
         let mut control_initiator =
             Initiator::new(&control_inventory, limits).expect("control initiator");
@@ -45104,12 +41717,11 @@ mod tests {
                     bytes,
                     policy,
                     policy_revision,
-                } if semantic_v3 => {
+                } => {
                     observe_remote_emission_policy(&mut remote_emission, policy, policy_revision)
                         .expect("protected remote emission policy");
                     bytes
                 }
-                Frame::ControlInventoryReply(bytes) if !semantic_v3 => bytes,
                 _ => panic!(
                     "expected control inventory response for the negotiated semantic version"
                 ),
@@ -45169,23 +41781,7 @@ mod tests {
             Frame::ControlFinished
         );
 
-        if (MIN_EVENT_BRIDGE_SEMANTIC_VERSION..SEMANTIC_PROTOCOL_V7)
-            .contains(&mission.semantic_version())
-        {
-            assert_eq!(
-                request_mission_frame(
-                    connection,
-                    mission,
-                    Frame::BridgeHello { enabled: false },
-                    &mut receipt,
-                )
-                .await
-                .expect("disabled bridge hello"),
-                Frame::BridgeHelloAck { enabled: false }
-            );
-        }
-
-        let interest_request = if semantic_v3 {
+        let interest_request = {
             let selector_revision = u64::try_from(interest.len()).expect("selector revision");
             Frame::EventInterestV3 {
                 interest,
@@ -45193,8 +41789,6 @@ mod tests {
                 policy: FrameEmissionPolicy::Normal,
                 policy_revision: 1,
             }
-        } else {
-            Frame::EventInterest(interest)
         };
         let interest_response =
             request_mission_frame(connection, mission, interest_request, &mut receipt)
@@ -45206,7 +41800,7 @@ mod tests {
                 selector_revision,
                 policy,
                 policy_revision,
-            } if semantic_v3 => {
+            } => {
                 let mut observed = remote_emission;
                 observe_remote_emission_policy(&mut observed, policy, policy_revision)
                     .expect("stable remote emission policy");
@@ -45215,7 +41809,6 @@ mod tests {
                 );
                 assert!(interest.is_empty());
             }
-            Frame::EventInterestReply(interest) if !semantic_v3 => assert!(interest.is_empty()),
             _ => panic!("expected protected interest response for the negotiated semantic version"),
         }
 
@@ -45460,165 +42053,61 @@ mod tests {
                 );
             }
         }
-        if mission.semantic_version() >= SEMANTIC_PROTOCOL_V9 {
-            assert_eq!(
-                request_mission_frame(
-                    connection,
-                    mission,
-                    Frame::BlobInterest(BlobInterest::empty()),
-                    receipt,
-                )
-                .await
-                .expect("profile-5 Blob interest exchange"),
-                Frame::BlobInterestReply(BlobInterest::empty()),
-            );
-            assert_eq!(
-                request_mission_frame(
-                    connection,
-                    mission,
-                    Frame::BlobStreamPlan {
-                        direction: EventDirection::ToSessionResponder,
-                        attempt_nonce: None,
-                        source: None,
-                    },
-                    receipt,
-                )
-                .await
-                .expect("empty Blob stream plan exchange"),
-                Frame::BlobStreamPlanAck {
+        assert_eq!(
+            request_mission_frame(
+                connection,
+                mission,
+                Frame::BlobInterest(BlobInterest::empty()),
+                receipt,
+            )
+            .await
+            .expect("profile-5 Blob interest exchange"),
+            Frame::BlobInterestReply(BlobInterest::empty()),
+        );
+        assert_eq!(
+            request_mission_frame(
+                connection,
+                mission,
+                Frame::BlobStreamPlan {
                     direction: EventDirection::ToSessionResponder,
                     attempt_nonce: None,
-                }
-            );
-            let wire_budget = exchange_wire_budget(receipt).expect("Blob stream wire budget");
-            let (complete, request_bytes, response_bytes) =
-                respond_mission_frame(connection, mission, wire_budget, |frame, _, _mission| {
-                    match frame {
-                        Frame::BlobStreamPlan {
-                            direction: EventDirection::ToSessionInitiator,
-                            attempt_nonce: None,
-                            source: None,
-                        } => Ok((
-                            Frame::BlobStreamPlanAck {
-                                direction: EventDirection::ToSessionInitiator,
-                                attempt_nonce: None,
-                            },
-                            true,
-                        )),
-                        _ => Err(NodeError::Protocol(
-                            "test empty Blob stream plan differs".into(),
-                        )),
-                    }
-                })
-                .await
-                .expect("empty reverse Blob stream plan exchange");
-            assert!(complete);
-            account(receipt, request_bytes, response_bytes)
-                .expect("account empty Blob stream plan");
-        }
-    }
-
-    async fn reject_hostile_transfer(frame: Frame, label: &str) {
-        let mut issued = issue_missions(2);
-        let client_mission = issued.remove(0);
-        let server_mission = issued.remove(0);
-        let server = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("server address")),
-        )
-        .await
-        .expect("server endpoint");
-        let client = Endpoint::bind(
-            aster_iroh::SecretKey::generate(),
-            EndpointConfig::direct("127.0.0.1:0".parse().expect("client address")),
-        )
-        .await
-        .expect("client endpoint");
-        let server_root = root(&format!("hostile-{label}-server"));
-        fs::create_dir_all(&server_root).expect("server root");
-        let server_authority = ReferenceEnvelopeSealer::open(
-            server_mission
-                .credentials
-                .fresh_bundle()
-                .expect("server bundle"),
-        )
-        .expect("server sealer")
-        .mission_authority_id();
-        let server_store = Arc::new(
-            Store::open_for_mission(server_root.join(STORE_FILE), server_authority)
-                .expect("server store"),
-        );
-        let server_task = tokio::spawn({
-            let server = server.clone();
-            let server_store = server_store.clone();
-            let credentials = server_mission.credentials.clone();
-            let allowed = BTreeSet::from([client.id()]);
-            let peer = MissionPeerBinding::new(client.id(), client_mission.identity);
-            async move {
-                let connection = server.accept(&allowed).await.expect("accept carrier");
-                serve_connection(
-                    server_store,
-                    connection,
-                    credentials,
-                    peer,
-                    Arc::new(RwLock::new(())),
-                    MutableSourceInterests::default(),
-                )
-                .await
+                    source: None,
+                },
+                receipt,
+            )
+            .await
+            .expect("empty Blob stream plan exchange"),
+            Frame::BlobStreamPlanAck {
+                direction: EventDirection::ToSessionResponder,
+                attempt_nonce: None,
             }
-        });
-
-        let connection = client
-            .connect(ExpectedPeer {
-                id: server.id(),
-                address: loopback(&server),
-            })
-            .await
-            .expect("connect carrier");
-        let mut mission = initiate_over_iroh(
-            &connection,
-            client_mission.credentials.fresh_bundle().expect("bundle"),
-            MissionPeerBinding::new(server.id(), server_mission.identity),
+        );
+        let wire_budget = exchange_wire_budget(receipt).expect("Blob stream wire budget");
+        let (complete, request_bytes, response_bytes) = respond_mission_frame(
+            connection,
+            mission,
+            wire_budget,
+            |frame, _, _mission| match frame {
+                Frame::BlobStreamPlan {
+                    direction: EventDirection::ToSessionInitiator,
+                    attempt_nonce: None,
+                    source: None,
+                } => Ok((
+                    Frame::BlobStreamPlanAck {
+                        direction: EventDirection::ToSessionInitiator,
+                        attempt_nonce: None,
+                    },
+                    true,
+                )),
+                _ => Err(NodeError::Protocol(
+                    "test empty Blob stream plan differs".into(),
+                )),
+            },
         )
         .await
-        .expect("mission handshake");
-        let mut receipt = finish_equal_difference(
-            &connection,
-            &mut mission,
-            aster_profile::InventorySnapshot::default(),
-            EventInterest::empty(),
-        )
-        .await;
-        let client_error = request_mission_frame(&connection, &mut mission, frame, &mut receipt)
-            .await
-            .expect_err("out-of-difference transfer must fail");
-        assert!(
-            matches!(client_error, NodeError::Carrier(_) | NodeError::Mission(_)),
-            "unexpected client rejection: {client_error}"
-        );
-        let server_error = server_task
-            .await
-            .expect("server task")
-            .expect_err("server must reject transfer");
-        assert!(
-            server_error
-                .to_string()
-                .contains("outside this authenticated contact's negotiated difference")
-                || server_error
-                    .to_string()
-                    .contains("transfer crossed Event lanes")
-                || server_error
-                    .to_string()
-                    .contains("mutable reconciliation preceded its class interest exchange"),
-            "unexpected server rejection: {server_error}"
-        );
-        let stats = server_store.stats().expect("server stats");
-        assert_eq!(stats.items, 0);
-        assert_eq!(stats.acceptance_markers, 0);
-        assert_eq!(server_store.event_count().expect("Event count"), 0);
-        client.close().await;
-        server.close().await;
-        fs::remove_dir_all(server_root).expect("cleanup");
+        .expect("empty reverse Blob stream plan exchange");
+        assert!(complete);
+        account(receipt, request_bytes, response_bytes).expect("account empty Blob stream plan");
     }
 
     fn root(name: &str) -> PathBuf {
@@ -50703,26 +47192,20 @@ mod tests {
             run_for: None,
             application: NodeApplication::Relay,
         };
-        let source = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            Box::pin(start_supervised_node_with_prepared_iroh_port(
-                source_config,
-                SelectedForwardingConfig::default(),
-                NodeOperatorOutputPolicy::default(),
-                source_port.clone(),
-            )),
-        )
+        let source = Box::pin(start_supervised_node_with_prepared_iroh_port(
+            source_config,
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::default(),
+            source_port.clone(),
+        ))
         .await
         .expect("source prepared-port readiness");
-        let receiver = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            Box::pin(start_supervised_node_with_prepared_iroh_port(
-                receiver_config,
-                SelectedForwardingConfig::default(),
-                NodeOperatorOutputPolicy::default(),
-                receiver_port.clone(),
-            )),
-        )
+        let receiver = Box::pin(start_supervised_node_with_prepared_iroh_port(
+            receiver_config,
+            SelectedForwardingConfig::default(),
+            NodeOperatorOutputPolicy::default(),
+            receiver_port.clone(),
+        ))
         .await
         .expect("receiver prepared-port readiness");
         sleep(Duration::from_millis(100)).await;
@@ -51734,19 +48217,16 @@ mod tests {
         let topic = Topic::new("opaque").expect("direct-Iroh Blob topic");
         let scope = Scope::new("test/runtime-contact").expect("direct-Iroh Blob scope");
         let request = live_blob_request(b"direct-iroh-blob", &topic, &scope);
-        let offline = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            Box::pin(start_node(NodeConfig {
-                state: source_state.clone(),
-                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-                mission: source_mission.credentials.clone(),
-                peers: Vec::new(),
-                mutable_interests: Default::default(),
-                sync_interval: Duration::from_millis(10),
-                run_for: None,
-                application: NodeApplication::Relay,
-            })),
-        )
+        let offline = Box::pin(start_node(NodeConfig {
+            state: source_state.clone(),
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            mission: source_mission.credentials.clone(),
+            peers: Vec::new(),
+            mutable_interests: Default::default(),
+            sync_interval: Duration::from_millis(10),
+            run_for: None,
+            application: NodeApplication::Relay,
+        }))
         .await
         .expect("start peerless direct-Iroh Blob source");
         let published = offline
@@ -51811,15 +48291,12 @@ mod tests {
             published.publisher_counter,
             *published.id.as_bytes(),
         );
-        let (source_running, receiver_running) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            Box::pin(start_test_pair(
-                source_config,
-                receiver_config,
-                source_carrier,
-                receiver_carrier,
-            )),
-        )
+        let (source_running, receiver_running) = Box::pin(start_test_pair(
+            source_config,
+            receiver_config,
+            source_carrier,
+            receiver_carrier,
+        ))
         .await;
         let receiver_blobs = receiver_running.selected_blobs();
         let read = BlobReadRequest {
@@ -51907,19 +48384,16 @@ mod tests {
         assert_eq!(receiver_receipt.blobs, 1);
         assert_eq!(receiver_receipt.blob_finalized_variants, 1);
 
-        let reopened = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            Box::pin(start_node(NodeConfig {
-                state: receiver_state,
-                bind: SocketAddr::from(([127, 0, 0, 1], 0)),
-                mission: receiver_mission.credentials,
-                peers: Vec::new(),
-                mutable_interests: Default::default(),
-                sync_interval: Duration::from_millis(10),
-                run_for: None,
-                application: NodeApplication::Relay,
-            })),
-        )
+        let reopened = Box::pin(start_node(NodeConfig {
+            state: receiver_state,
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            mission: receiver_mission.credentials,
+            peers: Vec::new(),
+            mutable_interests: Default::default(),
+            sync_interval: Duration::from_millis(10),
+            run_for: None,
+            application: NodeApplication::Relay,
+        }))
         .await
         .expect("restart direct-Iroh receiver peerless");
         assert_eq!(
@@ -54999,18 +51473,19 @@ mod tests {
             .custody_policy_revision()
             .expect("custody policy revision");
         let key = CustodyObjectKey::event(event.transfer_id);
-        let delayed = CustodyLeaseGuard::begin(
-            store.clone(),
-            services.other.identity(),
-            key,
-            CustodyPeerSelectorRevision::new(0),
-            CustodySample {
-                clock_id,
-                tick_ms: 100,
-            },
-            revision,
-        )
-        .expect("begin delayed send");
+        let delayed = store
+            .begin_custody_send(
+                services.other.identity(),
+                key,
+                CustodyPeerSelectorRevision::new(0),
+                Some(CustodySample {
+                    clock_id,
+                    tick_ms: 100,
+                }),
+                0,
+                revision,
+            )
+            .expect("begin delayed send");
         let advancing = store
             .begin_custody_send(
                 services.excluded.identity(),
@@ -55028,12 +51503,13 @@ mod tests {
             .release_transfer_lease(advancing.id)
             .expect("release advancing lease");
 
-        let authorization = delayed
-            .require_send(
-                CustodySample {
+        let authorization = store
+            .require_custody_send(
+                &delayed,
+                Some(CustodySample {
                     clock_id,
                     tick_ms: 100,
-                },
+                }),
                 revision,
             )
             .expect("normalize delayed sample");
@@ -55045,29 +51521,34 @@ mod tests {
             })
         );
         assert_eq!(authorization.age_ms, 101);
-        drop(delayed);
+        store
+            .release_transfer_lease(delayed.id)
+            .expect("release delayed lease");
 
-        let normalized = CustodyLeaseGuard::begin(
-            store.clone(),
-            [0x64; 32],
-            key,
-            CustodyPeerSelectorRevision::new(0),
-            CustodySample {
-                clock_id,
-                tick_ms: 100,
-            },
-            revision,
-        )
-        .expect("begin send from a delayed same-clock sample");
+        let normalized = store
+            .begin_custody_send(
+                [0x64; 32],
+                key,
+                CustodyPeerSelectorRevision::new(0),
+                Some(CustodySample {
+                    clock_id,
+                    tick_ms: 100,
+                }),
+                0,
+                revision,
+            )
+            .expect("begin send from a delayed same-clock sample");
         assert_eq!(
-            normalized.lease().expect("normalized lease").sample,
+            normalized.sample,
             CustodySample {
                 clock_id,
                 tick_ms: 101,
             }
         );
-        assert_eq!(normalized.lease().expect("normalized lease").age_ms, 101);
-        drop(normalized);
+        assert_eq!(normalized.age_ms, 101);
+        store
+            .release_transfer_lease(normalized.id)
+            .expect("release normalized lease");
         drop(store);
         fs::remove_dir_all(state).expect("cleanup");
     }
@@ -56251,9 +52732,8 @@ mod tests {
             }
         });
         let snapshot = client_policy.snapshot().expect("client policy snapshot");
-        let client_receipt = with_default_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            TEST_PREACCOUNTED_CONTACT_ITEMS.scope(
+        let client_receipt = TEST_PREACCOUNTED_CONTACT_ITEMS
+            .scope(
                 std::cell::Cell::new(preaccounted_contact_items),
                 with_test_contact_hooks(
                     client_reconciliation_exchanges_before_defer,
@@ -56288,9 +52768,8 @@ mod tests {
                         },
                     )),
                 ),
-            ),
-        )
-        .await;
+            )
+            .await;
         let server_receipt = server_task.await.expect("server task");
         client_owner
             .shutdown()
@@ -56304,7 +52783,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v7_saturated_events_preserve_all_later_lanes_and_bridge_deferral_progress() {
+    async fn v9_saturated_events_preserve_all_later_lanes_and_bridge_deferral_progress() {
         let source_scope = Scope::new("test/v7-saturated/source").expect("source scope");
         let target_scope = Scope::new("test/v7-saturated/target").expect("target scope");
         let topic = Topic::new("telemetry").expect("telemetry topic");
@@ -56455,9 +52934,9 @@ mod tests {
 
         const EVENT_PAGE_TEST_CAPACITY: usize = 2;
         let full_event_capacity =
-            event_transfer_capacity(&PeerReceipt::default(), Some(SEMANTIC_PROTOCOL_V7))
+            event_transfer_capacity(&PeerReceipt::default(), Some(SEMANTIC_PROTOCOL_V9))
                 .expect("v7 Event capacity");
-        assert_eq!(full_event_capacity, MAX_CONTACT_ITEMS - 6);
+        assert_eq!(full_event_capacity, MAX_CONTACT_ITEMS - 9);
         let preaccounted_contact_items = full_event_capacity
             .checked_sub(EVENT_PAGE_TEST_CAPACITY)
             .expect("test Event capacity fits the production bound");
@@ -56487,13 +52966,14 @@ mod tests {
             b"telemetry/record",
             b"record-value",
         );
-        let blob_id = publish_test_blob(
+        let blob_id = publish_test_profile5_pack(
             &source_store,
             &mut source_sealer,
             &topic,
             &source_scope,
             1,
             &[0x5b; 4 * 1024],
+            None,
         );
         let interests = || {
             let selector =
@@ -56504,27 +52984,24 @@ mod tests {
         store_blob_receive_fixture(&receiver_store, &topic, &source_scope);
         let source_cache = test_event_route_cache(&source_store, &source_mission);
         let receiver_cache = test_event_route_cache(&receiver_store, &receiver_mission);
-        let (receiver_receipt, source_receipt) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            blob_contact_test_pair_with_caches(
-                source_store.clone(),
-                source_mission.clone(),
-                interests(),
-                Arc::clone(&source_cache),
-                receiver_store.clone(),
-                receiver_mission.clone(),
-                interests(),
-                Arc::clone(&receiver_cache),
-                Some(source_bridge.clone()),
-                Some(receiver_bridge.clone()),
-                None,
-                None,
-                preaccounted_contact_items,
-            ),
+        let (receiver_receipt, source_receipt) = blob_contact_test_pair_with_caches(
+            source_store.clone(),
+            source_mission.clone(),
+            interests(),
+            Arc::clone(&source_cache),
+            receiver_store.clone(),
+            receiver_mission.clone(),
+            interests(),
+            Arc::clone(&receiver_cache),
+            Some(source_bridge.clone()),
+            Some(receiver_bridge.clone()),
+            None,
+            None,
+            preaccounted_contact_items,
         )
         .await;
 
-        assert_eq!(source_receipt.semantic_version, SEMANTIC_PROTOCOL_V8);
+        assert_eq!(source_receipt.semantic_version, SEMANTIC_PROTOCOL_V9);
         assert!(
             source_receipt.event_page_entries_sent > 0,
             "source receipt: {source_receipt:?}; receiver receipt: {receiver_receipt:?}"
@@ -56543,8 +53020,8 @@ mod tests {
         assert!(source_receipt.bridge_remaining > 0);
         assert_eq!(receiver_receipt.bridge_applied, 1);
         assert_eq!(receiver_receipt.bridge_delivered, 1);
-        assert_eq!(receiver_receipt.blob_ranges_fetched, 0);
-        assert_eq!(receiver_receipt.blob_bytes_fetched, 0);
+        assert!(receiver_receipt.blob_stream.completed_partitions > 0);
+        assert!(receiver_receipt.blob_stream.received_bytes > 0);
         assert!(
             receiver_store
                 .get_event(bridge_sources[0])
@@ -56567,14 +53044,14 @@ mod tests {
             receiver_store
                 .get_blob(blob_id)
                 .expect("receiver Blob lookup")
-                .is_none()
+                .is_some()
         );
         assert_eq!(
             receiver_store
                 .blob_stats()
                 .expect("receiver Blob stats")
                 .publications,
-            0
+            1
         );
 
         let (deferred_receiver, deferred_source) = blob_contact_test_pair_with_caches(
@@ -56667,13 +53144,14 @@ mod tests {
             b"maintenance/record",
             b"record-value",
         );
-        let blob_id = publish_test_blob(
+        let blob_id = publish_test_profile5_pack(
             &source_store,
             &mut source_sealer,
             &services.topic,
             &services.scope,
             1,
             &[0x5a; 4 * 1024],
+            None,
         );
         let interests = || {
             let selector = || {
@@ -56737,7 +53215,7 @@ mod tests {
             receiver_store
                 .get_blob(blob_id)
                 .expect("receiver Blob lookup")
-                .is_none()
+                .is_some()
         );
 
         drop(source_store);
@@ -56748,36 +53226,21 @@ mod tests {
 
     #[test]
     fn blob_selection_requires_semantic_v9_and_profile5() {
-        for semantic_version in [5, 6] {
-            assert_eq!(
-                BlobTransferMode::from_authenticated_profiles(semantic_version, None).unwrap(),
-                BlobTransferMode::Absent,
-            );
-        }
-        for semantic_version in [
-            SEMANTIC_PROTOCOL_V7,
-            SEMANTIC_PROTOCOL_V8,
-            SEMANTIC_PROTOCOL_V9,
-        ] {
-            let offer = TransferProfileOfferV1::for_semantic_version(semantic_version).unwrap();
-            let negotiated =
-                negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer)
-                    .unwrap();
-            let profiles = V7TransferProfiles {
-                negotiated,
-                digest: [0; 32],
-            };
-            assert_eq!(
-                BlobTransferMode::from_authenticated_profiles(semantic_version, Some(&profiles))
-                    .unwrap(),
-                if semantic_version == SEMANTIC_PROTOCOL_V9 {
-                    BlobTransferMode::StreamV1
-                } else {
-                    BlobTransferMode::Absent
-                },
-            );
-            assert!(BlobTransferMode::from_authenticated_profiles(semantic_version, None).is_err());
-        }
+        let semantic_version = SEMANTIC_PROTOCOL_V9;
+        let offer = TransferProfileOfferV1::current();
+        let negotiated =
+            negotiate_transfer_profiles_for_semantic_version(semantic_version, &offer, &offer)
+                .unwrap();
+        let profiles = V7TransferProfiles {
+            negotiated,
+            digest: [0; 32],
+        };
+        assert_eq!(
+            BlobTransferMode::from_authenticated_profiles(semantic_version, Some(&profiles))
+                .unwrap(),
+            BlobTransferMode::StreamV1,
+        );
+        assert!(BlobTransferMode::from_authenticated_profiles(semantic_version, None).is_err());
     }
 
     #[test]
@@ -59035,15 +55498,6 @@ mod tests {
         cache
     }
 
-    fn legacy_event_offer() -> TransferProfileOfferV1 {
-        TransferProfileOfferV1::from_lanes(vec![
-            (LaneId::EventBridge, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Record, vec![TransferProfileId::LegacyV6]),
-            (LaneId::State, vec![TransferProfileId::LegacyV6]),
-            (LaneId::Event, vec![TransferProfileId::LegacyV6]),
-        ])
-    }
-
     async fn with_test_transfer_profile_offer<F>(
         offer: TransferProfileOfferV1,
         future: F,
@@ -59054,31 +55508,6 @@ mod tests {
         TEST_TRANSFER_PROFILE_OFFER
             .scope(std::cell::RefCell::new(Some(offer)), future)
             .await
-    }
-
-    async fn with_test_semantic_version<F>(semantic_version: u16, future: F) -> F::Output
-    where
-        F: std::future::Future,
-    {
-        TEST_SEMANTIC_VERSION
-            .scope(std::cell::Cell::new(Some(semantic_version)), future)
-            .await
-    }
-
-    async fn with_default_test_semantic_version<F>(semantic_version: u16, future: F) -> F::Output
-    where
-        F: Future,
-    {
-        if TEST_SEMANTIC_VERSION
-            .try_with(std::cell::Cell::get)
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            future.await
-        } else {
-            with_test_semantic_version(semantic_version, future).await
-        }
     }
 
     async fn with_test_contact_hooks<F>(
@@ -59640,28 +56069,6 @@ mod tests {
             },
             mission,
         }
-    }
-
-    #[tokio::test]
-    async fn valid_mission_session_rejects_arbitrary_fetch_and_offer_after_reconciliation() {
-        let shared = EventTransferId::new([0xe0; 32]);
-        reject_hostile_transfer(
-            Frame::Fetch {
-                direction: EventDirection::ToSessionResponder,
-                id: shared,
-            },
-            "fetch",
-        )
-        .await;
-        reject_hostile_transfer(
-            Frame::Offer {
-                direction: EventDirection::ToSessionResponder,
-                id: shared,
-                bytes: b"shared".to_vec(),
-            },
-            "offer",
-        )
-        .await;
     }
 
     #[tokio::test]
@@ -60306,7 +56713,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v3_final_send_rejects_committed_custody_policy_change_and_releases_lease() {
+    async fn event_page_final_send_rejects_committed_custody_policy_change() {
         let services = control_test_services([0x7c; 32]);
         let server_state = root("v3-final-custody-policy-server");
         let client_state = root("v3-final-custody-policy-client");
@@ -60354,42 +56761,39 @@ mod tests {
             .custody_policy_revision()
             .expect("custody policy before contact");
         let authorization_count = Arc::new(AtomicU64::new(0));
-        let (client, server) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(with_test_transfer_profile_offer(
-                legacy_event_offer(),
-                contact_test_pair_with_forwarding_results(
-                    TestForwardingNode {
-                        store: server_store.clone(),
-                        mission: services.member.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::ReceiveOnly)),
-                        clock: NodeCustodyClock::injected([0x7e; 16], 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: Vec::new(),
-                    },
-                    TestForwardingNode {
-                        store: client_store.clone(),
-                        mission: services.other.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                        clock: NodeCustodyClock::injected(clock_id, 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: vec![
-                            TestCustodyPreopenRace::FinalCustodyPolicyChange,
-                            TestCustodyPreopenRace::CountAuthorizations {
-                                transfer_id: source.transfer_id,
-                                count: authorization_count.clone(),
-                            },
-                        ],
-                    },
-                ),
-            )),
-        )
+        let (client, server) = Box::pin(with_test_transfer_profile_offer(
+            TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9).unwrap(),
+            contact_test_pair_with_forwarding_results(
+                TestForwardingNode {
+                    store: server_store.clone(),
+                    mission: services.member.clone(),
+                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::ReceiveOnly)),
+                    clock: NodeCustodyClock::injected([0x7e; 16], 0, 0),
+                    reconciliation_exchanges_before_defer: None,
+                    preopen_custody_races: Vec::new(),
+                },
+                TestForwardingNode {
+                    store: client_store.clone(),
+                    mission: services.other.clone(),
+                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
+                    clock: NodeCustodyClock::injected(clock_id, 0, 0),
+                    reconciliation_exchanges_before_defer: None,
+                    preopen_custody_races: vec![
+                        TestCustodyPreopenRace::FinalCustodyPolicyChange,
+                        TestCustodyPreopenRace::CountAuthorizations {
+                            transfer_id: source.transfer_id,
+                            count: authorization_count.clone(),
+                        },
+                    ],
+                },
+            ),
+        ))
         .await;
         assert!(matches!(
             client.expect_err("final durable policy change must reject the send"),
             NodeError::Store(StoreError::Custody(CustodyStoreError::PolicyChanged))
         ));
-        assert_eq!(authorization_count.load(Ordering::Relaxed), 1);
+        assert_eq!(authorization_count.load(Ordering::Relaxed), 0);
         assert!(
             client_store
                 .custody_policy_revision()
@@ -60406,7 +56810,7 @@ mod tests {
                 .get_event(source.transfer_id)
                 .expect("peer Event lookup")
                 .is_none(),
-            "the committed policy race must reject before any OfferV3 byte reaches the peer"
+            "the committed policy race must reject before any Event page byte reaches the peer"
         );
         drop(server_store);
         drop(client_store);
@@ -60418,111 +56822,6 @@ mod tests {
             0,
             "the rejected final send must release its durable transfer lease"
         );
-        fs::remove_dir_all(server_state).expect("server cleanup");
-        fs::remove_dir_all(client_state).expect("client cleanup");
-    }
-
-    #[tokio::test]
-    async fn v3_offer_build_completes_while_unrelated_writer_is_held() {
-        let services = control_test_services([0x6a; 32]);
-        let server_state = root("v3-offer-build-writer-hold-server");
-        let client_state = root("v3-offer-build-writer-hold-client");
-        fs::create_dir_all(&server_state).expect("server state");
-        fs::create_dir_all(&client_state).expect("client state");
-        let server_store = Arc::new(
-            Store::open_for_mission(
-                server_state.join(STORE_FILE),
-                services.member.mission_authority_id(),
-            )
-            .expect("server store"),
-        );
-        let client_store = Arc::new(
-            Store::open_for_mission(
-                client_state.join(STORE_FILE),
-                services.other.mission_authority_id(),
-            )
-            .expect("client store"),
-        );
-        seed_test_event_subscription(
-            &server_store,
-            EventSubscriptionMode::Consume,
-            &services.topic,
-            &services.scope,
-            b"writer-hold-consume",
-        );
-        let clock_id = [0x6b; 16];
-        let mut client_sealer = open_test_sealer(&services.other);
-        let source = publish_test_custody_event(
-            &client_store,
-            &mut client_sealer,
-            TestCustodyPublication {
-                operation: b"writer-hold/source",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Immediate,
-                ttl_ms: Some(10_000_000),
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"offer-build-does-not-need-a-store-writer",
-                tombstone: false,
-            },
-        );
-        let writer_hold = Arc::new(TestCustodyWriterHold::new());
-        let authorization_count = Arc::new(AtomicU64::new(0));
-        let (client, server) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(with_test_transfer_profile_offer(
-                legacy_event_offer(),
-                contact_test_pair_with_forwarding_results(
-                    TestForwardingNode {
-                        store: server_store.clone(),
-                        mission: services.member.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::ReceiveOnly)),
-                        clock: NodeCustodyClock::injected([0x6c; 16], 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: Vec::new(),
-                    },
-                    TestForwardingNode {
-                        store: client_store.clone(),
-                        mission: services.other.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                        clock: NodeCustodyClock::injected(clock_id, 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: vec![
-                            TestCustodyPreopenRace::HoldWriterAfterLease {
-                                transfer_id: source.transfer_id,
-                                state: writer_hold.clone(),
-                            },
-                            TestCustodyPreopenRace::CountAuthorizations {
-                                transfer_id: source.transfer_id,
-                                count: authorization_count.clone(),
-                            },
-                        ],
-                    },
-                ),
-            )),
-        )
-        .await;
-        let client = client.expect("client contact completes after releasing the writer");
-        let server = server.expect("server contact receives the offer");
-        assert_eq!(client.receipt.offered, 1);
-        assert_eq!(server.receipt.fetched, 1);
-        assert!(
-            writer_hold.offer_built_while_held.load(Ordering::SeqCst),
-            "the authenticated offer must be fully built without acquiring a second writer"
-        );
-        assert!(!writer_hold.writer_held.load(Ordering::SeqCst));
-        assert_eq!(authorization_count.load(Ordering::Relaxed), 1);
-        assert!(
-            server_store
-                .get_event(source.transfer_id)
-                .expect("peer Event lookup")
-                .is_some()
-        );
-        drop(server_store);
-        drop(client_store);
         fs::remove_dir_all(server_state).expect("server cleanup");
         fs::remove_dir_all(client_state).expect("client cleanup");
     }
@@ -60734,7 +57033,7 @@ mod tests {
                 .get_event(source.transfer_id)
                 .expect("peer Event lookup")
                 .is_none(),
-            "the final revision check must reject before any OfferV3 byte reaches the peer"
+            "the final revision check must reject before any Event page byte reaches the peer"
         );
         drop(server_store);
         drop(client_store);
@@ -60814,214 +57113,6 @@ mod tests {
             assert!(server.receipt.remaining >= 1, "{phase}");
             assert_eq!(contact_status(&client.receipt), "partial", "{phase}");
             assert_eq!(contact_status(&server.receipt), "partial", "{phase}");
-        }
-
-        drop(server_store);
-        drop(client_store);
-        fs::remove_dir_all(server_state).expect("server cleanup");
-        fs::remove_dir_all(client_state).expect("client cleanup");
-    }
-
-    #[tokio::test]
-    async fn v3_preopen_stale_work_skips_and_later_durable_offer_stays_synchronized() {
-        let services = control_test_services([0x75; 32]);
-        let server_state = root("v3-preopen-skip-server");
-        let client_state = root("v3-preopen-skip-client");
-        fs::create_dir_all(&server_state).expect("server state");
-        fs::create_dir_all(&client_state).expect("client state");
-        let server_store = Arc::new(
-            Store::open_for_mission(
-                server_state.join(STORE_FILE),
-                services.member.mission_authority_id(),
-            )
-            .expect("server store"),
-        );
-        let client_store = Arc::new(
-            Store::open_for_mission(
-                client_state.join(STORE_FILE),
-                services.other.mission_authority_id(),
-            )
-            .expect("client store"),
-        );
-        seed_test_event_subscription(
-            &server_store,
-            EventSubscriptionMode::Consume,
-            &services.topic,
-            &services.scope,
-            b"skip-consume",
-        );
-        let clock_id = [0x76; 16];
-        let mut sealer = open_test_sealer(&services.other);
-        let expired = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/expired",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Flash,
-                ttl_ms: Some(100),
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"expires-after-schedule",
-                tombstone: false,
-            },
-        );
-        let changed = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/item-changed",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Immediate,
-                ttl_ms: None,
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"competing-lease",
-                tombstone: false,
-            },
-        );
-        let lease_limited = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/lease-limit",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Immediate,
-                ttl_ms: None,
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"lease-limit",
-                tombstone: false,
-            },
-        );
-        let retry_limited = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/retry-limit",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Priority,
-                ttl_ms: None,
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"retry-limit",
-                tombstone: false,
-            },
-        );
-        let retry = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/retry-not-due",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Priority,
-                ttl_ms: None,
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"retry-not-due",
-                tombstone: false,
-            },
-        );
-        let durable = publish_test_custody_event(
-            &client_store,
-            &mut sealer,
-            TestCustodyPublication {
-                operation: b"skip/durable",
-                topic: &services.topic,
-                scope: &services.scope,
-                priority: Priority::Routine,
-                ttl_ms: None,
-                sample: CustodySample {
-                    clock_id,
-                    tick_ms: 0,
-                },
-                payload: b"durable-success",
-                tombstone: false,
-            },
-        );
-
-        let (client, server) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(with_test_transfer_profile_offer(
-                legacy_event_offer(),
-                contact_test_pair_with_forwarding_results(
-                    TestForwardingNode {
-                        store: server_store.clone(),
-                        mission: services.member.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::ReceiveOnly)),
-                        clock: NodeCustodyClock::injected([0x77; 16], 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: Vec::new(),
-                    },
-                    TestForwardingNode {
-                        store: client_store.clone(),
-                        mission: services.other.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                        clock: NodeCustodyClock::injected(clock_id, 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: vec![
-                            TestCustodyPreopenRace::Expire {
-                                transfer_id: expired.transfer_id,
-                                tick_ms: 100,
-                            },
-                            TestCustodyPreopenRace::ItemChanged(changed.transfer_id),
-                            TestCustodyPreopenRace::LeaseLimitExceeded(lease_limited.transfer_id),
-                            TestCustodyPreopenRace::RetryLimitExceeded(retry_limited.transfer_id),
-                            TestCustodyPreopenRace::RetryNotDue(retry.transfer_id),
-                        ],
-                    },
-                ),
-            )),
-        )
-        .await;
-        let (client, server) = match (client, server) {
-            (Ok(client), Ok(server)) => (client, server),
-            (client, server) => {
-                panic!("pre-open skip contact failed: client={client:?}, server={server:?}")
-            }
-        };
-        assert_eq!(client.receipt.offered, 1);
-        assert_eq!(client.receipt.remaining, 5);
-        assert_eq!(server.receipt.fetched, 1);
-        assert_eq!(server.receipt.inserted, 1);
-        // The no-disclosure responder cannot enumerate skipped work itself;
-        // semantic v3 binds the sender's lane-local report in FinishV3 and the
-        // responder echoes it before recording the peer-reported remainder.
-        assert_eq!(server.receipt.remaining, 5);
-        assert!(
-            server_store
-                .get_event(durable.transfer_id)
-                .expect("durable receiver lookup")
-                .is_some()
-        );
-        for skipped in [
-            expired.transfer_id,
-            changed.transfer_id,
-            lease_limited.transfer_id,
-            retry_limited.transfer_id,
-            retry.transfer_id,
-        ] {
-            assert!(
-                server_store
-                    .get_event(skipped)
-                    .expect("skipped receiver lookup")
-                    .is_none()
-            );
         }
 
         drop(server_store);
@@ -61394,15 +57485,12 @@ mod tests {
             "empty interest must be receive-none rather than a wildcard"
         );
 
-        let (beta_receipt, beta_server_receipt) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(contact_test_pair(
-                server_store.clone(),
-                server_mission.clone(),
-                beta_store.clone(),
-                beta_mission,
-            )),
-        )
+        let (beta_receipt, beta_server_receipt) = Box::pin(contact_test_pair(
+            server_store.clone(),
+            server_mission.clone(),
+            beta_store.clone(),
+            beta_mission,
+        ))
         .await;
         assert_eq!(beta_receipt.fetched, 3);
         assert_eq!(beta_receipt.inserted, 3);
@@ -61440,7 +57528,7 @@ mod tests {
             TransferProfileId::EventPagesV1 as u16,
             TransferProfileId::LegacyV6 as u16,
             TransferProfileId::LegacyV6 as u16,
-            0,
+            TransferProfileId::BlobStreamV1 as u16,
             TransferProfileId::LegacyV6 as u16,
         ]);
         assert_eq!(
@@ -61470,15 +57558,12 @@ mod tests {
         );
         assert_eq!(beta_store.event_count().expect("beta Event count"), 3);
 
-        let (empty_receipt, empty_server_receipt) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(contact_test_pair(
-                server_store.clone(),
-                server_mission,
-                empty_store.clone(),
-                empty_mission,
-            )),
-        )
+        let (empty_receipt, empty_server_receipt) = Box::pin(contact_test_pair(
+            server_store.clone(),
+            server_mission,
+            empty_store.clone(),
+            empty_mission,
+        ))
         .await;
         assert_eq!(empty_receipt.fetched, 0);
         assert_eq!(empty_receipt.inserted, 0);
@@ -63160,269 +59245,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v3_pending_content_acceptance_retries_and_common_set_settles_after_reopen() {
-        let scope = Scope::new("test/pending-content-acceptance").expect("pending scope");
-        let topic = Topic::new("pending-content").expect("pending topic");
-        let member_access = ProvisioningAccess::member(scope.clone(), vec![1], vec![topic.clone()])
-            .expect("member access");
-        let seed = [0x4d; 32];
-        let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
-        let source_mission = UnprotectedReferenceMission::from_bytes(
-            provisioner
-                .issue_node(std::slice::from_ref(&member_access))
-                .and_then(|bundle| bundle.to_bytes())
-                .expect("source bundle"),
-        )
-        .expect("source mission");
-        let receiver_mission = UnprotectedReferenceMission::from_bytes(
-            provisioner
-                .issue_node(&[member_access])
-                .and_then(|bundle| bundle.to_bytes())
-                .expect("receiver bundle"),
-        )
-        .expect("receiver mission");
-        assert_eq!(
-            source_mission.mission_authority_id(),
-            receiver_mission.mission_authority_id()
-        );
-
-        let source_state = root("pending-content-source");
-        let receiver_state = root("pending-content-receiver");
-        for state in [&source_state, &receiver_state] {
-            fs::create_dir_all(state).expect("pending-content state");
-        }
-        let source_path = source_state.join(STORE_FILE);
-        let authority = source_mission.mission_authority_id();
-        let source_store =
-            Arc::new(Store::open_for_mission(&source_path, authority).expect("source store"));
-        let receiver_store = Arc::new(
-            Store::open_for_mission(receiver_state.join(STORE_FILE), authority)
-                .expect("receiver store"),
-        );
-        seed_test_event_subscription(
-            &receiver_store,
-            EventSubscriptionMode::Consume,
-            &topic,
-            &scope,
-            b"pending-consume",
-        );
-        let mut source_sealer = open_test_sealer(&source_mission);
-        let common_id = publish_test_epoch_one_event(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            b"pending-common",
-        );
-        let due_id = publish_test_epoch_one_event(
-            &source_store,
-            &mut source_sealer,
-            &topic,
-            &scope,
-            b"pending-due",
-        );
-        let source_clock_id = [0x4e; 16];
-        let receiver_clock_id = [0x4f; 16];
-
-        let (first_receiver, first_source) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(with_test_transfer_profile_offer(
-                legacy_event_offer(),
-                contact_test_pair_with_forwarding(
-                    TestForwardingNode {
-                        store: source_store.clone(),
-                        mission: source_mission.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                        clock: NodeCustodyClock::injected(source_clock_id, 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: Vec::new(),
-                    },
-                    TestForwardingNode {
-                        store: receiver_store.clone(),
-                        mission: receiver_mission.clone(),
-                        policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                        clock: NodeCustodyClock::injected(receiver_clock_id, 0, 0),
-                        reconciliation_exchanges_before_defer: None,
-                        preopen_custody_races: vec![
-                            TestCustodyPreopenRace::ForceRouteOnly(common_id),
-                            TestCustodyPreopenRace::ForceRouteOnly(due_id),
-                        ],
-                    },
-                ),
-            )),
-        )
-        .await;
-        assert_eq!(first_receiver.fetched, 2);
-        assert_eq!(first_receiver.inserted, 2);
-        assert_eq!(first_source.offered, 2);
-        drop(source_store);
-        let first_stats = Store::inspect_existing(&source_path)
-            .expect("source custody after pending replies")
-            .custody_stats;
-        assert_eq!(first_stats.peer_receipts, 0);
-        assert_eq!(first_stats.retries, 2);
-        let receiver_event_stats = receiver_store
-            .event_stats()
-            .expect("receiver route-only stats");
-        assert_eq!(receiver_event_stats.events, 0);
-        assert_eq!(receiver_event_stats.route_cached, 2);
-
-        let source_store = Arc::new(
-            Store::open_for_mission(&source_path, authority).expect("reopen pending source"),
-        );
-
-        // One exact transfer becomes accepted independently. The following
-        // normal reconciliation proves it common and settles only that legacy
-        // retry. The unrelated durable missing Event is paged immediately; that
-        // page must not mutate its pre-existing legacy custody row.
-        let receiver_policy = receiver_store
-            .event_replication_policy_snapshot()
-            .expect("receiver Consume policy");
-        let common_bytes = match receiver_store
-            .get_transfer_with_policy(receiver_policy.control_policy(), common_id)
-            .expect("common route transfer")
-        {
-            Some(StoredEventTransfer::RouteCached(event)) => event.sealed,
-            _ => panic!("pending common Event is not route-cached"),
-        };
-        let mut receiver_member = open_test_sealer(&receiver_mission);
-        let common_route = receiver_member
-            .verify_event(&common_bytes)
-            .expect("member verifies common route");
-        let EventContentVerification::ContentVerified {
-            event: common_event,
-            ..
-        } = receiver_member
-            .verify_event_content(common_route, &common_bytes)
-            .expect("member opens common content")
-        else {
-            panic!("content-key arrival did not open the common Event");
-        };
-        receiver_store
-            .apply_verified_event_with_replication_policy(
-                &receiver_policy,
-                &common_event,
-                &common_bytes,
-            )
-            .expect("independently promote common Event");
-
-        let (immediate_receiver, immediate_source) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(contact_test_pair_with_forwarding(
-                TestForwardingNode {
-                    store: source_store.clone(),
-                    mission: source_mission.clone(),
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(source_clock_id, 0, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-                TestForwardingNode {
-                    store: receiver_store.clone(),
-                    mission: receiver_mission.clone(),
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(receiver_clock_id, 0, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-            )),
-        )
-        .await;
-        assert_eq!(immediate_receiver.fetched, 1);
-        assert_eq!(immediate_receiver.event_pages_received, 1);
-        assert_eq!(immediate_receiver.event_page_entries_received, 1);
-        assert_eq!(immediate_source.offered, 1);
-        assert_eq!(immediate_source.event_pages_sent, 1);
-        assert_eq!(immediate_source.event_page_entries_sent, 1);
-        assert_eq!(immediate_source.receiptful_event_offers, 0);
-        drop(source_store);
-        let common_stats = Store::inspect_existing(&source_path)
-            .expect("source custody after common settlement")
-            .custody_stats;
-        assert_eq!(common_stats.peer_receipts, 1);
-        assert_eq!(common_stats.retries, 1);
-        let source_store = Arc::new(
-            Store::open_for_mission(&source_path, authority)
-                .expect("reopen source after common settlement"),
-        );
-
-        let (due_receiver, due_source) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(contact_test_pair_with_forwarding(
-                TestForwardingNode {
-                    store: source_store.clone(),
-                    mission: source_mission.clone(),
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(source_clock_id, 1_000, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-                TestForwardingNode {
-                    store: receiver_store.clone(),
-                    mission: receiver_mission.clone(),
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(receiver_clock_id, 1_000, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-            )),
-        )
-        .await;
-        assert_eq!(due_receiver.fetched, 0);
-        assert_eq!(due_receiver.inserted, 0);
-        assert_eq!(due_receiver.event_pages_received, 0);
-        assert_eq!(due_source.offered, 0);
-        assert_eq!(due_source.event_pages_sent, 0);
-        assert_eq!(due_source.receiptful_event_offers, 0);
-        assert!(matches!(
-            receiver_store
-                .get_transfer_with_policy(receiver_policy.control_policy(), due_id)
-                .expect("due Event after content-key arrival"),
-            Some(StoredEventTransfer::Accepted(_))
-        ));
-        drop(source_store);
-        let due_stats = Store::inspect_existing(&source_path)
-            .expect("source custody after due acceptance")
-            .custody_stats;
-        assert_eq!(due_stats.peer_receipts, 2);
-        assert_eq!(due_stats.retries, 0);
-        let source_store = Arc::new(
-            Store::open_for_mission(&source_path, authority)
-                .expect("reopen source after due acceptance"),
-        );
-
-        let (repeat_receiver, repeat_source) = with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V8,
-            Box::pin(contact_test_pair_with_forwarding(
-                TestForwardingNode {
-                    store: source_store.clone(),
-                    mission: source_mission,
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(source_clock_id, 1_001, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-                TestForwardingNode {
-                    store: receiver_store.clone(),
-                    mission: receiver_mission,
-                    policy: Arc::new(LiveEmissionPolicy::new(EventEmissionPolicy::Normal)),
-                    clock: NodeCustodyClock::injected(receiver_clock_id, 1_001, 0),
-                    reconciliation_exchanges_before_defer: None,
-                    preopen_custody_races: Vec::new(),
-                },
-            )),
-        )
-        .await;
-        assert_eq!(repeat_receiver.fetched, 0);
-        assert_eq!(repeat_source.offered, 0);
-
-        drop(source_store);
-        drop(receiver_store);
-        fs::remove_dir_all(source_state).expect("source cleanup");
-        fs::remove_dir_all(receiver_state).expect("receiver cleanup");
-    }
-
-    #[tokio::test]
     async fn pending_control_never_activates_and_defers_event_application_and_contact() {
         let state = root("pending-control-defers-event");
         fs::create_dir_all(&state).expect("state root");
@@ -64428,6 +60250,21 @@ mod tests {
             fs::create_dir_all(state).expect("revoked-source state");
         }
         let services = control_test_services([0xb5; 32]);
+        let (_, receiver, _) = blob_stream::tests::mission_pair_from_bundles(
+            &services
+                .member
+                .fresh_bundle()
+                .expect("member bundle")
+                .to_bytes()
+                .expect("encode bundle"),
+            &services
+                .authority
+                .fresh_bundle()
+                .expect("authority bundle")
+                .to_bytes()
+                .expect("encode bundle"),
+        );
+        let mut receiver = receiver.into_hybrid();
         let mut authority = open_test_sealer(&services.authority);
         let mut source = open_test_sealer(&services.member);
         let mut relay = open_test_sealer(&services.other);
@@ -64543,7 +60380,7 @@ mod tests {
             .event_replication_policy_snapshot()
             .expect("authority pre-revoke replication policy");
         assert!(
-            accept_received_transfer(
+            prepare_received_page_transfer(
                 &authority_store,
                 &mut authority,
                 EventReceiveAuthority {
@@ -64554,8 +60391,22 @@ mod tests {
                 },
                 event_id,
                 &sealed.bytes,
-                None,
+                ReceivedPageCustody {
+                    mission: &mut receiver,
+                    expected_sender_policy_revision: 0,
+                    evidence: None,
+                },
             )
+            .and_then(|prepared| {
+                apply_prepared_received_event(
+                    &authority_store,
+                    &mut authority,
+                    &authority_replication_policy,
+                    None,
+                    &prepared,
+                    &sealed.bytes,
+                )
+            })
             .expect("authority accepts active source Event")
             .inserted
         );
@@ -64604,7 +60455,7 @@ mod tests {
             serve_error,
             NodeError::Revoked(principal) if principal == source.identity()
         ));
-        let reintroduction_error = accept_received_transfer(
+        let reintroduction_error = prepare_received_page_transfer(
             &authority_store,
             &mut authority,
             EventReceiveAuthority {
@@ -64615,9 +60466,14 @@ mod tests {
             },
             event_id,
             &sealed.bytes,
-            None,
+            ReceivedPageCustody {
+                mission: &mut receiver,
+                expected_sender_policy_revision: 0,
+                evidence: None,
+            },
         )
-        .expect_err("valid relay cannot reintroduce revoked-source bytes to a member");
+        .err()
+        .expect("valid relay cannot reintroduce revoked-source bytes to a member");
         assert!(matches!(
             reintroduction_error,
             NodeError::Revoked(principal) if principal == source.identity()
@@ -64626,7 +60482,7 @@ mod tests {
         let relay_replication_policy = relay_store
             .event_replication_policy_snapshot()
             .expect("relay post-revoke replication policy");
-        let relay_error = accept_received_transfer(
+        let relay_error = prepare_received_page_transfer(
             &relay_store,
             &mut relay,
             EventReceiveAuthority {
@@ -64637,9 +60493,14 @@ mod tests {
             },
             event_id,
             &sealed.bytes,
-            None,
+            ReceivedPageCustody {
+                mission: &mut receiver,
+                expected_sender_policy_revision: 0,
+                evidence: None,
+            },
         )
-        .expect_err("valid relay cannot reintroduce revoked-source bytes");
+        .err()
+        .expect("valid relay cannot reintroduce revoked-source bytes");
         assert!(matches!(
             relay_error,
             NodeError::Revoked(principal) if principal == source.identity()
@@ -65292,142 +61153,28 @@ mod tests {
             matching_interest.clone(),
         )
         .await;
-        if mission.semantic_version() >= SEMANTIC_PROTOCOL_V7 {
-            defer_empty_mutable_classes(&client_mission, &connection, &mut mission, &mut receipt)
-                .await;
-            assert_eq!(
-                request_mission_frame(
-                    &connection,
-                    &mut mission,
-                    Frame::BridgeHello { enabled: false },
-                    &mut receipt,
-                )
-                .await
-                .expect("disabled v7 bridge hello"),
-                Frame::BridgeHelloAck { enabled: false }
-            );
-            connection
-                .finish_as_initiator()
-                .await
-                .expect("finish low-level profiled initiator");
-            server_task
-                .take()
-                .expect("unconsumed server task")
-                .await
-                .expect("server task")
-                .expect("profiled contact must finish without disclosing the hidden ID");
-        } else if mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION {
-            finish_v3_event_lane(
+        defer_empty_mutable_classes(&client_mission, &connection, &mut mission, &mut receipt).await;
+        assert_eq!(
+            request_mission_frame(
                 &connection,
                 &mut mission,
-                EventDirection::ToSessionResponder,
-                0,
+                Frame::BridgeHello { enabled: false },
                 &mut receipt,
             )
             .await
-            .expect("finish empty responder receive lane");
-        } else {
-            assert_eq!(
-                request_mission_frame(
-                    &connection,
-                    &mut mission,
-                    Frame::Finish {
-                        direction: EventDirection::ToSessionResponder,
-                    },
-                    &mut receipt,
-                )
-                .await
-                .expect("finish empty responder receive lane"),
-                Frame::Finished {
-                    direction: EventDirection::ToSessionResponder,
-                }
-            );
-        }
-        if mission.semantic_version() < SEMANTIC_PROTOCOL_V7 {
-            reconcile_equal_event_lane(
-                &connection,
-                &mut mission,
-                InventorySnapshot::default(),
-                EventDirection::ToSessionInitiator,
-                &mut receipt,
-            )
-            .await;
-            if mission.semantic_version() >= MIN_CUSTODY_SEMANTIC_VERSION {
-                let wire_budget = exchange_wire_budget(&receipt).expect("v3 finish wire budget");
-                let (complete, request_bytes, response_bytes) = respond_mission_frame(
-                    &connection,
-                    &mut mission,
-                    wire_budget,
-                    |frame, _, _mission| match frame {
-                        Frame::FinishV3 {
-                            direction: EventDirection::ToSessionInitiator,
-                            remaining: 0,
-                        } => Ok((
-                            Frame::FinishedV3 {
-                                direction: EventDirection::ToSessionInitiator,
-                                remaining: 0,
-                            },
-                            true,
-                        )),
-                        other => Err(NodeError::Protocol(format!(
-                            "out-of-scope v3 sender emitted an object-bearing frame: {other:?}"
-                        ))),
-                    },
-                )
-                .await
-                .expect("complete source-push lane without disclosure");
-                assert!(complete);
-                account(&mut receipt, request_bytes, response_bytes).expect("account v3 finish");
-                defer_empty_mutable_classes(
-                    &client_mission,
-                    &connection,
-                    &mut mission,
-                    &mut receipt,
-                )
-                .await;
-                // This low-level client drives the protocol without
-                // `sync_authenticated_session`, so it must perform the initiator's
-                // completion handshake after consuming the final response.
-                connection
-                    .finish_as_initiator()
-                    .await
-                    .expect("finish low-level initiator");
-                server_task
-                    .take()
-                    .expect("unconsumed server task")
-                    .await
-                    .expect("server task")
-                    .expect("source-push contact must finish without disclosing the hidden ID");
-            } else {
-                let client_error = request_mission_frame(
-                    &connection,
-                    &mut mission,
-                    Frame::Fetch {
-                        direction: EventDirection::ToSessionInitiator,
-                        id: hidden_id,
-                    },
-                    &mut receipt,
-                )
-                .await
-                .expect_err("out-of-scope hidden Event must not be fetchable");
-                assert!(matches!(
-                    client_error,
-                    NodeError::Carrier(_) | NodeError::Mission(_)
-                ));
-                let server_error = server_task
-                    .take()
-                    .expect("unconsumed server task")
-                    .await
-                    .expect("server task")
-                    .expect_err("server must reject hidden fetch");
-                assert!(
-                    server_error
-                        .to_string()
-                        .contains("outside this authenticated contact's negotiated difference"),
-                    "unexpected server rejection: {server_error}"
-                );
-            }
-        }
+            .expect("disabled v7 bridge hello"),
+            Frame::BridgeHelloAck { enabled: false }
+        );
+        connection
+            .finish_as_initiator()
+            .await
+            .expect("finish low-level profiled initiator");
+        server_task
+            .take()
+            .expect("unconsumed server task")
+            .await
+            .expect("server task")
+            .expect("profiled contact must finish without disclosing the hidden ID");
         assert_eq!(server_store.event_count().expect("server Event count"), 1);
         client.close().await;
         server.close().await;

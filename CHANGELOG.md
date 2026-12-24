@@ -13,6 +13,7 @@ compatibility matrix format.
 
 ### Removed
 
+- Removed pre-v9 hybrid sessions and legacy Event transfers. Update both peers.
 - Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 

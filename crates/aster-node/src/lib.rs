@@ -2,11 +2,11 @@
 //!
 //! The selected runtime composes mission-authenticated ordered carriers, bounded
 //! Negentropy reconciliation, mission-bound redb state, and the existing
-//! `aster-core` source-authenticated Event semantics. Negotiated semantic v3
-//! adds authenticated custody age, finite-TTL forwarding, bounded global and
+//! `aster-core` source-authenticated Event semantics. Semantic v9 supports
+//! authenticated custody age, finite-TTL forwarding, bounded global and
 //! per-scope quotas, priority-aware scheduling, and live
-//! [`EventEmissionPolicy`] control (including receive-only operation), while
-//! v1/v2 remain compatible for durable Events. Its application boundary also
+//! [`EventEmissionPolicy`] control (including receive-only operation).
+//! Its application boundary also
 //! composes source-authenticated latest-value State, explicit-conflict Record,
 //! and immutable Blob operations. State exposes durable positive-current-version
 //! delivery, Record exposes durable whole-projection delivery that never splits
@@ -37,8 +37,8 @@
 //! Blob transfer requires semantic v9 with profile 5 BlobStreamV1. Profile 5 maps 1,048,576-byte plaintext segments into append-only ASTRBS02 records of at most 1,048,706 bytes and sends one complete length-prefixed record per DATA body, at most 1,048,710 bytes, without repacking or re-encryption.
 //! <!-- ASTER-BLOB-CAPABILITY:END -->
 //!
-//! Profile 5 uses receiver-authoritative checkpoints. Older semantic versions
-//! continue to support their other application lanes without Blob transfer.
+//! Profile 5 uses receiver-authoritative checkpoints. Hybrid contacts require
+//! semantic v9 and its current per-lane transfer profiles.
 //! Shutdown and zeroization close live application
 //! admission before releasing the actor's store authority, so retained handles
 //! fail closed with [`application::ApplicationErrorKind::StateUnavailable`].
@@ -235,7 +235,7 @@ pub fn fuzz_structured_v7_mechanics_frame(
 ) -> Option<Vec<u8>> {
     use crate::event_pages::{
         ChangePageEntry, ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventTurnPlanV1,
-        LegacyDifference, TransferProfileId, TransferProfileOfferV1, empty_set_commitment,
+        TransferProfileId, TransferProfileOfferV1, empty_set_commitment,
         event_difference_set_commitment, schedule_digest,
     };
     use crate::frame::{EventDirection, Frame};
@@ -266,13 +266,11 @@ pub fn fuzz_structured_v7_mechanics_frame(
                 scheduled_count: 1,
                 unscheduled_count: 0,
             },
-            2 => EventTurnPlanV1::LegacyActive {
+            2 => EventTurnPlanV1::PageBlindActive {
                 direction,
                 transfer_profile_digest,
-                difference: LegacyDifference::Exact {
-                    difference_count: 1,
-                    set_commitment,
-                },
+                scheduled_count: 1,
+                unscheduled_count: 0,
             },
             3 => EventTurnPlanV1::Empty {
                 direction,
@@ -320,7 +318,7 @@ pub fn fuzz_structured_v7_mechanics_frame(
     };
     Some(
         frame
-            .encode_for_semantic_version(event_pages::SEMANTIC_PROTOCOL_V7)
+            .encode_for_semantic_version(event_pages::SEMANTIC_PROTOCOL_V9)
             .expect("structured semantic-v7 frame must encode"),
     )
 }
@@ -347,7 +345,7 @@ pub fn fuzz_decode_mechanics_frame(input: &[u8]) -> bool {
     true
 }
 
-/// Exercises version-selected mechanics decoding, including semantic-v8 Blob fields.
+/// Exercises version-selected mechanics decoding, using the authenticated session semantic version.
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_decode_mechanics_frame_for_semantic_version(
