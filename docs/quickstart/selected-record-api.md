@@ -237,10 +237,10 @@ restart, shutdown admission, and protected same-epoch rekey recovery:
 
 ```sh
 cargo test --locked -p aster-node \
-  runtime::tests::live_selected_state_and_record_are_durable_idempotent_and_close_admission \
+  runtime::tests::live_mutable::live_selected_state_and_record_are_durable_idempotent_and_close_admission \
   -- --exact
 cargo test --locked -p aster-node \
-  runtime::tests::protected_live_mutable_handles_cache_exact_retry_across_same_epoch_rekey \
+  runtime::tests::live_controls::protected_live_mutable_handles_cache_exact_retry_across_same_epoch_rekey \
   -- --exact
 ```
 

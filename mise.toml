@@ -103,7 +103,7 @@ run = "sh tools/with-test-resources.sh cargo nextest run --locked -p aster-node 
 [tasks.qualify-near-two-mib-events]
 description = "Run the ignored near-2-MiB bidirectional Event qualification"
 tools = { "cargo:cargo-nextest" = "0.9.145" }
-run = "sh tools/with-test-resources.sh cargo nextest run --locked -p aster-node --all-features --lib --run-ignored ignored-only --test-threads 1 -E 'test(=runtime::tests::qualify_current_stack_near_two_mib_events_each_direction)'"
+run = "sh tools/with-test-resources.sh cargo nextest run --locked -p aster-node --all-features --lib --run-ignored ignored-only --test-threads 1 -E 'test(=runtime::tests::event_serialization::qualify_current_stack_near_two_mib_events_each_direction)'"
 
 [tasks.qualify-control-mesh]
 description = "Run the complete ignored 23-process control-mesh qualification"
