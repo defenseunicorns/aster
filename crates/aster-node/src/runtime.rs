@@ -5747,6 +5747,7 @@ impl RunningNode {
             sender
                 .send(Ok(LocalZeroizationRequest {
                     response: LocalZeroizationResponse::Embedded(response),
+                    identity_file: None,
                     binding: LocalZeroizationBinding {
                         state,
                         store_device,
@@ -6844,7 +6845,9 @@ pub async fn zeroize_node(
         let discovery_deadline = Instant::now().checked_add(wait).ok_or_else(|| {
             NodeError::Configuration("local zeroization wait exceeds the monotonic clock".into())
         })?;
-        if let Some(response) = request_live_zeroization(state, mission_bundle, wait).await? {
+        if let Some(response) =
+            request_live_zeroization(state, mission_bundle, identity_file, wait).await?
+        {
             require_live_zeroization_success(&response)?;
             return completed_zeroization_receipt(state, mission_bundle, identity_file, true);
         }
@@ -6859,7 +6862,8 @@ pub async fn zeroize_node(
                 }
                 let remaining = discovery_deadline.duration_since(now);
                 if let Some(response) =
-                    request_live_zeroization(state, mission_bundle, remaining).await?
+                    request_live_zeroization(state, mission_bundle, identity_file, remaining)
+                        .await?
                 {
                     require_live_zeroization_success(&response)?;
                     break completed_zeroization_receipt(
@@ -7041,6 +7045,9 @@ fn prepare_live_zeroization(
     let mission = mission.prepare_software_erasure()?;
     let mut identity = identity.prepare_software_erasure()?;
     identity.stabilize_recovery_target()?;
+    if let Some(identity_file) = &request.identity_file {
+        require_operator_target(identity_file, identity.target(), "carrier identity")?;
+    }
     let mission_path = fs::canonicalize(mission.target().path())?;
     if !request.mission_matches(
         &mission_path,
@@ -14298,6 +14305,8 @@ struct LocalZeroizationControl {
 
 #[cfg(unix)]
 struct LocalZeroizationRequest {
+    // Socket callers supply a path; embedded callers use the retained identity.
+    identity_file: Option<PathBuf>,
     response: LocalZeroizationResponse,
     binding: LocalZeroizationBinding,
 }
@@ -14437,7 +14446,7 @@ impl LocalZeroizationControl {
                 ),
             ));
         }
-        let binding = timeout(
+        let (binding, identity_file) = timeout(
             LOCAL_ZEROIZATION_IO_DEADLINE,
             read_local_zeroization_request(&mut stream),
         )
@@ -14462,6 +14471,7 @@ impl LocalZeroizationControl {
         }
         Ok(LocalZeroizationRequest {
             response: LocalZeroizationResponse::Socket(stream),
+            identity_file: Some(identity_file),
             binding,
         })
     }
@@ -14608,6 +14618,7 @@ impl LocalZeroizationRequest {
 async fn request_live_zeroization(
     state: &Path,
     mission_bundle: &Path,
+    identity_file: &Path,
     wait: Duration,
 ) -> Result<Option<String>, NodeError> {
     if wait.is_zero() {
@@ -14639,6 +14650,7 @@ async fn request_live_zeroization(
         Err(error) => return Err(error.into()),
     };
     let mission = local_mission_request_identity(mission_bundle)?;
+    let identity_file = fs::canonicalize(identity_file)?;
     let mut stream = match timeout(wait, UnixStream::connect(&socket_path)).await {
         Err(_) => {
             return Err(NodeError::Configuration(
@@ -14674,9 +14686,12 @@ async fn request_live_zeroization(
         store_inode,
         mission,
     };
-    timeout(wait, write_local_zeroization_request(&mut stream, &binding))
-        .await
-        .map_err(|_| NodeError::Configuration("local zeroization request timed out".into()))??;
+    timeout(
+        wait,
+        write_local_zeroization_request(&mut stream, &binding, &identity_file),
+    )
+    .await
+    .map_err(|_| NodeError::Configuration("local zeroization request timed out".into()))??;
     timeout(wait, read_local_zeroization_response(&mut stream))
         .await
         .map_err(|_| NodeError::Configuration("local zeroization cleanup timed out".into()))?
@@ -14687,6 +14702,7 @@ async fn request_live_zeroization(
 async fn request_live_zeroization(
     _state: &Path,
     _mission_bundle: &Path,
+    _identity_file: &Path,
     _wait: Duration,
 ) -> Result<Option<String>, NodeError> {
     Err(NodeError::Configuration(
@@ -14947,6 +14963,7 @@ fn remove_owned_stale_local_socket(path: &Path) -> Result<(), NodeError> {
 async fn write_local_zeroization_request(
     stream: &mut UnixStream,
     binding: &LocalZeroizationBinding,
+    identity_file: &Path,
 ) -> io::Result<()> {
     stream.write_all(LOCAL_ZEROIZATION_REQUEST_MAGIC).await?;
     write_local_path(stream, &binding.state.canonical_path).await?;
@@ -14965,13 +14982,14 @@ async fn write_local_zeroization_request(
     stream
         .write_all(&binding.mission.inode.to_be_bytes())
         .await?;
+    write_local_path(stream, identity_file).await?;
     stream.flush().await
 }
 
 #[cfg(unix)]
 async fn read_local_zeroization_request(
     stream: &mut UnixStream,
-) -> Result<LocalZeroizationBinding, NodeError> {
+) -> Result<(LocalZeroizationBinding, PathBuf), NodeError> {
     let mut magic = vec![0u8; LOCAL_ZEROIZATION_REQUEST_MAGIC.len()];
     stream.read_exact(&mut magic).await?;
     if magic != LOCAL_ZEROIZATION_REQUEST_MAGIC {
@@ -14987,20 +15005,24 @@ async fn read_local_zeroization_request(
     let mission_path = read_local_path(stream, "mission bundle").await?;
     let mission_device = read_local_u64(stream).await?;
     let mission_inode = read_local_u64(stream).await?;
-    Ok(LocalZeroizationBinding {
-        state: LocalPathIdentity {
-            canonical_path: state_path,
-            device: state_device,
-            inode: state_inode,
+    let identity_file = read_local_path(stream, "carrier identity").await?;
+    Ok((
+        LocalZeroizationBinding {
+            state: LocalPathIdentity {
+                canonical_path: state_path,
+                device: state_device,
+                inode: state_inode,
+            },
+            store_device,
+            store_inode,
+            mission: LocalPathIdentity {
+                canonical_path: mission_path,
+                device: mission_device,
+                inode: mission_inode,
+            },
         },
-        store_device,
-        store_inode,
-        mission: LocalPathIdentity {
-            canonical_path: mission_path,
-            device: mission_device,
-            inode: mission_inode,
-        },
-    })
+        identity_file,
+    ))
 }
 
 #[cfg(unix)]
@@ -45698,6 +45720,7 @@ mod tests {
         });
         let response = request_live_zeroization(
             &state,
+            &state.join("mission.bundle"),
             &state.join("mission.bundle"),
             Duration::from_secs(5),
         )
