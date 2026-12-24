@@ -364,12 +364,12 @@ Usage:
     [--record-interest TOPIC@SCOPE ...] \
     [--sync-ms N]
 
-Default configuration: $XDG_CONFIG_HOME/aster/agent.json (HOME/.config fallback).
-Default data: $XDG_DATA_HOME/aster (HOME/.local/share fallback).
-Empty or relative XDG roots use the fallback.
+Default configuration: $XDG_CONFIG_HOME/aster/agent.json ($HOME/.config fallback).
+Default data: $XDG_DATA_HOME/aster ($HOME/.local/share fallback).
+Unset, empty, or relative XDG roots use the fallback.
 --system selects /etc/aster/agent.json and /var/lib/aster.
---config FILE selects a configuration; --state DIR, --identity-key-file FILE,
-and --client-token-file FILE override its path fields.
+--config FILE selects a configuration.
+--state DIR, --identity-key-file FILE, and --client-token-file FILE override its paths.
 Run asteradm node init to create keys/identity.key and keys/api-token.
 Node data defaults to the node directory below the data root.
 

@@ -21,9 +21,6 @@ cargo build -p asteradm
 
 ## Usage
 
-The commands use user data paths by default. Use `--system` to select
-`/var/lib/aster`. Mission initialization and issuance require a mission name.
-
 See the manual pages for commands and options. View them from the repository root:
 
 ```sh

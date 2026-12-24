@@ -1,46 +1,107 @@
 .\" Copyright 2026 Defense Unicorns, Inc.
 .\" SPDX-License-Identifier: Apache-2.0
-.\" Clean Room — Privileged
+.\" Clean Room - Privileged
 .TH ASTERADM-MISSION 1 "" "Aster" "User Commands"
 .SH NAME
 asteradm-mission \- create mission secrets and node bundles
 .SH SYNOPSIS
-.SY asteradm
+.SY "asteradm mission"
 .RI [ OPTIONS ]
-.B mission
 .I COMMAND
 .YS
 .SH DESCRIPTION
-Use init to create an encrypted root secret, then issue to create node bundles.
-Each command requires a mission name that identifies its root-secret directory.
-The default directory is $XDG_DATA_HOME/aster/missions/MISSION_NAME,
-or /var/lib/aster/missions/MISSION_NAME with the system layout.
-.PP
-Requires systemd-creds 255 or later. The commands use sudo for systemd-creds
-unless the invoking user is root. Sudo requires a terminal for password prompts.
-The encrypted secret depends on the system host key and machine ID for recovery.
+Use
+.B mission init
+to create and save the root secret for a mission.
+Then use
+.B mission issue
+to create node bundles with the required permissions.
+The authority directory stores the encrypted root secret.
+Both commands require MISSION_NAME to select the mission.
+Requires systemd 255 or later.
+Unless the invoking user is root, the commands run systemd-creds through sudo.
+Password prompts require a terminal.
 .SH COMMANDS
 .PP
-.B init MISSION_NAME [\-\-authority DIR]
+.B init MISSION_NAME [\-\-authority PATH]
 .RS 4
-Create root-secret.cred and print its directory.
-\-\-authority selects a different directory.
-New directories have permissions 0700. The file has permissions 0600.
-The output file must not exist.
+Generate and encrypt the root secret for a mission.
+.PP
+The default directory is
+.BR $XDG_DATA_HOME/aster/missions/MISSION_NAME .
+With
+.BR \-\-system ,
+use /var/lib/aster/missions/MISSION_NAME.
+Use
+.B \-\-authority PATH
+to select another directory.
+.PP
+The command creates missing directories and rejects existing output files.
+Directory permissions are 0700. File permissions are 0600.
+.PP
+.TS
+allbox tab(|);
+lb lb
+l l.
+File|Description
+root-secret.cred|Encrypted root secret
+.TE
+.PP
+Encryption uses the system host key.
+Recovery requires this key and the original machine ID.
+A backup of the authority directory alone is insufficient.
 .RE
 .PP
-.B issue MISSION_NAME \-\-node LABEL \-\-grant GRANT... [\-\-root-secret FILE] [\-\-control-authority] [\-\-out FILE]
+.B issue MISSION_NAME \-\-node LABEL \-\-grant GRANT... [\-\-root-secret PATH] \%[\-\-control-authority] [\-\-out PATH]
 .RS 4
-Create a node bundle and print its path and UUID serial.
-\-\-root-secret selects a different encrypted root secret file.
-\-\-out selects the plaintext output file. The default is ./LABEL.bundle.
-The output file has permissions 0600 and must not exist.
-.PP
-Repeat \-\-grant for each type:scope:epochs[:topics] grant.
+Create a node bundle using the root secret created by
+.BR "mission init" .
+Each run creates new node keys and a new UUID serial.
+Recovery requires the system host key and the original machine ID.
+.TP 4
+.B \-\-node LABEL
+Node label shown in the result and used for the default output filename.
+.TP 4
+.B \-\-grant GRANT
+Repeat for each access grant. The format is
+.BR type:scope:epochs[:topics] .
 Epochs and topics are comma-separated lists.
-Types are member (routing and content), relay (routing), and content-only (content).
-Relay grants omit topics.
-\-\-control-authority creates an admin bundle for mission administration.
+.RS 4
+.TP 4
+.B member:scope:epochs:topics
+Permit routing and content reads for the specified topics.
+.TP 4
+.B relay:scope:epochs
+Permit routing without content reads.
+.TP 4
+.B content-only:scope:epochs:topics
+Permit content reads without routing access.
+.RE
+.TP 4
+.B \-\-root-secret PATH
+Encrypted root secret file. The default is
+.B root-secret.cred
+in the default authority directory described under
+.BR init .
+.TP 4
+.B \-\-control-authority
+Create an admin bundle with permission to manage the mission.
+The admin node can revoke access, change scope epochs, and distribute new scope keys.
+.TP 4
+.B \-\-out PATH
+Write the plaintext bundle to this file with permissions 0600.
+The default is
+.B ./<LABEL>.bundle
+in the current directory.
+.PP
+.B Example
+.PP
+.nf
+asteradm mission issue example \e
+  \-\-node node-1 \e
+  \-\-grant 'member:team/alpha:1:telemetry,messages' \e
+  \-\-grant 'relay:team/bravo:1'
+.fi
 .RE
 .SH SEE ALSO
 .BR asteradm (1),

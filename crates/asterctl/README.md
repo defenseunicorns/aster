@@ -73,14 +73,13 @@ asterctl --help
 | `-j, --json` | Pretty JSON, except remote progress, which uses compact NDJSON records; RPC fields use ProtoJSON |
 | `-t, --token TOKEN` | Plain-text API token, without the `Bearer ` prefix |
 | `--token-file PATH` | Read that same token from a regular file |
-| `--system` | Use `/var/lib/aster` for automatic paths |
+| `--system` | Use `/var/lib/aster` for default token, client ID, and journal paths |
 | `--help` | Show help without connecting or reading a token file |
 
 Global options can precede or follow the command. Omitting it selects `status`.
 The API token defaults to `$XDG_DATA_HOME/aster/keys/api-token`.
-`--token TOKEN` or `--token-file PATH` overrides it; repeated sources and
-combining both options are errors. `--system` uses `/var/lib/aster` for
-automatic token, client ID, and journal paths. Long
+Use `--token TOKEN` (`-t`) or `--token-file PATH` to override it.
+Repeated sources and combining both options are errors. `--help` requires no token. Long
 options with values accept both `--name value` and `--name=value`. Short
 options with values require a separate argument, such as `-p 8181`; `-p=8181`
 is rejected. Flags such as `--json`, `--help`, and `--tombstone` take no value.
@@ -233,7 +232,7 @@ See [asterctl-blob(1)](man/asterctl-blob.1).
 
 On first use, `asterctl` saves a UUID v4 in
 `${XDG_DATA_HOME:-$HOME/.local/share}/aster/asterctl/client-id`.
-Empty or relative XDG_DATA_HOME uses `$HOME/.local/share`.
+If XDG_DATA_HOME is unset, empty, or relative, the CLI uses `$HOME/.local/share`.
 Later runs use the same UUID. The default journal path is
 `${XDG_DATA_HOME:-$HOME/.local/share}/aster/asterctl/<client_id>/<host>_<port>/journal.redb`.
 `publish`, `subscribe`, `unsubscribe`, and `client-status` create a missing

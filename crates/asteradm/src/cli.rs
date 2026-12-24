@@ -7,7 +7,7 @@ pub(crate) struct Cli {
     /// Show the result as JSON.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Use /etc/aster and /var/lib/aster.
+    /// Use /var/lib/aster for default data paths.
     #[arg(long, global = true)]
     pub system: bool,
     #[command(subcommand)]
@@ -81,7 +81,7 @@ pub(crate) enum NodeCommand {
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
-    /// Key/token directory override. Defaults to $XDG_DATA_HOME/aster/keys.
+    /// Directory for keys and the API token. Defaults to $XDG_DATA_HOME/aster/keys.
     #[arg(long, value_name = "PATH")]
     pub state: Option<PathBuf>,
     /// Replace existing node files. This changes the node key and API token.

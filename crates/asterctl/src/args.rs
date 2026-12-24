@@ -49,9 +49,9 @@ OPTIONS:
 Event client defaults:
   A UUID v4 is saved in $XDG_DATA_HOME/aster/asterctl/client-id.
   Journals use $XDG_DATA_HOME/aster/asterctl/<client_id>/<host>_<port>/journal.redb.
-  Empty or relative XDG_DATA_HOME uses $HOME/.local/share.
+  If XDG_DATA_HOME is unset, empty, or relative, use $HOME/.local/share.
   The API token defaults to $XDG_DATA_HOME/aster/keys/api-token.
-  --token or --token-file overrides the automatic token.
+  --token TOKEN (-t) or --token-file PATH overrides the default token file.
   --client-id ID and --journal PATH override these defaults on Event commands.
 ";
 

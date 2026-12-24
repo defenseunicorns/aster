@@ -18,7 +18,7 @@ compatibility matrix format.
 
 ### Added
 
-- Added standard user paths and explicit `--system` paths for configuration, keys, named mission secrets, and client data.
+- Add user-specific default paths and `--system` for configuration, keys, missions, and client data.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
