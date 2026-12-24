@@ -31,6 +31,7 @@ Follow the project's Clean Room policy and source exclusions.
 
 ## Tests and checks
 
+- Run focused tests for changed behavior and affected components instead of the full `mise run check`.
 - Reuse or extend existing tests before adding new ones.
 - Avoid tests that rerun suites and duplicate CI execution.
 

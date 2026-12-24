@@ -51,6 +51,8 @@ Keep each pull request focused on one change. Explain the problem, describe
 your solution, and summarize your testing. Link related issues and address
 review feedback.
 
+- Before marking an MR ready for review, confirm that all required CI checks passed for its latest commit.
+
 ## Versioning and changelog
 
 Follow the [release versioning policy](docs/release/versioning.md). Use
