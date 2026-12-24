@@ -1317,90 +1317,6 @@ pub mod conformance {
             value.validate()?;
             Ok(value)
         }
-
-        fn decode_for_semantic_version(
-            bytes: &[u8],
-            selected_semantic_version: u16,
-        ) -> Result<Self, String> {
-            if !matches!(
-                selected_semantic_version,
-                SEMANTIC_PROTOCOL_VERSION
-                    | crate::MIN_CUSTODY_SEMANTIC_VERSION
-                    | crate::crypto::SEMANTIC_PROTOCOL_V4
-                    | crate::crypto::SEMANTIC_PROTOCOL_V5
-                    | crate::crypto::SEMANTIC_PROTOCOL_V6
-                    | crate::crypto::SEMANTIC_PROTOCOL_V7
-                    | crate::crypto::SEMANTIC_PROTOCOL_V8
-            ) {
-                return Err(format!(
-                    "semantic-v{selected_semantic_version} receiver rejects ASTRENV3"
-                ));
-            }
-            Self::decode(bytes)
-        }
-    }
-
-    /// Feeds raw ASTRENV3 bytes to the selected-version header decoder and
-    /// proves that semantic v1 rejects them while semantic v2-v6 accept them.
-    pub fn verify_semantic_v1_envelope_rejection() -> Result<String, String> {
-        let header = Envelope3Header {
-            object_kind: OBJECT_KIND_BATCH_PROOF,
-            route_selector: [0xa3; 16],
-            route_ciphertext_length: AEAD_TAG_BYTES,
-            content_ciphertext_length: 0,
-        };
-        let bytes = header.encode()?;
-        if Envelope3Header::decode_for_semantic_version(&bytes, SEMANTIC_PROTOCOL_VERSION)?
-            != header
-        {
-            return Err("semantic-v2 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::MIN_CUSTODY_SEMANTIC_VERSION,
-        )? != header
-        {
-            return Err("semantic-v3 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::crypto::SEMANTIC_PROTOCOL_V4,
-        )? != header
-        {
-            return Err("semantic-v4 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::crypto::SEMANTIC_PROTOCOL_V5,
-        )? != header
-        {
-            return Err("semantic-v5 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::crypto::SEMANTIC_PROTOCOL_V6,
-        )? != header
-        {
-            return Err("semantic-v6 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::crypto::SEMANTIC_PROTOCOL_V7,
-        )? != header
-        {
-            return Err("semantic-v7 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(
-            &bytes,
-            crate::crypto::SEMANTIC_PROTOCOL_V8,
-        )? != header
-        {
-            return Err("semantic-v8 ASTRENV3 decoder changed the header".to_owned());
-        }
-        if Envelope3Header::decode_for_semantic_version(&bytes, 1).is_ok() {
-            return Err("semantic-v1 decoder accepted raw ASTRENV3 bytes".to_owned());
-        }
-        Ok("semantic-v1 decoder rejected raw ASTRENV3 bytes".to_owned())
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2703,6 +2619,5 @@ mod tests {
                 .contains("ACCEPT is forbidden")
         );
         assert!(conformance::verify_overhead_claims().is_ok());
-        assert!(conformance::verify_semantic_v1_envelope_rejection().is_ok());
     }
 }

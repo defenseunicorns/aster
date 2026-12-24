@@ -60,8 +60,6 @@ const MAX_SOFTWARE_ERASURE_PATH_BYTES: usize =
     MAX_SOFTWARE_ERASURE_DESCRIPTOR_BYTES - SOFTWARE_ERASURE_DESCRIPTOR_HEADER_BYTES;
 const ERASE_BUFFER_BYTES: usize = 8 * 1024;
 const CLASSICAL_CHANNEL_BINDING_CONTEXT_MAGIC: &[u8; 8] = b"ASTRCB01";
-// The selected contact runtime supports semantic-v9 Blob streaming.
-const SELECTED_CONTACT_SEMANTIC_CEILING: u16 = 9;
 const MISSION_HANDSHAKE_EXCHANGE_LIMIT: usize = 2 * 1024 * 1024;
 /// Exact bytes in a canonical carrier-bound classical mission context.
 pub const CLASSICAL_CHANNEL_BINDING_CONTEXT_BYTES: usize = 8 + 2 + 8 + 32 * 6;
@@ -1813,24 +1811,6 @@ impl MissionSessionInitiator {
         Self::start_with_admission(bundle, HybridPeerAdmission::exact(peer, observed_carrier)?)
     }
 
-    #[cfg(test)]
-    fn start_with_semantic_versions_for_test(
-        bundle: ProvisioningBundle,
-        peer: MissionPeerBinding,
-        observed_carrier: EndpointId,
-        supported_versions: Vec<u16>,
-    ) -> Result<(Self, MissionHandshakeFlight), MissionSessionError> {
-        let admission = HybridPeerAdmission::exact(peer, observed_carrier)?;
-        let (inner, flight) = ReferenceSessionInitiator::start_with_semantic_versions_for_test(
-            bundle,
-            supported_versions,
-        )?;
-        Ok((
-            Self { inner, admission },
-            MissionHandshakeFlight::new(flight),
-        ))
-    }
-
     fn start_discovered(
         bundle: ProvisioningBundle,
         observed_carrier: EndpointId,
@@ -1842,10 +1822,7 @@ impl MissionSessionInitiator {
         bundle: ProvisioningBundle,
         admission: HybridPeerAdmission,
     ) -> Result<(Self, MissionHandshakeFlight), MissionSessionError> {
-        let (inner, flight) = ReferenceSessionInitiator::start_with_semantic_ceiling(
-            bundle,
-            SELECTED_CONTACT_SEMANTIC_CEILING,
-        )?;
+        let (inner, flight) = ReferenceSessionInitiator::start(bundle)?;
         Ok((
             Self { inner, admission },
             MissionHandshakeFlight::new(flight),
@@ -1892,39 +1869,6 @@ pub(crate) async fn initiate_over_iroh_metered(
     peer: MissionPeerBinding,
 ) -> Result<(MissionSession, MissionHandshakeReceipt), MissionSessionError> {
     initiate_over_iroh_metered_with_admission(connection, bundle, Some(peer)).await
-}
-
-/// Test-only authenticated handshake representing an older implementation.
-#[cfg(test)]
-pub(crate) async fn initiate_over_iroh_metered_for_semantic_version(
-    connection: &Connection,
-    bundle: ProvisioningBundle,
-    peer: MissionPeerBinding,
-    semantic_version: u16,
-) -> Result<(MissionSession, MissionHandshakeReceipt), MissionSessionError> {
-    let result = async {
-        let (initiator, first) = MissionSessionInitiator::start_with_semantic_versions_for_test(
-            bundle,
-            peer,
-            connection.remote_id(),
-            vec![semantic_version],
-        )?;
-        let second = connection.request(first.as_bytes()).await?;
-        let (pending, third) = initiator.receive_server(&second)?;
-        let fourth = connection.request(third.as_bytes()).await?;
-        let receipt = MissionHandshakeReceipt::from_flights([
-            first.len(),
-            second.len(),
-            third.len(),
-            fourth.len(),
-        ]);
-        Ok((pending.receive_finished(&fourth)?, receipt))
-    }
-    .await;
-    if result.is_err() {
-        connection.close();
-    }
-    result
 }
 
 /// Runs a discovered-peer initiator handshake and receipts it only on full success.
@@ -1990,10 +1934,7 @@ pub(crate) async fn initiate_over_contact_metered(
 ) -> Result<(HybridMissionSession, MissionHandshakeReceipt), MissionSessionError> {
     let result = async {
         let admission = peer.admit(contact.peer_evidence())?;
-        let (initiator, first) = ReferenceSessionInitiator::start_with_semantic_ceiling(
-            bundle,
-            SELECTED_CONTACT_SEMANTIC_CEILING,
-        )?;
+        let (initiator, first) = ReferenceSessionInitiator::start(bundle)?;
         let second = contact
             .request_with_total_limit(&first, MISSION_HANDSHAKE_EXCHANGE_LIMIT)
             .await?;
@@ -2051,19 +1992,6 @@ impl MissionSessionResponder {
         Self::open_with_admission(bundle, HybridPeerAdmission::exact(peer, observed_carrier)?)
     }
 
-    #[cfg(test)]
-    fn open_with_semantic_ceiling_for_test(
-        bundle: ProvisioningBundle,
-        peer: MissionPeerBinding,
-        observed_carrier: EndpointId,
-        semantic_ceiling: u16,
-    ) -> Result<Self, MissionSessionError> {
-        Ok(Self {
-            inner: ReferenceSessionResponder::open_with_semantic_ceiling(bundle, semantic_ceiling)?,
-            admission: HybridPeerAdmission::exact(peer, observed_carrier)?,
-        })
-    }
-
     fn open_discovered(
         bundle: ProvisioningBundle,
         observed_carrier: EndpointId,
@@ -2076,10 +2004,7 @@ impl MissionSessionResponder {
         admission: HybridPeerAdmission,
     ) -> Result<Self, MissionSessionError> {
         Ok(Self {
-            inner: ReferenceSessionResponder::open_with_semantic_ceiling(
-                bundle,
-                SELECTED_CONTACT_SEMANTIC_CEILING,
-            )?,
+            inner: ReferenceSessionResponder::open(bundle)?,
             admission,
         })
     }
@@ -2290,10 +2215,7 @@ async fn respond_over_contact_inner(
     peer: MissionPeerExpectation,
 ) -> Result<(HybridMissionSession, MissionHandshakeReceipt), MissionSessionError> {
     let admission = peer.admit(contact.peer_evidence())?;
-    let responder = ReferenceSessionResponder::open_with_semantic_ceiling(
-        bundle,
-        SELECTED_CONTACT_SEMANTIC_CEILING,
-    )?;
+    let responder = ReferenceSessionResponder::open(bundle)?;
     let mut first_transition = None;
     let mut first_lengths = None;
     let first_exchange = contact
@@ -3169,8 +3091,6 @@ impl HybridMissionSession {
         direction: crate::frame::EventDirection,
     ) -> Result<Vec<u8>, MissionSessionError> {
         let domain = match semantic_version {
-            crate::event_pages::SEMANTIC_PROTOCOL_V7 => b"ASTER/v7-lane-record/v1\0".as_slice(),
-            crate::event_pages::SEMANTIC_PROTOCOL_V8 => b"ASTER/v8-lane-record/v1\0".as_slice(),
             crate::event_pages::SEMANTIC_PROTOCOL_V9 => b"ASTER/v9-lane-record/v1\0".as_slice(),
             _ => {
                 return Err(MissionSessionError::Authentication(EnvelopeError(
@@ -3635,32 +3555,6 @@ mod tests {
             responder.bundle(),
             binding(initiator),
             initiator.carrier,
-        )?;
-        let (responder_pending, second) = responder_state.receive_client(first.as_bytes())?;
-        let (initiator_pending, third) = initiator_state.receive_server(second.as_bytes())?;
-        let (responder_session, fourth) =
-            responder_pending.receive_client_auth(third.as_bytes())?;
-        let initiator_session = initiator_pending.receive_finished(fourth.as_bytes())?;
-        Ok((initiator_session, responder_session))
-    }
-
-    fn establish_with_semantic_version(
-        initiator: &IssuedNode,
-        responder: &IssuedNode,
-        semantic_version: u16,
-    ) -> Result<(MissionSession, MissionSession), MissionSessionError> {
-        let (initiator_state, first) =
-            MissionSessionInitiator::start_with_semantic_versions_for_test(
-                initiator.bundle(),
-                binding(responder),
-                responder.carrier,
-                vec![semantic_version],
-            )?;
-        let responder_state = MissionSessionResponder::open_with_semantic_ceiling_for_test(
-            responder.bundle(),
-            binding(initiator),
-            initiator.carrier,
-            semantic_version,
         )?;
         let (responder_pending, second) = responder_state.receive_client(first.as_bytes())?;
         let (initiator_pending, third) = initiator_state.receive_server(second.as_bytes())?;
@@ -4254,11 +4148,9 @@ mod tests {
                 .expect("authenticate pong"),
             b"pong"
         );
-        let plaintext_finish = Frame::Finish {
-            direction: EventDirection::ToSessionResponder,
-        }
-        .encode()
-        .expect("encode plaintext mechanics");
+        let plaintext_finish = Frame::ControlFinish
+            .encode()
+            .expect("encode plaintext mechanics");
         if let Ok(response) = connection.request(&plaintext_finish).await {
             assert!(
                 mission.open_application_frame(&response).is_err(),
@@ -4437,44 +4329,40 @@ mod tests {
     }
 
     #[test]
-    fn semantic_v8_lane_records_bind_the_v8_domain_and_reject_v7_substitution() {
+    fn semantic_v9_lane_records_bind_the_v9_domain_and_reject_v7_substitution() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x44; 32]).expect("provisioner");
         let initiator = issue(&mut provisioner);
         let responder = issue(&mut provisioner);
-        let (mut sender, mut receiver) = establish_with_semantic_version(
-            &initiator,
-            &responder,
-            crate::event_pages::SEMANTIC_PROTOCOL_V8,
-        )
-        .expect("establish semantic-v8 session");
+        let (mut sender, mut receiver) =
+            establish(&initiator, &responder).expect("establish semantic-v9 session");
         assert_eq!(
             sender.semantic_version(),
-            crate::event_pages::SEMANTIC_PROTOCOL_V8
+            crate::event_pages::SEMANTIC_PROTOCOL_V9
         );
 
         let offer = crate::event_pages::TransferProfileOfferV1::for_semantic_version(
-            crate::event_pages::SEMANTIC_PROTOCOL_V8,
+            crate::event_pages::SEMANTIC_PROTOCOL_V9,
         )
-        .expect("v8 transfer profiles");
+        .expect("v9 transfer profiles");
         let negotiated = crate::event_pages::negotiate_transfer_profiles(&offer, &offer)
-            .expect("negotiate v8 profiles");
+            .expect("negotiate v9 profiles");
         let digest = crate::event_pages::transfer_profile_digest(&offer, &offer, &negotiated);
         let lane = crate::event_pages::LaneId::Event;
         let profile = crate::event_pages::TransferProfileId::EventPagesV1;
         let direction = EventDirection::ToSessionResponder;
 
-        let v8 = sender
-            .seal_profiled_application_frame(digest, lane, profile, direction, b"v8")
-            .expect("seal v8 lane record");
+        let v9 = sender
+            .seal_profiled_application_frame(digest, lane, profile, direction, b"v9")
+            .expect("seal v9 lane record");
         assert_eq!(
             receiver
-                .open_profiled_application_frame(digest, lane, profile, direction, &v8)
-                .expect("open v8 lane record"),
-            b"v8"
+                .open_profiled_application_frame(digest, lane, profile, direction, &v9)
+                .expect("open v9 lane record"),
+            b"v9"
         );
 
         let mut v7_context = b"ASTER/v7-lane-record/v1\0".to_vec();
-        v7_context.extend_from_slice(&crate::event_pages::SEMANTIC_PROTOCOL_V8.to_be_bytes());
+        v7_context.extend_from_slice(&crate::event_pages::SEMANTIC_PROTOCOL_V9.to_be_bytes());
         v7_context.extend_from_slice(&digest);
         v7_context.extend_from_slice(&(lane as u16).to_be_bytes());
         v7_context.extend_from_slice(&(profile as u16).to_be_bytes());
@@ -4488,7 +4376,7 @@ mod tests {
             receiver
                 .open_profiled_application_frame(digest, lane, profile, direction, &substituted)
                 .is_err(),
-            "semantic-v8 lane record protection must reject the v7 AAD domain"
+            "semantic-v9 lane record protection must reject the v7 AAD domain"
         );
     }
 
@@ -4498,12 +4386,8 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x45; 32]).expect("provisioner");
         let initiator = issue(&mut provisioner);
         let responder = issue(&mut provisioner);
-        let (mut sender, mut receiver) = establish_with_semantic_version(
-            &initiator,
-            &responder,
-            crate::event_pages::SEMANTIC_PROTOCOL_V9,
-        )
-        .expect("establish semantic-v9 session");
+        let (mut sender, mut receiver) =
+            establish(&initiator, &responder).expect("establish semantic-v9 session");
         let offer = crate::event_pages::TransferProfileOfferV1::for_semantic_version(
             crate::event_pages::SEMANTIC_PROTOCOL_V9,
         )
@@ -4672,28 +4556,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn semantic_v7_lane_record_context_stays_byte_identical() {
-        let digest = [0x51; 32];
-        let context = HybridMissionSession::lane_record_context(
-            crate::event_pages::SEMANTIC_PROTOCOL_V7,
-            digest,
-            crate::event_pages::LaneId::Event,
-            crate::event_pages::TransferProfileId::EventPagesV1,
-            EventDirection::ToSessionResponder,
-        )
-        .expect("v7 lane context");
-        let mut expected = b"ASTER/v7-lane-record/v1\0".to_vec();
-        expected.extend_from_slice(&7u16.to_be_bytes());
-        expected.extend_from_slice(&digest);
-        expected.extend_from_slice(&(crate::event_pages::LaneId::Event as u16).to_be_bytes());
-        expected.extend_from_slice(
-            &(crate::event_pages::TransferProfileId::EventPagesV1 as u16).to_be_bytes(),
-        );
-        expected.push(2);
-        assert_eq!(context, expected);
-    }
-
     fn finite_page_fixture(
         sender: &mut MissionSession,
         finite_entries: usize,
@@ -4762,7 +4624,7 @@ mod tests {
             entries,
             remaining: 0,
         })
-        .encode_for_semantic_version(crate::event_pages::SEMANTIC_PROTOCOL_V7)
+        .encode_for_semantic_version(crate::event_pages::SEMANTIC_PROTOCOL_V9)
         .expect("encode valid finite Event page");
         let protected = sender
             .seal_v7_application_frame(
@@ -4808,7 +4670,7 @@ mod tests {
         );
         let frame = Frame::decode_for_semantic_version(
             &plaintext,
-            crate::event_pages::SEMANTIC_PROTOCOL_V7,
+            crate::event_pages::SEMANTIC_PROTOCOL_V9,
         )
         .expect("decode authenticated Event page");
         let Frame::ChangePage(page) = frame else {
