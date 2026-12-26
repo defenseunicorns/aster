@@ -555,7 +555,9 @@ enum ContactAttemptOutcome {
         owner: OutboundAttemptOwner,
     },
     Completed(CarrierContactOperation),
-    AutomaticCarrierReleased,
+    AutomaticCarrierReleased {
+        responder_exchange_completed: bool,
+    },
     OpenFailed(Box<ContactOpenFailure>),
     Cancelled,
 }
@@ -715,8 +717,10 @@ impl ContactPhase {
             }
             Self::Active { work, .. } => EpochEvent::ContactFinished(work.await),
             Self::Leased(release) => {
-                release.wait().await;
-                EpochEvent::ContactFinished(ContactAttemptOutcome::AutomaticCarrierReleased)
+                let responder_exchange_completed = release.wait().await;
+                EpochEvent::ContactFinished(ContactAttemptOutcome::AutomaticCarrierReleased {
+                    responder_exchange_completed,
+                })
             }
         }
     }
@@ -737,8 +741,10 @@ impl ContactPhase {
         match self {
             Self::Active { mut work, .. } => Some((&mut work).await),
             Self::Leased(mut release) => {
-                release.wait().await;
-                Some(ContactAttemptOutcome::AutomaticCarrierReleased)
+                let responder_exchange_completed = release.wait().await;
+                Some(ContactAttemptOutcome::AutomaticCarrierReleased {
+                    responder_exchange_completed,
+                })
             }
             Self::Accepting(_) | Self::AdmittingInbound(_) | Self::Paused(_) => None,
         }
@@ -763,7 +769,7 @@ fn complete_interrupted_contact(
         Some(ContactAttemptOutcome::OpenFailed(failure)) => Some(failure.owner),
         Some(
             ContactAttemptOutcome::Completed(_)
-            | ContactAttemptOutcome::AutomaticCarrierReleased
+            | ContactAttemptOutcome::AutomaticCarrierReleased { .. }
             | ContactAttemptOutcome::Cancelled,
         )
         | None => None,
@@ -2387,6 +2393,21 @@ where
                         }
                         outcome => outcome,
                     };
+                    if matches!(
+                        &outcome,
+                        ContactAttemptOutcome::AutomaticCarrierReleased {
+                            responder_exchange_completed: false,
+                        }
+                    ) && config.role() == FixedRole::Listener
+                        && mode.is_automatic()
+                    {
+                        admission.contact_closed(now);
+                        scan_phase = idle_scan_phase(&admission, now);
+                        let retry_at =
+                            admission.begin_attempt_cooldown(AttemptKind::InboundAccept, now);
+                        contact_phase = ContactPhase::paused_until(retry_at);
+                        continue;
+                    }
                     admission.contact_closed(now);
                     scan_phase = idle_scan_phase(&admission, now);
                     let mut schedule = OutboundSchedule {
@@ -2515,7 +2536,7 @@ fn finish_contact_attempt(
         ContactAttemptOutcome::Opened { .. } => {
             unreachable!("opened contact is handled in the epoch")
         }
-        ContactAttemptOutcome::AutomaticCarrierReleased => {}
+        ContactAttemptOutcome::AutomaticCarrierReleased { .. } => {}
         ContactAttemptOutcome::OpenFailed(failure) => {
             let ContactOpenFailure {
                 candidate,
@@ -2699,13 +2720,21 @@ fn admit_inbound_contact(
     now: Instant,
     mode: &EpochContactMode,
 ) -> InboundContactAdmission {
-    if admission.candidate(locator, now).is_none()
-        || !mode.accepts_inbound(config)
-        || now >= config.epoch_discovery_credentials().expires_at()
-    {
+    if !mode.accepts_inbound(config) || now >= config.epoch_discovery_credentials().expires_at() {
         return InboundContactAdmission::Rejected;
     }
-    if !admission.admit_inbound(locator, now) {
+    let admitted = match (config.role(), mode.is_automatic()) {
+        (FixedRole::Listener, true) => {
+            admission.try_consume_attempt(AttemptKind::InboundAccept, now)
+        }
+        (FixedRole::Listener | FixedRole::Initiator, false) | (FixedRole::Initiator, true) => {
+            if admission.candidate(locator, now).is_none() {
+                return InboundContactAdmission::Rejected;
+            }
+            admission.admit_inbound(locator, now)
+        }
+    };
+    if !admitted {
         return InboundContactAdmission::BackoffUntil(
             admission.attempt_retry_at(AttemptKind::InboundAccept, now),
         );
@@ -3003,6 +3032,75 @@ mod tests {
             panic!("listener must reject an outbound carrier request");
         };
         assert_eq!(error.kind(), DriverErrorKind::Unavailable);
+    }
+
+    #[test]
+    fn automatic_listener_without_candidate_uses_bounded_inbound_attempts() {
+        let config = config_with_ids([0x22; 32], [0x11; 32]);
+        assert_eq!(config.role(), FixedRole::Listener);
+        let now = Instant::now();
+        let locator = crate::CanonicalLocator::new(
+            Address::new([2, 0, 0, 0, 0, 0x76]),
+            AddressType::LeRandom,
+        )
+        .unwrap();
+        let mut admission = DiscoveryAdmission::new();
+        let (backend, _port) = crate::automatic_carrier::automatic_btle_carrier_channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let mode = EpochContactMode::automatic(backend);
+
+        for _ in 0..4 {
+            assert!(matches!(
+                admit_inbound_contact(&config, &mut admission, locator, now, &mode),
+                InboundContactAdmission::Admitted
+            ));
+        }
+        assert!(matches!(
+            admit_inbound_contact(&config, &mut admission, locator, now, &mode),
+            InboundContactAdmission::BackoffUntil(deadline) if deadline > now
+        ));
+    }
+
+    #[test]
+    fn automatic_initiator_without_candidate_rejects_inbound_contact() {
+        let config = config();
+        assert_eq!(config.role(), FixedRole::Initiator);
+        let now = Instant::now();
+        let locator = crate::CanonicalLocator::new(
+            Address::new([2, 0, 0, 0, 0, 0x77]),
+            AddressType::LeRandom,
+        )
+        .unwrap();
+        let mut admission = DiscoveryAdmission::new();
+        let (backend, _port) = crate::automatic_carrier::automatic_btle_carrier_channel(
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::Activating),
+        );
+        let mode = EpochContactMode::automatic(backend);
+
+        assert!(matches!(
+            admit_inbound_contact(&config, &mut admission, locator, now, &mode),
+            InboundContactAdmission::Rejected
+        ));
+    }
+
+    #[test]
+    fn fixed_listener_without_candidate_rejects_inbound_contact() {
+        let config = config_with_ids([0x22; 32], [0x11; 32]);
+        assert_eq!(config.role(), FixedRole::Listener);
+        let now = Instant::now();
+        let locator = crate::CanonicalLocator::new(
+            Address::new([2, 0, 0, 0, 0, 0x78]),
+            AddressType::LeRandom,
+        )
+        .unwrap();
+        let mut admission = DiscoveryAdmission::new();
+        let mode = EpochContactMode::fixed(recording_admission());
+
+        assert!(matches!(
+            admit_inbound_contact(&config, &mut admission, locator, now, &mode),
+            InboundContactAdmission::Rejected
+        ));
     }
 
     #[test]
@@ -6418,9 +6516,10 @@ mod tests {
         bounded(task).await.unwrap().unwrap();
     }
 
-    #[tokio::test]
-    async fn automatic_inbound_delivers_a_carrier_without_linux_mission_admission() {
-        let config = Arc::new(config());
+    #[tokio::test(start_paused = true)]
+    async fn automatic_listener_accepts_without_candidate_and_cools_down_after_pre_auth_close() {
+        let config = Arc::new(config_with_ids([0x22; 32], [0x11; 32]));
+        assert_eq!(config.role(), FixedRole::Listener);
         let locator = crate::CanonicalLocator::new(
             Address::new([2, 0, 0, 0, 0, 0x71]),
             AddressType::LeRandom,
@@ -6453,12 +6552,6 @@ mod tests {
         ));
 
         bounded(discovery.scan_started.notified()).await;
-        bounded(send_automatic_observation(
-            &discovery,
-            config.as_ref(),
-            locator,
-        ))
-        .await;
         let (stream, _peer) = tokio::io::duplex(4096);
         bounded(
             accepted.send(
@@ -6472,6 +6565,29 @@ mod tests {
         let contact = bounded(inbound.recv()).await.unwrap().into_contact();
         assert_eq!(contact.peer_evidence().stable_carrier_id(), None);
         contact.close();
+
+        let (second_stream, _second_peer) = tokio::io::duplex(4096);
+        bounded(
+            accepted.send(
+                SocketOpen::with_observed_mtu(Box::new(second_stream), 128, 96)
+                    .map(|opened| (AcceptedSocket::ready(opened), locator)),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(30) - Duration::from_nanos(1),
+                inbound.recv(),
+            )
+            .await
+            .is_err(),
+            "a second inbound contact must remain blocked until the cooldown expires"
+        );
+
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        let second = bounded(inbound.recv()).await.unwrap().into_contact();
+        second.close();
         cancellation.cancel();
         bounded(task).await.unwrap().unwrap();
     }

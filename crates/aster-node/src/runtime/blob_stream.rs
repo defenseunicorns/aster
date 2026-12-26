@@ -6,7 +6,7 @@ use crate::{
     application::BlobTransferAttemptEndReason,
     event_pages::TransferProfileId,
     frame::{BlobStreamSourceOfferV1, EventDirection},
-    mission::HybridMissionSession,
+    mission::{HybridMissionSession, SharedMissionCodec},
     stream_pipeline::{
         MappedPartition, PipelineError, PipelineLimits, PipelineReport, StreamJobId,
         StreamPartition, run_ordered_channel_pipeline_from,
@@ -17,13 +17,13 @@ use crate::{
         StreamClass, StreamDirection, StreamExtentAction, StreamFrame, StreamOpenV1,
         StreamReceiverState, StreamResultCode, StreamSenderState, blob_pack_wire_len,
         encode_composite_data_prefix, inspect_native_pack_record,
-        profile5_attempt_bounds_for_extents, profile5_attempt_hard_timeout, profile5_receive_limit,
-        split_composite_data_record,
+        profile5_attempt_bounds_for_extents, profile5_receive_limit, split_composite_data_record,
     },
     stream_transport::{
         AttemptOpenRequest, AuthenticatedPeerSupport, AuthenticatedSupportSource,
-        AuthenticatedTransportContext, IrohQuicV1Adapter, StreamAttempt, StreamReceiveAttempt,
-        StreamTransportAdapter, StreamTransportRegistry, TransferRequirements,
+        AuthenticatedTransportContext, IrohQuicV1Adapter, OperationLiveness, StreamAttempt,
+        StreamReceiveAttempt, StreamTransportAdapter, StreamTransportRegistry,
+        TransferRequirements,
     },
 };
 use aster_iroh::Connection;
@@ -50,6 +50,16 @@ tokio::task_local! {
     static TEST_NATIVE_PROFILE5_PREPROMOTION_HOOK: Arc<dyn Fn() + Send + Sync>;
 }
 
+#[derive(Clone, Copy)]
+struct Profile5OperationPolicy {
+    liveness: OperationLiveness,
+    deadline: Instant,
+}
+
+tokio::task_local! {
+    static PROFILE5_OPERATION_POLICY: Profile5OperationPolicy;
+}
+
 pub(super) type NativeProfile5Sink =
     Arc<std::sync::Mutex<(BlobPackWriter, Box<BlobUploadCheckpoint>, u64)>>;
 
@@ -71,12 +81,12 @@ pub(super) fn spawn_native_profile5_checkpoint(
     })
 }
 
-fn native_profile5_checkpoint_batch_bytes() -> u32 {
+fn native_profile5_checkpoint_batch_bytes(adapter: &dyn StreamTransportAdapter) -> u32 {
     #[cfg(test)]
     if let Ok(bytes) = TEST_NATIVE_PROFILE5_CHECKPOINT_BATCH_BYTES.try_with(|bytes| *bytes) {
         return bytes;
     }
-    MAX_STREAM_CHECKPOINT_BATCH_BYTES
+    adapter.checkpoint_batch_bytes()
 }
 
 fn terminal_profile5_promotion_error(error: &StoreError) -> bool {
@@ -428,13 +438,23 @@ async fn await_authenticated_progress<T>(
     context: &'static str,
     future: impl Future<Output = Result<T, crate::stream_transport::StreamTransportError>>,
 ) -> Result<T, BlobNetworkError> {
-    let _contact_deadline = super::enter_authenticated_contact_idle_deadline(PROFILE5_IDLE_TIMEOUT);
-    let value = tokio::time::timeout(PROFILE5_IDLE_TIMEOUT, future)
-        .await
-        .map_err(|_| transport_failure(context, "authenticated progress idle timeout"))?
-        .map_err(|error| {
-            BlobNetworkError::with_source(BlobNetworkStage::Transport, context, error)
-        })?;
+    let policy = PROFILE5_OPERATION_POLICY.try_with(|policy| *policy).ok();
+    let contact_idle = policy.map_or(PROFILE5_IDLE_TIMEOUT, |policy| match policy.liveness {
+        OperationLiveness::CallerIdleTimeout => PROFILE5_IDLE_TIMEOUT,
+        OperationLiveness::AdapterManaged => {
+            policy.deadline.saturating_duration_since(Instant::now())
+        }
+    });
+    let _contact_deadline = super::enter_authenticated_contact_idle_deadline(contact_idle);
+    let value = match policy.map(|policy| policy.liveness) {
+        Some(OperationLiveness::AdapterManaged) => future.await,
+        Some(OperationLiveness::CallerIdleTimeout) | None => {
+            tokio::time::timeout(PROFILE5_IDLE_TIMEOUT, future)
+                .await
+                .map_err(|_| transport_failure(context, "authenticated progress idle timeout"))?
+        }
+    }
+    .map_err(|error| BlobNetworkError::with_source(BlobNetworkStage::Transport, context, error))?;
     super::record_authenticated_contact_progress();
     Ok(value)
 }
@@ -501,6 +521,12 @@ pub(crate) fn production_stream_transport_registry(
     connection: Connection,
 ) -> Result<StreamTransportRegistry, BlobNetworkError> {
     let adapter: Arc<dyn StreamTransportAdapter> = Arc::new(IrohQuicV1Adapter::new(connection));
+    production_stream_transport_registry_for_adapter(adapter)
+}
+
+pub(crate) fn production_stream_transport_registry_for_adapter(
+    adapter: Arc<dyn StreamTransportAdapter>,
+) -> Result<StreamTransportRegistry, BlobNetworkError> {
     let mut registry = StreamTransportRegistry::new();
     registry
         .register(
@@ -611,8 +637,39 @@ impl BlobRecordCodec for PlainBlobRecordCodec {
     }
 }
 
+enum MissionCodecAccess<'a> {
+    Borrowed(&'a mut HybridMissionSession),
+    Shared(SharedMissionCodec),
+}
+
+impl MissionCodecAccess<'_> {
+    fn try_with<T>(
+        &mut self,
+        operation: impl FnOnce(&mut HybridMissionSession) -> Result<T, BlobNetworkError>,
+    ) -> Result<T, BlobNetworkError> {
+        match self {
+            Self::Borrowed(session) => operation(session),
+            Self::Shared(codec) => codec
+                .try_with(operation)
+                .map_err(|_| authentication_failure("access shared mission codec", "terminal"))?,
+        }
+    }
+
+    fn try_with_terminal_on_error<T>(
+        &mut self,
+        operation: impl FnOnce(&mut HybridMissionSession) -> Result<T, BlobNetworkError>,
+    ) -> Result<T, BlobNetworkError> {
+        match self {
+            Self::Borrowed(session) => operation(session),
+            Self::Shared(codec) => codec
+                .try_with_terminal_on_error(operation)
+                .map_err(|_| authentication_failure("access shared mission codec", "terminal"))?,
+        }
+    }
+}
+
 struct MissionBlobRecordCodec<'a> {
-    mission: &'a mut HybridMissionSession,
+    mission: MissionCodecAccess<'a>,
     profile_digest: [u8; 32],
     direction: EventDirection,
     attempt_nonce: [u8; 32],
@@ -644,16 +701,18 @@ impl BlobRecordCodec for MissionBlobRecordCodec<'_> {
             .map_err(|error| {
                 BlobNetworkError::new(BlobNetworkStage::Framing, "encode control frame", error)
             })?;
-        self.mission
-            .seal_v9_blob_application_frame(
-                self.profile_digest,
-                self.direction,
-                self.attempt_nonce,
-                &plaintext,
-            )
-            .map_err(|error| {
-                authentication_failure(format!("seal {frame_name} mission record"), error)
-            })
+        self.mission.try_with(|mission| {
+            mission
+                .seal_v9_blob_application_frame(
+                    self.profile_digest,
+                    self.direction,
+                    self.attempt_nonce,
+                    &plaintext,
+                )
+                .map_err(|error| {
+                    authentication_failure(format!("seal {frame_name} mission record"), error)
+                })
+        })
     }
 
     fn encode_data_parts(
@@ -675,19 +734,20 @@ impl BlobRecordCodec for MissionBlobRecordCodec<'_> {
                     ));
                 }
             };
-        let protected_header = match self.mission.seal_v9_blob_data_header(
-            self.profile_digest,
-            self.direction,
-            self.attempt_nonce,
-            &encoded_header,
-        ) {
+        let protected_header = match self.mission.try_with(|mission| {
+            mission
+                .seal_v9_blob_data_header(
+                    self.profile_digest,
+                    self.direction,
+                    self.attempt_nonce,
+                    &encoded_header,
+                )
+                .map_err(|error| authentication_failure("seal data-header mission record", error))
+        }) {
             Ok(header) => header,
             Err(error) => {
                 body.zeroize();
-                return Err(authentication_failure(
-                    "seal data-header mission record",
-                    error,
-                ));
+                return Err(error);
             }
         };
         let prefix = match encode_composite_data_prefix(&protected_header) {
@@ -713,17 +773,18 @@ impl BlobRecordCodec for MissionBlobRecordCodec<'_> {
                     error,
                 )
             })?;
-            let header = self
-                .mission
-                .open_v9_blob_data_header(
-                    self.profile_digest,
-                    self.direction,
-                    self.attempt_nonce,
-                    protected_header,
-                )
-                .map_err(|error| {
-                    authentication_failure("open data-header mission record", error)
-                })?;
+            let header = self.mission.try_with(|mission| {
+                mission
+                    .open_v9_blob_data_header(
+                        self.profile_digest,
+                        self.direction,
+                        self.attempt_nonce,
+                        protected_header,
+                    )
+                    .map_err(|error| {
+                        authentication_failure("open data-header mission record", error)
+                    })
+            })?;
             inspect_native_pack_record(body).map_err(|error| {
                 BlobNetworkError::new(
                     BlobNetworkStage::Framing,
@@ -742,15 +803,16 @@ impl BlobRecordCodec for MissionBlobRecordCodec<'_> {
                     )
                 });
         }
-        let plaintext = self
-            .mission
-            .open_v9_blob_application_frame(
-                self.profile_digest,
-                self.direction,
-                self.attempt_nonce,
-                bytes,
-            )
-            .map_err(|error| authentication_failure("open mission record", error))?;
+        let plaintext = self.mission.try_with(|mission| {
+            mission
+                .open_v9_blob_application_frame(
+                    self.profile_digest,
+                    self.direction,
+                    self.attempt_nonce,
+                    bytes,
+                )
+                .map_err(|error| authentication_failure("open mission record", error))
+        })?;
         let frame =
             StreamFrame::decode_for_context(9, TransferProfileId::BlobStreamV1 as u16, &plaintext)
                 .map_err(|error| {
@@ -769,7 +831,7 @@ pub(crate) fn fuzz_protect_profile5_data_extent(
 ) -> Result<Vec<u8>, BlobNetworkError> {
     let (mut sender, _receiver, profile_digest) = crate::mission::fuzz_mission_pair();
     MissionBlobRecordCodec {
-        mission: &mut sender,
+        mission: MissionCodecAccess::Borrowed(&mut sender),
         profile_digest,
         direction: EventDirection::ToSessionResponder,
         attempt_nonce: [0x22; 32],
@@ -789,7 +851,7 @@ pub(crate) fn fuzz_open_profile5_data_extent(
 ) -> Result<crate::stream_transfer::StreamDataV1, BlobNetworkError> {
     let (_sender, mut receiver, profile_digest) = crate::mission::fuzz_mission_pair();
     let frame = MissionBlobRecordCodec {
-        mission: &mut receiver,
+        mission: MissionCodecAccess::Borrowed(&mut receiver),
         profile_digest,
         direction: EventDirection::ToSessionResponder,
         attempt_nonce: [0x22; 32],
@@ -1186,16 +1248,34 @@ fn profile5_segment_for_wire_offset(
     ))
 }
 
+fn apply_native_profile5_sender_checkpoint(
+    encoded: &[u8],
+    codec: &mut MissionBlobRecordCodec<'_>,
+    state: &mut StreamSenderState,
+    store: &Store,
+    policy: &ControlPolicySnapshot,
+    source: &CanonicalBlobSendSource,
+) -> Result<(), BlobNetworkError> {
+    let StreamFrame::Checkpoint(checkpoint) = codec.decode(encoded)? else {
+        return Err("native Profile-5 credit wait received another frame".into());
+    };
+    state
+        .checkpoint(checkpoint)
+        .map_err(|error| failure("advance native Profile-5 checkpoint", error))?;
+    require_canonical_send_source(store, policy, source)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_native_profile5_pack(
     adapter: &dyn StreamTransportAdapter,
     store: Arc<Store>,
     policy: &ControlPolicySnapshot,
     source: &CanonicalBlobSendSource,
-    session: &mut HybridMissionSession,
+    mut session: MissionCodecAccess<'_>,
     profile_digest: [u8; 32],
     direction: EventDirection,
     attempt_nonce: [u8; 32],
+    deadline: Instant,
 ) -> Result<BlobNetworkReport, BlobNetworkError> {
     let open_value = source.publication.publication().open();
     let expected_wire = blob_pack_wire_len(open_value.total_len())
@@ -1229,7 +1309,7 @@ async fn send_native_profile5_pack(
     let attempt = await_authenticated_progress(
         "open native Profile-5 transport attempt",
         adapter.open_attempt(AttemptOpenRequest {
-            deadline: Instant::now() + profile5_attempt_hard_timeout(source.wire_len),
+            deadline,
             max_data_bytes,
             max_control_bytes,
         }),
@@ -1237,85 +1317,95 @@ async fn send_native_profile5_pack(
     .await?;
     let mut cancellation = SenderDataCancellation::new(Arc::clone(&attempt));
     let finite_custody = if open_value.ttl_ms().is_some() {
-        let exact_len = u64::try_from(source.stored.sealed.len())
-            .map_err(|_| "finite native Profile-5 source length overflows")?;
-        let charge = super::custody_finalization_charge_ms(exact_len)
-            .map_err(|error| lifecycle_failure("bound native Profile-5 custody age", error))?;
-        let context = session
-            .mint_blob_custody_send_context_v2(direction, 1, attempt_nonce, charge)
-            .map_err(|error| {
-                authentication_failure("authorize native Profile-5 custody record", error)
-            })?;
-        let sample = super::contact_custody_sample()
-            .map_err(|error| lifecycle_failure("sample native Profile-5 custody clock", error))?
-            .ok_or_else(|| {
-                lifecycle_failure("sample native Profile-5 custody clock", "clock unavailable")
-            })?;
-        let current = store
-            .blob_source_projection(source.stored.transfer_id)
-            .map_err(|error| lifecycle_failure("refresh finite native Profile-5 source", error))?
-            .ok_or_else(|| {
-                lifecycle_failure(
-                    "refresh finite native Profile-5 source",
-                    "publication is no longer visible",
+        session.try_with_terminal_on_error(|session| {
+            let exact_len = u64::try_from(source.stored.sealed.len())
+                .map_err(|_| "finite native Profile-5 source length overflows")?;
+            let charge = super::custody_finalization_charge_ms(exact_len)
+                .map_err(|error| lifecycle_failure("bound native Profile-5 custody age", error))?;
+            let context = session
+                .mint_blob_custody_send_context_v2(direction, 1, attempt_nonce, charge)
+                .map_err(|error| {
+                    authentication_failure("authorize native Profile-5 custody record", error)
+                })?;
+            let sample = super::contact_custody_sample()
+                .map_err(|error| lifecycle_failure("sample native Profile-5 custody clock", error))?
+                .ok_or_else(|| {
+                    lifecycle_failure("sample native Profile-5 custody clock", "clock unavailable")
+                })?;
+            let current = store
+                .blob_source_projection(source.stored.transfer_id)
+                .map_err(|error| {
+                    lifecycle_failure("refresh finite native Profile-5 source", error)
+                })?
+                .ok_or_else(|| {
+                    lifecycle_failure(
+                        "refresh finite native Profile-5 source",
+                        "publication is no longer visible",
+                    )
+                })?;
+            let pack = store
+                .open_profile5_pack_transfer_read(source.stored.variant_id)
+                .map_err(|error| durability_failure("open finite native Profile-5 pack", error))?;
+            let authorization = store
+                .authorize_finite_profile5_pack_send_v2_with_policy(
+                    policy,
+                    &source.stored,
+                    &current.source,
+                    current.retention,
+                    &source.publication,
+                    &pack,
+                    context,
+                    sample,
                 )
+                .map_err(|error| {
+                    lifecycle_failure("authorize finite native Profile-5 source", error)
+                })?
+                .ok_or_else(|| {
+                    lifecycle_failure("authorize finite native Profile-5 source", "source expired")
+                })?;
+            let (claim, prepared) = authorization.into_profile5_claim().map_err(|error| {
+                authentication_failure("construct native Profile-5 custody claim", error)
             })?;
-        let pack = store
-            .open_profile5_pack_transfer_read(source.stored.variant_id)
-            .map_err(|error| durability_failure("open finite native Profile-5 pack", error))?;
-        let authorization = store
-            .authorize_finite_profile5_pack_send_v2_with_policy(
-                policy,
-                &source.stored,
-                &current.source,
-                current.retention,
-                &source.publication,
-                &pack,
-                context,
-                sample,
-            )
-            .map_err(|error| lifecycle_failure("authorize finite native Profile-5 source", error))?
-            .ok_or_else(|| {
-                lifecycle_failure("authorize finite native Profile-5 source", "source expired")
+            let custody_digest = claim.digest();
+            let custody_frame = session
+                .seal_blob_custody_frame_v2(profile_digest, direction, attempt_nonce, &claim)
+                .map_err(|error| {
+                    authentication_failure("seal native Profile-5 custody claim", error)
+                })?;
+            #[cfg(test)]
+            super::apply_test_blob_finalization_delay().map_err(|error| {
+                lifecycle_failure("delay native Profile-5 custody finalization", error)
             })?;
-        let (claim, prepared) = authorization.into_profile5_claim().map_err(|error| {
-            authentication_failure("construct native Profile-5 custody claim", error)
-        })?;
-        let custody_digest = claim.digest();
-        let custody_frame = session
-            .seal_blob_custody_frame_v2(profile_digest, direction, attempt_nonce, &claim)
-            .map_err(|error| {
-                authentication_failure("seal native Profile-5 custody claim", error)
-            })?;
-        #[cfg(test)]
-        super::apply_test_blob_finalization_delay().map_err(|error| {
-            lifecycle_failure("delay native Profile-5 custody finalization", error)
-        })?;
-        let final_sample = super::contact_custody_sample()
-            .map_err(|error| lifecycle_failure("finalize native Profile-5 custody clock", error))?
-            .ok_or_else(|| {
-                lifecycle_failure(
-                    "finalize native Profile-5 custody clock",
-                    "clock unavailable",
+            let final_sample = super::contact_custody_sample()
+                .map_err(|error| {
+                    lifecycle_failure("finalize native Profile-5 custody clock", error)
+                })?
+                .ok_or_else(|| {
+                    lifecycle_failure(
+                        "finalize native Profile-5 custody clock",
+                        "clock unavailable",
+                    )
+                })?;
+            if !store
+                .finalize_finite_profile5_pack_send_with_policy(
+                    policy,
+                    prepared,
+                    &source.stored,
+                    &source.publication,
+                    &pack,
+                    final_sample,
                 )
-            })?;
-        if !store
-            .finalize_finite_profile5_pack_send_with_policy(
-                policy,
-                prepared,
-                &source.stored,
-                &source.publication,
-                &pack,
-                final_sample,
-            )
-            .map_err(|error| lifecycle_failure("finalize finite native Profile-5 source", error))?
-        {
-            return Err(lifecycle_failure(
-                "finalize finite native Profile-5 source",
-                "source expired or changed before custody emission",
-            ));
-        }
-        Some((custody_frame, custody_digest))
+                .map_err(|error| {
+                    lifecycle_failure("finalize finite native Profile-5 source", error)
+                })?
+            {
+                return Err(lifecycle_failure(
+                    "finalize finite native Profile-5 source",
+                    "source expired or changed before custody emission",
+                ));
+            }
+            Ok(Some((custody_frame, custody_digest)))
+        })?
     } else {
         None
     };
@@ -1323,10 +1413,11 @@ async fn send_native_profile5_pack(
         EventDirection::ToSessionInitiator => StreamDirection::ToSessionInitiator,
         EventDirection::ToSessionResponder => StreamDirection::ToSessionResponder,
     };
+    let session_transcript = session.try_with(|session| Ok(session.session_id()))?;
     let transfer_open = StreamOpenV1 {
         class: StreamClass::Blob,
         direction: stream_direction,
-        session_transcript: session.session_id(),
+        session_transcript,
         exchange_id: 1,
         transfer_id: *source.stored.transfer_id.as_bytes(),
         source_transfer_id: *source.stored.transfer_id.as_bytes(),
@@ -1390,6 +1481,11 @@ async fn send_native_profile5_pack(
     let requires_final_checkpoint = canonical_sender_requires_final_checkpoint(accepted)?;
     let mut checkpoints = 0_u64;
     if requires_final_checkpoint {
+        let receive_while_sending =
+            adapter.operation_liveness() == OperationLiveness::AdapterManaged;
+        // Keep this receive future across DATA sends. Dropping it after it has
+        // dequeued a CONTROL frame could discard a durable checkpoint.
+        let mut pending_checkpoint = receive_while_sending.then(|| attempt.receive_control());
         let mut reader = store
             .open_profile5_pack_transfer_read_at_segment(source.stored.variant_id, first_segment)
             .map_err(|error| durability_failure("open native Profile-5 transfer lease", error))?;
@@ -1414,32 +1510,67 @@ async fn send_native_profile5_pack(
                 {
                     StreamExtentAction::Send(data) => {
                         let (prefix, body) = codec.encode_data_parts(data)?;
-                        await_authenticated_progress(
+                        let send = await_authenticated_progress(
                             "send native Profile-5 data",
                             attempt.send_data_parts(&prefix, &body),
-                        )
-                        .await?;
+                        );
+                        tokio::pin!(send);
+                        if receive_while_sending {
+                            loop {
+                                let receive = pending_checkpoint
+                                    .get_or_insert_with(|| attempt.receive_control());
+                                tokio::select! {
+                                    result = &mut send => {
+                                        result?;
+                                        break;
+                                    }
+                                    result = receive.as_mut() => {
+                                        let encoded = result
+                                            .map_err(|error| transport_failure(
+                                                "receive native Profile-5 checkpoint",
+                                                error,
+                                            ))?
+                                            .ok_or("control stream closed before native Profile-5 checkpoint")?;
+                                        pending_checkpoint = None;
+                                        apply_native_profile5_sender_checkpoint(
+                                            &encoded,
+                                            &mut codec,
+                                            &mut state,
+                                            &store,
+                                            policy,
+                                            source,
+                                        )?;
+                                        checkpoints = checkpoints.saturating_add(1);
+                                        super::record_authenticated_contact_progress();
+                                    }
+                                }
+                            }
+                        } else {
+                            send.await?;
+                        }
                         break;
                     }
                     StreamExtentAction::Retry {
                         reason: crate::stream_transfer::StreamRetry::CreditBlocked,
                         bytes,
                     } => {
+                        let receive = pending_checkpoint
+                            .take()
+                            .unwrap_or_else(|| attempt.receive_control());
                         let checkpoint = await_authenticated_progress(
                             "receive native Profile-5 checkpoint",
-                            attempt.receive_control(),
+                            receive,
                         )
                         .await?
                         .ok_or("control stream closed before native Profile-5 checkpoint")?;
-                        let StreamFrame::Checkpoint(checkpoint) = codec.decode(&checkpoint)? else {
-                            return Err(
-                                "native Profile-5 credit wait received another frame".into()
-                            );
-                        };
-                        state.checkpoint(checkpoint).map_err(|error| {
-                            failure("advance native Profile-5 checkpoint", error)
-                        })?;
-                        require_canonical_send_source(&store, policy, source)?;
+                        apply_native_profile5_sender_checkpoint(
+                            &checkpoint,
+                            &mut codec,
+                            &mut state,
+                            &store,
+                            policy,
+                            source,
+                        )?;
                         checkpoints = checkpoints.saturating_add(1);
                         pending = bytes;
                     }
@@ -1449,20 +1580,24 @@ async fn send_native_profile5_pack(
                 }
             }
         }
-        let checkpoint = await_authenticated_progress(
-            "receive final native Profile-5 checkpoint",
-            attempt.receive_control(),
-        )
-        .await?
-        .ok_or("control stream closed before final native Profile-5 checkpoint")?;
-        let StreamFrame::Checkpoint(checkpoint) = codec.decode(&checkpoint)? else {
-            return Err("final native Profile-5 control frame was not CHECKPOINT".into());
-        };
-        state
-            .checkpoint(checkpoint)
-            .map_err(|error| failure("advance final native Profile-5 checkpoint", error))?;
-        require_canonical_send_source(&store, policy, source)?;
-        checkpoints = checkpoints.saturating_add(1);
+        if !state.fully_durable() {
+            let receive = pending_checkpoint
+                .take()
+                .unwrap_or_else(|| attempt.receive_control());
+            let checkpoint =
+                await_authenticated_progress("receive final native Profile-5 checkpoint", receive)
+                    .await?
+                    .ok_or("control stream closed before final native Profile-5 checkpoint")?;
+            apply_native_profile5_sender_checkpoint(
+                &checkpoint,
+                &mut codec,
+                &mut state,
+                &store,
+                policy,
+                source,
+            )?;
+            checkpoints = checkpoints.saturating_add(1);
+        }
     }
     require_canonical_send_source(&store, policy, source)?;
     let StreamAction::Send(finish) = state
@@ -1981,6 +2116,7 @@ async fn settle_existing_native_profile5_pack(
 #[allow(clippy::too_many_arguments)]
 async fn receive_native_profile5_pack(
     attempt: Arc<dyn StreamReceiveAttempt>,
+    adapter: &dyn StreamTransportAdapter,
     mut codec: MissionBlobRecordCodec<'_>,
     store: Arc<Store>,
     policy: &ControlPolicySnapshot,
@@ -2222,7 +2358,7 @@ async fn receive_native_profile5_pack(
     let opener = verifier
         .blob_stream_segment_opener(&physical_open)
         .map_err(|error| authentication_failure("open native Profile-5 segments", error))?;
-    let checkpoint_batch_bytes = native_profile5_checkpoint_batch_bytes();
+    let checkpoint_batch_bytes = native_profile5_checkpoint_batch_bytes(adapter);
     let mut current_limit = profile5_receive_limit(wire_len, resumed_from, checkpoint_batch_bytes);
     let mut state = StreamReceiverState::new(
         &transfer_open,
@@ -2674,18 +2810,78 @@ pub(crate) async fn send_canonical_blob_profile5(
     direction: EventDirection,
     attempt_nonce: [u8; 32],
 ) -> Result<BlobNetworkReport, BlobNetworkError> {
-    require_canonical_send_source(&store, policy, source)?;
-    Box::pin(send_native_profile5_pack(
+    send_canonical_blob_profile5_with_codec(
         adapter,
         store,
         policy,
         source,
-        session,
+        MissionCodecAccess::Borrowed(session),
         profile_digest,
         direction,
         attempt_nonce,
-    ))
+    )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_canonical_blob_profile5_shared(
+    adapter: &dyn StreamTransportAdapter,
+    store: Arc<Store>,
+    policy: &ControlPolicySnapshot,
+    source: &CanonicalBlobSendSource,
+    session: SharedMissionCodec,
+    profile_digest: [u8; 32],
+    direction: EventDirection,
+    attempt_nonce: [u8; 32],
+) -> Result<BlobNetworkReport, BlobNetworkError> {
+    send_canonical_blob_profile5_with_codec(
+        adapter,
+        store,
+        policy,
+        source,
+        MissionCodecAccess::Shared(session),
+        profile_digest,
+        direction,
+        attempt_nonce,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_canonical_blob_profile5_with_codec(
+    adapter: &dyn StreamTransportAdapter,
+    store: Arc<Store>,
+    policy: &ControlPolicySnapshot,
+    source: &CanonicalBlobSendSource,
+    session: MissionCodecAccess<'_>,
+    profile_digest: [u8; 32],
+    direction: EventDirection,
+    attempt_nonce: [u8; 32],
+) -> Result<BlobNetworkReport, BlobNetworkError> {
+    require_canonical_send_source(&store, policy, source)?;
+    let timeout = adapter
+        .attempt_hard_timeout(source.wire_len, source.stored.sealed.len())
+        .map_err(|error| transport_failure("bound native Profile-5 attempt", error))?;
+    let deadline = Instant::now() + timeout;
+    PROFILE5_OPERATION_POLICY
+        .scope(
+            Profile5OperationPolicy {
+                liveness: adapter.operation_liveness(),
+                deadline,
+            },
+            Box::pin(send_native_profile5_pack(
+                adapter,
+                store,
+                policy,
+                source,
+                session,
+                profile_digest,
+                direction,
+                attempt_nonce,
+                deadline,
+            )),
+        )
+        .await
 }
 /// Receives one canonical profile-5 publication and promotes it exclusively
 /// through the ordinary pending-source/depot/application authorities.
@@ -2701,11 +2897,104 @@ pub(crate) async fn receive_canonical_blob_profile5(
     expected_nonce: [u8; 32],
     offer: &BlobStreamSourceOfferV1,
 ) -> Result<BlobNetworkReport, BlobNetworkError> {
+    receive_canonical_blob_profile5_with_codec(
+        adapter,
+        store,
+        policy,
+        verifier,
+        MissionCodecAccess::Borrowed(mission),
+        profile_digest,
+        direction,
+        expected_nonce,
+        offer,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn receive_canonical_blob_profile5_shared(
+    adapter: &dyn StreamTransportAdapter,
+    store: Arc<Store>,
+    policy: &ControlPolicySnapshot,
+    verifier: &mut ReferenceEnvelopeSealer,
+    mission: SharedMissionCodec,
+    profile_digest: [u8; 32],
+    direction: EventDirection,
+    expected_nonce: [u8; 32],
+    offer: &BlobStreamSourceOfferV1,
+) -> Result<BlobNetworkReport, BlobNetworkError> {
+    receive_canonical_blob_profile5_with_codec(
+        adapter,
+        store,
+        policy,
+        verifier,
+        MissionCodecAccess::Shared(mission),
+        profile_digest,
+        direction,
+        expected_nonce,
+        offer,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_canonical_blob_profile5_with_codec(
+    adapter: &dyn StreamTransportAdapter,
+    store: Arc<Store>,
+    policy: &ControlPolicySnapshot,
+    verifier: &mut ReferenceEnvelopeSealer,
+    mission: MissionCodecAccess<'_>,
+    profile_digest: [u8; 32],
+    direction: EventDirection,
+    expected_nonce: [u8; 32],
+    offer: &BlobStreamSourceOfferV1,
+) -> Result<BlobNetworkReport, BlobNetworkError> {
+    let profile_ceiling = blob_pack_wire_len(aster_mesh::MAX_BLOB_STREAM_BYTES)
+        .map_err(|error| failure("calculate native Profile-5 receive ceiling", error))?;
+    let timeout = adapter
+        .attempt_hard_timeout(profile_ceiling, offer.source_len as usize)
+        .map_err(|error| transport_failure("bound native Profile-5 receive attempt", error))?;
+    let deadline = Instant::now() + timeout;
+    PROFILE5_OPERATION_POLICY
+        .scope(
+            Profile5OperationPolicy {
+                liveness: adapter.operation_liveness(),
+                deadline,
+            },
+            receive_canonical_blob_profile5_inner(
+                adapter,
+                store,
+                policy,
+                verifier,
+                mission,
+                profile_digest,
+                direction,
+                expected_nonce,
+                offer,
+                profile_ceiling,
+                deadline,
+            ),
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn receive_canonical_blob_profile5_inner(
+    adapter: &dyn StreamTransportAdapter,
+    store: Arc<Store>,
+    policy: &ControlPolicySnapshot,
+    verifier: &mut ReferenceEnvelopeSealer,
+    mission: MissionCodecAccess<'_>,
+    profile_digest: [u8; 32],
+    direction: EventDirection,
+    expected_nonce: [u8; 32],
+    offer: &BlobStreamSourceOfferV1,
+    profile_ceiling: u64,
+    deadline: Instant,
+) -> Result<BlobNetworkReport, BlobNetworkError> {
     // PLAN intentionally discloses no content size. Bound the attempt by the
     // maximum native pack until the authenticated ASTRBO02 open supplies the
     // exact plaintext and wire lengths.
-    let profile_ceiling = blob_pack_wire_len(aster_mesh::MAX_BLOB_STREAM_BYTES)
-        .map_err(|error| failure("calculate native Profile-5 receive ceiling", error))?;
     let max_segments = usize::try_from(
         aster_mesh::MAX_BLOB_STREAM_BYTES.div_ceil(aster_mesh::BLOB_STREAM_SEGMENT_BYTES as u64),
     )
@@ -2727,7 +3016,7 @@ pub(crate) async fn receive_canonical_blob_profile5(
     let attempt = await_authenticated_progress(
         "accept native Profile-5 transport attempt",
         adapter.accept_attempt(AttemptOpenRequest {
-            deadline: Instant::now() + profile5_attempt_hard_timeout(profile_ceiling),
+            deadline,
             max_data_bytes,
             max_control_bytes,
         }),
@@ -2746,14 +3035,13 @@ pub(crate) async fn receive_canonical_blob_profile5(
         )
         .await?
         .ok_or("data stream closed before native Profile-5 custody authority")?;
-        Some(
-            codec
-                .mission
+        Some(codec.mission.try_with(|mission| {
+            mission
                 .open_blob_custody_frame_v2(profile_digest, direction, expected_nonce, &frame)
                 .map_err(|error| {
                     authentication_failure("open native Profile-5 custody authority", error)
-                })?,
-        )
+                })
+        })?)
     } else {
         None
     };
@@ -2779,9 +3067,10 @@ pub(crate) async fn receive_canonical_blob_profile5(
         EventDirection::ToSessionInitiator => StreamDirection::ToSessionInitiator,
         EventDirection::ToSessionResponder => StreamDirection::ToSessionResponder,
     };
+    let session_id = codec.mission.try_with(|mission| Ok(mission.session_id()))?;
     if open.class != StreamClass::Blob
         || open.direction != expected_direction
-        || open.session_transcript != codec.mission.session_id()
+        || open.session_transcript != session_id
         || open.exchange_id != 1
         || open.transfer_id != offer.transfer_id
         || open.source_transfer_id != offer.transfer_id
@@ -2813,6 +3102,7 @@ pub(crate) async fn receive_canonical_blob_profile5(
     let observation_store = Arc::clone(&store);
     let result = Box::pin(receive_native_profile5_pack(
         attempt,
+        adapter,
         codec,
         store,
         policy,
@@ -3556,6 +3846,95 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("idle timeout"));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn adapter_managed_progress_removes_only_the_two_minute_wrapper() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5 * 60);
+        let policy = Profile5OperationPolicy {
+            liveness: OperationLiveness::AdapterManaged,
+            deadline,
+        };
+        let result = super::super::with_authenticated_contact_progress_deadline(async {
+            PROFILE5_OPERATION_POLICY
+                .scope(policy, async {
+                    await_authenticated_progress("adapter operation", async {
+                        tokio::time::sleep(std::time::Duration::from_secs(3 * 60)).await;
+                        Ok::<_, StreamTransportError>(())
+                    })
+                    .await
+                })
+                .await
+        })
+        .await;
+        assert!(matches!(result, Ok(Ok(()))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_checkpoint_uses_adapter_managed_attempt_deadline() {
+        let mut retained: AdapterFuture<'static, Option<Vec<u8>>> = Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_secs(3 * 60)).await;
+            Ok(Some(vec![0x5a]))
+        });
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        assert!(retained.as_mut().poll(&mut context).is_pending());
+
+        let policy = Profile5OperationPolicy {
+            liveness: OperationLiveness::AdapterManaged,
+            deadline: Instant::now() + std::time::Duration::from_secs(5 * 60),
+        };
+        let result = super::super::with_authenticated_contact_progress_deadline(async {
+            PROFILE5_OPERATION_POLICY
+                .scope(policy, async {
+                    await_authenticated_progress("receive retained checkpoint", retained).await
+                })
+                .await
+        })
+        .await;
+
+        assert_eq!(result, Ok(Ok(Some(vec![0x5a]))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adapter_managed_progress_keeps_hard_guard_and_restores_outer_idle() {
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let policy = Profile5OperationPolicy {
+            liveness: OperationLiveness::AdapterManaged,
+            deadline,
+        };
+        let hard_guard = super::super::with_authenticated_contact_progress_deadline(async {
+            PROFILE5_OPERATION_POLICY
+                .scope(policy, async {
+                    await_authenticated_progress("bounded adapter operation", async {
+                        std::future::pending::<Result<(), StreamTransportError>>().await
+                    })
+                    .await
+                })
+                .await
+        })
+        .await;
+        assert!(hard_guard.is_err());
+
+        let restore_policy = Profile5OperationPolicy {
+            liveness: OperationLiveness::AdapterManaged,
+            deadline: Instant::now() + std::time::Duration::from_secs(5 * 60),
+        };
+        let restored = super::super::with_authenticated_contact_progress_deadline(async {
+            PROFILE5_OPERATION_POLICY
+                .scope(restore_policy, async {
+                    await_authenticated_progress("complete adapter operation", async {
+                        Ok::<_, StreamTransportError>(())
+                    })
+                    .await
+                })
+                .await?;
+            tokio::time::sleep(super::super::CONTACT_DEADLINE + std::time::Duration::from_secs(1))
+                .await;
+            Ok::<_, BlobNetworkError>(())
+        })
+        .await;
+        assert!(restored.is_err());
+    }
+
     pub(crate) fn mission_pair_from_bundles(
         initiator_bytes: &[u8],
         responder_bytes: &[u8],
@@ -3676,7 +4055,7 @@ pub(crate) mod tests {
             encode_composite_data_prefix(&protected_header).expect("encode test composite prefix");
         encoded.extend_from_slice(&body);
         MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce,
@@ -3783,7 +4162,7 @@ pub(crate) mod tests {
             source_digest,
         };
         let mut send_codec = MissionBlobRecordCodec {
-            mission: &mut sender,
+            mission: MissionCodecAccess::Borrowed(&mut sender),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce,
@@ -3857,7 +4236,7 @@ pub(crate) mod tests {
         assert!(prefix.len() + body.len() + 4 <= aster_iroh::DEFAULT_MAX_EXCHANGE_BYTES + 4);
 
         let mut receive_codec = MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce,
@@ -3899,7 +4278,7 @@ pub(crate) mod tests {
             bytes: body.clone(),
         });
         let mut sender_codec = MissionBlobRecordCodec {
-            mission: &mut sender,
+            mission: MissionCodecAccess::Borrowed(&mut sender),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
@@ -3913,12 +4292,62 @@ pub(crate) mod tests {
         );
 
         let mut receiver_codec = MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
         };
         assert_eq!(receiver_codec.decode(&encoded).unwrap(), frame);
+    }
+
+    #[test]
+    fn shared_codec_keeps_blob_valid_across_more_than_one_event_replay_window() {
+        let (sender, receiver, profile_digest) = mission_pair();
+        let sender = SharedMissionCodec::new(sender.into_hybrid());
+        let receiver = SharedMissionCodec::new(receiver.into_hybrid());
+        receiver
+            .try_with(|mission| mission.activate_interleaved_blob_replay())
+            .unwrap()
+            .unwrap();
+        let nonce = [0xd8; 32];
+        let frame = StreamFrame::Data(crate::stream_transfer::StreamDataV1 {
+            transfer_id: [0xd9; 32],
+            attempt_nonce: nonce,
+            sequence: 0,
+            offset: 0,
+            bytes: native_profile5_test_record(32),
+        });
+        let encoded = MissionBlobRecordCodec {
+            mission: MissionCodecAccess::Shared(sender.clone()),
+            profile_digest,
+            direction: EventDirection::ToSessionResponder,
+            attempt_nonce: nonce,
+        }
+        .encode(frame.clone())
+        .unwrap();
+
+        for index in 0u16..129 {
+            let plaintext = index.to_be_bytes();
+            let protected = sender
+                .try_with(|mission| mission.seal_application_frame(&plaintext))
+                .unwrap()
+                .unwrap();
+            let opened = receiver
+                .try_with(|mission| mission.open_application_frame(&protected))
+                .unwrap()
+                .unwrap();
+            assert_eq!(opened, plaintext);
+        }
+
+        let decoded = MissionBlobRecordCodec {
+            mission: MissionCodecAccess::Shared(receiver),
+            profile_digest,
+            direction: EventDirection::ToSessionResponder,
+            attempt_nonce: nonce,
+        }
+        .decode(&encoded)
+        .unwrap();
+        assert_eq!(decoded, frame);
     }
 
     #[cfg(feature = "fuzzing")]
@@ -3988,7 +4417,7 @@ pub(crate) mod tests {
             bytes: native_profile5_test_record(32),
         });
         let encoded = MissionBlobRecordCodec {
-            mission: &mut sender,
+            mission: MissionCodecAccess::Borrowed(&mut sender),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
@@ -3996,7 +4425,7 @@ pub(crate) mod tests {
         .encode(frame)
         .unwrap();
         let error = MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionInitiator,
             attempt_nonce: nonce,
@@ -4032,7 +4461,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         let mut receiver_codec = MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
@@ -4048,13 +4477,13 @@ pub(crate) mod tests {
         let (mut sender, mut receiver, profile_digest) = mission_pair();
         let nonce = [0xd1; 32];
         let mut sender_codec = MissionBlobRecordCodec {
-            mission: &mut sender,
+            mission: MissionCodecAccess::Borrowed(&mut sender),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
         };
         let mut receiver_codec = MissionBlobRecordCodec {
-            mission: &mut receiver,
+            mission: MissionCodecAccess::Borrowed(&mut receiver),
             profile_digest,
             direction: EventDirection::ToSessionResponder,
             attempt_nonce: nonce,
@@ -4243,6 +4672,7 @@ pub(crate) mod tests {
     pub(crate) struct MemoryTransportAdapter {
         sender: Arc<MemorySenderAttempt>,
         receiver: Arc<MemoryReceiverAttempt>,
+        checkpoint_batch_bytes: u32,
     }
 
     pub(crate) struct PendingDataSendControl {
@@ -4281,7 +4711,14 @@ pub(crate) mod tests {
                     fail_after_receives,
                     receives: std::sync::atomic::AtomicUsize::new(0),
                 }),
+                checkpoint_batch_bytes: MAX_STREAM_CHECKPOINT_BATCH_BYTES,
             }
+        }
+
+        fn with_checkpoint_batch_bytes(checkpoint_batch_bytes: u32) -> Self {
+            let mut adapter = Self::new();
+            adapter.checkpoint_batch_bytes = checkpoint_batch_bytes;
+            adapter
         }
 
         pub(crate) fn with_pending_data_send() -> (Self, PendingDataSendControl) {
@@ -4306,6 +4743,7 @@ pub(crate) mod tests {
                         fail_after_receives: None,
                         receives: std::sync::atomic::AtomicUsize::new(0),
                     }),
+                    checkpoint_batch_bytes: MAX_STREAM_CHECKPOINT_BATCH_BYTES,
                 },
                 control,
             )
@@ -4340,6 +4778,10 @@ pub(crate) mod tests {
             CandidateHealth::Healthy
         }
 
+        fn checkpoint_batch_bytes(&self) -> u32 {
+            self.checkpoint_batch_bytes
+        }
+
         fn open_attempt<'a>(
             &'a self,
             _request: AttemptOpenRequest,
@@ -4355,6 +4797,16 @@ pub(crate) mod tests {
             let receiver = Arc::clone(&self.receiver);
             Box::pin(async move { Ok(receiver as Arc<dyn StreamReceiveAttempt>) })
         }
+    }
+
+    #[test]
+    fn receiver_checkpoint_batch_uses_adapter_preference() {
+        let adapter = MemoryTransportAdapter::with_checkpoint_batch_bytes(1024 * 1024);
+
+        assert_eq!(
+            native_profile5_checkpoint_batch_bytes(&adapter),
+            1024 * 1024
+        );
     }
 
     pub(crate) struct SmallMtuTransportAdapter {

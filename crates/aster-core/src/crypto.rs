@@ -137,6 +137,7 @@ pub(crate) enum CryptoError {
     SequenceExhausted,
     ReplayDetected,
     ReplayTooOld,
+    ReplayModeLocked,
 }
 
 impl fmt::Display for CryptoError {
@@ -165,6 +166,7 @@ impl fmt::Display for CryptoError {
             Self::SequenceExhausted => "sender sequence space is exhausted",
             Self::ReplayDetected => "record sequence has already been accepted",
             Self::ReplayTooOld => "record sequence is outside the replay window",
+            Self::ReplayModeLocked => "Blob replay mode is already fixed",
         };
         f.write_str(message)
     }
@@ -1416,6 +1418,8 @@ impl SessionKeys {
             send_sequence: SendSequence::default(),
             replay_window: ReplayWindow::default(),
             contextual_replay_window: ReplayWindow::default(),
+            blob_replay_window: ReplayWindow::default(),
+            blob_replay_mode: BlobReplayMode::ContextualUnused,
         }
     }
 }
@@ -2002,6 +2006,16 @@ pub(crate) struct SecureChannel {
     send_sequence: SendSequence,
     replay_window: ReplayWindow,
     contextual_replay_window: ReplayWindow,
+    blob_replay_window: ReplayWindow,
+    blob_replay_mode: BlobReplayMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum BlobReplayMode {
+    #[default]
+    ContextualUnused,
+    ContextualUsed,
+    Interleaved,
 }
 
 impl fmt::Debug for SecureChannel {
@@ -2010,6 +2024,8 @@ impl fmt::Debug for SecureChannel {
             .field("send_sequence", &self.send_sequence)
             .field("replay_window", &self.replay_window)
             .field("contextual_replay_window", &self.contextual_replay_window)
+            .field("blob_replay_window", &self.blob_replay_window)
+            .field("blob_replay_mode", &self.blob_replay_mode)
             .field("key_material", &"[REDACTED]")
             .finish()
     }
@@ -2069,6 +2085,51 @@ impl SecureChannel {
             record,
             application_aad,
         )
+    }
+
+    /// Selects the dedicated receive-only replay window for interleaved Blob records.
+    pub(crate) fn activate_interleaved_blob_replay(&mut self) -> Result<(), CryptoError> {
+        if self.blob_replay_mode != BlobReplayMode::ContextualUnused {
+            return Err(CryptoError::ReplayModeLocked);
+        }
+        self.blob_replay_mode = BlobReplayMode::Interleaved;
+        Ok(())
+    }
+
+    /// Opens a Blob record through the replay mode fixed for this session.
+    pub(crate) fn open_blob<P: CryptoProvider>(
+        &mut self,
+        provider: &P,
+        record: &SequencedCiphertext,
+        application_aad: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        match self.blob_replay_mode {
+            BlobReplayMode::Interleaved => Self::open_with_replay_window(
+                &self.receive,
+                &mut self.blob_replay_window,
+                provider,
+                record,
+                application_aad,
+            ),
+            BlobReplayMode::ContextualUnused => {
+                let plaintext = Self::open_with_replay_window(
+                    &self.receive,
+                    &mut self.contextual_replay_window,
+                    provider,
+                    record,
+                    application_aad,
+                )?;
+                self.blob_replay_mode = BlobReplayMode::ContextualUsed;
+                Ok(plaintext)
+            }
+            BlobReplayMode::ContextualUsed => Self::open_with_replay_window(
+                &self.receive,
+                &mut self.contextual_replay_window,
+                provider,
+                record,
+                application_aad,
+            ),
+        }
     }
 
     fn open_with_replay_window<P: CryptoProvider>(
@@ -2821,6 +2882,85 @@ mod tests {
         assert_eq!(
             receiver.open(&responder_provider, &record, b"scope/topic/priority"),
             Err(CryptoError::ReplayDetected)
+        );
+    }
+
+    #[test]
+    fn interleaved_blob_replay_is_isolated_after_one_way_activation() {
+        let CompletedHandshake {
+            mut initiator_provider,
+            responder_provider,
+            initiator_session,
+            responder_session,
+        } = complete_handshake(10);
+        let mut sender = initiator_session.into_channel();
+        let mut receiver = responder_session.into_channel();
+        let pending_blob = sender
+            .seal(&mut initiator_provider, b"pending Blob", b"Blob context")
+            .expect("seal pending Blob record");
+
+        receiver
+            .activate_interleaved_blob_replay()
+            .expect("activate BTLE Blob replay");
+        assert_eq!(
+            receiver.activate_interleaved_blob_replay(),
+            Err(CryptoError::ReplayModeLocked)
+        );
+        for index in 0..=ReplayWindow::WIDTH {
+            let event = sender
+                .seal(
+                    &mut initiator_provider,
+                    &index.to_be_bytes(),
+                    b"Event context",
+                )
+                .expect("seal interleaved Event record");
+            assert_eq!(
+                receiver
+                    .open_contextual(&responder_provider, &event, b"Event context")
+                    .expect("open interleaved Event record"),
+                index.to_be_bytes()
+            );
+        }
+
+        assert_eq!(
+            receiver
+                .open_blob(&responder_provider, &pending_blob, b"Blob context")
+                .expect("open pending Blob record"),
+            b"pending Blob"
+        );
+        assert_eq!(
+            receiver.open_blob(&responder_provider, &pending_blob, b"Blob context"),
+            Err(CryptoError::ReplayDetected)
+        );
+    }
+
+    #[test]
+    fn blob_replay_uses_contextual_window_before_activation_and_locks_mode() {
+        let CompletedHandshake {
+            mut initiator_provider,
+            responder_provider,
+            initiator_session,
+            responder_session,
+        } = complete_handshake(10);
+        let mut sender = initiator_session.into_channel();
+        let mut receiver = responder_session.into_channel();
+        let record = sender
+            .seal(&mut initiator_provider, b"Iroh Blob", b"Blob context")
+            .expect("seal Iroh Blob record");
+
+        assert_eq!(
+            receiver
+                .open_blob(&responder_provider, &record, b"Blob context")
+                .expect("open Iroh Blob record"),
+            b"Iroh Blob"
+        );
+        assert_eq!(
+            receiver.open_contextual(&responder_provider, &record, b"Blob context"),
+            Err(CryptoError::ReplayDetected)
+        );
+        assert_eq!(
+            receiver.activate_interleaved_blob_replay(),
+            Err(CryptoError::ReplayModeLocked)
         );
     }
 

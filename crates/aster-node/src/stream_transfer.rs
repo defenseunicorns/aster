@@ -28,6 +28,7 @@ pub(crate) const PROFILE5_IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 pub(crate) const PROFILE5_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PROFILE5_MIN_USEFUL_BYTES_PER_SECOND: u64 = 128 * 1024;
 const PROFILE5_SETTLEMENT_HEADROOM: Duration = Duration::from_secs(20 * 60);
+const PROFILE5_BTLE_MIN_USEFUL_BYTES_PER_SECOND: u64 = 4 * 1024;
 pub(crate) const MAX_STREAM_EXTENT_BYTES: usize = PROFILE5_PACK_TRANSPORT_FRAME_BYTES;
 pub(crate) const MAX_STREAM_CHECKPOINT_BATCH_BYTES: u32 = 128 * 1_048_576;
 pub(crate) const STREAM_DATA_FIXED_BYTES: usize = 89;
@@ -37,8 +38,7 @@ pub(crate) const MAX_COMPOSITE_STREAM_DATA_BYTES: usize =
 pub(crate) const MAX_STREAM_DATA_FRAME_BYTES: usize =
     STREAM_DATA_FIXED_BYTES + MAX_STREAM_EXTENT_BYTES;
 pub(crate) const MAX_STREAM_SEMANTIC_COMMITMENT_BYTES: usize = 64 * 1024;
-/// Signed canonical source envelope, including the maximum 8-GiB Blob's
-/// bounded ~9-MiB manifest plus route and signature material.
+/// Maximum signed canonical source envelope: exactly 401,902 bytes.
 pub(crate) const MAX_STREAM_AUTHENTICATED_OPEN_BYTES: usize =
     aster_mesh::MAX_BLOB_STREAM_PUBLICATION_SOURCE_BYTES;
 pub(crate) const STREAM_TAGS: std::ops::RangeInclusive<u8> = 0xd6..=0xdd;
@@ -100,6 +100,40 @@ pub(crate) fn profile5_attempt_bounds_for_extents(
 pub(crate) fn profile5_attempt_hard_timeout(bytes: u64) -> Duration {
     Duration::from_secs(bytes.div_ceil(PROFILE5_MIN_USEFUL_BYTES_PER_SECOND))
         .saturating_add(PROFILE5_SETTLEMENT_HEADROOM)
+}
+
+/// Hard BTLE attempt bound with one fixed checkpoint window and settlement reserve.
+pub(crate) fn profile5_btle_attempt_hard_timeout(
+    pack_bytes: u64,
+    authenticated_source_bytes: usize,
+    checkpoint_batch_bytes: u32,
+) -> Result<Duration, StreamError> {
+    if authenticated_source_bytes > MAX_STREAM_AUTHENTICATED_OPEN_BYTES {
+        return Err(StreamError::invalid(
+            "authenticated source length is out of bounds",
+        ));
+    }
+    if checkpoint_batch_bytes == 0 || checkpoint_batch_bytes > MAX_STREAM_CHECKPOINT_BATCH_BYTES {
+        return Err(StreamError::invalid(
+            "checkpoint batch length is out of bounds",
+        ));
+    }
+    let fixed_non_pack = (MAX_STREAM_SEMANTIC_COMMITMENT_BYTES + 4096) as u64;
+    let btle_timeout = |bytes: u64| {
+        Duration::from_secs(bytes.div_ceil(PROFILE5_BTLE_MIN_USEFUL_BYTES_PER_SECOND))
+            .saturating_add(PROFILE5_SETTLEMENT_HEADROOM)
+    };
+    let requested = pack_bytes
+        .saturating_add(authenticated_source_bytes as u64)
+        .saturating_add(fixed_non_pack);
+    let checkpoint_window = u64::from(checkpoint_batch_bytes)
+        .saturating_add(PROFILE5_PACK_TRANSPORT_FRAME_BYTES.saturating_sub(1) as u64);
+    let cap_bytes = (MAX_STREAM_AUTHENTICATED_OPEN_BYTES as u64)
+        .saturating_add(fixed_non_pack)
+        .saturating_add(checkpoint_window);
+    Ok(profile5_attempt_hard_timeout(pack_bytes)
+        .max(btle_timeout(requested))
+        .min(btle_timeout(cap_bytes)))
 }
 
 pub(crate) fn blob_pack_wire_len(plaintext_len: u64) -> Result<u64, StreamError> {
@@ -1024,6 +1058,9 @@ impl StreamSenderState {
         self.limit = x.absolute_receive_limit;
         Ok(())
     }
+    pub(crate) const fn fully_durable(&self) -> bool {
+        self.durable == self.total
+    }
     pub(crate) fn finish(
         &mut self,
         semantic_commitment: Vec<u8>,
@@ -1706,6 +1743,62 @@ mod stream_frame_codec {
         let extents = total.div_ceil(aster_mesh::BLOB_STREAM_SEGMENT_BYTES as u64);
         let (_, control_bytes) = profile5_attempt_bounds(total).expect("attempt bounds");
         assert!(control_bytes >= extents * 192 + 8192);
+    }
+
+    #[test]
+    fn btle_hard_timeout_covers_fixed_source_pack_and_checkpoint_bounds() {
+        let checkpoint = PROFILE5_PACK_TRANSPORT_FRAME_BYTES as u32;
+        assert_eq!(
+            profile5_btle_attempt_hard_timeout(0, 0, checkpoint).unwrap(),
+            Duration::from_secs(1_217)
+        );
+        assert_eq!(
+            profile5_btle_attempt_hard_timeout(
+                PROFILE5_PACK_TRANSPORT_FRAME_BYTES as u64,
+                0,
+                checkpoint,
+            )
+            .unwrap(),
+            Duration::from_secs(1_474)
+        );
+        assert_eq!(MAX_STREAM_AUTHENTICATED_OPEN_BYTES, 401_902);
+        assert_eq!(
+            profile5_btle_attempt_hard_timeout(0, MAX_STREAM_AUTHENTICATED_OPEN_BYTES, checkpoint,)
+                .unwrap(),
+            Duration::from_secs(1_316)
+        );
+        assert_eq!(
+            MAX_STREAM_AUTHENTICATED_OPEN_BYTES + MAX_STREAM_SEMANTIC_COMMITMENT_BYTES + 4096,
+            471_534
+        );
+        let full_checkpoint_window =
+            u64::from(checkpoint) + u64::try_from(PROFILE5_PACK_TRANSPORT_FRAME_BYTES - 1).unwrap();
+        assert_eq!(
+            profile5_btle_attempt_hard_timeout(
+                full_checkpoint_window,
+                MAX_STREAM_AUTHENTICATED_OPEN_BYTES,
+                checkpoint,
+            )
+            .unwrap(),
+            Duration::from_secs(1_828)
+        );
+        assert_eq!(
+            profile5_btle_attempt_hard_timeout(
+                u64::MAX,
+                MAX_STREAM_AUTHENTICATED_OPEN_BYTES,
+                checkpoint,
+            )
+            .unwrap(),
+            Duration::from_secs(1_828)
+        );
+        assert!(
+            profile5_btle_attempt_hard_timeout(
+                0,
+                MAX_STREAM_AUTHENTICATED_OPEN_BYTES + 1,
+                checkpoint,
+            )
+            .is_err()
+        );
     }
 
     #[test]

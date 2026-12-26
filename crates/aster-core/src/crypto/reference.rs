@@ -5022,6 +5022,13 @@ impl fmt::Debug for ReferenceAuthenticatedSession {
 }
 
 impl ReferenceAuthenticatedSession {
+    /// Selects the dedicated receive replay window for interleaved BTLE Blob records.
+    pub fn activate_interleaved_blob_replay(&mut self) -> Result<(), EnvelopeError> {
+        self.channel
+            .activate_interleaved_blob_replay()
+            .map_err(handshake_error)
+    }
+
     /// Identity authenticated by the authority credential and both signature families.
     pub fn peer_identity(&self) -> NodeId {
         self.peer_identity
@@ -5160,7 +5167,7 @@ impl ReferenceAuthenticatedSession {
         let aad = transport_frame_context_aad(&context.aad())?;
         let plaintext = self
             .channel
-            .open_contextual(&self.provider, &record, &aad)
+            .open_blob(&self.provider, &record, &aad)
             .map_err(handshake_error)?;
         Ok((plaintext, record.sequence))
     }
@@ -5203,7 +5210,7 @@ impl ReferenceAuthenticatedSession {
         let aad = transport_frame_context_aad(&context.aad())?;
         let plaintext = self
             .channel
-            .open_contextual(&self.provider, &record, &aad)
+            .open_blob(&self.provider, &record, &aad)
             .map_err(handshake_error)?;
         let claim = BlobCustodyClaimV2::decode(&plaintext)
             .map_err(|_| blob_custody_contact_unavailable())?;
@@ -10018,6 +10025,123 @@ mod tests {
         assert!(
             receiver
                 .open_blob_custody_frame_v2(digest, direction, nonce, &frame,)
+                .is_err()
+        );
+    }
+
+    fn negotiated_v9_blob_sessions() -> (
+        ReferenceAuthenticatedSession,
+        ReferenceAuthenticatedSession,
+        [u8; 32],
+    ) {
+        let mut provisioner = ReferenceProvisioner::from_seed([0x86; 32]).unwrap();
+        let initiator = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
+        let responder = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
+        let (mut sender, mut receiver) =
+            complete_sessions_with_versions(initiator, responder, vec![SEMANTIC_PROTOCOL_V9]);
+        let offer =
+            crate::TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9).unwrap();
+        let request = sender.seal_transfer_profile_offer(&offer).unwrap();
+        receiver.open_transfer_profile_offer(&request).unwrap();
+        let response = receiver.seal_transfer_profile_offer(&offer).unwrap();
+        sender.open_transfer_profile_offer(&response).unwrap();
+        let negotiated =
+            negotiate_transfer_profiles_for_semantic_version(SEMANTIC_PROTOCOL_V9, &offer, &offer)
+                .unwrap();
+        let digest = transfer_profile_digest(&offer, &offer, &negotiated);
+        (sender, receiver, digest)
+    }
+
+    #[test]
+    fn activated_profile_five_replay_is_not_aged_by_contextual_records() {
+        let (mut sender, mut receiver, digest) = negotiated_v9_blob_sessions();
+        let direction = BlobCustodyDirectionV1::ToSessionResponder;
+        let nonce = [0x92; 32];
+        let pending = sender
+            .seal_v9_blob_application_frame(digest, direction, nonce, b"pending Profile 5")
+            .expect("seal pending Profile 5 record");
+        receiver
+            .activate_interleaved_blob_replay()
+            .expect("activate interleaved Blob replay");
+
+        for index in 0u64..=128 {
+            let frame = sender
+                .seal_frame_with_context(&index.to_be_bytes(), b"Event lane")
+                .expect("seal Event record");
+            assert_eq!(
+                receiver
+                    .open_frame_with_context(&frame, b"Event lane")
+                    .expect("open Event record"),
+                index.to_be_bytes()
+            );
+        }
+        assert_eq!(
+            receiver
+                .open_v9_blob_application_frame(digest, direction, nonce, &pending)
+                .expect("open pending Profile 5 record")
+                .0,
+            b"pending Profile 5"
+        );
+        assert!(
+            receiver
+                .open_v9_blob_application_frame(digest, direction, nonce, &pending)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn activated_blob_custody_replay_is_not_aged_by_contextual_records() {
+        let (mut sender, mut receiver, digest) = negotiated_v9_blob_sessions();
+        let direction = BlobCustodyDirectionV1::ToSessionResponder;
+        let nonce = [0x93; 32];
+        let mut bytes = literal_blob_custody_claim_v2();
+        bytes[14..46].copy_from_slice(&sender.session_id);
+        bytes[54] = direction as u8;
+        let claim = crate::BlobCustodyClaimV2::decode(&bytes).unwrap();
+        let pending = sender
+            .seal_blob_custody_frame_v2(digest, direction, nonce, &claim)
+            .expect("seal pending custody record");
+        receiver
+            .activate_interleaved_blob_replay()
+            .expect("activate interleaved Blob replay");
+
+        for index in 0u64..=128 {
+            let frame = sender
+                .seal_frame_with_context(&index.to_be_bytes(), b"Event lane")
+                .expect("seal Event record");
+            receiver
+                .open_frame_with_context(&frame, b"Event lane")
+                .expect("open Event record");
+        }
+        assert_eq!(
+            receiver
+                .open_blob_custody_frame_v2(digest, direction, nonce, &pending)
+                .expect("open pending custody record")
+                .0,
+            claim
+        );
+    }
+
+    #[test]
+    fn inactive_profile_five_keeps_the_contextual_iroh_replay_path() {
+        let (mut sender, mut receiver, digest) = negotiated_v9_blob_sessions();
+        let direction = BlobCustodyDirectionV1::ToSessionResponder;
+        let nonce = [0x94; 32];
+        let pending = sender
+            .seal_v9_blob_application_frame(digest, direction, nonce, b"pending Iroh Blob")
+            .expect("seal pending Iroh Blob record");
+
+        for index in 0u64..=128 {
+            let frame = sender
+                .seal_frame_with_context(&index.to_be_bytes(), b"Event lane")
+                .expect("seal Event record");
+            receiver
+                .open_frame_with_context(&frame, b"Event lane")
+                .expect("open Event record");
+        }
+        assert!(
+            receiver
+                .open_v9_blob_application_frame(digest, direction, nonce, &pending)
                 .is_err()
         );
     }

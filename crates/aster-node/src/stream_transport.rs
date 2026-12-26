@@ -18,6 +18,7 @@ pub(crate) struct StreamTransportId(u16);
 
 impl StreamTransportId {
     pub(crate) const IROH_QUIC_V1: Self = Self(1);
+    pub(crate) const BTLE_L2CAP_V1: Self = Self(2);
 
     pub(crate) const fn new(value: u16) -> Option<Self> {
         if value == 0 { None } else { Some(Self(value)) }
@@ -26,6 +27,12 @@ impl StreamTransportId {
     pub(crate) const fn get(self) -> u16 {
         self.0
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OperationLiveness {
+    CallerIdleTimeout,
+    AdapterManaged,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -473,6 +480,21 @@ pub(crate) trait StreamTransportAdapter: Send + Sync {
         self.capabilities().supports(requirements)
     }
     fn health(&self) -> CandidateHealth;
+    fn operation_liveness(&self) -> OperationLiveness {
+        OperationLiveness::CallerIdleTimeout
+    }
+    fn attempt_hard_timeout(
+        &self,
+        pack_bytes: u64,
+        _authenticated_source_bytes: usize,
+    ) -> Result<Duration, StreamTransportError> {
+        Ok(crate::stream_transfer::profile5_attempt_hard_timeout(
+            pack_bytes,
+        ))
+    }
+    fn checkpoint_batch_bytes(&self) -> u32 {
+        crate::stream_transfer::MAX_STREAM_CHECKPOINT_BATCH_BYTES
+    }
     fn open_attempt<'a>(
         &'a self,
         request: AttemptOpenRequest,
@@ -1106,6 +1128,30 @@ mod tests {
     #[test]
     fn stream_iroh_adapter_reports_one_production_transport() {
         assert_eq!(StreamTransportId::IROH_QUIC_V1.get(), 1);
+    }
+
+    #[test]
+    fn stream_iroh_adapter_defaults_keep_current_profile_five_policy() {
+        let adapter = SelectionAdapter {
+            id: StreamTransportId::IROH_QUIC_V1,
+            health: CandidateHealth::Healthy,
+            reliable_ordered: true,
+            full_duplex: true,
+        };
+        assert_eq!(
+            adapter.operation_liveness(),
+            OperationLiveness::CallerIdleTimeout
+        );
+        assert_eq!(
+            adapter.checkpoint_batch_bytes(),
+            crate::stream_transfer::MAX_STREAM_CHECKPOINT_BATCH_BYTES
+        );
+        assert_eq!(
+            adapter
+                .attempt_hard_timeout(123_456, usize::MAX)
+                .expect("Iroh ignores BTLE SOURCE timing input"),
+            crate::stream_transfer::profile5_attempt_hard_timeout(123_456)
+        );
     }
 
     #[tokio::test]
