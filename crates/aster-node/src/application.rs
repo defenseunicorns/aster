@@ -3026,12 +3026,7 @@ fn store_error_kind(error: &StoreError) -> ApplicationErrorKind {
         | StoreError::BlobSelectorGenerationChanged
         | StoreError::EventSubscriptionPlanChanged
         | StoreError::EventGapScanPlanChanged
-        | StoreError::EventSelectorRevisionChanged
-        | StoreError::SecurityProfileMismatch { .. }
-        | StoreError::SecurityPolicyGenerationRollback { .. }
-        | StoreError::SecurityPolicyGenerationAdvanceRequired { .. } => {
-            ApplicationErrorKind::PolicyUnsettled
-        }
+        | StoreError::EventSelectorRevisionChanged => ApplicationErrorKind::PolicyUnsettled,
         StoreError::IdentityConflict { .. }
         | StoreError::SemanticRepresentationConflict { .. }
         | StoreError::StateRepresentationConflict { .. }
@@ -3137,7 +3132,6 @@ fn store_error_kind(error: &StoreError) -> ApplicationErrorKind {
         | StoreError::TransferNamespaceCollision { .. }
         | StoreError::MutableTransferCursorInvariant(_)
         | StoreError::EventPageAttemptCursorInvariant(_)
-        | StoreError::SecurityProfilePolicyInvariant(_)
         | StoreError::ZeroizationInvariant(_)
         | StoreError::InvalidZeroizationDescriptor { .. }
         | StoreError::ZeroizationIntentConflict
