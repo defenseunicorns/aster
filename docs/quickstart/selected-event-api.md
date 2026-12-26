@@ -193,8 +193,8 @@ remain open.
 
 You supply the protection or SecretStore implementation. The repository has no
 production backend, hardware/platform key policy, backup/recovery procedure, or
-physical-erasure claim. The age pilot is isolated and non-production, and the
-SecretStore fixture tests only the provider contract. The stock CLI and
+physical-erasure claim. The SecretStore fixture tests only the provider contract.
+The stock CLI and
 C/Go/Python bindings still use the unprotected compatibility path; Rust
 embeddings can use the protected live configuration described above.
 

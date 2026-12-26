@@ -171,7 +171,7 @@ ERROR provisioning secret store reports the secret destroyed
    state or listeners open.
 2. Use the deployment-owned readiness check and proceed only after `/readyz`
    reports HTTP 200. Missing, corrupt, insecure, mismatched, retired, or
-   destroyed material must prevent readiness; there is no raw-bundle, age,
+   destroyed material must prevent readiness; there is no raw-bundle,
    old-generation, or alternate-provider fallback.
 
 ## 3. Rotate only the Event-agent bearer token

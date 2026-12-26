@@ -57,8 +57,6 @@ run = [
   "python3 tools/test_aster_path_diagnostic.py",
   "python3 tools/aster_path_delivery.py docker/path-lab/scenarios/event-delivery-netem.json",
   "python3 tools/check-selected-node-dependency-boundary.py",
-  "sh ./tools/check-dependency-exception-scope.sh",
-  "sh ./tools/test-dependency-exception-scope.sh",
 ]
 
 [tasks.check-compose-policy]
@@ -230,13 +228,6 @@ run = "sh ./tools/aster-tour.sh relay"
 description = "Run the four-node revocation and rekey capability tour"
 run = "sh ./tools/aster-tour.sh control"
 
-[tasks.dependency-exception-scope]
-description = "Verify active pilot and lock-only advisory dispositions cannot escape their reviewed graphs"
-run = [
-  "sh ./tools/check-dependency-exception-scope.sh",
-  "sh ./tools/test-dependency-exception-scope.sh",
-]
-
 [tasks.protocol-version-contract]
 description = "Verify Profile-5 oracle, runtime transcripts, and fuzz seed decoding"
 run = [
@@ -244,14 +235,6 @@ run = [
   "cargo test --locked -p aster-node --features fuzzing transcript_seed_expectations_match_model_and_production_states -- --nocapture",
   "python3 tools/test-protocol-version-contract.py",
 ]
-
-[tasks.age-reference-interop]
-description = "Verify bidirectional interoperability with official Go age v1.4.0"
-run = "sh ./tools/age-reference/check.sh"
-
-[tasks.age-reference-audit]
-description = "Audit the Go age oracle with exact govulncheck v1.6.0"
-run = "sh ./tools/age-reference/audit.sh"
 
 [tasks.build]
 description = "Build aster, aster-agent, and asterctl for Linux x86_64"

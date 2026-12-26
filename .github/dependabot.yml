@@ -20,10 +20,3 @@ updates:
       shared-dependencies:
         patterns: ["*"]
         group-by: dependency-name
-
-  - package-ecosystem: gomod
-    directory: /tools/age-reference
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
