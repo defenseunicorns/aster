@@ -13,11 +13,15 @@ compatibility matrix format.
 
 ### Removed
 
+- Removed the separate P-256-only security profile, its bundle format, and its runtime APIs.
 - Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
 
+- Add `asterctl mission list` to show the loaded mission.
+- Add `asteradm node inspect` to show existing node database statistics
+- Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
   Secret mounts and uses the existing credential generation checks.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and

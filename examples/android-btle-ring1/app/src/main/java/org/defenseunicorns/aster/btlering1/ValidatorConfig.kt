@@ -29,7 +29,7 @@ data class ValidatorConfig(
     }
 
     companion object {
-        const val MAX_MISSION_BUNDLE_BYTES = 125_877L
+        const val MAX_MISSION_BUNDLE_BYTES = 125_885L
         const val MAX_EVENT_TEXT_BYTES = 1_024
         private val ADDRESS = Regex("^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
         private val NODE_ID = Regex("^[0-9A-Fa-f]{64}$")

@@ -60,22 +60,6 @@ Public sources consulted, 2026-09-10:
 - [GitHub runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners):
   native `ubuntu-24.04` and `ubuntu-24.04-arm` runner labels.
 
-Local validation: amd64 package installation/runtime and two-node Compose
-checks passed. On 2026-09-14, native ARM64 package builds, protected systemd
-startup, Event delivery/acknowledgement, restart, removal/purge preservation,
-and same-runtime package upgrade/downgrade checks also passed. The package
-configuration example now includes the required `storage.operations` limits.
-See the [current validation record](2026-09-14-deb-observation.md) for artifact
-hashes, retained evidence, test-helper failures and qualification limits.
-Historical observations remain in [the earlier record](2026-09-10-deb-observation.md).
-
-The separate [two-node package Compose smoke](../../docker/deb-test/README.md)
-passed on amd64 and native ARM64, including offline backlog delivery and
-persistence across container recreation. Compose does not qualify systemd or
-the protected service. The full local `mise run check` passed on 2026-09-14;
-the earlier contact-deadline failure did not recur in that run. GitHub Actions
-package workflows remain unverified until their actual CI runs complete.
-
 The probe below is an optional compatibility diagnostic, not a required
 package-build or installation step.
 
@@ -212,16 +196,6 @@ targets. Neither publishes a release or changes requirement status. The disposab
 harness is `tools/test-deb-install.sh`; it refuses existing Aster deployments,
 uses only the repository non-production fixture, and intentionally leaves
 preserved test state after package removal. Never run it on a deployed node.
-
-## Install and provision an evaluation candidate
-
-Follow the existing [provider operations procedure, Ubuntu 24.04 amd64
-package annex](../mvp/raspberry-pi-provider-v2-operations.md#ubuntu-2404-amd64-package-annex).
-Documentation stays in the repository and is not installed by the package.
-The existing procedure supplies package paths, service account, first installation, host-key
-setup, direct `aster-credential-admin` invocation, atomic reference/configuration
-handoff and startup/readiness commands. Provider lifecycle and retry semantics
-remain in that procedure. Native ARM64 evaluation results are recorded above; final device and production qualification remain open.
 
 ## Upgrade, removal, and remaining qualification
 

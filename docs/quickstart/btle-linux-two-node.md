@@ -155,13 +155,10 @@ create its database on its final filesystem path.
 
 ### Install and hand off the protected mission reference
 
-This is the concrete Debian 13 arm64 package handoff for this profile. It
-applies the shared provider
-[install contract](../mvp/raspberry-pi-provider-v2-operations.md#1-install-a-protected-reference)
-without relying on the separate Ubuntu annex. Enter one root maintenance shell
-with `sudo -i`, run every block in this subsection in that same shell, and
-substitute that node's owner-only bundle path. Direct root execution preserves
-descriptor 3 for the administration command.
+This is the Debian 13 arm64 package handoff for this profile. Enter a root
+maintenance shell with `sudo -i`. Run every block in this subsection in that
+shell. Substitute that node's owner-only bundle path. Direct root execution
+preserves descriptor 3 for the administration command.
 
 Initialize the host credential key before opening the provider. Never replace
 an existing key:
@@ -905,10 +902,12 @@ host.
 
 For cleanup, first stop and disable `aster-agent.service` on both nodes and
 confirm `ActiveState=inactive`, `SubState=dead`, `MainPID=0`, and `ControlPID=0`.
-For every live provider reference, follow
-[Logically destroy a provider reference](../mvp/raspberry-pi-provider-v2-operations.md#7-logically-destroy-a-provider-reference)
-with a fresh retained operation ID and keep its destruction receipt. After a
-valid receipt, remove the service handoff
+For each live provider reference, run `aster-credential-admin destroy` as root
+with `--reference HEX` and a fresh retained `--operation HEX64`. Use the exact
+reference saved during installation. Require exit status zero and
+`DESTROY disposition=destroyed` or `DESTROY disposition=already-destroyed`.
+If the command fails, keep the service stopped and retain the same inputs for retry.
+After success, remove the service handoff
 `/etc/aster/agent-credentials/mission-reference` and the root-only
 `/etc/aster/btle-evaluation-provider-reference`. Add the destroy operation ID
 and receipt to `/etc/aster/btle-evaluation-provider-operations`; retain those

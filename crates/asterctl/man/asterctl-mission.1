@@ -1,0 +1,31 @@
+.TH ASTERCTL-MISSION 1 "" "Aster" "User Commands"
+.SH NAME
+asterctl-mission \- manage missions
+.SH SYNOPSIS
+.SY asterctl
+.RI [ OPTIONS ]
+.B mission
+.I COMMAND
+.YS
+.SH DESCRIPTION
+Manage missions on a running Aster agent.
+.SH COMMANDS
+.PP
+.B list
+.RS 4
+Show the loaded mission's authority ID and node identity in Base64.
+.PP
+With
+.BR \-\-json ,
+return an array with
+.B mission_authority
+and
+.B identity
+fields.
+.PP
+If no mission is loaded, print nothing. With
+.BR \-\-json ,
+return an empty array.
+.RE
+.SH SEE ALSO
+.BR asterctl (1)
