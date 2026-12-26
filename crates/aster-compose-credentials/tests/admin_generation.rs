@@ -6,11 +6,13 @@ use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write as _,
+    io::{ErrorKind, Write as _},
     os::unix::fs::{MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
 };
 
 const TOKEN_CANARY: &[u8] = b"compose-admin-token-canary-7f61b8\n";
@@ -29,6 +31,7 @@ struct Fixture {
     root: PathBuf,
     parent: PathBuf,
     token_file: PathBuf,
+    wait_for_child_exit_before_write: bool,
 }
 
 impl Fixture {
@@ -51,7 +54,13 @@ impl Fixture {
             root,
             parent,
             token_file,
+            wait_for_child_exit_before_write: false,
         }
+    }
+
+    /// Force the child to reject and close stdin before the fixture writes.
+    fn reject_before_stdin_write(&mut self) {
+        self.wait_for_child_exit_before_write = true;
     }
 
     fn create(&self) -> Output {
@@ -86,13 +95,35 @@ impl Fixture {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn admin command");
-        child
-            .stdin
-            .take()
-            .expect("child stdin")
-            .write_all(bundle)
-            .expect("write canonical bundle only on stdin");
-        child.wait_with_output().expect("collect admin output")
+        if self.wait_for_child_exit_before_write {
+            // Wait until the rejecting child has exited and closed its stdin.
+            // The token check happens before reading stdin, so this is
+            // deterministic when the fixture token is invalid.
+            let mut exited = false;
+            for _ in 0..500 {
+                if child.try_wait().expect("poll admin command").is_some() {
+                    exited = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(exited, "admin command did not reject before stdin write");
+        }
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let write_result = stdin.write_all(bundle);
+        drop(stdin);
+        let output = child.wait_with_output().expect("collect admin output");
+        match write_result {
+            Ok(()) => output,
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => {
+                assert!(
+                    !output.status.success(),
+                    "admin command succeeded after closing stdin before the bundle was written"
+                );
+                output
+            }
+            Err(error) => panic!("write canonical bundle only on stdin: {error}"),
+        }
     }
 
     fn generations(&self) -> Vec<PathBuf> {
@@ -229,6 +260,23 @@ fn rejected_inputs_emit_only_fixed_redacted_errors_and_create_no_stage() {
 
     fs::set_permissions(&fixture.token_file, fs::Permissions::from_mode(0o644))
         .expect("make token presentation invalid");
+    let output = fixture.create();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"ERROR credential input is invalid\n");
+    assert!(!contains(&output.stderr, TOKEN_CANARY));
+    assert!(!contains(&output.stderr, BUNDLE));
+    assert!(fixture.generations().is_empty());
+}
+
+#[test]
+fn early_child_rejection_closes_stdin_without_panicking_the_writer() {
+    // Break caught: the fixture panicked with BrokenPipe when the child rejected
+    // its protected token file and closed stdin before the bundle write.
+    let mut fixture = Fixture::new();
+    fs::set_permissions(&fixture.token_file, fs::Permissions::from_mode(0o644))
+        .expect("make token presentation invalid");
+    fixture.reject_before_stdin_write();
     let output = fixture.create();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());

@@ -19,7 +19,6 @@ on using the current product surface.
 | Evaluate unattended Event recovery between two provisioned Linux nodes | `aster-btle-event` | [Unattended Linux BTLE Event evaluation](btle-linux-unattended.md) |
 | Evaluate packaged automatic BTLE on the initial exact two-node Linux profile | `aster-agent.service` | [Two-node Linux BTLE Event evaluation](btle-linux-two-node.md) |
 | Rehearse a built Debian package with two static peers | `mise run deb-compose -- --deb /path/to/aster.deb` | [Package Compose smoke](../../docker/deb-test/README.md) |
-| Operate the bounded Linux Event evaluation slice | Operator procedures | [Linux Event MVP runbook](../mvp/linux-event-mvp-runbook.md) |
 
 These experiences are evaluation and development paths. A successful local,
 Compose, or trusted-LAN run does not establish production readiness, physical
