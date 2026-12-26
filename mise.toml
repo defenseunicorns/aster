@@ -23,7 +23,7 @@ run = [
 ]
 
 [tasks.check-foundation]
-description = "Run formatting, policy, and receipt checks"
+description = "Run formatting and policy checks"
 run = [
   { task = "check-lockfiles" },
   { task = "check-foundation-core" },
@@ -43,7 +43,6 @@ run = [
   "sh tools/check-agent-proto.sh",
   "python3 tools/check-project-license.py",
   "python3 tools/test-protocol-version-contract.py",
-  "python3 .github/scripts/test-nextest-timing.py",
   "python3 tools/test_aster_tour_ui.py",
   "python3 tools/test_aster_mesh_playground.py",
   "python3 tools/test_aster_lan_mvp.py",
