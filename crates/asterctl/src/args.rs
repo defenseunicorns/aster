@@ -20,6 +20,7 @@ Introspect and control Aster nodes through a running Aster agent.
 
 COMMANDS:
   status            Display node status (default)
+  mission           Manage missions
   publish           Publish a journaled numbered Event
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
@@ -92,6 +93,8 @@ pub enum Command {
     SubscribeHelp,
     SubscriptionsHelp,
     UnsubscribeHelp,
+    MissionHelp,
+    MissionList(Options),
     Status(Options),
     Subscriptions(Options),
     Unsubscribe(Options, Vec<u8>, crate::journal::Identity),
@@ -118,6 +121,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut json = false;
     let mut token = None;
     let mut status = false;
+    let mut mission_list = false;
     let mut subscriptions = false;
     let mut unsubscribe = false;
     let mut subscription_id = None;
@@ -175,7 +179,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if blob_interests.is_some() {
+                return Ok(if mission_list {
+                    Command::MissionHelp
+                } else if blob_interests.is_some() {
                     Command::BlobInterestsHelp
                 } else if publication.is_some() {
                     Command::PublishHelp
@@ -284,7 +290,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             {
                 subscriptions = true;
             }
-            "status"
+            "status" | "mission"
                 if inline.is_none()
                     && !status
                     && publication.is_none()
@@ -296,7 +302,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && !subscriptions
                     && !unsubscribe =>
             {
-                status = true
+                status = true;
+                if name == "mission" {
+                    match args.next().as_deref().and_then(|value| value.to_str()) {
+                        Some("list") => mission_list = true,
+                        None | Some("--help") => return Ok(Command::MissionHelp),
+                        _ => return Err("expected mission list; see mission --help".into()),
+                    }
+                }
             }
             "publish"
                 if inline.is_none()
@@ -655,6 +668,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         Command::Subscribe(options, subscription)
     } else if let Some(id) = subscription_id {
         Command::Unsubscribe(options, id, journal_identity)
+    } else if mission_list {
+        Command::MissionList(options)
     } else if subscriptions {
         Command::Subscriptions(options)
     } else {

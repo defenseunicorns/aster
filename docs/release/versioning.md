@@ -52,10 +52,6 @@ procedures, or artifact records.
 
 ### Example for `0.1.0-alpha.1`
 
-This example uses the source revision and arm64 CI package from the
-[two-Pi package lab](../quickstart/two-raspberry-pi-ci-package-lab.md#1-get-the-exact-ci-package).
-`Unverified` marks rows where that record gives no compatibility result.
-
 | Item | Recorded value | Basis or scope |
 | --- | --- | --- |
 | Rust workspace version | `0.1.0-alpha.1` | Cargo manifest at source revision `71669176` |
