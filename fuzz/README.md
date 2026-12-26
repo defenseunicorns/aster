@@ -36,12 +36,6 @@ mutations of a freshly sealed valid envelope carrying exactly 4,096 causal
 predecessors. Its retained `M` seed is a nonsecret mutation recipe; credentials
 and generated envelope bytes are never written to the retained corpus.
 
-`classical_profile_decode` uses the public profile-`0x0002` APIs to exercise
-exact provisioning dispatch, source Event route/content verification, and
-first-flight mission parsing. Its retained `B`, `E`, and `H` files are nonsecret
-mutation recipes; canonical credentials, envelopes, and handshake bytes are
-created in memory and are not retained in the corpus.
-
 `systemd_credential_decode` reaches the exact D06 provider-envelope decoder
 through a doc-hidden fuzz seam that is absent from normal provider builds. It
 tests arbitrary hostile bytes and structured mutations of a valid envelope;

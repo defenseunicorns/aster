@@ -6,7 +6,7 @@
 pub mod admin;
 
 use aster_mesh::{
-    MAX_UNPROTECTED_PROVISIONING_BYTES, ProfileProvisioningBundle, ProvisioningLoadId,
+    MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningBundle, ProvisioningLoadId,
     ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
     ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
@@ -782,7 +782,7 @@ pub fn encode_credential_envelope(
     plaintext: &UnprotectedProvisioning,
 ) -> Result<Zeroizing<Vec<u8>>, ProvisioningSecretStoreError> {
     let generation = provider_generation(secret_ref)?;
-    ProfileProvisioningBundle::from_bytes(plaintext.expose())
+    ProvisioningBundle::from_bytes(plaintext.expose())
         .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
     let encoded_ref = Zeroizing::new(secret_ref.to_bytes());
     let reference_len =
@@ -867,7 +867,7 @@ fn decode_credential_envelope(
         return Err(ProvisioningSecretStoreError::Rejected);
     }
     let plaintext_bytes = &encoded[reference_end..];
-    ProfileProvisioningBundle::from_bytes(plaintext_bytes)
+    ProvisioningBundle::from_bytes(plaintext_bytes)
         .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
     let plaintext = UnprotectedProvisioning::new(plaintext_bytes.to_vec())
         .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
