@@ -125,7 +125,6 @@ impl BinaryFixture {
             state,
         }
     }
-
 }
 
 impl Drop for BinaryFixture {

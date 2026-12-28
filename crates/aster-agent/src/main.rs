@@ -1,5 +1,7 @@
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
+#[cfg(feature = "systemd-provider")]
+use aster_agent::runtime::run_customer_agent;
 use aster_agent::{
     BoundAgent, ClientToken,
     config::{ConfigPathOverrides, load_and_validate_config_with_paths},
@@ -17,8 +19,6 @@ use aster_node::{
 };
 #[cfg(feature = "systemd-provider")]
 use aster_systemd_credentials::SystemdCredentialLoader;
-#[cfg(feature = "systemd-provider")]
-use aster_agent::runtime::run_customer_agent;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -161,9 +161,8 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             roster,
             check,
         } => {
-            let (config, token) = aster_agent::config::load_and_validate_file_config(
-                &config, paths, overrides,
-            )?;
+            let (config, token) =
+                aster_agent::config::load_and_validate_file_config(&config, paths, overrides)?;
             if config.btle_policy().is_some() != roster.is_some() {
                 return Err("an enabled BTLE policy requires --btle-roster FILE".into());
             }
@@ -186,7 +185,12 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
                 if let Some(roster) = roster {
                     use aster_host::DiscoveryCredentialArtifactProvider as _;
                     aster_agent::file_credentials::FileBtleRosterLoader::new(roster)
-                        .load_bounded_artifact()?;
+                        .load_bounded_artifact()
+                        .map_err(|_| {
+                            AgentRuntimeError::Credential(
+                                aster_agent::credentials::CredentialReason::FileAccess,
+                            )
+                        })?;
                 }
                 return Ok(None);
             }

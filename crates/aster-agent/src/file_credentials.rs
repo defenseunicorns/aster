@@ -75,7 +75,8 @@ impl FileBtleRosterLoader {
 impl aster_host::DiscoveryCredentialArtifactProvider for FileBtleRosterLoader {
     fn load_bounded_artifact(
         &mut self,
-    ) -> Result<aster_host::BoundedDiscoveryCredentialArtifact, aster_host::DiscoveryCredentialError> {
+    ) -> Result<aster_host::BoundedDiscoveryCredentialArtifact, aster_host::DiscoveryCredentialError>
+    {
         use aster_host::{
             BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError,
             MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES,

@@ -59,7 +59,10 @@ fn missing_default_token_fails_before_network_io() {
     for args in [
         vec!["status"],
         vec!["subscriptions"],
-        vec!["unsubscribe", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="],
+        vec![
+            "unsubscribe",
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        ],
     ] {
         let output = f
             .command()

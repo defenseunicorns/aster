@@ -18,9 +18,9 @@ pub mod config;
 pub use aster_mesh::paths;
 pub mod credentials;
 pub mod error;
-pub mod file_credentials;
 #[cfg(any(test, feature = "server"))]
 mod event_service;
+pub mod file_credentials;
 pub mod health;
 pub mod lifecycle;
 #[cfg(feature = "server")]

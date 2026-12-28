@@ -142,10 +142,7 @@ impl ClientToken {
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, CredentialError> {
-        let mut bytes = read_owner_only_bounded(
-            path.as_ref(),
-            MAX_CLIENT_TOKEN_FILE_BYTES,
-        )?;
+        let mut bytes = read_owner_only_bounded(path.as_ref(), MAX_CLIENT_TOKEN_FILE_BYTES)?;
         while matches!(bytes.last(), Some(b'\n' | b'\r')) {
             bytes.pop();
         }
@@ -246,10 +243,7 @@ where
 }
 
 fn load_mission_reference(path: &Path) -> Result<ProvisioningSecretRef, CredentialError> {
-    let bytes = read_owner_only_bounded(
-        path,
-        MAX_PROVISIONING_SECRET_REF_BYTES,
-    )?;
+    let bytes = read_owner_only_bounded(path, MAX_PROVISIONING_SECRET_REF_BYTES)?;
     ProvisioningSecretRef::from_bytes(&bytes)
         .map_err(|_| CredentialError::new(CredentialReason::InvalidMissionReference))
 }
