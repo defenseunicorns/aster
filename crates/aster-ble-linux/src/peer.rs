@@ -45,7 +45,7 @@ pub(crate) trait PeerAclObserver: Send + Sync {
 }
 
 type PeerAclProbeFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<bool>, PeerAclProbeError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<bool, PeerAclProbeError>> + Send + 'a>>;
 
 trait PeerAclProbe: Send + Sync {
     fn probe<'a>(&'a self, link: &'a ValidatedLinkConfig) -> PeerAclProbeFuture<'a>;
@@ -87,13 +87,13 @@ impl PeerAclObserver for BluezPeerAclObserver {
                 result = timeout(link.open_timeout(), self.probe.probe(link)) => match result {
                     Err(_) => PeerAclObservation::TimedOut,
                     Ok(Err(PeerAclProbeError::Unavailable)) => PeerAclObservation::Unavailable,
-                    Ok(Err(PeerAclProbeError::Absent)) | Ok(Ok(None)) => {
+                    Ok(Err(PeerAclProbeError::Absent)) => {
                         PeerAclObservation::State(PeerAclState::Absent)
                     }
-                    Ok(Ok(Some(false))) => {
+                    Ok(Ok(false)) => {
                         PeerAclObservation::State(PeerAclState::Disconnected)
                     }
-                    Ok(Ok(Some(true))) => PeerAclObservation::State(PeerAclState::Connected),
+                    Ok(Ok(true)) => PeerAclObservation::State(PeerAclState::Connected),
                 }
             }
         })
@@ -108,17 +108,9 @@ impl PeerAclProbe for BluezPeerAclProbe {
             let client = BluezClient::open()
                 .await
                 .map_err(|_| PeerAclProbeError::Unavailable)?;
-            let addresses = client
-                .device_addresses(link.adapter_name())
-                .await
-                .map_err(|_| PeerAclProbeError::Unavailable)?;
-            if !addresses.contains(&link.peer_address()) {
-                return Ok(None);
-            }
             client
                 .device_connected(link.adapter_name(), link.peer_address())
                 .await
-                .map(Some)
                 .map_err(classify_bluez_error)
         })
     }
@@ -171,7 +163,7 @@ mod tests {
     }
 
     struct FakeProbe {
-        result: Mutex<Option<Result<Option<bool>, PeerAclProbeError>>>,
+        result: Mutex<Option<Result<bool, PeerAclProbeError>>>,
     }
 
     impl PeerAclProbe for FakeProbe {
@@ -181,7 +173,7 @@ mod tests {
         }
     }
 
-    async fn observe(result: Result<Option<bool>, PeerAclProbeError>) -> PeerAclObservation {
+    async fn observe(result: Result<bool, PeerAclProbeError>) -> PeerAclObservation {
         BluezPeerAclObserver::with_probe(Arc::new(FakeProbe {
             result: Mutex::new(Some(result)),
         }))
@@ -192,15 +184,15 @@ mod tests {
     #[tokio::test]
     async fn classifies_absent_disconnected_and_connected_peer_acl() {
         assert_eq!(
-            observe(Ok(None)).await,
+            observe(Err(PeerAclProbeError::Absent)).await,
             PeerAclObservation::State(PeerAclState::Absent)
         );
         assert_eq!(
-            observe(Ok(Some(false))).await,
+            observe(Ok(false)).await,
             PeerAclObservation::State(PeerAclState::Disconnected)
         );
         assert_eq!(
-            observe(Ok(Some(true))).await,
+            observe(Ok(true)).await,
             PeerAclObservation::State(PeerAclState::Connected)
         );
     }

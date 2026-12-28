@@ -130,10 +130,8 @@ reply.
 
 Signals are wake notifications. The consumer obtains the exact bounded
 controller or device snapshot through BlueZ properties. It does not retain an
-arbitrary signal property map. Repeated wakes can be coalesced only while they
-refer to the same already-pending object. The initial device snapshot retains
-at most the existing 256 device paths. Overflow is never silently dropped or
-reported as ordinary scan idle.
+arbitrary signal property map. The initial device snapshot retains at most 256
+device paths. The owner reports ingress overflow as a platform failure.
 
 Signal receivers and advertisement method dispatch use direct filtered D-Bus
 callbacks. They do not add an intermediate `msg_stream` or another unbounded
@@ -145,9 +143,9 @@ Aster exports only the advertisement properties and `Release` method required
 by its current fixed and rostered Linux paths. The fixed listener supplies the
 existing empty connectable advertisement. The rostered path supplies its
 existing encoded service UUID and service data. Both use the same explicit
-owner lifecycle. Aster keeps the existing
-`/org/bluez/bluer/advertising/` object-path prefix so deployed AppArmor policy
-needs only one narrow method-rule update rather than a path migration.
+owner lifecycle. Aster keeps the existing `/org/bluez/bluer/advertising/`
+object paths. The Compose AppArmor profile permits the BlueZ `Release`
+callback on those paths.
 
 Registration exports the object before it calls `RegisterAdvertisement`.
 Failed registration removes the object. Successful registration returns an
@@ -161,11 +159,11 @@ Explicit release:
 3. waits for the BlueZ reply; and
 4. removes the exported object only after confirmed removal.
 
-A successful reply is acknowledged cleanup. A BlueZ `Release` callback is a
-distinct terminal removal result. It proves that the advertisement is absent,
-but it is not reported as success for Aster's request. Connection loss,
-timeout, or another D-Bus error is unconfirmed cleanup. Aster does not start a
-replacement owner in that process after an unconfirmed result.
+A successful reply confirms the cleanup request. A BlueZ `Release` callback
+independently confirms removal. An explicit BlueZ error reports a failed
+request. A missing reply, timeout, or loss of the connection or BlueZ owner
+can leave the outcome unknown. Aster starts a replacement owner only after it
+confirms the requested cleanup.
 
 Only the recorded BlueZ unique owner can issue `Release`. Another bus client
 cannot create cleanup evidence.
@@ -190,9 +188,10 @@ Start performs these steps in order:
 5. deliver later relevant device wakes through the same bounded ingress.
 
 Stop sends `StopDiscovery` once and waits for its reply in the existing scan
-owner task. Cancellation of the caller does not discard that task. A successful
-reply is acknowledged cleanup. Timeout, owner loss, connection loss, or another
-D-Bus error is unconfirmed and terminal.
+owner task. The task continues if the caller cancels. A successful reply
+confirms the stop. An explicit BlueZ error reports a failed stop. A missing
+reply, timeout, or loss of the connection or BlueZ owner can leave the outcome
+unknown. The scan owner terminates if it cannot confirm the stop.
 
 The existing Aster observation queue, device limit, scan schedule, candidate
 admission, and cleanup deadline remain unchanged.

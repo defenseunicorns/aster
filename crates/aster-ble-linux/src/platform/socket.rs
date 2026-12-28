@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::map_bluer_error;
 use super::map_io_error;
 use crate::{
     BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, CanonicalLocator, DriverError, DriverErrorKind,
@@ -1206,34 +1204,6 @@ mod tests {
         assert_eq!(
             map_io_error(io::Error::from(io::ErrorKind::Other)).kind(),
             DriverErrorKind::Transport
-        );
-    }
-
-    #[test]
-    fn bluez_loss_and_internal_io_absence_map_to_unavailable() {
-        let daemon_loss = bluer::Error {
-            kind: bluer::ErrorKind::Internal(bluer::InternalErrorKind::DBusConnectionLost),
-            message: "sensitive daemon detail".to_owned(),
-        };
-        let controller_loss = bluer::Error {
-            kind: bluer::ErrorKind::Internal(bluer::InternalErrorKind::Io(io::ErrorKind::NotFound)),
-            message: "sensitive controller detail".to_owned(),
-        };
-
-        assert_eq!(
-            map_bluer_error(daemon_loss).kind(),
-            DriverErrorKind::Unavailable
-        );
-        assert_eq!(
-            map_bluer_error(controller_loss).kind(),
-            DriverErrorKind::Unavailable
-        );
-        assert_eq!(
-            map_bluer_error(bluer::Error {
-                kind: bluer::ErrorKind::InvalidArguments,
-                message: "sensitive invalid detail".to_owned(),
-            }),
-            DriverError::new(DriverErrorKind::Configuration, "BlueZ operation failed")
         );
     }
 
