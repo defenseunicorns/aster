@@ -2,6 +2,7 @@ pub(crate) mod discovery;
 pub(crate) mod socket;
 
 use crate::{DriverError, DriverErrorKind};
+#[cfg(test)]
 use bluer::{ErrorKind, InternalErrorKind};
 use std::io;
 
@@ -10,6 +11,7 @@ pub use socket::{
     open_contact_with_factory,
 };
 
+#[cfg(test)]
 pub(crate) fn map_bluer_error(error: bluer::Error) -> DriverError {
     let kind = match error.kind {
         ErrorKind::DoesNotExist

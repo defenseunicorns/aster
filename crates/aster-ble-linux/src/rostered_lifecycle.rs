@@ -2468,7 +2468,8 @@ where
     {
         result = Err(error);
     }
-    if result.is_err() && owner_loss_required {
+    let owner_loss_forced = result.is_err() && owner_loss_required;
+    if owner_loss_forced {
         discovery.force_owner_loss();
     }
     contact_phase.cancel();
@@ -2490,7 +2491,9 @@ where
     complete_interrupted_contact(contact_outcome, contact_termination);
     drop(listener);
     if scan_stop.is_err() || advertisement_release.is_err() {
-        discovery.force_owner_loss();
+        if !owner_loss_forced {
+            discovery.force_owner_loss();
+        }
         return Err(SupervisorError::PlatformCleanupUnconfirmed);
     }
     result?;
@@ -5768,7 +5771,7 @@ mod tests {
         assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
         assert_eq!(
             outcome,
-            SupervisorError::Controller(DriverErrorKind::Unavailable),
+            SupervisorError::PlatformCleanupUnconfirmed,
             "events: {:?}",
             *events.lock().unwrap()
         );

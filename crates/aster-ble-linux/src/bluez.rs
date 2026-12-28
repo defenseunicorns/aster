@@ -30,8 +30,10 @@ use tokio::{
 };
 
 mod advertisement;
+mod discovery;
 
 pub(crate) use advertisement::{AdvertisementSpec, BluezAdvertisement};
+pub(crate) use discovery::{BluezDiscovery, DiscoverySignal, DiscoveryTermination};
 
 const BLUEZ_SERVICE: &str = "org.bluez";
 const DBUS_SERVICE: &str = "org.freedesktop.DBus";
@@ -91,7 +93,6 @@ pub(crate) enum BluezSignal {
 pub(crate) enum SignalScope {
     Controllers,
     Adapter(String),
-    #[allow(dead_code)]
     Devices(String),
 }
 
