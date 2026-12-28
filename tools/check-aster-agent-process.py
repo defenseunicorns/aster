@@ -108,7 +108,7 @@ class ConfigContract:
     health: str
     state: Path
     token_file: Path
-    mission_reference_file: Path
+    mission_bundle_file: Path
     peers: tuple[str, ...]
 
 
@@ -349,9 +349,7 @@ def load_config_contract(path: Path) -> ConfigContract:
         health = document["health"]["listen"]
         state = Path(document["state"]["directory"])
         token_file = Path(document["credentials"]["client_token_file"])
-        mission_reference_file = Path(
-            document["credentials"]["mission_secret_ref_file"]
-        )
+        mission_bundle_file = token_file.with_name("SECRET_PATH_CANARY-mission-bundle")
         peer_values = document["mesh"]["peers"]
     except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise ValueError("config file is invalid") from error
@@ -364,13 +362,13 @@ def load_config_contract(path: Path) -> ConfigContract:
         raise ValueError("config file is invalid")
     peers = tuple(peer_values)
     require_regular_file(token_file, "client token")
-    require_regular_file(mission_reference_file, "mission reference")
+    require_regular_file(mission_bundle_file, "mission bundle")
     return ConfigContract(
         application=application,
         health=health,
         state=state,
         token_file=token_file,
-        mission_reference_file=mission_reference_file,
+        mission_bundle_file=mission_bundle_file,
         peers=peers,
     )
 
@@ -1333,23 +1331,6 @@ def run_negative_startup_checks(
     )
 
 
-def _reference_path(path: Path) -> str | None:
-    try:
-        encoded = path.read_bytes()
-    except OSError:
-        return None
-    if len(encoded) < 14 or encoded[:8] != b"ASTRREF1":
-        return None
-    opaque_length = int.from_bytes(encoded[10:14], "big")
-    if 14 + opaque_length != len(encoded):
-        return None
-    try:
-        opaque = encoded[14:].decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    return opaque if opaque.startswith("/") else None
-
-
 def _process_canaries(
     arguments: Arguments, contract: ConfigContract, old_token: bytes
 ) -> list[str]:
@@ -1357,7 +1338,7 @@ def _process_canaries(
         str(arguments.config),
         str(contract.state),
         str(contract.token_file),
-        str(contract.mission_reference_file),
+        str(contract.mission_bundle_file),
         old_token.decode("ascii", errors="ignore"),
         ROTATED_TOKEN.decode("ascii"),
         CANARY_TOPIC,
@@ -1365,9 +1346,6 @@ def _process_canaries(
         CANARY_PAYLOAD.decode("ascii"),
         CANARY_LOGICAL_KEY.decode("ascii"),
     ]
-    reference_path = _reference_path(contract.mission_reference_file)
-    if reference_path is not None:
-        canaries.append(reference_path)
     for peer in contract.peers:
         canaries.extend(_peer_canaries(peer))
     return canaries

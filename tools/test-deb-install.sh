@@ -201,7 +201,7 @@ assert_bluez_dispatch_allowed() {
         sed -n '1,4p' "$bluez_call_output" >&2
         exit 1
     fi
-    grep -Eqi 'Unknown object|UnknownObject|UnknownMethod|DoesNotExist|NotReady' \
+    grep -Eqi "Unknown object|UnknownObject|UnknownMethod|DoesNotExist|NotReady|^Call failed: Method \"[^\"]+\" with signature \"[^\"]*\" on interface \"[^\"]+\" doesn't exist$" \
         "$bluez_call_output"
 }
 assert_bluez_call_denied() {
@@ -365,61 +365,18 @@ fi
 systemctl reset-failed aster-agent.service
 systemctl stop aster-agent.service
 install -o root -g aster -m 0640 "$root/debian/agent.example.json" /etc/aster/agent.json
-python3 - <<'PY'
-import os, pwd, secrets
-account = pwd.getpwnam("aster")
-fd = os.open("/etc/aster/agent-credentials/client-token", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w") as stream:
-    stream.write(secrets.token_hex(32) + "\n")
-    os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
-PY
-# These public test identifiers and fixture are exclusively for this disposable test.
-operation=$(printf '%064d' 1)
-load=$(printf '%064d' 2)
-# The provider binds its ledger to the existing systemd host key.
-# This harness has already refused any existing Aster deployment.
-systemd-creds setup >/dev/null
-# Follow the existing operations playbook's shell handoff. Only the input
-# fixture and automated edit of the staged configuration are test-specific.
-INSTALL_OPERATION=$operation
-LOAD_OPERATION=$load
-exec 3< "$root/bindings/testdata/non-production-provisioning.bundle"
-test "$(systemctl show aster-agent.service --property=ActiveState --value)" = inactive
-test "$(systemctl show aster-agent.service --property=SubState --value)" = dead
-test "$(systemctl show aster-agent.service --property=MainPID --value)" = 0
-test "$(systemctl show aster-agent.service --property=ControlPID --value)" = 0
+/usr/bin/asteradm node init --state /etc/aster/agent-credentials
+# The agent opens its identity read-write inside StateDirectory.
+mv /etc/aster/agent-credentials/identity.key \
+    /etc/aster/agent-credentials/identity.key.pub /var/lib/aster-agent/
+chown aster:aster /var/lib/aster-agent/identity.key \
+    /var/lib/aster-agent/identity.key.pub /etc/aster/agent-credentials/api-token
+# Encrypt the raw public fixture; systemd supplies its plaintext to --mission-bundle.
+# No provider envelope, reference file, install journal or generation is involved.
 umask 077
-admin_result=$(mktemp /etc/aster/.install-result.XXXXXX)
-/usr/sbin/aster-credential-admin install \
-  --operation "$INSTALL_OPERATION" --load-operation "$LOAD_OPERATION" \
-  <&3 > "$admin_result"
-exec 3<&-
-test "$(wc -l < "$admin_result")" -eq 1
-grep -Eq '^INSTALL disposition=(installed|existing) generation=[1-9][0-9]* reference=([0-9a-f]{2})+$' "$admin_result"
-reference_stage=$(mktemp /etc/aster/agent-credentials/.mission-reference.XXXXXX)
-sed -n 's/^.* reference=//p' "$admin_result" | tr 'a-f' 'A-F' | \
-  basenc --base16 --decode > "$reference_stage"
-chown aster:aster "$reference_stage"
-chmod 0600 "$reference_stage"
-sync -f "$reference_stage"
-mv -T "$reference_stage" /etc/aster/agent-credentials/mission-reference
-sync -f /etc/aster/agent-credentials
-rm -- "$admin_result"
-config_stage=$(mktemp /etc/aster/.agent.json.XXXXXX)
-cp --preserve=mode,ownership /etc/aster/agent.json "$config_stage"
-# Automate only the operator's editor step against the staged configuration.
-python3 - "$config_stage" "$LOAD_OPERATION" <<'PYTEST'
-import json, sys
-from pathlib import Path
-path = Path(sys.argv[1])
-config = json.loads(path.read_text())
-config["credentials"]["mission_load_id"] = sys.argv[2]
-path.write_text(json.dumps(config, indent=2) + "\n")
-PYTEST
-runuser -u aster -- /usr/bin/aster-agent --check-config "$config_stage"
-sync -f "$config_stage"
-mv -T "$config_stage" /etc/aster/agent.json
-sync -f /etc/aster
+systemd-creds encrypt --with-key=host --name=aster-provisioning.bundle \
+    "$root/bindings/testdata/non-production-provisioning.bundle" \
+    /etc/aster/credentials/mission.bundle.cred
 runuser -u aster -- /usr/bin/aster-agent --check-config /etc/aster/agent.json
 systemctl start aster-agent.service
 wait_ready() {
@@ -445,7 +402,7 @@ wait_ready
 python3 - <<'PY'
 import json, urllib.request, subprocess
 from pathlib import Path
-token = Path("/etc/aster/agent-credentials/client-token").read_text().strip()
+token = Path("/etc/aster/agent-credentials/api-token").read_text().strip()
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def rpc(method, data):
     req = urllib.request.Request(
@@ -456,21 +413,21 @@ def rpc(method, data):
         return json.load(response)
 rpc("GetStatus", {})
 journal = ["--journal", "/var/lib/aster-agent/debian-publication.redb", "--client-id", "debian-install-smoke"]
-sub_response = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/client-token",
+sub_response = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/api-token",
     "--host", "127.0.0.1", "--port", "8181", "subscribe", *journal,
     "--operation-key", "debian-subscription", "--scope", "mission/team/alpha", "chat.events"], check=True, capture_output=True)
 sub = json.loads(sub_response.stdout)["subscriptionId"]
-publication = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/client-token",
+publication = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/api-token",
     "--host", "127.0.0.1", "--port", "8181", "publish", *journal, "--topic", "chat.events",
     "--scope", "mission/team/alpha", "--logical-key", "asset-7", "ready"], check=True, capture_output=True)
 event_id = json.loads(publication.stdout)["result"]["receipt"]["eventId"]
-recovered = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/client-token",
+recovered = subprocess.run(["asterctl", "--json", "--token-file", "/etc/aster/agent-credentials/api-token",
     "--host", "127.0.0.1", "--port", "8181", "publication-recover", *journal], check=True, capture_output=True)
 client = json.loads(recovered.stdout)["client"]
 page = rpc("PollEvents", {"client": client, "subscriptionId": sub, "deliveryLimit": 8, "scanLimit": 32})
 assert any(d["event"]["id"] == event_id for d in page["deliveries"])
 rpc("AcknowledgeEvent", {"client": client, "subscriptionId": sub, "eventId": event_id})
-subprocess.run(["asterctl", "--token-file", "/etc/aster/agent-credentials/client-token", "--host", "127.0.0.1",
+subprocess.run(["asterctl", "--token-file", "/etc/aster/agent-credentials/api-token", "--host", "127.0.0.1",
     "--port", "8181", "publication-ack", *journal, "--sequence", "1"], check=True, capture_output=True)
 print("Protected local Event publish/delivery/ack: OK")
 PY
@@ -478,11 +435,13 @@ PY
 # Present a provider-authenticated BTLE roster through the package's optional
 # encrypted credential binding. With no controller, the node must remain ready;
 # a newer renewal is accepted only across the designed controlled restart.
-install -d -o root -g root -m 0700 /etc/credstore.encrypted
+install -d -o root -g root -m 0755 /etc/systemd/system/aster-agent.service.d
+install -m 0644 /usr/share/aster/aster-agent-btle.conf /etc/systemd/system/aster-agent.service.d/btle.conf
+systemctl daemon-reload
 btle_plain_directory=$(mktemp -d /tmp/aster-btle-roster.XXXXXX)
 btle_plain=$btle_plain_directory/initial
 btle_next_plain=$btle_plain_directory/renewal
-btle_next_directory=$(mktemp -d /etc/credstore.encrypted/.aster-btle.XXXXXX)
+btle_next_directory=$(mktemp -d /etc/aster/credentials/.aster-btle.XXXXXX)
 btle_initial_encrypted=$btle_next_directory/initial
 btle_next_encrypted=$btle_next_directory/renewal
 python3 - "$btle_plain" "$btle_next_plain" <<'PY'
@@ -510,9 +469,9 @@ for path, sequence, lease in (
         stream.write(artifact(sequence, lease))
     os.chmod(path, 0o600)
 PY
-systemd-creds encrypt --name=aster-btle-roster \
+systemd-creds encrypt --with-key=host --name=aster-btle-roster \
     "$btle_plain" "$btle_initial_encrypted" >/dev/null
-systemd-creds encrypt --name=aster-btle-roster \
+systemd-creds encrypt --with-key=host --name=aster-btle-roster \
     "$btle_next_plain" "$btle_next_encrypted" >/dev/null
 rm -- "$btle_plain" "$btle_next_plain"
 btle_plain=
@@ -520,9 +479,9 @@ btle_next_plain=
 rmdir -- "$btle_plain_directory"
 btle_plain_directory=
 sync -f "$btle_initial_encrypted"
-mv -T -- "$btle_initial_encrypted" /etc/credstore.encrypted/aster-btle-roster
+mv -T -- "$btle_initial_encrypted" /etc/aster/credentials/btle-roster.cred
 btle_initial_encrypted=
-sync -f /etc/credstore.encrypted
+sync -f /etc/aster/credentials
 python3 - /etc/aster/agent.json <<'PY'
 import json, sys
 from pathlib import Path
@@ -535,7 +494,6 @@ config["btle"] = {
     "policy": "rostered",
     "emission_policy": "normal",
     "priority": 100,
-    "credential": "aster-btle-roster",
 }
 path.write_text(json.dumps(config, indent=2) + "\n")
 PY
@@ -615,11 +573,11 @@ assert checkpoint[:8] == b"ASTRDC01"
 assert int.from_bytes(checkpoint[40:48], "big") == 1
 PY
 sync -f "$btle_next_encrypted"
-mv -T -- "$btle_next_encrypted" /etc/credstore.encrypted/aster-btle-roster
+mv -T -- "$btle_next_encrypted" /etc/aster/credentials/btle-roster.cred
 btle_next_encrypted=
 rmdir -- "$btle_next_directory"
 btle_next_directory=
-sync -f /etc/credstore.encrypted
+sync -f /etc/aster/credentials
 systemctl restart aster-agent.service
 wait_ready
 python3 - /var/lib/aster-agent/discovery-checkpoint <<'PY'
@@ -633,8 +591,7 @@ printf 'preserve\n' > /var/lib/aster-agent/package-test-marker
 dpkg --remove aster
 ! systemctl is-active --quiet aster-agent.service
 test "$(cat /var/lib/aster-agent/package-test-marker)" = preserve
-test -f /etc/aster/provisioning/active/credential.cred
-test -f /var/lib/aster/provisioning-systemd/ledger
+test -f /etc/aster/credentials/mission.bundle.cred
 cleanup
 trap - EXIT
 printf 'Installation, protected service, restart, removal and state preservation: OK\n'

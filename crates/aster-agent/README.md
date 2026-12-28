@@ -28,9 +28,13 @@ In schema 1, `state` and its path fields are optional, as is `credentials.client
 Local Blob publication commits without waiting for a peer. Rust, the native-gRPC agent, and asterctl implement bounded Blob publication and authenticated reads. blob status reports receiver-local durable state, not remote delivery, peer status, or convergence. CLI download resume is post-merge work; an interrupted download restarts at byte zero.
 <!-- ASTER-BLOB-CAPABILITY:END -->
 
-The shared binary uses schema v1. Host builds load systemd credentials by default.
-`--mission-bundle FILE` selects a plain node bundle with the same runtime.
+The shared binary uses schema v1 and requires `--mission-bundle FILE` to start.
 `--btle-roster FILE` supplies the plain roster for an enabled BTLE policy.
+A systemd service can use `LoadCredentialEncrypted=` to deliver these files and
+pass their paths to the same flags. By default, files owned by the service user
+with mode `0400` or `0600` are accepted; final symlinks and broader permissions
+are rejected.
+Default builds include Linux BTLE hardware support.
 The file configuration can omit `credentials`, or set `credentials.client_token_file`.
 File mode reloads credentials at runtime startup and ignores SIGHUP token reloads.
 See the [container guide](../../docker/compose-agent/README.md) for explicit paths
@@ -365,8 +369,8 @@ provision fresh state. See the
 ### Serving a live node for development or migration
 
 `BoundAgent` is a development/migration compatibility entry point, not the
-customer runtime. Customer binaries compose `runtime::run_customer_agent` with
-one protected `ProvisioningSecretLoader`; follow the
+customer runtime. Customer binaries use `runtime::run_customer_agent_with_credentials`
+with the bounded file loader; follow the
 [customer runtime boundary](../../docs/quickstart/connect-agent.md#choose-the-correct-runtime-boundary)
 for configuration, provisioning, health, token reload, and supervision.
 

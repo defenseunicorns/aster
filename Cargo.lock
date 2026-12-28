@@ -243,7 +243,6 @@ dependencies = [
  "aster-node",
  "aster-profile",
  "aster-redb-store",
- "aster-systemd-credentials",
  "aster-transport-startup",
  "buffa",
  "bytes",
@@ -438,17 +437,6 @@ dependencies = [
  "aster-profile",
  "getrandom 0.4.4",
  "redb",
- "rustix",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "aster-systemd-credentials"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aster-core",
- "getrandom 0.4.4",
  "rustix",
  "sha2",
  "zeroize",

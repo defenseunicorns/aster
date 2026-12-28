@@ -113,9 +113,7 @@ if [ "$1" = configure ]; then
         chmod "$mode" -- "$path"
     done <<EOF
 /etc/aster 0 0 0755
-/var/lib/aster 0 0 0755
-/etc/aster/provisioning 0 0 0700
-/var/lib/aster/provisioning-systemd 0 0 0700
+/etc/aster/credentials 0 0 0700
 /etc/aster/agent-credentials 0 $gid 0750
 /var/lib/aster-agent $uid $gid 0700
 EOF

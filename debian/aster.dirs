@@ -1,5 +1,4 @@
 etc/aster
 etc/aster/agent-credentials
-etc/aster/provisioning
+etc/aster/credentials
 var/lib/aster-agent
-var/lib/aster/provisioning-systemd

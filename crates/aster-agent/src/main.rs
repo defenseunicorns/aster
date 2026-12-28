@@ -1,7 +1,5 @@
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
-#[cfg(feature = "systemd-provider")]
-use aster_agent::runtime::run_customer_agent;
 use aster_agent::{
     BoundAgent, ClientToken,
     config::{ConfigPathOverrides, load_and_validate_config_with_paths},
@@ -17,14 +15,11 @@ use aster_node::{
     SelectedForwardingConfig, SourceInterestSelector, ensure_state_accepts_normal_operation,
     format_path_field, start_node_with_forwarding,
 };
-#[cfg(feature = "systemd-provider")]
-use aster_systemd_credentials::SystemdCredentialLoader;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 enum Invocation {
     CheckConfig(PathBuf, Paths, ConfigPathOverrides),
-    CustomerConfig(PathBuf, Paths, ConfigPathOverrides),
     FileConfig {
         config: PathBuf,
         paths: Paths,
@@ -93,10 +88,7 @@ impl Invocation {
         if let Some(path) = check_config {
             return Ok(Self::CheckConfig(path.into(), paths, overrides));
         }
-        let path = config
-            .map(PathBuf::from)
-            .map_or_else(|| paths.config_file(), Ok)?;
-        Ok(Self::CustomerConfig(path, paths, overrides))
+        Err("--mission-bundle FILE is required".into())
     }
 }
 
@@ -129,30 +121,6 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             load_and_validate_config_with_paths(&path, paths, overrides)?;
             Ok(None)
         }
-        #[cfg(feature = "systemd-provider")]
-        Invocation::CustomerConfig(path, paths, overrides) => {
-            let config = load_and_validate_config_with_paths(&path, paths, overrides)?;
-            let signals = translated_signals()?;
-            Ok(Some(
-                run_customer_agent(
-                    config,
-                    || {
-                        SystemdCredentialLoader::from_environment().map_err(|_| {
-                            AgentRuntimeError::Credential(
-                                aster_agent::credentials::CredentialReason::FileAccess,
-                            )
-                        })
-                    },
-                    signals,
-                )
-                .await?,
-            ))
-        }
-        #[cfg(not(feature = "systemd-provider"))]
-        Invocation::CustomerConfig(path, paths, overrides) => {
-            let _ = (path, paths, overrides);
-            Err("this build requires --mission-bundle FILE".into())
-        }
         Invocation::FileConfig {
             config,
             paths,
@@ -162,7 +130,7 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             check,
         } => {
             let (config, token) =
-                aster_agent::config::load_and_validate_file_config(&config, paths, overrides)?;
+                load_and_validate_config_with_paths(&config, paths, overrides)?.into_parts();
             if config.btle_policy().is_some() != roster.is_some() {
                 return Err("an enabled BTLE policy requires --btle-roster FILE".into());
             }

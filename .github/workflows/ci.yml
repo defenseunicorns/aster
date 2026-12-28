@@ -364,7 +364,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Test file credentials without the systemd provider
+      - name: Test file credentials with server and BTLE features
         env:
           CARGO_NET_OFFLINE: "true"
           ASTER_FILE_FEATURES: ${{ matrix.partition == 1 && 'server' || 'server,linux-btle,pod-secret-mounts' }}

@@ -19,13 +19,21 @@ fn state_and_record_name_diagnostics_remain_unchanged() {
 
 #[test]
 fn default_config_and_explicit_path_overrides() {
-    let parsed = Invocation::parse(Arguments::new(std::iter::empty())).unwrap();
-    let Invocation::CustomerConfig(path, _, _) = parsed else {
+    assert!(Invocation::parse(Arguments::new(std::iter::empty())).is_err());
+    let parsed = Invocation::parse(Arguments::new(
+        ["--mission-bundle", "/fixture/bundle"]
+            .into_iter()
+            .map(str::to_owned),
+    ))
+    .unwrap();
+    let Invocation::FileConfig { config: path, .. } = parsed else {
         panic!("configuration mode");
     };
     assert_eq!(path, Paths::default().config_file().unwrap());
     let parsed = Invocation::parse(Arguments::new(
         [
+            "--mission-bundle",
+            "/fixture/bundle",
             "--system",
             "--config",
             "/fixture/agent.json",
@@ -40,7 +48,13 @@ fn default_config_and_explicit_path_overrides() {
         .map(str::to_owned),
     ))
     .unwrap();
-    let Invocation::CustomerConfig(path, paths, overrides) = parsed else {
+    let Invocation::FileConfig {
+        config: path,
+        paths,
+        overrides,
+        ..
+    } = parsed
+    else {
         panic!("configuration mode");
     };
     assert_eq!(path, PathBuf::from("/fixture/agent.json"));

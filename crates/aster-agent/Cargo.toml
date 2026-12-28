@@ -8,11 +8,10 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["server", "systemd-provider"]
+default = ["server", "linux-btle"]
 nearby-discovery = ["aster-node/nearby-discovery"]
 server = ["connectrpc/server"]
 client = ["connectrpc/client"]
-systemd-provider = ["linux-btle", "dep:aster-systemd-credentials"]
 linux-btle = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "aster-transport-startup/linux-btle"]
 pod-secret-mounts = []
 acceptance-test-provider = []
@@ -36,7 +35,6 @@ aster-host = { path = "../aster-host", optional = true }
 aster-node = { path = "../aster-node" }
 aster-redb-store = { path = "../aster-redb-store" }
 aster-transport-startup = { path = "../aster-transport-startup", default-features = false, features = ["agent-startup-internal"] }
-aster-systemd-credentials = { path = "../aster-systemd-credentials", optional = true }
 buffa.workspace = true
 bytes.workspace = true
 connectrpc = { workspace = true, features = ["json"] }

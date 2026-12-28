@@ -386,17 +386,18 @@ class ProcessCheckerContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
             token = root_path / "token"
-            reference = root_path / "reference"
+            bundle = root_path / "SECRET_PATH_CANARY-mission-bundle"
             token.write_bytes(b"x")
-            reference.write_bytes(b"x")
-            config = root_path / "agent.json"
+            bundle.write_bytes(b"x")
+            config_directory = root_path / "config"
+            config_directory.mkdir()
+            config = config_directory / "agent.json"
             document = {
                 "application": {"listen": "127.0.0.1:20001"},
                 "health": {"listen": "127.0.0.1:20002"},
                 "state": {"directory": str(root_path / "state")},
                 "credentials": {
                     "client_token_file": str(token),
-                    "mission_secret_ref_file": str(reference),
                 },
                 "mesh": {"peers": ["carrier@127.0.0.1:9=mission"]},
             }
@@ -1252,8 +1253,6 @@ class ProcessCheckerContractTests(unittest.TestCase):
                         "mesh": {"bind": "127.0.0.1:0", "peers": []},
                         "credentials": {
                             "client_token_file": str(root_path / "token"),
-                            "mission_secret_ref_file": str(root_path / "reference"),
-                            "mission_load_id": "11" * 32,
                         },
                         "storage": {
                             "max_items": 10_000,
@@ -1334,8 +1333,6 @@ class ProcessCheckerContractTests(unittest.TestCase):
                         "mesh": {"bind": "127.0.0.1:0", "peers": []},
                         "credentials": {
                             "client_token_file": str(root_path / "token"),
-                            "mission_secret_ref_file": str(root_path / "reference"),
-                            "mission_load_id": "11" * 32,
                         },
                         "storage": {
                             "max_items": 10_000,

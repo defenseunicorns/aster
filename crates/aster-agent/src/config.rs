@@ -10,7 +10,7 @@ use std::{
 };
 
 use aster_iroh::{PinnedRelay, RelayUrl};
-use aster_mesh::{NodeId, ProvisioningLoadId};
+use aster_mesh::NodeId;
 use aster_node::{
     BlobDepotLimits, EventEmissionPolicy, MissionExpectedPeer, MutableSourceInterests,
     NodeConfigOptions, SelectedForwardingConfig, StoreLimits,
@@ -29,7 +29,7 @@ use crate::{
     },
 };
 
-const SYSTEMD_SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 1;
 const MAX_CONFIGURED_PEERS: usize = 256;
 const MAX_SYNC_INTERVAL_MS: u64 = 60_000;
 const MAX_APPLICATION_CONNECTIONS: usize = 64;
@@ -38,11 +38,6 @@ const MAX_APPLICATION_HEADER_BYTES: usize = 16 * 1024;
 const MAX_FIRST_AUTHENTICATION_TIMEOUT_MS: u64 = 5_000;
 const MAX_IN_FLIGHT_APPLICATION_REQUESTS: usize = 64;
 const MAX_SHUTDOWN_GRACE_MS: u64 = 30_000;
-// Keep portable configuration independent of the Linux credential provider.
-// The packaged systemd entrypoint compile-time checks this schema name against
-// its provider constant without contaminating other binaries when Cargo
-// unifies package features across a workspace build.
-pub const BTLE_ROSTER_CREDENTIAL_NAME: &str = "aster-btle-roster";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConfigReason {
@@ -53,7 +48,6 @@ pub enum ConfigReason {
     DuplicatePeerCarrier,
     DuplicatePeerMission,
     FileAccess,
-    InvalidMissionLoadId,
     InvalidEmissionPolicy,
     InvalidBlobDepot,
     InvalidBtlePolicy,
@@ -84,7 +78,6 @@ impl ConfigReason {
             Self::DuplicatePeerCarrier => "configuration contains a duplicate peer carrier",
             Self::DuplicatePeerMission => "configuration contains a duplicate peer mission",
             Self::FileAccess => "configuration file cannot be read",
-            Self::InvalidMissionLoadId => "configuration mission load id is invalid",
             Self::InvalidEmissionPolicy => "configuration emission policy is invalid",
             Self::InvalidBlobDepot => "configuration Blob depot limits are invalid",
             Self::InvalidBtlePolicy => "configuration BTLE policy is invalid",
@@ -131,33 +124,6 @@ impl fmt::Display for ConfigError {
 }
 
 impl Error for ConfigError {}
-
-#[derive(Clone)]
-pub struct CredentialPaths {
-    client_token_file: PathBuf,
-    mission_secret_ref_file: PathBuf,
-    mission_load_id: ProvisioningLoadId,
-}
-
-impl CredentialPaths {
-    pub fn client_token_file(&self) -> &Path {
-        &self.client_token_file
-    }
-
-    pub fn mission_secret_ref_file(&self) -> &Path {
-        &self.mission_secret_ref_file
-    }
-
-    pub const fn mission_load_id(&self) -> ProvisioningLoadId {
-        self.mission_load_id
-    }
-}
-
-impl fmt::Debug for CredentialPaths {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CredentialPaths([REDACTED])")
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentLimits {
@@ -343,32 +309,28 @@ impl ValidatedBtlePolicy {
     pub const fn configured_priority(&self) -> u16 {
         self.configured_priority
     }
-
-    pub const fn credential_name(&self) -> &'static str {
-        BTLE_ROSTER_CREDENTIAL_NAME
-    }
 }
 
-pub struct ValidatedSystemdAgentConfig {
+pub struct ValidatedAgentConfig {
     runtime: ValidatedRuntimeConfig,
-    credentials: CredentialPaths,
+    client_token_file: PathBuf,
 }
 
-impl ValidatedSystemdAgentConfig {
+impl ValidatedAgentConfig {
     pub const fn runtime(&self) -> &ValidatedRuntimeConfig {
         &self.runtime
     }
 
-    pub const fn credential_paths(&self) -> &CredentialPaths {
-        &self.credentials
+    pub fn client_token_file(&self) -> &Path {
+        &self.client_token_file
     }
 
-    pub fn into_parts(self) -> (ValidatedRuntimeConfig, CredentialPaths) {
-        (self.runtime, self.credentials)
+    pub fn into_parts(self) -> (ValidatedRuntimeConfig, PathBuf) {
+        (self.runtime, self.client_token_file)
     }
 }
 
-impl std::ops::Deref for ValidatedSystemdAgentConfig {
+impl std::ops::Deref for ValidatedAgentConfig {
     type Target = ValidatedRuntimeConfig;
 
     fn deref(&self) -> &Self::Target {
@@ -378,13 +340,13 @@ impl std::ops::Deref for ValidatedSystemdAgentConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAgentConfig<C, S = RawState> {
+struct RawAgentConfig {
     schema_version: u32,
-    state: S,
+    state: Option<RawState>,
     application: RawListener,
     health: RawListener,
     mesh: RawMesh,
-    credentials: C,
+    credentials: Option<RawFileCredentials>,
     storage: RawStorage,
     #[serde(default)]
     limits: RawLimits,
@@ -422,8 +384,6 @@ struct RawBtlePolicy {
     emission_policy: Option<String>,
     #[serde(default)]
     priority: Option<u16>,
-    #[serde(default)]
-    credential: Option<String>,
 }
 
 const fn default_btle_policy_enabled() -> bool {
@@ -433,12 +393,6 @@ const fn default_btle_policy_enabled() -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawState {
-    directory: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawSystemdState {
     directory: Option<PathBuf>,
     identity_key_file: Option<PathBuf>,
 }
@@ -514,14 +468,6 @@ enum RawRelayRoutePolicy {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSystemdCredentials {
-    client_token_file: Option<PathBuf>,
-    mission_secret_ref_file: PathBuf,
-    mission_load_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawStorage {
     max_items: u64,
     max_payload_bytes: u64,
@@ -571,7 +517,7 @@ pub struct ConfigPathOverrides {
     pub client_token_file: Option<PathBuf>,
 }
 
-pub fn load_and_validate_config(path: &Path) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
+pub fn load_and_validate_config(path: &Path) -> Result<ValidatedAgentConfig, ConfigError> {
     load_and_validate_config_with_paths(
         path,
         crate::paths::Paths::default(),
@@ -583,23 +529,10 @@ pub fn load_and_validate_config_with_paths(
     path: &Path,
     paths: crate::paths::Paths,
     overrides: ConfigPathOverrides,
-) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
+) -> Result<ValidatedAgentConfig, ConfigError> {
     let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    let raw: RawAgentConfig<RawSystemdCredentials, Option<RawSystemdState>> =
-        serde_json::from_slice(&bytes).map_err(classify_json_error)?;
-    validate_systemd(raw, paths, overrides)
-}
-
-/// Loads the shared runtime configuration for a plain mission bundle.
-pub fn load_and_validate_file_config(
-    path: &Path,
-    paths: crate::paths::Paths,
-    overrides: ConfigPathOverrides,
-) -> Result<(ValidatedRuntimeConfig, PathBuf), ConfigError> {
-    let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    let raw: RawAgentConfig<Option<RawFileCredentials>, Option<RawSystemdState>> =
-        serde_json::from_slice(&bytes).map_err(classify_json_error)?;
-    if raw.schema_version != SYSTEMD_SCHEMA_VERSION {
+    let raw: RawAgentConfig = serde_json::from_slice(&bytes).map_err(classify_json_error)?;
+    if raw.schema_version != SCHEMA_VERSION {
         return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
     }
     let state = raw.state.as_ref();
@@ -624,21 +557,12 @@ pub fn load_and_validate_file_config(
         .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
     require_absolute(&identity_file)?;
     require_absolute(&token_file)?;
-    let raw = RawAgentConfig {
-        state: RawState { directory },
-        schema_version: raw.schema_version,
-        application: raw.application,
-        health: raw.health,
-        mesh: raw.mesh,
-        credentials: raw.credentials,
-        storage: raw.storage,
-        limits: raw.limits,
-        btle: raw.btle,
-        blob_progress: raw.blob_progress,
-    };
-    let mut runtime = validate_runtime(raw)?;
+    let mut runtime = validate_runtime(raw, directory)?;
     runtime.forwarding = runtime.forwarding.with_identity_file(identity_file);
-    Ok((runtime, token_file))
+    Ok(ValidatedAgentConfig {
+        runtime,
+        client_token_file: token_file,
+    })
 }
 
 #[derive(Deserialize)]
@@ -667,60 +591,11 @@ fn classify_json_error(error: serde_json::Error) -> ConfigError {
     ConfigError::new(reason)
 }
 
-fn validate_systemd(
-    raw: RawAgentConfig<RawSystemdCredentials, Option<RawSystemdState>>,
-    paths: crate::paths::Paths,
-    overrides: ConfigPathOverrides,
-) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
-    if raw.schema_version != SYSTEMD_SCHEMA_VERSION {
-        return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
-    }
-    let state = raw.state.as_ref();
-    let directory = overrides
-        .state
-        .or_else(|| state.and_then(|state| state.directory.clone()))
-        .map_or_else(|| paths.node_directory(), Ok)
-        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    let identity_file = overrides
-        .identity_key_file
-        .or_else(|| state.and_then(|state| state.identity_key_file.clone()))
-        .map_or_else(|| paths.identity_file(), Ok)
-        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    let client_token_file = overrides
-        .client_token_file
-        .or(raw.credentials.client_token_file.clone())
-        .map_or_else(|| paths.token_file(), Ok)
-        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    require_absolute(&identity_file)?;
-    require_absolute(&client_token_file)?;
-    require_absolute(&raw.credentials.mission_secret_ref_file)?;
-    let credentials = CredentialPaths {
-        client_token_file,
-        mission_secret_ref_file: raw.credentials.mission_secret_ref_file.clone(),
-        mission_load_id: parse_mission_load_id(&raw.credentials.mission_load_id)?,
-    };
-    let raw = RawAgentConfig {
-        state: RawState { directory },
-        schema_version: raw.schema_version,
-        application: raw.application,
-        health: raw.health,
-        mesh: raw.mesh,
-        credentials: raw.credentials,
-        storage: raw.storage,
-        limits: raw.limits,
-        btle: raw.btle,
-        blob_progress: raw.blob_progress,
-    };
-    let mut runtime = validate_runtime(raw)?;
-    runtime.forwarding = runtime.forwarding.with_identity_file(identity_file);
-    Ok(ValidatedSystemdAgentConfig {
-        runtime,
-        credentials,
-    })
-}
-
-fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig, ConfigError> {
-    require_absolute(&raw.state.directory)?;
+fn validate_runtime(
+    raw: RawAgentConfig,
+    directory: PathBuf,
+) -> Result<ValidatedRuntimeConfig, ConfigError> {
+    require_absolute(&directory)?;
     validate_listeners(raw.application.listen, raw.health.listen)?;
     let sync_interval = validate_sync_interval(raw.mesh.sync_interval_ms)?;
     let peers = validate_peers(raw.mesh.peers)?;
@@ -746,7 +621,7 @@ fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig,
     let _ = blob_progress;
 
     Ok(ValidatedRuntimeConfig {
-        state: raw.state.directory,
+        state: directory,
         application: raw.application.listen,
         health: raw.health.listen,
         mesh_bind: raw.mesh.bind,
@@ -800,7 +675,6 @@ fn validate_btle_policy(
             || raw.policy.is_some()
             || raw.emission_policy.is_some()
             || raw.priority.is_some()
-            || raw.credential.is_some()
         {
             return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
         }
@@ -821,9 +695,7 @@ fn validate_btle_policy(
         .and_then(parse_hex_32)
         .filter(|scope| *scope != [0; 32])
         .ok_or_else(|| ConfigError::new(ConfigReason::InvalidBtlePolicy))?;
-    if raw.policy.as_deref() != Some("rostered")
-        || raw.credential.as_deref() != Some(BTLE_ROSTER_CREDENTIAL_NAME)
-    {
+    if raw.policy.as_deref() != Some("rostered") {
         return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
     }
     let emission_policy = match raw.emission_policy.as_deref() {
@@ -1083,21 +955,6 @@ fn der_root_length(path: &Path) -> Result<usize, ConfigError> {
     Ok(length)
 }
 
-fn parse_mission_load_id(value: &str) -> Result<ProvisioningLoadId, ConfigError> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(ConfigError::new(ConfigReason::InvalidMissionLoadId));
-    }
-    let mut bytes = [0u8; 32];
-    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = hex_digit(pair[0])
-            .ok_or_else(|| ConfigError::new(ConfigReason::InvalidMissionLoadId))?;
-        let low = hex_digit(pair[1])
-            .ok_or_else(|| ConfigError::new(ConfigReason::InvalidMissionLoadId))?;
-        bytes[index] = (high << 4) | low;
-    }
-    Ok(ProvisioningLoadId::new(bytes))
-}
-
 const fn hex_digit(value: u8) -> Option<u8> {
     match value {
         b'0'..=b'9' => Some(value - b'0'),
@@ -1248,7 +1105,7 @@ mod tests {
     #[test]
     fn btle_policy_absence_and_explicit_off_require_no_btle_authority() {
         // Break caught: adding BTLE support must not require credentials for
-        // an existing systemd-v1 deployment or an explicit opt-out.
+        // a file-based deployment or an explicit opt-out.
         let absent = validate_json(config_with_storage(4_161, 17_891_328))
             .expect("legacy configuration without BTLE policy");
         assert!(absent.btle_policy().is_none());
@@ -1259,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn systemd_state_directory_rejects_dot_and_parent_components() {
+    fn state_directory_rejects_dot_and_parent_components() {
         // Break caught: an absolute state path containing lexical traversal
         // must not reach the descriptor-pinned checkpoint authority.
         for state in [
@@ -1274,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn systemd_state_directory_accepts_repeated_and_trailing_separators() {
+    fn state_directory_accepts_repeated_and_trailing_separators() {
         // Break caught: empty path segments are harmless separators, not
         // traversal components, and legacy configurations may
         // already contain them.
@@ -1289,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn btle_policy_names_exact_peer_scope_rostered_emission_priority_and_credential() {
+    fn btle_policy_names_exact_peer_scope_rostered_emission_and_priority() {
         // Break caught: accepting a controller locator or dropping an exact
         // authority/policy field would let hardware discovery alter mission
         // authorization or local selection policy.
@@ -1300,7 +1157,6 @@ mod tests {
         assert_eq!(policy.deployment_scope_id(), &[0x42; 32]);
         assert_eq!(policy.emission_policy(), EventEmissionPolicy::Normal);
         assert_eq!(policy.configured_priority(), 100);
-        assert_eq!(policy.credential_name(), "aster-btle-roster");
         assert_eq!(format!("{policy:?}"), "ValidatedBtlePolicy([REDACTED])");
 
         let mut with_controller = valid_btle_policy();
@@ -1444,9 +1300,9 @@ mod tests {
     }
 
     #[test]
-    fn btle_policy_rejects_unknown_duplicate_inexact_authority_and_credential_aliases() {
-        // Break caught: permissive decoding could ignore an operator typo,
-        // truncate authority, or reuse the mission credential as BTLE proof.
+    fn btle_policy_rejects_unknown_duplicate_and_inexact_authority() {
+        // Break caught: permissive decoding could ignore an operator typo or
+        // truncate authority.
         let mut unknown = valid_btle_policy();
         unknown["unknown"] = serde_json::json!(true);
         assert_reason(config_with_btle(unknown), ConfigReason::UnknownField);
@@ -1463,7 +1319,6 @@ mod tests {
             ("deployment_scope_id", serde_json::json!("42")),
             ("deployment_scope_id", serde_json::json!("00".repeat(32))),
             ("policy", serde_json::json!("mission")),
-            ("credential", serde_json::json!("aster-provisioning.bundle")),
             ("priority", serde_json::json!(0)),
         ] {
             let mut policy = valid_btle_policy();
@@ -1475,7 +1330,7 @@ mod tests {
     #[test]
     fn check_config_is_pure_and_does_not_open_credentials_or_platform_services() {
         // Break caught: --check-config must remain usable in packaging and CI
-        // without a systemd credential mount, BlueZ, D-Bus, or a controller.
+        // without credential files, BlueZ, D-Bus, or a controller.
         let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "aster-agent-pure-check-config-{}-{sequence}.json",
@@ -1490,10 +1345,10 @@ mod tests {
     fn v1_config_preserves_default_blob_depot_limits() {
         // Break caught: making the new optional Blob configuration replace the
         // established depot limits for schema-v1 files.
-        let systemd = validate_json(config_with_storage(4_161, 17_891_328))
-            .expect("legacy systemd-v1 configuration");
+        let config =
+            validate_json(config_with_storage(4_161, 17_891_328)).expect("file configuration");
         assert_eq!(
-            systemd.forwarding().blob_depot_limits(),
+            config.forwarding().blob_depot_limits(),
             BlobDepotLimits::DEFAULT
         );
     }
@@ -1733,16 +1588,7 @@ mod tests {
     }
 
     #[test]
-    fn configuration_rejects_invalid_load_ids_and_invalid_or_repeated_peers() {
-        assert_reason(
-            replace_value(
-                config_with_storage(4_161, 17_891_328),
-                "1111111111111111111111111111111111111111111111111111111111111111",
-                "not-a-load-id",
-            ),
-            ConfigReason::InvalidMissionLoadId,
-        );
-
+    fn configuration_rejects_repeated_peer_carriers() {
         let carrier = aster_iroh::SecretKey::from_bytes(&[7; 32]).public();
         let first = format!("{carrier}@127.0.0.1:9001={}", "22".repeat(32));
         let repeated_carrier = format!("{carrier}@127.0.0.1:9002={}", "33".repeat(32));
@@ -1858,9 +1704,7 @@ mod tests {
         validate_json(config_with_storage(items, bytes)).map(|_| ())
     }
 
-    fn validate_json(
-        json: String,
-    ) -> Result<super::ValidatedSystemdAgentConfig, super::ConfigError> {
+    fn validate_json(json: String) -> Result<super::ValidatedAgentConfig, super::ConfigError> {
         let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
             "aster-agent-config-test-{}-{sequence}.json",
@@ -1874,7 +1718,7 @@ mod tests {
 
     fn config_with_storage(max_items: u64, max_payload_bytes: u64) -> String {
         format!(
-            r#"{{"schema_version":1,"state":{{"directory":"/var/lib/aster-agent"}},"application":{{"listen":"127.0.0.1:8181"}},"health":{{"listen":"127.0.0.1:8182"}},"mesh":{{"bind":"127.0.0.1:8183","sync_interval_ms":500,"emission_policy":"normal","peers":[]}},"credentials":{{"client_token_file":"/run/aster-agent/client-token","mission_secret_ref_file":"/run/aster-agent/mission-ref","mission_load_id":"1111111111111111111111111111111111111111111111111111111111111111"}},"storage":{{"max_items":{max_items},"max_payload_bytes":{max_payload_bytes},"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#
+            r#"{{"schema_version":1,"state":{{"directory":"/var/lib/aster-agent"}},"application":{{"listen":"127.0.0.1:8181"}},"health":{{"listen":"127.0.0.1:8182"}},"mesh":{{"bind":"127.0.0.1:8183","sync_interval_ms":500,"emission_policy":"normal","peers":[]}},"credentials":{{"client_token_file":"/run/aster-agent/client-token"}},"storage":{{"max_items":{max_items},"max_payload_bytes":{max_payload_bytes},"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#
         )
     }
 
@@ -1923,8 +1767,7 @@ mod tests {
             "deployment_scope_id": "42".repeat(32),
             "policy": "rostered",
             "emission_policy": "normal",
-            "priority": 100,
-            "credential": "aster-btle-roster"
+            "priority": 100
         })
     }
 

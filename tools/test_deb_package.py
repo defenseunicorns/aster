@@ -38,7 +38,7 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         assert member.isfile(), path
         return tar.extractfile(member).read()
     for name, directory in (("aster", "usr/bin"), ("aster-agent", "usr/bin"), ("asterctl", "usr/bin"),
-                            ("aster-credential-admin", "usr/sbin")):
+                            ("asteradm", "usr/bin")):
         path = directory + "/" + name
         binary = read(path)
         assert binary[:6] == b"\x7fELF\x02\x01", path
@@ -54,13 +54,11 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         digest, name = line.split("  ", 1)
         assert hashlib.sha256(read(name)).hexdigest() == digest, name
         checked.add(name)
-    assert {"usr/bin/aster", "usr/bin/aster-agent", "usr/bin/asterctl", "usr/sbin/aster-credential-admin"} <= checked
+    assert {"usr/bin/aster", "usr/bin/aster-agent", "usr/bin/asterctl", "usr/bin/asteradm"} <= checked
     for page in ("asterctl", "asterctl-publish", "asterctl-query", "asterctl-subscribe",
-                 "asterctl-subscriptions", "asterctl-unsubscribe", "asterctl-blob-publish",
-                 "asterctl-blob-read"):
+                 "asterctl-subscriptions", "asterctl-unsubscribe", "asterctl-blob"):
         assert gzip.decompress(read(f"usr/share/man/man1/{page}.1.gz"))
-    assert members["etc/aster/provisioning"].mode == 0o700
-    assert members["var/lib/aster/provisioning-systemd"].mode == 0o700
+    assert members["etc/aster/credentials"].mode == 0o700
     assert members["var/lib/aster-agent"].mode == 0o700
     assert "etc/aster/agent.json" not in members
     service_paths = [
@@ -76,7 +74,12 @@ with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         "restrictaddressfamilies=af_unix af_inet af_inet6 af_netlink af_bluetooth"
     ) == 1
     assert service.count("systemcallarchitectures=native") == 1
-    assert service.count("loadcredentialencrypted=aster-btle-roster") == 1
+    assert service.count("loadcredentialencrypted=aster-provisioning.bundle:/etc/aster/credentials/mission.bundle.cred") == 1
+    assert service.count("execstart=/usr/bin/aster-agent --config /etc/aster/agent.json --mission-bundle %d/aster-provisioning.bundle") == 1
+    btle = read("usr/share/aster/aster-agent-btle.conf").decode().splitlines()
+    assert "LoadCredentialEncrypted=aster-btle-roster:/etc/aster/credentials/btle-roster.cred" in btle
+    assert "ExecStart=" in btle
+    assert "ExecStart=/usr/bin/aster-agent --config /etc/aster/agent.json --mission-bundle %d/aster-provisioning.bundle --btle-roster %d/aster-btle-roster" in btle
     assert not any(
         value in "\n".join(service)
         for value in ("cap_net_admin", "cap_net_raw")

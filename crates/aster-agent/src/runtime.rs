@@ -29,8 +29,6 @@ use aster_host::{
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
     DiscoveryCredentialError, TrustedClock, TrustedClockSample, prepare_discovery_credential,
 };
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-use aster_systemd_credentials::SystemdBtleRosterCredentialLoader;
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_transport_startup::btle::BtleAttemptSchedule;
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
@@ -38,10 +36,8 @@ use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
     blob_progress::{RunningBlobProgress, spawn_progress},
-    config::{ConfigReason, ValidatedRuntimeConfig, ValidatedSystemdAgentConfig},
-    credentials::{
-        CredentialReason, StartupCredentials, load_startup_credentials, open_node_config,
-    },
+    config::{ConfigReason, ValidatedAgentConfig, ValidatedRuntimeConfig},
+    credentials::{CredentialReason, StartupCredentials, open_node_config},
     event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
     lifecycle::{FailureReason, LifecycleState, ServiceStatus},
@@ -218,21 +214,15 @@ impl Error for AgentRuntimeError {}
 /// Runs one protected customer agent until a translated terminal signal or a
 /// bounded fatal task transition.
 pub async fn run_customer_agent<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut new_loader: F,
+    config: ValidatedAgentConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, new_loader()?))
-    };
+    let (runtime, token_path) = config.into_parts();
     Box::pin(run_customer_agent_inner(
         runtime,
         source,
@@ -247,22 +237,16 @@ where
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_runtime_observer<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut new_loader: F,
+    config: ValidatedAgentConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, new_loader()?))
-    };
+    let (runtime, token_path) = config.into_parts();
     Box::pin(run_customer_agent_inner(
         runtime,
         source,
@@ -280,8 +264,8 @@ where
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    loader_factory: F,
+    config: ValidatedAgentConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -289,11 +273,11 @@ pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
-        loader_factory,
+        source,
         signals,
         started,
         replacement_entered,
@@ -307,8 +291,8 @@ where
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    loader_factory: F,
+    config: ValidatedAgentConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -316,11 +300,11 @@ pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gat
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
-        loader_factory,
+        source,
         signals,
         started,
         replacement_entered,
@@ -332,8 +316,8 @@ where
 
 #[cfg(feature = "sdk-test-support")]
 async fn run_customer_agent_with_replacement_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut loader_factory: F,
+    config: ValidatedAgentConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -342,15 +326,9 @@ async fn run_customer_agent_with_replacement_gate<L, F>(
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, credential_paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&credential_paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, loader_factory()?))
-    };
+    let (runtime, token_path) = config.into_parts();
     Box::pin(run_customer_agent_inner(
         runtime,
         source,
@@ -1101,19 +1079,11 @@ fn compose_linux_btle(
     if let Some(factory) = generation_options.btle_factory.as_mut() {
         return factory(node, policy).map(Some);
     }
-    let provider = if let Some(factory) = generation_options.btle_provider_factory.as_mut() {
-        factory()?
-    } else {
-        #[cfg(feature = "systemd-provider")]
-        {
-            let provider = SystemdBtleRosterCredentialLoader::from_environment()
-                .map(SystemdBtleArtifactLoader)
-                .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
-            Box::new(provider)
-        }
-        #[cfg(not(feature = "systemd-provider"))]
-        return Err(AgentRuntimeError::Credential(CredentialReason::FileAccess));
-    };
+    let factory = generation_options
+        .btle_provider_factory
+        .as_mut()
+        .ok_or(AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+    let provider = factory()?;
     let prepared = prepare_discovery_credential(
         BtleArtifactLoader(provider),
         SystemTrustedClock,
@@ -1170,23 +1140,6 @@ impl DiscoveryCredentialArtifactProvider for BtleArtifactLoader {
         &mut self,
     ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
         self.0.load_bounded_artifact()
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-struct SystemdBtleArtifactLoader(SystemdBtleRosterCredentialLoader);
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl DiscoveryCredentialArtifactProvider for SystemdBtleArtifactLoader {
-    fn load_bounded_artifact(
-        &mut self,
-    ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
-        let bytes = self
-            .0
-            .load_artifact()
-            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)?;
-        BoundedDiscoveryCredentialArtifact::from_zeroizing(bytes)
-            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)
     }
 }
 

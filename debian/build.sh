@@ -14,26 +14,24 @@ rm -rf "$stage" "$metadata"
 mkdir -p "$stage/bin" "$metadata"
 sha256sum Cargo.lock > "$stage/Cargo.lock.sha256"
 cargo build --frozen --release --target "$target" \
-    -p aster-node -p aster-agent -p asterctl -p aster-systemd-credentials \
-    --features aster-agent/systemd-provider \
-    --bin aster --bin aster-agent --bin asterctl --bin aster-credential-admin
+    -p aster-node -p aster-agent -p asterctl -p asteradm \
+    --features aster-agent/linux-btle \
+    --bin aster --bin aster-agent --bin asterctl --bin asteradm
 cargo cyclonedx --format json --spec-version 1.5 --describe binaries --target "$target"
 sha256sum -c "$stage/Cargo.lock.sha256"
-for pair in aster-node:aster aster-agent:aster-agent asterctl:asterctl aster-systemd-credentials:aster-credential-admin; do
+for pair in aster-node:aster aster-agent:aster-agent asterctl:asterctl asteradm:asteradm; do
     crate=${pair%%:*}
     name=${pair#*:}
     install -m 0755 "$CARGO_TARGET_DIR/$target/release/$name" "$stage/bin/$name"
     cp "crates/$crate/${name}_bin.cdx.json" "$metadata/$name.cdx.json"
-    if [ "$name" != aster-credential-admin ]; then
-        "$stage/bin/$name" --help >/dev/null
-    fi
+    "$stage/bin/$name" --help >/dev/null
     cdx-ev validate "$metadata/$name.cdx.json" --schema-type default
 done
 python3 - "$metadata" <<'PY'
 import json
 from pathlib import Path
 import sys
-for name in ("aster", "aster-agent", "asterctl", "aster-credential-admin"):
+for name in ("aster", "aster-agent", "asterctl", "asteradm"):
     bom = json.loads((Path(sys.argv[1]) / (name + ".cdx.json")).read_text())
     assert bom.get("bomFormat") == "CycloneDX" and bom.get("specVersion") == "1.5"
     assert bom.get("metadata", {}).get("component", {}).get("name") == name
