@@ -100,6 +100,7 @@ async fn blob_interests_rpc_replaces_validates_clears_and_reopens() {
             None,
             stop,
             None,
+            None,
         )
         .unwrap();
         let client = api::AsterApplicationServiceClient::new(

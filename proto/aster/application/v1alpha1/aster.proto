@@ -50,13 +50,51 @@ message SetBlobInterestsRequest {
 
 message SetBlobInterestsResponse {}
 
-// AsterApplicationService is the process-local, high-level application API.
-//
-// The alpha surface exposes only the live Event, Blob, and status operations backed
-// by the running node's sole durable-store authority. It intentionally omits
-// cryptographic material, carriers, reconciliation mechanics, sealed bytes,
-// provisioning secrets, and stopped-only State/Record operations.
+message PublishRevocationRequest {
+  // Mission principal identifier (32 bytes), not the carrier public key.
+  bytes subject = 1;
+  uint64 generation = 2;
+}
+
+message PublishRevocationResponse {
+  bytes transfer_id = 1;
+  uint64 sequence = 2;
+  bool emitted = 3;
+  uint64 activated = 4;
+}
+
+message ScopeRekeyRecipient {
+  bytes node = 1;
+  bool route_access = 2;
+  repeated string readable_topics = 3;
+}
+
+message PublishScopeRekeyRequest {
+  // Authority-signed public registry. Contains no secret keys.
+  bytes signed_public_registry = 1;
+  uint64 minimum_registry_generation = 2;
+  string scope = 3;
+  uint64 epoch = 4;
+  repeated ScopeRekeyRecipient recipients = 5;
+}
+
+message PublishScopeRekeyResponse {
+  bytes transfer_id = 1;
+  uint64 sequence = 2;
+  bool emitted = 3;
+  uint64 activated = 4;
+}
+
+// AsterApplicationService provides live Event, Blob, mission control, and status operations.
+// The running node owns the mission database and signing keys.
 service AsterApplicationService {
+  // PublishScopeRekey distributes fresh keys within the registry's existing grants.
+  // Requires control authority in the node's loaded mission bundle.
+  // Retain the registry, scope, epoch, and recipients for an exact retry.
+  rpc PublishScopeRekey(PublishScopeRekeyRequest) returns (PublishScopeRekeyResponse);
+  // PublishRevocation requires control authority in the node's loaded mission bundle.
+  // Repeat the same subject and generation to recover a committed result.
+  rpc PublishRevocation(PublishRevocationRequest) returns (PublishRevocationResponse);
   // GetBlobInterests reads the complete local receive policy.
   rpc GetBlobInterests(GetBlobInterestsRequest) returns (GetBlobInterestsResponse);
   // SetBlobInterests replaces the complete policy; empty disables receiving.

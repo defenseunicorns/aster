@@ -497,11 +497,15 @@ dependencies = [
  "aster-core",
  "aster-node",
  "aster-redb-store",
+ "buffa",
  "clap",
+ "connectrpc",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "http",
  "rustix",
  "serde_json",
+ "tokio",
  "zeroize",
 ]
 

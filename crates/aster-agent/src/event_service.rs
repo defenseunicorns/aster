@@ -48,6 +48,7 @@ const PUBLISH_EVENTS_WINDOW: usize = 8;
 pub(crate) struct AsterConnectService {
     events: SelectedEventHandle,
     blobs: Option<BlobConnectService>,
+    controls: Option<aster_node::control_admin::SelectedControlHandle>,
     configured_emission_policy: EventEmissionPolicy,
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
@@ -64,10 +65,19 @@ impl AsterConnectService {
         Self {
             events,
             blobs: None,
+            controls: None,
             configured_emission_policy,
             credential_generation,
             shutdown,
         }
+    }
+
+    fn with_controls(
+        mut self,
+        controls: Option<aster_node::control_admin::SelectedControlHandle>,
+    ) -> Self {
+        self.controls = controls;
+        self
     }
 
     /// Adds the running node's live Blob authority and validated state root.
@@ -87,6 +97,7 @@ impl AsterConnectService {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn application_service_with_blobs_and_progress(
     events: SelectedEventHandle,
     blobs: SelectedBlobHandle,
@@ -95,6 +106,7 @@ pub(crate) fn application_service_with_blobs_and_progress(
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     progress: Option<BlobProgressHandle>,
+    controls: Option<aster_node::control_admin::SelectedControlHandle>,
 ) -> std::io::Result<connectrpc::ConnectRpcService<connectrpc::Router>> {
     Ok(configured_service(
         AsterConnectService::new(
@@ -103,6 +115,7 @@ pub(crate) fn application_service_with_blobs_and_progress(
             credential_generation,
             shutdown,
         )
+        .with_controls(controls)
         .with_blobs(blobs, &state_root, progress)?
         .router(),
     ))
@@ -113,6 +126,7 @@ pub(crate) fn application_service(
     configured_emission_policy: EventEmissionPolicy,
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
+    controls: Option<aster_node::control_admin::SelectedControlHandle>,
 ) -> connectrpc::ConnectRpcService<connectrpc::Router> {
     configured_service(
         AsterConnectService::new(
@@ -121,6 +135,7 @@ pub(crate) fn application_service(
             credential_generation,
             shutdown,
         )
+        .with_controls(controls)
         .router(),
     )
 }
@@ -163,6 +178,8 @@ where
 /// rejects before this fallback handler can run.
 pub(crate) fn rejection_router() -> connectrpc::Router {
     connectrpc::Router::new()
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "PublishScopeRekey", rejection_handler::<api::PublishScopeRekeyRequest, api::PublishScopeRekeyResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "PublishRevocation", rejection_handler::<api::PublishRevocationRequest, api::PublishRevocationResponse>())
         .route_bidi_stream(
             APPLICATION_SERVICE_NAME,
             "GetStatus",
@@ -283,6 +300,128 @@ pub(crate) fn rejection_router() -> connectrpc::Router {
 
 #[allow(refining_impl_trait)]
 impl api::AsterApplicationService for AsterConnectService {
+    async fn publish_revocation(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::PublishRevocationRequest>,
+    ) -> ServiceResult<api::PublishRevocationResponse> {
+        use aster_node::control_admin::RevocationRequest;
+        let operation = PublicOperation::PublishRevocation;
+        let invalid = || {
+            public_error(
+                ErrorCode::InvalidArgument,
+                api::PublicErrorReason::MalformedInput,
+                operation,
+                false,
+                None,
+            )
+        };
+        let subject = request.subject.try_into().map_err(|_| invalid())?;
+        let generation = std::num::NonZeroU64::new(request.generation).ok_or_else(invalid)?;
+        let controls = self.controls.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::Unavailable,
+                api::PublicErrorReason::StateUnavailable,
+                operation,
+                true,
+                None,
+            )
+        })?;
+        let receipt = controls
+            .publish_revocation(RevocationRequest::new(subject, generation))
+            .await
+            .map_err(|error| crate::error::connect_control_admin_error(error, operation))?;
+        bounded_response(
+            api::PublishRevocationResponse {
+                transfer_id: receipt.transfer_id.as_bytes().to_vec(),
+                sequence: receipt.sequence,
+                emitted: receipt.emitted,
+                activated: receipt.activated as u64,
+                ..Default::default()
+            },
+            operation,
+        )
+    }
+
+    async fn publish_scope_rekey(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::PublishScopeRekeyRequest>,
+    ) -> ServiceResult<api::PublishScopeRekeyResponse> {
+        use aster_mesh::ScopeRekeyRecipient;
+        use aster_node::control_admin::{RegistryGenerationWitness, ScopeRekeyRequest};
+        let operation = PublicOperation::PublishScopeRekey;
+        let invalid = || {
+            public_error(
+                ErrorCode::InvalidArgument,
+                api::PublicErrorReason::MalformedInput,
+                operation,
+                false,
+                None,
+            )
+        };
+        let request = request.to_owned_message();
+        let scope = Scope::new(request.scope).map_err(|_| invalid())?;
+        let epoch = std::num::NonZeroU64::new(request.epoch).ok_or_else(invalid)?;
+        let witness = RegistryGenerationWitness::try_from(request.minimum_registry_generation)
+            .map_err(|_| invalid())?;
+        let recipients = request
+            .recipients
+            .into_iter()
+            .map(|recipient| {
+                let node = recipient
+                    .node
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| invalid())?;
+                let topics = recipient
+                    .readable_topics
+                    .into_iter()
+                    .map(Topic::new)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| invalid())?;
+                if recipient.route_access && topics.is_empty() {
+                    Ok(ScopeRekeyRecipient::route_only(node))
+                } else if recipient.route_access {
+                    ScopeRekeyRecipient::member(node, topics).map_err(|_| invalid())
+                } else {
+                    ScopeRekeyRecipient::content_only(node, topics).map_err(|_| invalid())
+                }
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()?;
+        let request = ScopeRekeyRequest::new(
+            request.signed_public_registry,
+            witness,
+            scope,
+            epoch,
+            recipients,
+        )
+        .map_err(|error| crate::error::connect_control_admin_error(error, operation))?;
+        let controls = self.controls.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::Unavailable,
+                api::PublicErrorReason::StateUnavailable,
+                operation,
+                true,
+                None,
+            )
+        })?;
+        let receipt = controls
+            .publish_scope_rekey(request)
+            .await
+            .map_err(|error| crate::error::connect_control_admin_error(error, operation))?;
+        bounded_response(
+            api::PublishScopeRekeyResponse {
+                transfer_id: receipt.transfer_id.as_bytes().to_vec(),
+                sequence: receipt.sequence,
+                emitted: receipt.emitted,
+                activated: receipt.activated as u64,
+                ..Default::default()
+            },
+            operation,
+        )
+    }
+
     async fn get_status(
         &self,
         _ctx: RequestContext,

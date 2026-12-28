@@ -19,6 +19,7 @@ compatibility matrix format.
 
 ### Added
 
+- Add agent RPCs and `asteradm mission revoke` and `rekey` commands to manage access through a running admin node.
 - Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.

@@ -10,21 +10,16 @@ use std::{
 use zeroize::Zeroizing;
 
 mod issue;
+mod live;
 
 pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> {
-    let path = match &command {
-        MissionCommand::Init { authority } => match authority {
-            Some(path) => path.clone(),
-            None => default_authority()?,
-        },
-        MissionCommand::Issue { root_secret, .. } => match root_secret {
-            Some(path) => path.clone(),
-            None => default_authority()?.join("root-secret.cred"),
-        },
-    };
-    let path = std::path::absolute(path)?;
     match command {
-        MissionCommand::Init { .. } => {
+        MissionCommand::Revoke { .. } | MissionCommand::Rekey { .. } => live::run(command, json),
+        MissionCommand::Init { authority } => {
+            let path = std::path::absolute(match authority {
+                Some(path) => path,
+                None => default_authority()?,
+            })?;
             init(&path)?;
             let display = path.to_string_lossy();
             if json {
@@ -38,8 +33,12 @@ pub(crate) fn run(command: MissionCommand, json: bool) -> Result<String, Error> 
             grants,
             control_authority,
             out,
-            ..
+            root_secret,
         } => {
+            let path = std::path::absolute(match root_secret {
+                Some(path) => path,
+                None => default_authority()?.join("root-secret.cred"),
+            })?;
             let out = issue_output_path(&node, out);
             let serial = issue::issue(&path, &node, &grants, control_authority, &out)?;
             let display = out.to_string_lossy();

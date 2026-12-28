@@ -32,6 +32,12 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// AsterApplicationServicePublishScopeRekeyProcedure is the fully-qualified name of the
+	// AsterApplicationService's PublishScopeRekey RPC.
+	AsterApplicationServicePublishScopeRekeyProcedure = "/aster.application.v1alpha1.AsterApplicationService/PublishScopeRekey"
+	// AsterApplicationServicePublishRevocationProcedure is the fully-qualified name of the
+	// AsterApplicationService's PublishRevocation RPC.
+	AsterApplicationServicePublishRevocationProcedure = "/aster.application.v1alpha1.AsterApplicationService/PublishRevocation"
 	// AsterApplicationServiceGetBlobInterestsProcedure is the fully-qualified name of the
 	// AsterApplicationService's GetBlobInterests RPC.
 	AsterApplicationServiceGetBlobInterestsProcedure = "/aster.application.v1alpha1.AsterApplicationService/GetBlobInterests"
@@ -100,6 +106,13 @@ const (
 // AsterApplicationServiceClient is a client for the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceClient interface {
+	// PublishScopeRekey distributes fresh keys within the registry's existing grants.
+	// Requires control authority in the node's loaded mission bundle.
+	// Retain the registry, scope, epoch, and recipients for an exact retry.
+	PublishScopeRekey(context.Context, *connect.Request[PublishScopeRekeyRequest]) (*connect.Response[PublishScopeRekeyResponse], error)
+	// PublishRevocation requires control authority in the node's loaded mission bundle.
+	// Repeat the same subject and generation to recover a committed result.
+	PublishRevocation(context.Context, *connect.Request[PublishRevocationRequest]) (*connect.Response[PublishRevocationResponse], error)
 	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
@@ -159,6 +172,18 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 	baseURL = strings.TrimRight(baseURL, "/")
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
 	return &asterApplicationServiceClient{
+		publishScopeRekey: connect.NewClient[PublishScopeRekeyRequest, PublishScopeRekeyResponse](
+			httpClient,
+			baseURL+AsterApplicationServicePublishScopeRekeyProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("PublishScopeRekey")),
+			connect.WithClientOptions(opts...),
+		),
+		publishRevocation: connect.NewClient[PublishRevocationRequest, PublishRevocationResponse](
+			httpClient,
+			baseURL+AsterApplicationServicePublishRevocationProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("PublishRevocation")),
+			connect.WithClientOptions(opts...),
+		),
 		getBlobInterests: connect.NewClient[GetBlobInterestsRequest, GetBlobInterestsResponse](
 			httpClient,
 			baseURL+AsterApplicationServiceGetBlobInterestsProcedure,
@@ -290,6 +315,8 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 
 // asterApplicationServiceClient implements AsterApplicationServiceClient.
 type asterApplicationServiceClient struct {
+	publishScopeRekey                 *connect.Client[PublishScopeRekeyRequest, PublishScopeRekeyResponse]
+	publishRevocation                 *connect.Client[PublishRevocationRequest, PublishRevocationResponse]
 	getBlobInterests                  *connect.Client[GetBlobInterestsRequest, GetBlobInterestsResponse]
 	setBlobInterests                  *connect.Client[SetBlobInterestsRequest, SetBlobInterestsResponse]
 	getStatus                         *connect.Client[GetStatusRequest, GetStatusResponse]
@@ -311,6 +338,16 @@ type asterApplicationServiceClient struct {
 	queryEventGaps                    *connect.Client[QueryEventGapsRequest, QueryEventGapsResponse]
 	publishBlob                       *connect.Client[PublishBlobRequest, PublishBlobResponse]
 	readBlob                          *connect.Client[ReadBlobRequest, ReadBlobResponse]
+}
+
+// PublishScopeRekey calls aster.application.v1alpha1.AsterApplicationService.PublishScopeRekey.
+func (c *asterApplicationServiceClient) PublishScopeRekey(ctx context.Context, req *connect.Request[PublishScopeRekeyRequest]) (*connect.Response[PublishScopeRekeyResponse], error) {
+	return c.publishScopeRekey.CallUnary(ctx, req)
+}
+
+// PublishRevocation calls aster.application.v1alpha1.AsterApplicationService.PublishRevocation.
+func (c *asterApplicationServiceClient) PublishRevocation(ctx context.Context, req *connect.Request[PublishRevocationRequest]) (*connect.Response[PublishRevocationResponse], error) {
+	return c.publishRevocation.CallUnary(ctx, req)
 }
 
 // GetBlobInterests calls aster.application.v1alpha1.AsterApplicationService.GetBlobInterests.
@@ -432,6 +469,13 @@ func (c *asterApplicationServiceClient) ReadBlob(ctx context.Context, req *conne
 // AsterApplicationServiceHandler is an implementation of the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceHandler interface {
+	// PublishScopeRekey distributes fresh keys within the registry's existing grants.
+	// Requires control authority in the node's loaded mission bundle.
+	// Retain the registry, scope, epoch, and recipients for an exact retry.
+	PublishScopeRekey(context.Context, *connect.Request[PublishScopeRekeyRequest]) (*connect.Response[PublishScopeRekeyResponse], error)
+	// PublishRevocation requires control authority in the node's loaded mission bundle.
+	// Repeat the same subject and generation to recover a committed result.
+	PublishRevocation(context.Context, *connect.Request[PublishRevocationRequest]) (*connect.Response[PublishRevocationResponse], error)
 	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
@@ -486,6 +530,18 @@ type AsterApplicationServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
+	asterApplicationServicePublishScopeRekeyHandler := connect.NewUnaryHandler(
+		AsterApplicationServicePublishScopeRekeyProcedure,
+		svc.PublishScopeRekey,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("PublishScopeRekey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServicePublishRevocationHandler := connect.NewUnaryHandler(
+		AsterApplicationServicePublishRevocationProcedure,
+		svc.PublishRevocation,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("PublishRevocation")),
+		connect.WithHandlerOptions(opts...),
+	)
 	asterApplicationServiceGetBlobInterestsHandler := connect.NewUnaryHandler(
 		AsterApplicationServiceGetBlobInterestsProcedure,
 		svc.GetBlobInterests,
@@ -614,6 +670,10 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 	)
 	return "/aster.application.v1alpha1.AsterApplicationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case AsterApplicationServicePublishScopeRekeyProcedure:
+			asterApplicationServicePublishScopeRekeyHandler.ServeHTTP(w, r)
+		case AsterApplicationServicePublishRevocationProcedure:
+			asterApplicationServicePublishRevocationHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceGetBlobInterestsProcedure:
 			asterApplicationServiceGetBlobInterestsHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceSetBlobInterestsProcedure:
@@ -664,6 +724,14 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 
 // UnimplementedAsterApplicationServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAsterApplicationServiceHandler struct{}
+
+func (UnimplementedAsterApplicationServiceHandler) PublishScopeRekey(context.Context, *connect.Request[PublishScopeRekeyRequest]) (*connect.Response[PublishScopeRekeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.PublishScopeRekey is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) PublishRevocation(context.Context, *connect.Request[PublishRevocationRequest]) (*connect.Response[PublishRevocationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.PublishRevocation is not implemented"))
+}
 
 func (UnimplementedAsterApplicationServiceHandler) GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.GetBlobInterests is not implemented"))

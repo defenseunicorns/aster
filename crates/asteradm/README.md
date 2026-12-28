@@ -10,6 +10,8 @@
 - `mission` — manage a mission authority.
   - `init` — generate and encrypt the mission root secret.
   - `issue` — create a fresh node bundle with explicit grants.
+  - `revoke` — revoke a mission principal through a running admin node.
+  - `rekey` — rotate scope keys through a running admin node.
 
 ## Build
 

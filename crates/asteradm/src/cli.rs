@@ -13,7 +13,7 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Manage the local mission authority.
+    /// Issue node bundles and manage mission access.
     #[command(disable_help_subcommand = true)]
     Mission {
         #[command(subcommand)]
@@ -29,6 +29,43 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum MissionCommand {
+    /// Revoke a mission principal through a running admin node.
+    Revoke {
+        #[command(flatten)]
+        connection: ConnectionArgs,
+        /// Mission principal identifier (64 hexadecimal characters).
+        #[arg(long)]
+        subject: String,
+        /// Nonzero revocation generation. Keep this value for retries.
+        #[arg(long)]
+        generation: std::num::NonZeroU64,
+    },
+    /// Rotate scope keys through a running admin node.
+    Rekey {
+        #[command(flatten)]
+        connection: ConnectionArgs,
+        /// Authority-signed public recipient registry file.
+        #[arg(long, value_name = "PATH")]
+        signed_public_registry: PathBuf,
+        /// Independently retained minimum registry generation.
+        #[arg(long)]
+        minimum_registry_generation: std::num::NonZeroU64,
+        /// Scope whose keys will change.
+        #[arg(long)]
+        scope: String,
+        /// Nonzero new scope epoch. Keep this value for retries.
+        #[arg(long)]
+        epoch: std::num::NonZeroU64,
+        /// Give routing access to NODE_ID. Repeat for each recipient.
+        #[arg(long, value_name = "NODE_ID")]
+        route_recipient: Vec<String>,
+        /// Give routing and topic access: NODE_ID=TOPIC[,TOPIC...]. Repeat for each recipient.
+        #[arg(long, value_name = "RECIPIENT")]
+        member_recipient: Vec<String>,
+        /// Give only topic access: NODE_ID=TOPIC[,TOPIC...]. Repeat for each recipient.
+        #[arg(long, value_name = "RECIPIENT")]
+        content_recipient: Vec<String>,
+    },
     /// Create a fresh node bundle from the local mission authority.
     Issue {
         /// Encrypted root secret file. Defaults to $XDG_DATA_HOME/aster/authority/root-secret.cred.
@@ -55,6 +92,19 @@ pub(crate) enum MissionCommand {
         #[arg(long, value_name = "PATH")]
         authority: Option<PathBuf>,
     },
+}
+
+#[derive(Args)]
+pub(crate) struct ConnectionArgs {
+    /// Running agent's loopback IP address and port.
+    #[arg(long, value_name = "IP:PORT")]
+    pub address: std::net::SocketAddr,
+    /// File containing the agent API token.
+    #[arg(long, value_name = "PATH")]
+    pub token_file: PathBuf,
+    /// Request timeout in seconds.
+    #[arg(long, default_value = "10")]
+    pub timeout: std::num::NonZeroU64,
 }
 
 #[derive(Subcommand)]
