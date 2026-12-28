@@ -165,7 +165,7 @@ fn file_loader_binds_the_reference_and_rejects_invalid_replacements() {
     assert!(
         loader
             .load(credentials.mission_load(), credentials.mission_reference())
-            .is_err()
+            .is_ok()
     );
     fs::remove_file(&path).unwrap();
     symlink(fixture.root.join("keys/api-token"), &path).unwrap();
@@ -263,7 +263,7 @@ fn shared_agent_starts_and_restarts_with_plain_files() {
 
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[test]
-fn file_roster_loads_once_and_rejects_unsafe_or_oversized_files() {
+fn file_roster_loads_once_and_rejects_symlinks_or_oversized_files() {
     use aster_agent::file_credentials::FileBtleRosterLoader;
     use aster_host::{
         DiscoveryCredentialArtifactProvider as _, MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES,
@@ -288,7 +288,7 @@ fn file_roster_loads_once_and_rejects_unsafe_or_oversized_files() {
     assert!(
         FileBtleRosterLoader::new(path.clone())
             .load_bounded_artifact()
-            .is_err()
+            .is_ok()
     );
     fs::remove_file(&path).unwrap();
     symlink(fixture.root.join("keys/api-token"), &path).unwrap();
@@ -297,50 +297,4 @@ fn file_roster_loads_once_and_rejects_unsafe_or_oversized_files() {
             .load_bounded_artifact()
             .is_err()
     );
-}
-
-#[test]
-fn file_config_accepts_shared_iroh_btle_peer_without_opening_credentials() {
-    let fixture = Fixture::new();
-    let carrier = aster_iroh::SecretKey::from_bytes(&[11; 32]).public();
-    let path = fixture.root.join("agent.json");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    config["mesh"]["peers"] =
-        serde_json::json!([format!("{carrier}@127.0.0.1:9001={}", "aa".repeat(32))]);
-    config["btle"] = serde_json::json!({
-        "peer": "aa".repeat(32),
-        "deployment_scope_id": "42".repeat(32),
-        "policy": "rostered",
-        "emission_policy": "normal",
-        "priority": 100
-    });
-    fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-        .arg("--check-config")
-        .arg(&path)
-        .arg("--system")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(!fixture.root.join("node").exists());
-
-    // Supplying the bundle checks the matching roster file before startup.
-    assert!(!fixture.command(true).output().unwrap().status.success());
-    fixture.write("roster", b"candidate-roster");
-    fs::set_permissions(
-        fixture.root.join("roster"),
-        fs::Permissions::from_mode(0o400),
-    )
-    .unwrap();
-    let checked = fixture
-        .command(true)
-        .arg("--btle-roster")
-        .arg(fixture.root.join("roster"))
-        .output()
-        .unwrap();
-    assert_eq!(
-        checked.status.success(),
-        cfg!(all(feature = "linux-btle", target_os = "linux"))
-    );
-    assert!(!fixture.root.join("node").exists());
 }

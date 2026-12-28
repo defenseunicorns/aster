@@ -196,7 +196,7 @@ assert_bluez_dispatch_allowed() {
     if runuser -u aster -- "$@" >"$bluez_call_output" 2>&1; then
         return
     fi
-    if grep -Eq 'AccessDenied|Rejected send message' "$bluez_call_output"; then
+    if grep -Eq 'AccessDenied|Rejected send message|^Call failed: Access denied$' "$bluez_call_output"; then
         echo "Required BlueZ call was denied: $*" >&2
         sed -n '1,4p' "$bluez_call_output" >&2
         exit 1
@@ -210,7 +210,7 @@ assert_bluez_call_denied() {
         echo "Unrelated BlueZ call was allowed: $*" >&2
         exit 1
     fi
-    grep -Eq 'AccessDenied|Rejected send message' "$bluez_call_output"
+    grep -Eq 'AccessDenied|Rejected send message|^Call failed: Access denied$' "$bluez_call_output"
 }
 
 # A nonexistent controller path exercises policy dispatch without radio side
@@ -510,18 +510,14 @@ for _ in {1..50}; do
     journalctl --unit=aster-agent.service --after-cursor="$btle_status_cursor" \
         --output=cat --no-pager >"$btle_status_log"
     if python3 - "$btle_status_log" 2>/dev/null <<'PY'
-import json, sys
+import sys
 from pathlib import Path
-records = []
-for line in Path(sys.argv[1]).read_text().splitlines():
-    try:
-        record = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    if record.get("operation") == "btle_status":
-        records.append(record)
-assert records and records[-1].get("availability") == "unavailable"
-assert records[-1].get("reason") == "controller_absent", records[-1]
+records = [line for line in Path(sys.argv[1]).read_text().splitlines()
+           if line.startswith("BTLE status=")]
+assert records
+fields = dict(field.split("=", 1) for field in records[-1].split()[1:] if "=" in field)
+assert fields.get("status") == "unavailable"
+assert fields.get("reason") == "ControllerAbsent", records[-1]
 PY
     then
         btle_status_observed=true
@@ -543,19 +539,12 @@ runuser -u nobody -g nogroup -- \
     journalctl --unit=aster-agent.service --after-cursor="$btle_status_cursor" \
         --output=cat --no-pager >"$btle_denied_status_log" 2>/dev/null || true
 python3 - "$btle_authorized_status_log" "$btle_denied_status_log" <<'PY'
-import json, sys
+import sys
 from pathlib import Path
 
 def statuses(path):
-    records = []
-    for line in Path(path).read_text().splitlines():
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if record.get("operation") == "btle_status":
-            records.append(record)
-    return records
+    return [line for line in Path(path).read_text().splitlines()
+            if line.startswith("BTLE status=")]
 
 assert statuses(sys.argv[1])
 assert not statuses(sys.argv[2])

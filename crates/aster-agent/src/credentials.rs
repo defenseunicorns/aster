@@ -398,9 +398,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn file_reader_rejects_unsafe_and_oversized_files() {
-        // Break caught: accepting a group-readable file or final symlink would
-        // allow credential substitution or disclosure outside the owner.
+    fn file_reader_rejects_symlinks_and_oversized_files() {
+        // Access control belongs to the deployment; the reader still enforces
+        // the byte bound and rejects final symlinks.
         let fixture = OwnerOnlyFixture::plain_file();
         assert!(read_file_credential(fixture.path(), FILE_BOUND).is_ok());
 
@@ -415,12 +415,7 @@ mod tests {
         fs::write(fixture.path(), b"candidate-bundle").expect("restore file fixture");
 
         fixture.chmod(0o640);
-        assert_eq!(
-            read_file_credential(fixture.path(), FILE_BOUND)
-                .expect_err("group-readable file must be rejected")
-                .reason(),
-            CredentialReason::Permissions
-        );
+        assert!(read_file_credential(fixture.path(), FILE_BOUND).is_ok());
 
         fixture.replace_with_symlink();
         assert_eq!(
@@ -444,26 +439,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn credential_files_allow_only_owner_read_write_mode_and_regular_files() {
+    fn file_credentials_use_os_access_while_tokens_require_owner_only_modes() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        // Break caught: accepting owner-executable files violates the exact
-        // 0600-or-stricter policy for either credential type.
+        // Explicit mission/roster files use OS access control. API tokens keep
+        // their independent owner-only mode restriction.
         let file = OwnerOnlyFixture::plain_file();
         let token = OwnerOnlyFixture::valid_token();
 
-        for mode in [0o700, 0o500] {
+        for mode in [0o700, 0o500, 0o640, 0o644] {
             file.chmod(mode);
-            assert_eq!(
-                read_file_credential(file.path(), FILE_BOUND)
-                    .expect_err("owner-executable file must be rejected")
-                    .reason(),
-                CredentialReason::Permissions,
-                "file mode {mode:o}"
-            );
+            assert!(read_file_credential(file.path(), FILE_BOUND).is_ok());
             token.chmod(mode);
             let Err(error) = ClientToken::load(token.path()) else {
-                panic!("owner-executable token must be rejected");
+                panic!("token mode {mode:o} must be rejected");
             };
             assert_eq!(
                 error.reason(),
@@ -474,7 +463,10 @@ mod tests {
 
         file.chmod(0o100);
         token.chmod(0o100);
-        assert!(read_file_credential(file.path(), FILE_BOUND).is_err());
+        assert_eq!(
+            read_file_credential(file.path(), FILE_BOUND).is_ok(),
+            fs::File::open(file.path()).is_ok()
+        );
         assert!(ClientToken::load(token.path()).is_err());
 
         file.chmod(0o400);
