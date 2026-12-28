@@ -49,9 +49,10 @@ The scan and advertisement owners retain cleanup across caller cancellation.
 A successful reply to `StopDiscovery` or `UnregisterAdvertisement` confirms
 the corresponding request. A BlueZ `Release` callback confirms advertisement
 removal. An in-flight unregister still requires its own reply. A
-`Discovering=false` signal ends the selected adapter's scan window. An explicit
-BlueZ error reports a failed request. A timeout or owner or connection loss can
-leave the result unknown.
+`Discovering=false` signal prompts a check of the current adapter state. If
+discovery has stopped, the scan owner requests `StopDiscovery` for its own
+session. An explicit BlueZ error reports a failed request. A timeout or owner
+or connection loss can leave the result unknown.
 If Aster cannot confirm requested cleanup, the owner terminates and blocks
 replacement in the same process. Signal ingress overflow also terminates the
 affected owner. A full observation queue remains a separate scan outcome.

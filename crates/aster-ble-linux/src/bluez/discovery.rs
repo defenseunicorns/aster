@@ -82,7 +82,7 @@ fn map_signal(signal: BluezSignal) -> Option<DiscoverySignal> {
         BluezSignal::DeviceAdded { address, .. } | BluezSignal::DeviceChanged { address, .. } => {
             Some(DiscoverySignal::Snapshot(address))
         }
-        BluezSignal::DiscoveryStopped(_) => Some(DiscoverySignal::Terminated(
+        BluezSignal::DiscoveryStopped { .. } => Some(DiscoverySignal::Terminated(
             DiscoveryTermination::DaemonStopped,
         )),
         BluezSignal::OwnerLost | BluezSignal::AdapterRemoved(_) => {
@@ -123,16 +123,23 @@ impl BluezDiscovery {
         self.client.discovery_snapshot(&self.adapter, address).await
     }
 
-    pub(crate) async fn next_signal(&mut self) -> DiscoverySignal {
+    pub(crate) async fn next_signal(&mut self) -> Result<DiscoverySignal, BluezError> {
         loop {
             match self.signals.next().await {
                 Some(signal) => {
                     if let Some(signal) = map_signal(signal) {
-                        return signal;
+                        // A stop notice can predate this client's StartDiscovery reply.
+                        if signal
+                            == DiscoverySignal::Terminated(DiscoveryTermination::DaemonStopped)
+                            && self.is_discovering().await?
+                        {
+                            continue;
+                        }
+                        return Ok(signal);
                     }
                 }
                 None => {
-                    return DiscoverySignal::Terminated(DiscoveryTermination::OwnerLost);
+                    return Ok(DiscoverySignal::Terminated(DiscoveryTermination::OwnerLost));
                 }
             }
         }
@@ -152,8 +159,14 @@ impl BluezDiscovery {
         self.client.signal_overflowed()
     }
 
-    pub(crate) fn close_signals(&mut self) {
-        self.signals.close();
+    async fn is_discovering(&self) -> Result<bool, BluezError> {
+        self.client
+            .property(
+                &adapter_path(&self.adapter)?,
+                ADAPTER_INTERFACE,
+                "Discovering",
+            )
+            .await
     }
 }
 

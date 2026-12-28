@@ -498,7 +498,9 @@ wait_for_btle() {
           sub(/^[^ ]+ /, "")
           record = $0
         } END {print record}') && \
-      [[ $record == "$expected"?* ]] && test "$process" = "$(inspect_agent)"; then
+      [[ $record == "$expected"?* ]] && \
+      docker exec "$agent_container_id" /usr/local/bin/aster-compose-healthcheck && \
+      test "$process" = "$(inspect_agent)"; then
       agent_process=$process
       return 0
     fi

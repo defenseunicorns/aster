@@ -813,7 +813,7 @@ impl BluezSession for ProductionSession {
                         BluezSignal::Overflow => Some(SessionSignal::Overflow),
                         BluezSignal::AdapterChanged(_)
                         | BluezSignal::DeviceAdded { .. }
-                        | BluezSignal::DiscoveryStopped(_)
+                        | BluezSignal::DiscoveryStopped { .. }
                         | BluezSignal::DeviceChanged { .. }
                         | BluezSignal::OwnerLost => None,
                     }
@@ -858,12 +858,19 @@ impl BluezAdapter for ProductionAdapter {
                 })
                 .filter_map(|event| async move {
                     match event {
-                        BluezSignal::AdapterChanged(_) => Some(AdapterSignal::PropertiesChanged),
+                        BluezSignal::AdapterChanged(_)
+                        | BluezSignal::DiscoveryStopped {
+                            controller_changed: true,
+                            ..
+                        } => Some(AdapterSignal::PropertiesChanged),
                         BluezSignal::Overflow => Some(AdapterSignal::Overflow),
                         BluezSignal::AdapterAdded(_)
                         | BluezSignal::AdapterRemoved(_)
                         | BluezSignal::DeviceAdded { .. }
-                        | BluezSignal::DiscoveryStopped(_)
+                        | BluezSignal::DiscoveryStopped {
+                            controller_changed: false,
+                            ..
+                        }
                         | BluezSignal::DeviceChanged { .. }
                         | BluezSignal::OwnerLost => None,
                     }

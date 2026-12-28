@@ -213,14 +213,19 @@ Use a separate trial with a fresh Event for each action. Start the controller
 under test with power on. Keep the peer controller off until you complete the
 action. This prevents delivery before recovery. With the evaluators running,
 power off and restore the same controller or restart BlueZ on the host under
-test. In fixed mode, wait for the test host's opening or listening record before
-the action.
+test. Before the action, verify that the test host has started BTLE. In fixed
+mode, wait for its opening or listening record. In rostered mode, use the
+host's Bluetooth status to confirm that the selected adapter reports
+`Discovering: yes` while the evaluator is running. Stop other discovery
+clients before this check.
 
 Keep each evaluator running if it survives the action. If an evaluator exits
 with a terminal error, record the failure. After the controller and BlueZ are
 available, start only the failed evaluator again. Record whether recovery
-required a replacement process. Power on the peer controller and verify
-delivery with the same checks as the initial run.
+required a replacement process. Power on the peer controller. In fixed mode,
+wait for the contact result on both hosts. In rostered mode, allow three
+minutes with the 60-second cadence shown above, then shut down both evaluators.
+Verify the fresh Event with the receiver query.
 
 ## Clean shutdown and restart
 

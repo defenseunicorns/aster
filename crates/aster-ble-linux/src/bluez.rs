@@ -87,9 +87,18 @@ pub(crate) enum BluezSignal {
     AdapterAdded(String),
     AdapterRemoved(String),
     AdapterChanged(String),
-    DeviceAdded { adapter: String, address: Address },
-    DeviceChanged { adapter: String, address: Address },
-    DiscoveryStopped(String),
+    DeviceAdded {
+        adapter: String,
+        address: Address,
+    },
+    DeviceChanged {
+        adapter: String,
+        address: Address,
+    },
+    DiscoveryStopped {
+        adapter: String,
+        controller_changed: bool,
+    },
     Overflow,
 }
 
@@ -108,14 +117,19 @@ impl SignalScope {
             (Self::Adapter(expected), BluezSignal::AdapterRemoved(name))
             | (Self::Adapter(expected), BluezSignal::AdapterChanged(name)) => expected == name,
             (
-                Self::Devices(expected),
-                BluezSignal::DeviceAdded { adapter, .. }
-                | BluezSignal::DeviceChanged { adapter, .. },
+                Self::Adapter(expected),
+                BluezSignal::DiscoveryStopped {
+                    adapter,
+                    controller_changed: true,
+                },
             ) => expected == adapter,
             (
                 Self::Devices(expected),
-                BluezSignal::AdapterRemoved(name) | BluezSignal::DiscoveryStopped(name),
-            ) => expected == name,
+                BluezSignal::DiscoveryStopped { adapter, .. }
+                | BluezSignal::DeviceAdded { adapter, .. }
+                | BluezSignal::DeviceChanged { adapter, .. },
+            ) => expected == adapter,
+            (Self::Devices(expected), BluezSignal::AdapterRemoved(name)) => expected == name,
             (_, BluezSignal::OwnerLost | BluezSignal::Overflow) => true,
             _ => false,
         }
@@ -851,23 +865,23 @@ fn translate_properties_changed(message: &Message) -> Option<BluezSignal> {
                 .any(|invalidated| invalidated == property)
     };
     match parse_object_path(path.as_ref())? {
-        BluezObject::Adapter(name)
-            if changed.interface_name == ADAPTER_INTERFACE
-                && changed
-                    .changed_properties
-                    .get("Discovering")
-                    .and_then(|value| dbus::arg::cast::<bool>(value.0.as_ref()))
-                    == Some(&false) =>
-        {
-            Some(BluezSignal::DiscoveryStopped(name))
-        }
-        BluezObject::Adapter(name)
-            if changed.interface_name == ADAPTER_INTERFACE
-                && ["Address", "AddressType", "Powered"]
-                    .into_iter()
-                    .any(includes) =>
-        {
-            Some(BluezSignal::AdapterChanged(name))
+        BluezObject::Adapter(name) if changed.interface_name == ADAPTER_INTERFACE => {
+            let controller_changed = ["Address", "AddressType", "Powered"]
+                .into_iter()
+                .any(includes);
+            let discovery_stopped = changed
+                .changed_properties
+                .get("Discovering")
+                .and_then(|value| dbus::arg::cast::<bool>(value.0.as_ref()))
+                == Some(&false);
+            if discovery_stopped {
+                Some(BluezSignal::DiscoveryStopped {
+                    adapter: name,
+                    controller_changed,
+                })
+            } else {
+                controller_changed.then_some(BluezSignal::AdapterChanged(name))
+            }
         }
         BluezObject::Device { adapter, address }
             if changed.interface_name == DEVICE_INTERFACE
@@ -1102,14 +1116,15 @@ mod tests {
         let name = client.connection().unique_name().into_static();
         let mut advertisement = timeout(
             Duration::from_secs(1),
-            BluezAdvertisement::register(client, "hci0", AdvertisementSpec::Fixed),
+            crate::platform::discovery::start_fixed_advertisement(client, "hci0"),
         )
         .await
         .unwrap()
         .unwrap();
         let path: Path<'static> = requests.recv().await.unwrap().read1().unwrap();
         let export = Proxy::new(name, path, Duration::from_secs(1), owner.clone());
-        let unregister = tokio::spawn(async move { advertisement.unregister().await });
+        let ended = advertisement.terminated();
+        let unregister = tokio::spawn(async move { advertisement.release().await });
         let request = timeout(Duration::from_secs(1), requests.recv())
             .await
             .unwrap()
@@ -1124,12 +1139,6 @@ mod tests {
             .await
             .unwrap();
         assert!(properties.contains_key("Type"));
-        let _: () = export
-            .method_call("org.bluez.LEAdvertisement1", "Release", ())
-            .await
-            .unwrap();
-        assert!(!unregister.is_finished());
-
         let (reply,): (u32,) = dbus_proxy(&owner)
             .method_call(DBUS_SERVICE, "ReleaseName", (BLUEZ_SERVICE,))
             .await
@@ -1140,6 +1149,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!*validity.borrow());
+        assert!(timeout(Duration::from_millis(20), ended).await.is_err());
         owner.send(request.method_return()).unwrap();
         assert_eq!(
             timeout(Duration::from_secs(1), unregister)
@@ -1147,6 +1157,87 @@ mod tests {
                 .unwrap()
                 .unwrap(),
             Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn bus_discovery_ignores_a_stop_notice_from_before_start() {
+        use dbus::channel::{MatchingReceiver, Sender};
+
+        let (_bus, address) = TestBus::start();
+        let (resource, owner) = connect_to_bus(&address);
+        let _owner_io = BluezIoTask(tokio::spawn(async move {
+            let _ = resource.await;
+        }));
+        let (reply,): (u32,) = dbus_proxy(&owner)
+            .method_call(DBUS_SERVICE, "RequestName", (BLUEZ_SERVICE, 0_u32))
+            .await
+            .unwrap();
+        assert_eq!(reply, 1);
+        owner.start_receive(
+            MatchRule::new_method_call().with_path("/org/bluez/hci0"),
+            Box::new(|message, connection| {
+                let reply = if message.member().is_some_and(|member| member == "Get") {
+                    assert_eq!(
+                        message.read2::<&str, &str>().unwrap(),
+                        (ADAPTER_INTERFACE, "Discovering")
+                    );
+                    message.method_return().append1(Variant(true))
+                } else {
+                    if message
+                        .member()
+                        .is_some_and(|member| member == "SetDiscoveryFilter")
+                    {
+                        let mut properties = dbus::arg::PropMap::new();
+                        properties.insert("Discovering".to_owned(), Variant(Box::new(false)));
+                        let stopped = Message::new_signal(
+                            "/org/bluez/hci0",
+                            "org.freedesktop.DBus.Properties",
+                            "PropertiesChanged",
+                        )
+                        .unwrap()
+                        .append3(
+                            ADAPTER_INTERFACE,
+                            properties,
+                            Vec::<String>::new(),
+                        );
+                        connection.send(stopped).unwrap();
+                    }
+                    message.method_return()
+                };
+                connection.send(reply).unwrap();
+                true
+            }),
+        );
+        let (resource, connection) = connect_to_bus(&address);
+        let client = BluezClient::initialize(resource, connection, true)
+            .await
+            .unwrap();
+        let mut discovery = timeout(
+            Duration::from_secs(1),
+            BluezDiscovery::start(client, "hci0", ASTER_ROSTER_SERVICE_UUID),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let wake = Message::new_signal(
+            "/org/bluez/hci0/dev_02_00_00_00_00_01",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .unwrap()
+        .append3(
+            DEVICE_INTERFACE,
+            dbus::arg::PropMap::new(),
+            vec!["ServiceData".to_owned()],
+        );
+        owner.send(wake).unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), discovery.next_signal())
+                .await
+                .unwrap()
+                .unwrap(),
+            DiscoverySignal::Snapshot(Address::from_str("02:00:00:00:00:01").unwrap()),
         );
     }
 
@@ -1221,9 +1312,12 @@ mod tests {
 
     #[test]
     fn only_discovering_false_ends_discovery() {
-        let signal = |discovering| {
+        let signal = |discovering, powered: Option<bool>| {
             let mut changed = dbus::arg::PropMap::new();
             changed.insert("Discovering".to_owned(), Variant(Box::new(discovering)));
+            if let Some(powered) = powered {
+                changed.insert("Powered".to_owned(), Variant(Box::new(powered)));
+            }
             Message::new_signal(
                 "/org/bluez/hci0",
                 "org.freedesktop.DBus.Properties",
@@ -1232,11 +1326,15 @@ mod tests {
             .unwrap()
             .append3(ADAPTER_INTERFACE, changed, Vec::<String>::new())
         };
-        assert_eq!(translate_properties_changed(&signal(true)), None);
-        let stopped = translate_properties_changed(&signal(false)).unwrap();
+        assert_eq!(translate_properties_changed(&signal(true, None)), None);
+        let stopped = translate_properties_changed(&signal(false, None)).unwrap();
         assert!(SignalScope::Devices("hci0".to_owned()).accepts(&stopped));
         assert!(!SignalScope::Devices("hci1".to_owned()).accepts(&stopped));
         assert!(!SignalScope::Adapter("hci0".to_owned()).accepts(&stopped));
+        let stopped_and_unpowered =
+            translate_properties_changed(&signal(false, Some(false))).unwrap();
+        assert!(SignalScope::Devices("hci0".to_owned()).accepts(&stopped_and_unpowered));
+        assert!(SignalScope::Adapter("hci0".to_owned()).accepts(&stopped_and_unpowered));
     }
 
     #[test]
