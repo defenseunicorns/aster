@@ -52,6 +52,32 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn missing_default_token_fails_before_network_io() {
+    let f = Fixture::new();
+    f.1.set_nonblocking(true).unwrap();
+    let port = f.1.local_addr().unwrap().port().to_string();
+    for args in [
+        vec!["status"],
+        vec!["subscriptions"],
+        vec!["unsubscribe", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="],
+    ] {
+        let output = f
+            .command()
+            .args(["--port", &port])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+        assert_eq!(
+            f.1.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
 fn default_identity_publishes_and_reconstructs_lost_state() {
     use aster_agent::proto::aster::application::v1alpha1 as api;
     use buffa::Message;

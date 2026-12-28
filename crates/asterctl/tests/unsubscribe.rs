@@ -244,7 +244,6 @@ fn invalid_arguments_and_ids_fail_before_network_or_token_io() {
             std::io::ErrorKind::WouldBlock
         );
     }
-    assert_eq!(cli(&["unsubscribe", ID]).status.code(), Some(2));
 }
 
 #[test]

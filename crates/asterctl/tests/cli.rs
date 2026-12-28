@@ -563,7 +563,6 @@ fn remote_status_shows_each_receiver_and_the_average() {
 fn bad_arguments_fail_on_stderr_without_echoing_credentials() {
     for args in [
         vec![],
-        vec!["status"],
         vec!["status", "--token", "invalid-secret"],
         vec!["--token", TOKEN, "status", "--port", "invalid"],
         vec!["status", "--token", TOKEN, "--token-file", "ignored"],
