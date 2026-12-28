@@ -877,7 +877,9 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
         Box::pin(async move {
             let binding = controller.operation_binding();
             binding.ensure_current()?;
-            let client = BluezClient::open().await.map_err(map_discovery_error)?;
+            let client = BluezClient::open_observer()
+                .await
+                .map_err(map_discovery_error)?;
             let snapshot = client
                 .adapter_snapshot(binding.adapter_name())
                 .await

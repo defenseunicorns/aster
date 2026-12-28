@@ -6,7 +6,7 @@ use dbus::{
     arg::{PropMap, Variant},
     strings::Path,
 };
-use futures::{Stream, StreamExt};
+use futures::StreamExt;
 
 const ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
 
@@ -24,18 +24,13 @@ pub(crate) enum DiscoverySignal {
 }
 
 trait DiscoveryControl {
-    type Signals: Stream<Item = BluezSignal> + Send + Unpin;
-
-    async fn subscribe(&self, scope: SignalScope) -> Result<Self::Signals, BluezError>;
+    async fn subscribe(&self, scope: SignalScope) -> Result<BluezSignals, BluezError>;
     async fn set_filter(&self, path: Path<'static>, filter: PropMap) -> Result<(), BluezError>;
     async fn start_discovery(&self, path: Path<'static>) -> Result<(), BluezError>;
-    async fn stop_discovery(&self, path: Path<'static>) -> Result<(), BluezError>;
 }
 
 impl DiscoveryControl for BluezClient {
-    type Signals = BluezSignals;
-
-    async fn subscribe(&self, scope: SignalScope) -> Result<Self::Signals, BluezError> {
+    async fn subscribe(&self, scope: SignalScope) -> Result<BluezSignals, BluezError> {
         BluezClient::subscribe(self, scope).await
     }
 
@@ -48,18 +43,13 @@ impl DiscoveryControl for BluezClient {
         self.call_owned_method(path, ADAPTER_INTERFACE, "StartDiscovery", ())
             .await
     }
-
-    async fn stop_discovery(&self, path: Path<'static>) -> Result<(), BluezError> {
-        self.call_owned_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
-            .await
-    }
 }
 
 async fn start_with<C>(
     control: &C,
     adapter: &str,
     service_uuid: [u8; 16],
-) -> Result<C::Signals, BluezError>
+) -> Result<BluezSignals, BluezError>
 where
     C: DiscoveryControl,
 {
@@ -70,7 +60,7 @@ where
     control
         .set_filter(path.clone(), discovery_filter(service_uuid))
         .await?;
-    control.start_discovery(path.clone()).await?;
+    control.start_discovery(path).await?;
     Ok(signals)
 }
 
@@ -103,37 +93,10 @@ fn map_signal(signal: BluezSignal) -> Option<DiscoverySignal> {
     }
 }
 
-#[derive(Default)]
-struct StopState {
-    started: bool,
-    result: Option<Result<(), BluezError>>,
-}
-
-async fn stop_with<C>(
-    state: &mut StopState,
-    control: &C,
-    path: Path<'static>,
-) -> Result<(), BluezError>
-where
-    C: DiscoveryControl,
-{
-    if let Some(result) = state.result {
-        return result;
-    }
-    if state.started {
-        return Err(BluezError::Unavailable);
-    }
-    state.started = true;
-    let result = control.stop_discovery(path).await;
-    state.result = Some(result);
-    result
-}
-
 pub(crate) struct BluezDiscovery {
     client: BluezClient,
     adapter: String,
     signals: BluezSignals,
-    stop: StopState,
 }
 
 impl BluezDiscovery {
@@ -147,7 +110,6 @@ impl BluezDiscovery {
             client,
             adapter: adapter.to_owned(),
             signals,
-            stop: StopState::default(),
         })
     }
 
@@ -176,7 +138,9 @@ impl BluezDiscovery {
 
     pub(crate) async fn stop(&mut self) -> Result<(), BluezError> {
         let path = adapter_path(&self.adapter)?;
-        stop_with(&mut self.stop, &self.client, path).await
+        self.client
+            .call_owned_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
+            .await
     }
 }
 
@@ -184,16 +148,7 @@ impl BluezDiscovery {
 mod tests {
     use super::*;
     use crate::ASTER_ROSTER_SERVICE_UUID;
-    use futures::stream;
-    use std::{
-        collections::VecDeque,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
-        time::Duration,
-    };
-    use tokio::sync::Notify;
+    use std::sync::Mutex;
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct CapturedFilter {
@@ -202,36 +157,17 @@ mod tests {
         duplicate_data: bool,
     }
 
+    #[derive(Default)]
     struct FakeControl {
         calls: Mutex<Vec<&'static str>>,
         filter: Mutex<Option<CapturedFilter>>,
-        signals: Mutex<VecDeque<BluezSignal>>,
-        stop_calls: AtomicUsize,
-        stop_started: Notify,
-        stop_allowed: Notify,
-        block_stop: AtomicBool,
-    }
-
-    impl FakeControl {
-        fn new() -> Self {
-            Self {
-                calls: Mutex::new(Vec::new()),
-                filter: Mutex::new(None),
-                signals: Mutex::new(VecDeque::new()),
-                stop_calls: AtomicUsize::new(0),
-                stop_started: Notify::new(),
-                stop_allowed: Notify::new(),
-                block_stop: AtomicBool::new(false),
-            }
-        }
     }
 
     impl DiscoveryControl for FakeControl {
-        type Signals = stream::Iter<std::collections::vec_deque::IntoIter<BluezSignal>>;
-
-        async fn subscribe(&self, _scope: SignalScope) -> Result<Self::Signals, BluezError> {
+        async fn subscribe(&self, scope: SignalScope) -> Result<BluezSignals, BluezError> {
+            assert_eq!(scope, SignalScope::Devices("hci0".to_owned()));
             self.calls.lock().unwrap().push("subscribe");
-            Ok(stream::iter(self.signals.lock().unwrap().clone()))
+            Ok(super::super::signal_channel().1)
         }
 
         async fn set_filter(
@@ -254,16 +190,6 @@ mod tests {
             self.calls.lock().unwrap().push("start");
             Ok(())
         }
-
-        async fn stop_discovery(&self, _path: Path<'static>) -> Result<(), BluezError> {
-            self.calls.lock().unwrap().push("stop");
-            self.stop_calls.fetch_add(1, Ordering::AcqRel);
-            self.stop_started.notify_one();
-            if self.block_stop.load(Ordering::Acquire) {
-                self.stop_allowed.notified().await;
-            }
-            Ok(())
-        }
     }
 
     fn take_property<T>(filter: &mut PropMap, name: &str) -> T
@@ -280,7 +206,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscribes_before_filter_and_start() {
-        let control = FakeControl::new();
+        let control = FakeControl::default();
 
         let _signals = start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
             .await
@@ -327,35 +253,5 @@ mod tests {
                 DiscoveryTermination::IngressOverflow
             ))
         );
-    }
-
-    #[tokio::test]
-    async fn stop_sends_once_and_waits_for_the_reply() {
-        let control = Arc::new(FakeControl::new());
-        control.block_stop.store(true, Ordering::Release);
-        let task_control = control.clone();
-        let stop = tokio::spawn(async move {
-            let mut state = StopState::default();
-            let result = stop_with(
-                &mut state,
-                task_control.as_ref(),
-                adapter_path("hci0").unwrap(),
-            )
-            .await;
-            (state, result)
-        });
-
-        tokio::time::timeout(Duration::from_secs(1), control.stop_started.notified())
-            .await
-            .unwrap();
-        assert!(!stop.is_finished());
-        control.stop_allowed.notify_one();
-        let (mut state, result) = stop.await.unwrap();
-        assert_eq!(result, Ok(()));
-        assert_eq!(
-            stop_with(&mut state, control.as_ref(), adapter_path("hci0").unwrap()).await,
-            Ok(())
-        );
-        assert_eq!(control.stop_calls.load(Ordering::Acquire), 1);
     }
 }

@@ -757,7 +757,7 @@ pub(crate) struct ProductionBluez;
 impl BluezBackend for ProductionBluez {
     fn open_session(&self) -> BluezFuture<'_, Box<dyn BluezSession>> {
         Box::pin(async {
-            BluezClient::open()
+            BluezClient::open_observer()
                 .await
                 .map(|session| Box::new(ProductionSession(session)) as Box<dyn BluezSession>)
                 .map_err(session_failure)

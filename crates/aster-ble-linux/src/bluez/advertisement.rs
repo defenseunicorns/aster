@@ -80,7 +80,6 @@ impl From<AdvertisementSpec> for AdvertisementProperties {
 
 struct AdvertisementObject {
     properties: AdvertisementProperties,
-    expected_owner: String,
     termination: watch::Sender<Option<AdvertisementTermination>>,
 }
 
@@ -149,18 +148,7 @@ impl AdvertisementObject {
                             .ok_or_else(|| MethodErr::no_property("Timeout"))
                     });
                 }
-                interface.method("Release", (), (), |context, object, ()| {
-                    let sender = context.message().sender();
-                    if !advertisement_method_sender_is_authorized(
-                        sender.as_deref(),
-                        &object.expected_owner,
-                    ) {
-                        return Err((
-                            "org.freedesktop.DBus.Error.AccessDenied",
-                            "Release caller is not the recorded BlueZ owner",
-                        )
-                            .into());
-                    }
+                interface.method("Release", (), (), |_, object, ()| {
                     object
                         .termination
                         .send_replace(Some(AdvertisementTermination::Released));
@@ -193,7 +181,6 @@ impl AdvertisementExport {
         let expected_owner = client.owner().to_string();
         let object = AdvertisementObject {
             properties,
-            expected_owner: expected_owner.clone(),
             termination,
         };
         let mut crossroads = Crossroads::new();
@@ -440,7 +427,6 @@ mod tests {
             &[interface],
             AdvertisementObject {
                 properties: AdvertisementSpec::Fixed.into(),
-                expected_owner: ":1.42".to_owned(),
                 termination,
             },
         );

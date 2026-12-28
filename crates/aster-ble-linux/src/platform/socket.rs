@@ -702,11 +702,6 @@ async fn verify_adapter(
     adapter_name: &str,
     local: SocketAddr,
 ) -> Result<(), DriverError> {
-    let names = client
-        .adapter_names()
-        .await
-        .map_err(map_bluez_control_error)?;
-    classify_adapter_presence(&names, adapter_name)?;
     let snapshot = client
         .adapter_snapshot(adapter_name)
         .await
@@ -731,16 +726,6 @@ fn map_bluez_control_error(error: BluezError) -> DriverError {
         BluezError::CleanupUnconfirmed => unreachable!("handled above"),
     };
     DriverError::new(kind, "BlueZ operation failed")
-}
-
-fn classify_adapter_presence(names: &[String], adapter_name: &str) -> Result<(), DriverError> {
-    if !names.iter().any(|name| name == adapter_name) {
-        return Err(DriverError::new(
-            DriverErrorKind::Unavailable,
-            "configured Bluetooth controller is unavailable",
-        ));
-    }
-    Ok(())
 }
 
 fn classify_adapter_power(powered: bool) -> Result<(), DriverError> {
@@ -1172,14 +1157,10 @@ mod tests {
     }
 
     #[test]
-    fn controller_selection_classifies_absence_and_power_without_dbus() {
-        let names = vec!["hci0".to_owned(), "hci2".to_owned()];
-        let missing = classify_adapter_presence(&names, "hci7").unwrap_err();
+    fn unpowered_controller_is_unavailable() {
         let unpowered = classify_adapter_power(false).unwrap_err();
 
-        assert_eq!(missing.kind(), DriverErrorKind::Unavailable);
         assert_eq!(unpowered.kind(), DriverErrorKind::Unavailable);
-        assert!(classify_adapter_presence(&names, "hci2").is_ok());
         assert!(classify_adapter_power(true).is_ok());
     }
 
