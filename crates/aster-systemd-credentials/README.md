@@ -95,17 +95,9 @@ output-transport failure. Operation IDs are permanent bindings: retain the
 exact ID and authorized input for retry, and never reuse an ID with changed
 input.
 
-The complete human-first sequence, including required stopped-service state,
-safe backup redirection, bearer-token SIGHUP composition, mission/provider
-rotation, same-host recovery, revoke/rekey composition, destruction, and
-pre-intent staged-evidence escalation, is the
-[Raspberry Pi provider v2 operations procedure](../../docs/mvp/raspberry-pi-provider-v2-operations.md).
-
 The five provider lifecycle CLI commands and the code-level Event-agent
 integration are executable; a three-device engineering spike has exercised
-startup and the lifecycle, while final qualification remains open. The Ubuntu amd64 candidate now has
-[package installation details](../../docs/mvp/raspberry-pi-provider-v2-operations.md#ubuntu-2404-amd64-package-annex);
-this does not qualify the original Raspberry Pi target. The provider's
+startup and the lifecycle, while final qualification remains open. The provider's
 `active/reference` stays root-only; the deployment procedure must atomically populate
 a separate mode-`0600`, final-service-UID-owned reference handoff from
 successful INSTALL/ROTATE output. Agent configuration checks and runtime must
