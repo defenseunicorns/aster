@@ -19,6 +19,8 @@ compatibility matrix format.
 
 ### Added
 
+- Add single-mission directory startup and SIGHUP refresh while retaining mission state after unload.
+- Use mission-directory mode in the packaged service; see [mission directories](docs/reference/mission-directories.md) for configuration and state paths.
 - Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
@@ -111,6 +113,8 @@ compatibility matrix format.
   compatibility break; callers must match the tagged delivery item.
 
 ### Fixed
+
+- Fixed SIGHUP unloading of a failed mission during recovery after confirmed cleanup.
 
 - Fixed unintended database file changes when opening with provisioning for a
   different mission was rejected.

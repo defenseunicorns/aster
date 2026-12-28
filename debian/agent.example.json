@@ -16,9 +16,7 @@
     "peers": []
   },
   "credentials": {
-    "client_token_file": "/etc/aster/agent-credentials/client-token",
-    "mission_secret_ref_file": "/etc/aster/agent-credentials/mission-reference",
-    "mission_load_id": "0000000000000000000000000000000000000000000000000000000000000000"
+    "client_token_file": "/etc/aster/agent-credentials/client-token"
   },
   "storage": {
     "max_items": 10000,

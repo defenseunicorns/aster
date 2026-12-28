@@ -12,10 +12,18 @@ discovery, or bridge fields. Unknown and duplicate fields are rejected at every
 object level.
 
 The repository `aster-agent` binary can validate this document with
-`--check-config`. A customer runtime must statically compose the public
-`run_customer_agent` entry point with exactly one protected
-`ProvisioningSecretLoader`; the repository's unprotected acceptance fixture is
-test-only and is not a customer provider.
+`--check-config`. Without `--mission-dir`, the customer runtime uses the
+protected `ProvisioningSecretLoader` configured by its build. Directory mode
+reads decrypted bundles as described below. The repository's
+unprotected acceptance fixture remains test-only.
+
+## Mission directory mode
+
+`--mission-dir PATH` selects directory mode for operator-managed files or
+systemd credentials. Its `credentials` object contains only `client_token_file`.
+See [mission directories](mission-directories.md) for its configuration example,
+SIGHUP rules, state layout, and systemd restart procedure. The remaining
+sections describe the separate single-credential mode without `--mission-dir`.
 
 ## Safe evaluation example
 

@@ -80,6 +80,8 @@ impl Error for CredentialError {}
 enum CredentialFileKind {
     ClientToken,
     MissionReference,
+    #[cfg(feature = "server")]
+    MissionBundle,
 }
 
 #[cfg(unix)]
@@ -279,7 +281,18 @@ where
     )
 }
 
-fn load_mission_reference(path: &Path) -> Result<ProvisioningSecretRef, CredentialError> {
+#[cfg(feature = "server")]
+pub(crate) fn read_mission_bundle(path: &Path) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+    read_owner_only_bounded(
+        path,
+        aster_mesh::MAX_UNPROTECTED_PROVISIONING_BYTES,
+        CredentialFileKind::MissionBundle,
+    )
+}
+
+pub(crate) fn load_mission_reference(
+    path: &Path,
+) -> Result<ProvisioningSecretRef, CredentialError> {
     let bytes = read_owner_only_bounded(
         path,
         MAX_PROVISIONING_SECRET_REF_BYTES,

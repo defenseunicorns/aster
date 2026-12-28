@@ -254,6 +254,7 @@ impl connectrpc::Interceptor for RejectionInterceptor {
 #[derive(Clone)]
 pub struct PreBodyGate<S> {
     accepted: S,
+    replacement: Option<Arc<std::sync::RwLock<S>>>,
     rejected: S,
     token: ReloadableClientToken,
     status: ServiceStatus,
@@ -276,6 +277,7 @@ impl PreBodyGate<ConnectRpcService<Router>> {
                 .with_interceptor(RejectionInterceptor);
         Self {
             accepted,
+            replacement: None,
             rejected,
             token,
             status,
@@ -339,7 +341,14 @@ where
                 }
             }
         };
-        let mut accepted = self.accepted.clone();
+        let mut accepted = self.replacement.as_ref().map_or_else(
+            || self.accepted.clone(),
+            |slot| {
+                slot.read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            },
+        );
         let mut rejected = self.rejected.clone();
         let active_request = matches!(admission, Admission::Accepted(_))
             .then(|| self.connection_auth.begin_request());
@@ -559,6 +568,19 @@ impl BoundAgent {
         token: ReloadableClientToken,
         status: ServiceStatus,
         limits: AgentLimits,
+        stop: watch::Receiver<ServerStop>,
+    ) -> Result<(), ServerError> {
+        self.serve_replaceable(service, None, token, status, limits, stop)
+            .await
+    }
+
+    pub(crate) async fn serve_replaceable(
+        self,
+        service: ConnectRpcService<Router>,
+        replacement: Option<Arc<std::sync::RwLock<ConnectRpcService<Router>>>>,
+        token: ReloadableClientToken,
+        status: ServiceStatus,
+        limits: AgentLimits,
         mut stop: watch::Receiver<ServerStop>,
     ) -> Result<(), ServerError> {
         let total = Arc::new(Semaphore::new(limits.max_connections()));
@@ -598,7 +620,7 @@ impl BoundAgent {
                     );
 
                     let connection_auth = ConnectionAuthState::new(unauthenticated_permit);
-                    let gate = PreBodyGate::new(
+                    let mut gate = PreBodyGate::new(
                         service.clone(),
                         token.clone(),
                         status.clone(),
@@ -606,6 +628,7 @@ impl BoundAgent {
                         connection_auth.clone(),
                         limits.max_header_bytes(),
                     );
+                    gate.replacement = replacement.clone();
                     let watcher = graceful.watcher();
                     connections.spawn(async move {
                         let _total_permit = total_permit;

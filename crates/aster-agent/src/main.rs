@@ -22,6 +22,11 @@ use aster_systemd_credentials::SystemdCredentialLoader;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 enum Invocation {
+    DirectoryConfig {
+        config: PathBuf,
+        directory: PathBuf,
+        check: bool,
+    },
     CheckConfig(PathBuf),
     CustomerConfig(PathBuf),
     LegacyDevelopment(Arguments),
@@ -31,6 +36,21 @@ impl Invocation {
     fn parse(mut arguments: Arguments) -> Result<Self, BoxError> {
         let config = arguments.optional("--config")?;
         let check_config = arguments.optional("--check-config")?;
+        if let Some(directory) = arguments.optional("--mission-dir")? {
+            let check = check_config.is_some();
+            if config.is_some() && check {
+                return Err("--config cannot be combined with --check-config".into());
+            }
+            let config = config
+                .or(check_config)
+                .ok_or("--mission-dir requires --config or --check-config")?;
+            arguments.finish()?;
+            return Ok(Self::DirectoryConfig {
+                config: config.into(),
+                directory: directory.into(),
+                check,
+            });
+        }
         match (config, check_config) {
             (Some(_), Some(_)) => Err("--config cannot be combined with --check-config".into()),
             (Some(path), None) => {
@@ -75,6 +95,21 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<Option<AgentExit>, BoxError> {
     match Invocation::parse(Arguments::new(env::args().skip(1)))? {
+        Invocation::DirectoryConfig {
+            config,
+            directory,
+            check,
+        } => {
+            let (config, token) = aster_agent::config::load_and_validate_directory_config(&config)?;
+            let source = aster_agent::mission_directory::MissionDirectory::new(directory);
+            if check {
+                return Ok(None);
+            }
+            Ok(Some(
+                aster_agent::mission_directory::run(config, token, source, translated_signals()?)
+                    .await?,
+            ))
+        }
         Invocation::CheckConfig(path) => {
             check_config(&path)?;
             Ok(None)
@@ -322,6 +357,8 @@ fn apply_nearby_cli(
 const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
+  aster-agent --config FILE --mission-dir DIR
+  aster-agent --check-config FILE [--mission-dir DIR]
   aster-agent --state DIR --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
     --client-token-file FILE \
@@ -332,6 +369,14 @@ Usage:
     [--state-interest TOPIC@SCOPE ...] \
     [--record-interest TOPIC@SCOPE ...] \
     [--sync-ms N]
+
+Directory mode reads one owner-only *.bundle file. An empty directory keeps
+the authenticated status API running without a mission. Other files are ignored.
+SIGHUP refreshes the mission and API token. To change missions, remove the bundle
+and send SIGHUP before adding another bundle. Unload keeps the mission database.
+Invalid, unreadable, or multiple bundles leave the active mission unchanged.
+Use the same raw bundle format for ordinary files and systemd credentials.
+Restart the systemd service to apply encrypted credential changes.
 
 The plaintext application listener is restricted to loopback and every RPC
 requires an owner-provisioned bearer token from an owner-only regular file.
