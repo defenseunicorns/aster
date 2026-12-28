@@ -177,9 +177,9 @@ waits for explicit advertisement removal before its operation returns.
 
 ## Discovery ownership
 
-The rostered Linux lifecycle needs one discovery owner at a time. The control
-module rejects an overlapping owner instead of implementing BlueR's general
-shared-lease mechanism.
+The rostered Linux lifecycle serializes discovery ownership and gives the
+control module one owner at a time. The control module does not implement
+BlueR's general shared-lease mechanism.
 
 Start performs these steps in order:
 
@@ -231,12 +231,13 @@ The direct systemd and Compose deployments retain their current topology and
 host requirements. The D-Bus method policy, Linux capabilities, device mounts,
 and network mode do not change.
 
-The Compose AppArmor profile adds one inbound rule for
-`org.bluez.LEAdvertisement1.Release` on the existing advertisement object path,
-limited to the BlueZ peer. Existing direct Compose hosts load the updated
-profile during upgrade. New hosts follow the existing profile installation
-procedure. This policy update does not add a component or change the deployment
-approach.
+The Compose AppArmor profile narrows inbound advertisement and signal rules to
+the BlueZ peer. It also adds exact outbound rules for the object, property,
+discovery, and advertisement methods that the control layer uses. Existing
+direct Compose hosts must have no installed profile or the same profile as this
+release. This increment does not define how to replace a different installed
+profile. New hosts follow the existing profile installation procedure. This
+policy update does not add a component or change the deployment approach.
 
 The change does not make direct BTLE portable to rootless Docker, Docker
 Desktop, or a host that prohibits system D-Bus access. A later restricted-host

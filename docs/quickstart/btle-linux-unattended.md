@@ -214,17 +214,19 @@ convergence evidence.
 
 To exercise controller recovery, remove or power off one controller during an
 open or active contact. The current attempt must drain with no overlap. Restore
-the same controller and require a fresh epoch, successful contact, and later
-zero-work contact without restarting the process.
+the same controller, restart the evaluator, and require a fresh epoch,
+successful contact, and later zero-work contact. Also restart the evaluator
+after a BlueZ restart. Aster does not reuse an epoch when it cannot confirm
+platform cleanup.
 
 ## Clean shutdown and restart
 
 Send SIGINT or SIGTERM. Require `BTLE_EVENT status=stopped` and process exit.
-With stock BlueR, this proves only local RAII/handle release; it does not prove
-BlueZ unregistration, RF cessation, or a bounded upstream D-Bus ingress queue.
-`cleanup-unconfirmed` is failed evidence. When cleanup is under evaluation,
-inspect BlueZ and RF state separately before restarting and record that as an
-external observation, not an Aster-proven result.
+Aster waits for BlueZ to acknowledge advertisement and discovery cleanup before
+it reports a clean stop. `cleanup-unconfirmed` is failed evidence and requires
+a new process. The acknowledgement does not prove RF cessation. When RF state
+is under evaluation, inspect it separately and record it as an external
+observation.
 
 For clean restart, leave controllers powered and make no peer, trust, pairing,
 advertisement, or controller change. Start fresh processes with the same mode

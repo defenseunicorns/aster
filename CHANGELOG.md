@@ -74,6 +74,10 @@ compatibility matrix format.
 
 ### Changed
 
+- The Linux BTLE runtime now owns its bounded BlueZ D-Bus control session and
+  waits for BlueZ to acknowledge advertisement and discovery cleanup. It fails
+  closed when cleanup is uncertain. The Compose AppArmor profile permits the
+  required owner-routed control calls and callback members.
 - `asterctl` saves a client ID and selects a journal path by default. Use `--client-id` and `--journal` to override them.
 - Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
 

@@ -518,6 +518,44 @@ assert_same_invocation() {
     "$(systemctl show --property=NRestarts --value aster-agent.service)"
 }
 
+adopt_current_invocation() {
+  previous_invocation=$invocation
+  previous_restart_count=$restart_count
+  remember_invocation
+  if test "$invocation" = "$previous_invocation"; then
+    test "$restart_count" = "$previous_restart_count"
+  else
+    test "$restart_count" -gt "$previous_restart_count"
+  fi
+  unset previous_invocation previous_restart_count
+}
+
+wait_for_new_invocation() {
+  previous_invocation=$invocation
+  previous_restart_count=$restart_count
+  for _ in $(seq 1 30); do
+    current_invocation="$(
+      systemctl show --property=InvocationID --value aster-agent.service
+    )"
+    current_restart_count="$(
+      systemctl show --property=NRestarts --value aster-agent.service
+    )"
+    if test -n "$current_invocation" && \
+      test "$current_invocation" != "$previous_invocation" && \
+      test "$current_restart_count" -gt "$previous_restart_count"; then
+      invocation=$current_invocation
+      restart_count=$current_restart_count
+      unset current_invocation current_restart_count
+      unset previous_invocation previous_restart_count
+      return 0
+    fi
+    sleep 1
+  done
+  unset current_invocation current_restart_count
+  unset previous_invocation previous_restart_count
+  return 1
+}
+
 wait_btle_status() {
   local cursor=$1 invocation=$2 availability=$3 reason=$4 record
   for _ in $(seq 1 30); do
@@ -857,12 +895,30 @@ cursor=$(capture_cursor)
 sudo bluetoothctl power off
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: no$'
 wait_ready
+adopt_current_invocation
 wait_btle_status "$cursor" "$invocation" unavailable controller_unpowered
 assert_same_invocation
 
 cursor=$(capture_cursor)
 sudo bluetoothctl power on
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: yes$'
+wait_btle_status "$cursor" "$invocation" available available
+assert_same_invocation
+```
+
+If cleanup completed before controller loss, the same service invocation stays
+active. If cleanup could not be confirmed, systemd replaces the failed process
+and the helper adopts the new invocation. Both cases must remain ready and must
+recover without an operator restart.
+
+On one node, restart BlueZ and require systemd to replace the agent process.
+The new invocation must become ready and report BTLE as available:
+
+```console
+cursor=$(capture_cursor)
+sudo systemctl restart bluetooth.service
+wait_for_new_invocation
+wait_ready
 wait_btle_status "$cursor" "$invocation" available available
 assert_same_invocation
 ```

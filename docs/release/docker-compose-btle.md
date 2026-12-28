@@ -158,6 +158,8 @@ if sudo -u aster busctl call org.bluez / \
   exit 1
 fi
 sudo apparmor_parser -r -W /etc/apparmor.d/aster-compose-btle
+sudo grep -Fxq 'aster-compose-btle (enforce)' \
+  /sys/kernel/security/apparmor/profiles
 sudo systemd-tmpfiles --create /usr/lib/tmpfiles.d/aster.conf
 test "$(sudo stat -c '%u:%g %a %h' \
   /run/aster-agent/btle-authority.lock)" = '0:0 440 1'
@@ -540,7 +542,27 @@ agent_container_id="$(
 test -n "$agent_container_id"
 test "$(docker inspect --format '{{.AppArmorProfile}}' \
   "$agent_container_id")" = aster-compose-btle
-unset agent_container_id
+agent_restart_count="$(
+  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
+)"
+wait_for_agent_restart() {
+  previous_restart_count=$1
+  for attempt in $(seq 1 45); do
+    if current_restart_count="$(docker inspect --format \
+      '{{.RestartCount}}' "$agent_container_id" 2>/dev/null)" && \
+      current_running="$(docker inspect --format '{{.State.Running}}' \
+        "$agent_container_id" 2>/dev/null)" && \
+      test "$current_restart_count" -gt "$previous_restart_count" && \
+      test "$current_running" = true; then
+      agent_restart_count=$current_restart_count
+      unset current_restart_count current_running
+      return 0
+    fi
+    sleep 2
+  done
+  unset current_restart_count current_running
+  return 1
+}
 ```
 
 </details>
@@ -707,25 +729,8 @@ after Step 4.
 ### Step 6 — Prove recovery
 
 Record one node as the recovery-test node. Run every recovery action in that
-node's open shell, one action at a time. Use direction A to B for each
-Event proof. Define this helper in the selected shell. Use a fresh log marker
-for each action:
-
-```sh
-wait_for_btle_transition() {
-  since=$1
-  for attempt in $(seq 1 45); do
-    if docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
-      logs --no-color --since "$since" aster-agent | awk '
-        /BTLE status=unavailable / { lost=1; next }
-        lost && /BTLE status=available / { restored=1 }
-        END { exit !(lost && restored) }
-      '; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
-```
+node's open shell, one action at a time. Use direction A to B for each Event
+proof. Use a fresh log marker for each action.
 
 #### Adapter power cycle
 
@@ -766,6 +771,9 @@ wait_for_btle unavailable "$mark"
 mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 sudo bluetoothctl power on
 wait_for_btle available "$mark"
+agent_restart_count="$(
+  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
+)"
 bluetoothctl show | grep -F 'Powered: yes' >/dev/null
 if test "$blueman_applet_was_active" -eq 1; then
   systemctl --user start blueman-applet.service
@@ -782,12 +790,17 @@ Then repeat only publish, query, and acknowledge.
 
 #### BlueZ restart
 
-On one node only, restart BlueZ and require loss followed by recovery:
+On one node only, restart BlueZ. Unconfirmed cleanup is terminal, so the
+Compose restart policy must replace the agent process without an operator
+restart:
 
 ```sh
 mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+previous_restart_count=$agent_restart_count
 sudo systemctl restart bluetooth.service
-wait_for_btle_transition "$mark"
+wait_for_agent_restart "$previous_restart_count"
+unset previous_restart_count
+wait_for_btle available "$mark"
 ```
 
 Set `PROOF_MESSAGE=btle-proof-bluez` in both node shells. Then repeat publish,
@@ -803,6 +816,9 @@ docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" restart aster-agent
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
   up -d --wait --wait-timeout 60 aster-agent
 wait_for_btle available "$mark"
+agent_restart_count="$(
+  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
+)"
 ```
 
 Set `PROOF_MESSAGE=btle-proof-agent` in both node shells. Then repeat publish,
@@ -1006,13 +1022,16 @@ trap - EXIT HUP INT TERM
 
 </details>
 
-**Expected result:** BTLE becomes available after each recovery action. Event
-transfer succeeds after the adapter, BlueZ, agent, and host restart tests.
+**Expected result:** BTLE becomes unavailable when the controller is off and
+recovers without an operator restart. A BlueZ restart causes automatic process
+replacement. BTLE becomes available after each action. Event transfer succeeds
+after the adapter, BlueZ, agent, and host restart tests.
 
-**Stop if:** The adapter or BlueZ test does not show unavailable and then
-available. Stop if the agent or host test does not return to available. Also
-stop if Event transfer or a host or roster check fails. On both nodes, use the
-failed-action cleanup and stopped-agent check after Step 4.
+**Stop if:** The adapter test does not show unavailable and available. Stop if
+the BlueZ test does not increase the container restart count. Stop if an agent
+or host restart does not return BTLE to available. Also stop if Event transfer
+or a host or roster check fails. On both nodes, use the failed-action cleanup
+and stopped-agent check after Step 4.
 
 ### Step 7 — Stop and remove
 
