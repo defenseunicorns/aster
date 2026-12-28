@@ -1,7 +1,8 @@
 use crate::{
     ControllerAdmission, ControllerCandidate, ControllerSnapshot, LifecycleCancellation,
     ProbeDisposition, ProbeReason,
-    platform::socket::{map_probe_bluer_error, map_probe_io_error, validate_dynamic_le_psm},
+    bluez::{AdapterSnapshot, BluezClient, BluezError},
+    platform::socket::{map_probe_io_error, validate_dynamic_le_psm},
 };
 use bluer::{
     Address, AddressType,
@@ -157,13 +158,43 @@ impl ControllerProbeLimits {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BluezControllerProbeBackend;
 
+pub(crate) struct BluezProbeSession {
+    client: BluezClient,
+    snapshot: tokio::sync::OnceCell<AdapterSnapshot>,
+}
+
+impl BluezProbeSession {
+    async fn snapshot(
+        &self,
+        candidate: &ControllerCandidate,
+    ) -> Result<AdapterSnapshot, ControllerProbeError> {
+        self.snapshot
+            .get_or_try_init(|| async {
+                self.client
+                    .adapter_snapshot(candidate.name())
+                    .await
+                    .map_err(map_probe_bluez_error)
+            })
+            .await
+            .copied()
+    }
+}
+
 impl ControllerProbeBackend for BluezControllerProbeBackend {
-    type Session = bluer::Session;
+    type Session = BluezProbeSession;
     type Socket = Socket<Stream>;
     type Listener = StreamListener;
 
     fn open_session(&self) -> ControllerProbeFuture<'_, Self::Session> {
-        Box::pin(async { bluer::Session::new().await.map_err(map_probe_bluer_error) })
+        Box::pin(async {
+            BluezClient::open()
+                .await
+                .map(|client| BluezProbeSession {
+                    client,
+                    snapshot: tokio::sync::OnceCell::new(),
+                })
+                .map_err(map_probe_bluez_error)
+        })
     }
 
     fn powered<'a>(
@@ -173,11 +204,9 @@ impl ControllerProbeBackend for BluezControllerProbeBackend {
     ) -> ControllerProbeFuture<'a, bool> {
         Box::pin(async move {
             session
-                .adapter(candidate.name())
-                .map_err(map_probe_bluer_error)?
-                .is_powered()
+                .snapshot(candidate)
                 .await
-                .map_err(map_probe_bluer_error)
+                .map(|snapshot| snapshot.powered)
         })
     }
 
@@ -188,11 +217,9 @@ impl ControllerProbeBackend for BluezControllerProbeBackend {
     ) -> ControllerProbeFuture<'a, Address> {
         Box::pin(async move {
             session
-                .adapter(candidate.name())
-                .map_err(map_probe_bluer_error)?
-                .address()
+                .snapshot(candidate)
                 .await
-                .map_err(map_probe_bluer_error)
+                .map(|snapshot| snapshot.address)
         })
     }
 
@@ -203,11 +230,9 @@ impl ControllerProbeBackend for BluezControllerProbeBackend {
     ) -> ControllerProbeFuture<'a, AddressType> {
         Box::pin(async move {
             session
-                .adapter(candidate.name())
-                .map_err(map_probe_bluer_error)?
-                .address_type()
+                .snapshot(candidate)
                 .await
-                .map_err(map_probe_bluer_error)
+                .map(|snapshot| snapshot.address_type)
         })
     }
 
@@ -241,6 +266,19 @@ impl ControllerProbeBackend for BluezControllerProbeBackend {
             drop(listener);
             Ok(())
         })
+    }
+}
+
+fn map_probe_bluez_error(error: BluezError) -> ControllerProbeError {
+    match error {
+        BluezError::Absent => ControllerProbeError::Removed,
+        BluezError::Unauthorized => ControllerProbeError::PermissionDenied,
+        BluezError::Unavailable => ControllerProbeError::BluezUnavailable,
+        BluezError::Unsupported => ControllerProbeError::UnsupportedProtocol,
+        BluezError::CapacityExceeded => ControllerProbeError::ResourceExhausted,
+        BluezError::Rejected | BluezError::InvalidData => {
+            ControllerProbeError::UnknownPlatformError
+        }
     }
 }
 
@@ -342,7 +380,7 @@ async fn probe_operation<T>(
 mod tests {
     use super::{
         ControllerProbeBackend, ControllerProbeError, ControllerProbeFuture, ControllerProbeLimits,
-        probe_controller,
+        map_probe_bluez_error, probe_controller,
     };
     use crate::{
         ControllerAdmission, ControllerAdmissionPolicy, ControllerCandidate, ControllerFingerprint,
@@ -359,6 +397,22 @@ mod tests {
         time::Duration,
     };
     use tokio::sync::Notify;
+
+    #[test]
+    fn direct_bluez_failures_map_to_closed_probe_errors() {
+        assert_eq!(
+            map_probe_bluez_error(crate::bluez::BluezError::Absent),
+            ControllerProbeError::Removed
+        );
+        assert_eq!(
+            map_probe_bluez_error(crate::bluez::BluezError::Unauthorized),
+            ControllerProbeError::PermissionDenied
+        );
+        assert_eq!(
+            map_probe_bluez_error(crate::bluez::BluezError::Unavailable),
+            ControllerProbeError::BluezUnavailable
+        );
+    }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Operation {

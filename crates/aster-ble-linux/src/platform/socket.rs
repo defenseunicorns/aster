@@ -3,6 +3,7 @@ use crate::{
     BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, CanonicalLocator, DriverError, DriverErrorKind,
     OpenCancellation, OpenRequest, ValidatedConfig, ValidatedControllerConfig,
     ValidatedRosteredSupervisorConfig,
+    bluez::{BluezClient, BluezError},
     config::ControllerOperationBinding,
     configuration,
     controller_probe::ControllerProbeError,
@@ -102,27 +103,19 @@ impl RosteredSocketFactory for BluezRosteredSocketFactory {
         Box::pin(async move {
             controller.ensure_current()?;
             let binding = controller.operation_binding();
-            let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+            let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
             let local = rostered_local_address(controller);
             let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
             final_controller_io(
                 &binding,
-                || async {
-                    verify_adapter(&session, binding.adapter_name(), local)
-                        .await
-                        .map(|_| ())
-                },
+                || async { verify_adapter(&client, binding.adapter_name(), local).await },
                 || async { socket.bind(local).map_err(map_io_error) },
             )
             .await?;
             let allocated_psm = socket.local_addr().map_err(map_io_error)?.psm;
             let listener = final_controller_io(
                 &binding,
-                || async {
-                    verify_adapter(&session, binding.adapter_name(), local)
-                        .await
-                        .map(|_| ())
-                },
+                || async { verify_adapter(&client, binding.adapter_name(), local).await },
                 || async { socket.listen(1).map_err(map_io_error) },
             )
             .await?;
@@ -150,26 +143,18 @@ impl RosteredSocketFactory for BluezRosteredSocketFactory {
             }
             controller.ensure_current()?;
             let binding = controller.operation_binding();
-            let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+            let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
             let (local, peer) = rostered_socket_addresses(controller, locator, advertised_psm);
             let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
             final_controller_io(
                 &binding,
-                || async {
-                    verify_adapter(&session, binding.adapter_name(), local)
-                        .await
-                        .map(|_| ())
-                },
+                || async { verify_adapter(&client, binding.adapter_name(), local).await },
                 || async { socket.bind(local).map_err(map_io_error) },
             )
             .await?;
             let stream = final_controller_io(
                 &binding,
-                || async {
-                    verify_adapter(&session, binding.adapter_name(), local)
-                        .await
-                        .map(|_| ())
-                },
+                || async { verify_adapter(&client, binding.adapter_name(), local).await },
                 || async { socket.connect(peer).await.map_err(map_io_error) },
             )
             .await?;
@@ -181,14 +166,12 @@ impl RosteredSocketFactory for BluezRosteredSocketFactory {
     fn accept<'a>(&'a self, listener: &'a Self::Listener) -> RosteredAcceptFuture<'a> {
         Box::pin(async move {
             listener.controller.ensure_current()?;
-            let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+            let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
             let local = rostered_binding_address(&listener.controller);
             let (stream, peer) = final_controller_io(
                 &listener.controller,
                 || async {
-                    verify_adapter(&session, listener.controller.adapter_name(), local)
-                        .await
-                        .map(|_| ())
+                    verify_adapter(&client, listener.controller.adapter_name(), local).await
                 },
                 || async { listener.listener.accept().await.map_err(map_io_error) },
             )
@@ -306,30 +289,6 @@ pub(crate) fn map_probe_io_error(error: io::Error) -> ControllerProbeError {
         | io::ErrorKind::NetworkUnreachable
         | io::ErrorKind::NotConnected
         | io::ErrorKind::NotFound => ControllerProbeError::Removed,
-        _ => ControllerProbeError::UnknownPlatformError,
-    }
-}
-
-/// Maps a BlueZ error into the closed passive controller-probe boundary.
-pub(crate) fn map_probe_bluer_error(error: bluer::Error) -> ControllerProbeError {
-    use bluer::{ErrorKind, InternalErrorKind};
-
-    match error.kind {
-        ErrorKind::DoesNotExist | ErrorKind::NotFound | ErrorKind::NotReady => {
-            ControllerProbeError::Removed
-        }
-        ErrorKind::NotAvailable => ControllerProbeError::BluezUnavailable,
-        ErrorKind::NotAuthorized | ErrorKind::NotPermitted => {
-            ControllerProbeError::PermissionDenied
-        }
-        ErrorKind::AuthenticationTimeout => ControllerProbeError::DeadlineExceeded,
-        ErrorKind::NotSupported => ControllerProbeError::UnsupportedProtocol,
-        ErrorKind::Internal(InternalErrorKind::DBusConnectionLost) => {
-            ControllerProbeError::BluezUnavailable
-        }
-        ErrorKind::Internal(InternalErrorKind::Io(kind)) => {
-            map_probe_io_error(io::Error::from(kind))
-        }
         _ => ControllerProbeError::UnknownPlatformError,
     }
 }
@@ -490,14 +449,14 @@ pub async fn open_contact(
 }
 
 async fn open_bluez(request: OpenRequest) -> Result<SocketOpen, DriverError> {
-    let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+    let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
     match request {
         OpenRequest::Initiator {
             adapter_name,
             local,
             peer,
         } => {
-            verify_adapter(&session, &adapter_name, local).await?;
+            verify_adapter(&client, &adapter_name, local).await?;
             let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
             socket.bind(local).map_err(map_io_error)?;
             let stream = socket.connect(peer).await.map_err(map_io_error)?;
@@ -512,12 +471,14 @@ async fn open_bluez(request: OpenRequest) -> Result<SocketOpen, DriverError> {
             expected_peer_address,
             expected_peer_address_type,
         } => {
-            let adapter = verify_adapter(&session, &adapter_name, local).await?;
+            verify_adapter(&client, &adapter_name, local).await?;
             let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
             socket.bind(local).map_err(map_io_error)?;
             let listener = socket.listen(1).map_err(map_io_error)?;
             // Peripheral advertisements are connectable. Ring 1 provisions the
             // address and PSM out of band, so no discovery payload is emitted.
+            let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+            let adapter = session.adapter(&adapter_name).map_err(map_bluer_error)?;
             let _advertisement = adapter
                 .advertise(Advertisement::default())
                 .await
@@ -550,18 +511,33 @@ async fn wait_for_l2cap_readiness(
 }
 
 async fn verify_adapter(
-    session: &bluer::Session,
+    client: &BluezClient,
     adapter_name: &str,
     local: SocketAddr,
-) -> Result<bluer::Adapter, DriverError> {
-    let names = session.adapter_names().await.map_err(map_bluer_error)?;
+) -> Result<(), DriverError> {
+    let names = client
+        .adapter_names()
+        .await
+        .map_err(map_bluez_control_error)?;
     classify_adapter_presence(&names, adapter_name)?;
-    let adapter = session.adapter(adapter_name).map_err(map_bluer_error)?;
-    classify_adapter_power(adapter.is_powered().await.map_err(map_bluer_error)?)?;
-    let address = adapter.address().await.map_err(map_bluer_error)?;
-    let address_type = adapter.address_type().await.map_err(map_bluer_error)?;
-    classify_adapter_identity(local, address, address_type)?;
-    Ok(adapter)
+    let snapshot = client
+        .adapter_snapshot(adapter_name)
+        .await
+        .map_err(map_bluez_control_error)?;
+    classify_adapter_power(snapshot.powered)?;
+    classify_adapter_identity(local, snapshot.address, snapshot.address_type)
+}
+
+fn map_bluez_control_error(error: BluezError) -> DriverError {
+    let kind = match error {
+        BluezError::Unavailable
+        | BluezError::Absent
+        | BluezError::Unauthorized
+        | BluezError::Unsupported
+        | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
+        BluezError::Rejected | BluezError::InvalidData => DriverErrorKind::Transport,
+    };
+    DriverError::new(kind, "BlueZ operation failed")
 }
 
 fn classify_adapter_presence(names: &[String], adapter_name: &str) -> Result<(), DriverError> {
@@ -1030,6 +1006,22 @@ mod tests {
     }
 
     #[test]
+    fn direct_bluez_failures_map_to_closed_driver_errors() {
+        assert_eq!(
+            map_bluez_control_error(crate::bluez::BluezError::Absent).kind(),
+            DriverErrorKind::Unavailable
+        );
+        assert_eq!(
+            map_bluez_control_error(crate::bluez::BluezError::Unauthorized).kind(),
+            DriverErrorKind::Unavailable
+        );
+        assert_eq!(
+            map_bluez_control_error(crate::bluez::BluezError::InvalidData).kind(),
+            DriverErrorKind::Transport
+        );
+    }
+
+    #[test]
     fn passive_probe_maps_socket_and_bluez_failures_to_closed_errors() {
         for (kind, expected) in [
             (
@@ -1055,46 +1047,6 @@ mod tests {
             ),
         ] {
             assert_eq!(map_probe_io_error(io::Error::from(kind)), expected);
-        }
-
-        for (kind, expected) in [
-            (bluer::ErrorKind::NotFound, ControllerProbeError::Removed),
-            (
-                bluer::ErrorKind::NotAvailable,
-                ControllerProbeError::BluezUnavailable,
-            ),
-            (
-                bluer::ErrorKind::NotAuthorized,
-                ControllerProbeError::PermissionDenied,
-            ),
-            (
-                bluer::ErrorKind::AuthenticationTimeout,
-                ControllerProbeError::DeadlineExceeded,
-            ),
-            (
-                bluer::ErrorKind::NotSupported,
-                ControllerProbeError::UnsupportedProtocol,
-            ),
-            (
-                bluer::ErrorKind::Internal(bluer::InternalErrorKind::DBusConnectionLost),
-                ControllerProbeError::BluezUnavailable,
-            ),
-            (
-                bluer::ErrorKind::Internal(bluer::InternalErrorKind::Io(io::ErrorKind::AddrInUse)),
-                ControllerProbeError::ResourceExhausted,
-            ),
-            (
-                bluer::ErrorKind::InvalidArguments,
-                ControllerProbeError::UnknownPlatformError,
-            ),
-        ] {
-            assert_eq!(
-                map_probe_bluer_error(bluer::Error {
-                    kind,
-                    message: "sensitive platform detail".to_owned(),
-                }),
-                expected
-            );
         }
     }
 

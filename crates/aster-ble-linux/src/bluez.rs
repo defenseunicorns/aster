@@ -45,6 +45,7 @@ pub(crate) enum BluezError {
     Absent,
     Unauthorized,
     Rejected,
+    Unsupported,
     CapacityExceeded,
     InvalidData,
 }
@@ -86,6 +87,7 @@ pub(crate) enum BluezSignal {
 pub(crate) enum SignalScope {
     Controllers,
     Adapter(String),
+    #[allow(dead_code)]
     Devices(String),
 }
 
@@ -478,6 +480,7 @@ fn classify_dbus_error(error: dbus::Error) -> BluezError {
         "org.bluez.Error.InvalidArguments"
         | "org.bluez.Error.InvalidLength"
         | "org.bluez.Error.Rejected" => BluezError::Rejected,
+        "org.bluez.Error.NotSupported" => BluezError::Unsupported,
         _ => BluezError::Unavailable,
     }
 }
@@ -707,6 +710,7 @@ pub(crate) struct BluezSignals {
 }
 
 impl BluezSignals {
+    #[cfg(test)]
     pub(crate) async fn recv(&mut self) -> Option<BluezSignal> {
         self.receiver.recv().await.map(|envelope| envelope.signal)
     }
