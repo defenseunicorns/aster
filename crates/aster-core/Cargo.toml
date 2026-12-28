@@ -30,6 +30,7 @@ p256.workspace = true
 rand_core.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
+uuid = { version = "=1.29.0", features = ["v4"] }
 
 [dev-dependencies]
 proptest.workspace = true

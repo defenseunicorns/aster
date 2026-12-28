@@ -622,8 +622,8 @@ fn provision_participants(
     let provisioner = ReferenceProvisioner::from_seed(seed);
     seed.zeroize();
     let mut provisioner = provisioner?;
-    let first_bundle = provisioner.issue_node(1, std::slice::from_ref(&access))?;
-    let second_bundle = provisioner.issue_node(2, std::slice::from_ref(&access))?;
+    let first_bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
+    let second_bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
     let first = persist_participant(participants_root, "candidate-a", first_bundle.to_bytes()?)?;
     let second = persist_participant(participants_root, "candidate-b", second_bundle.to_bytes()?)?;
     let first_is_publisher = first.carrier_id < second.carrier_id;

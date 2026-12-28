@@ -15,7 +15,7 @@ aster-ble-l2cap = { path = "../aster-ble-l2cap" }
 aster-contact = { path = "../aster-contact" }
 aster-mesh = { package = "aster-core", path = "../aster-core", default-features = false, features = ["reference-session"] }
 aster-node = { path = "../aster-node" }
-jni = "=0.22.4"
+jni = "=0.22.5"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

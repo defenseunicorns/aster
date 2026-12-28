@@ -1698,21 +1698,21 @@ mod tests {
         let parent = relay("demo/parent", 2);
         let bravo = relay("demo/bravo", 3);
         let authority = provisioner
-            .issue_control_authority(1, &[alpha.clone(), parent.clone(), bravo.clone()])
+            .issue_control_authority(&[alpha.clone(), parent.clone(), bravo.clone()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("authority provider");
         let publisher = provisioner
-            .issue_node(2, &[member("demo/alpha", 1)])
+            .issue_node(&[member("demo/alpha", 1)])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher provider");
         let first = provisioner
-            .issue_node(3, &[alpha.clone(), parent.clone()])
+            .issue_node(&[alpha.clone(), parent.clone()])
             .and_then(|bundle| bundle.to_bytes())
             .map(UnprotectedReferenceMission::from_bytes)
             .expect("encode first bridge")
             .expect("first bridge mission");
         let second = provisioner
-            .issue_node(4, &[alpha, parent, bravo])
+            .issue_node(&[alpha, parent, bravo])
             .and_then(|bundle| bundle.to_bytes())
             .map(UnprotectedReferenceMission::from_bytes)
             .expect("encode second bridge")
@@ -1724,7 +1724,7 @@ mod tests {
         )
         .expect("target content access");
         let target = provisioner
-            .issue_node(5, &[member("demo/bravo", 3), target_access])
+            .issue_node(&[member("demo/bravo", 3), target_access])
             .and_then(|bundle| bundle.to_bytes())
             .map(UnprotectedReferenceMission::from_bytes)
             .expect("encode target")

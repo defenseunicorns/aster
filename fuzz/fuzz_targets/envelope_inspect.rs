@@ -24,7 +24,7 @@ impl Harness {
         let access = ProvisioningAccess::member(scope.clone(), vec![1], vec![topic.clone()])
             .expect("fixed fuzz access must be valid");
         let bundle = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("fixed fuzz bundle issuance must succeed");
         let mut sealer =
             ReferenceEnvelopeSealer::open(bundle).expect("fixed fuzz bundle must open");

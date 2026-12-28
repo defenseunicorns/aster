@@ -1329,7 +1329,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0xb8; 32]).unwrap();
         let mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, &[access])
+                .issue_node(&[access])
                 .unwrap()
                 .to_bytes()
                 .unwrap(),
@@ -1408,7 +1408,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0xb9; 32]).unwrap();
         let mission = UnprotectedReferenceMission::from_bytes(
             provisioner
-                .issue_node(1, &[access])
+                .issue_node(&[access])
                 .unwrap()
                 .to_bytes()
                 .unwrap(),

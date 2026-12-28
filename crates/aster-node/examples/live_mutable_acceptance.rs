@@ -1098,8 +1098,8 @@ fn provision_participants(
     let provisioner_result = ReferenceProvisioner::from_seed(seed);
     seed.zeroize();
     let mut provisioner = provisioner_result?;
-    let node_a_bundle = provisioner.issue_node(1, std::slice::from_ref(&access))?;
-    let node_b_bundle = provisioner.issue_node(2, std::slice::from_ref(&access))?;
+    let node_a_bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
+    let node_b_bundle = provisioner.issue_node(std::slice::from_ref(&access))?;
     let node_a = persist_participant(participants_root, "node-a", node_a_bundle.to_bytes()?)?;
     let node_b = persist_participant(participants_root, "node-b", node_b_bundle.to_bytes()?)?;
     Ok([node_a, node_b])

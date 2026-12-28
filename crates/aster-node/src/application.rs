@@ -3026,12 +3026,7 @@ fn store_error_kind(error: &StoreError) -> ApplicationErrorKind {
         | StoreError::BlobSelectorGenerationChanged
         | StoreError::EventSubscriptionPlanChanged
         | StoreError::EventGapScanPlanChanged
-        | StoreError::EventSelectorRevisionChanged
-        | StoreError::SecurityProfileMismatch { .. }
-        | StoreError::SecurityPolicyGenerationRollback { .. }
-        | StoreError::SecurityPolicyGenerationAdvanceRequired { .. } => {
-            ApplicationErrorKind::PolicyUnsettled
-        }
+        | StoreError::EventSelectorRevisionChanged => ApplicationErrorKind::PolicyUnsettled,
         StoreError::IdentityConflict { .. }
         | StoreError::SemanticRepresentationConflict { .. }
         | StoreError::StateRepresentationConflict { .. }
@@ -3137,7 +3132,6 @@ fn store_error_kind(error: &StoreError) -> ApplicationErrorKind {
         | StoreError::TransferNamespaceCollision { .. }
         | StoreError::MutableTransferCursorInvariant(_)
         | StoreError::EventPageAttemptCursorInvariant(_)
-        | StoreError::SecurityProfilePolicyInvariant(_)
         | StoreError::ZeroizationInvariant(_)
         | StoreError::InvalidZeroizationDescriptor { .. }
         | StoreError::ZeroizationIntentConflict
@@ -3654,7 +3648,7 @@ mod tests {
             .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed(seed).expect("provisioner");
         provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue node")
             .to_bytes()
             .expect("encode mission")
@@ -4716,7 +4710,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x5a; 32]).unwrap();
         let mission_path = root.path().join("query-mission.bundle");
         let bundle = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .unwrap();
         drop(
             UnprotectedReferenceMission::persist(&mission_path, bundle.to_bytes().unwrap())
@@ -4733,7 +4727,7 @@ mod tests {
         };
         assert_eq!(node.query(query.clone()).unwrap().items.len(), 1);
         let mut authority = provisioner
-            .issue_control_authority(60, &[access])
+            .issue_control_authority(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .unwrap();
         let registry = provisioner.export_rekey_registry().unwrap();

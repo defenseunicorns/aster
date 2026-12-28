@@ -485,23 +485,23 @@ mod tests {
     fn services() -> Services {
         let mut provisioner = ReferenceProvisioner::from_seed([0x4a; 32]).expect("provisioner");
         let publisher = provisioner
-            .issue_node(1, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let other = provisioner
-            .issue_node(2, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("other publisher");
         let reader = provisioner
-            .issue_node(3, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let relay = provisioner
-            .issue_node(4, &[relay_access()])
+            .issue_node(&[relay_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("relay");
         let wrong_topic = provisioner
-            .issue_node(5, &[wrong_topic_access()])
+            .issue_node(&[wrong_topic_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("wrong-topic reader");
         Services {
@@ -517,7 +517,7 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x6c; 32]).expect("wrong mission provisioner");
         provisioner
-            .issue_node(1, &[member_access()])
+            .issue_node(&[member_access()])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("wrong mission reader")
     }
@@ -839,10 +839,10 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x4b; 32]).expect("lineage provisioner");
         let authority_bundle = provisioner
-            .issue_control_authority(1, &[member_access()])
+            .issue_control_authority(&[member_access()])
             .expect("lineage authority bundle");
         let reader_bundle = provisioner
-            .issue_node(2, &[member_access()])
+            .issue_node(&[member_access()])
             .expect("lineage reader bundle");
         let mut authority =
             ReferenceEnvelopeSealer::open(authority_bundle).expect("lineage authority");

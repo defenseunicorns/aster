@@ -2952,11 +2952,11 @@ mod tests {
             .expect("access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x91; 32]).expect("provisioner");
         let publisher = provisioner
-            .issue_control_authority(1, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("publisher");
         let reader = provisioner
-            .issue_node(2, &[access])
+            .issue_node(&[access])
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("reader");
         let open = BlobStreamOpen::new(

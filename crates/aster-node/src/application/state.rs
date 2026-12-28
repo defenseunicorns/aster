@@ -1950,7 +1950,7 @@ mod tests {
             ProvisioningAccess::member(scope, vec![1], vec![state, events]).expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x73; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue node")
             .to_bytes()
             .expect("encode mission");
@@ -1976,11 +1976,11 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x74; 32]).expect("rekey provisioner");
         let control_authority = provisioner
-            .issue_control_authority(60, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control authority");
         let selected_bytes = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("issue selected node")
             .to_bytes()
             .expect("encode selected mission");

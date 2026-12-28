@@ -14,13 +14,13 @@ pub fn prepare(root: &Path) -> Result<(), Box<dyn Error>> {
     // Public test seed. No operational trust or credential material is read.
     let mut provisioner = ReferenceProvisioner::from_seed([0xa6; 32])?;
     let mut publishers = (1..=3)
-        .map(|i| {
+        .map(|_| {
             provisioner
-                .issue_node(i, std::slice::from_ref(&access))
+                .issue_node(std::slice::from_ref(&access))
                 .and_then(ReferenceEnvelopeSealer::open)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let bundle = provisioner.issue_control_authority(10, std::slice::from_ref(&access))?;
+    let bundle = provisioner.issue_control_authority(std::slice::from_ref(&access))?;
     let encoded = bundle.to_bytes()?;
     let mut reader = ReferenceEnvelopeSealer::open(bundle)?;
     #[cfg(unix)]

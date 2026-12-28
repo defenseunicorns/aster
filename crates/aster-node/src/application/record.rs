@@ -2379,7 +2379,7 @@ mod tests {
         .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x82; 32]).expect("provisioner");
         let bytes = provisioner
-            .issue_node(1, &[access])
+            .issue_node(&[access])
             .expect("issue node")
             .to_bytes()
             .expect("encode mission");
@@ -2409,11 +2409,11 @@ mod tests {
         let mut provisioner =
             ReferenceProvisioner::from_seed([0x83; 32]).expect("rekey provisioner");
         let control_authority = provisioner
-            .issue_control_authority(60, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control authority");
         let selected_bytes = provisioner
-            .issue_node(1, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("issue selected node")
             .to_bytes()
             .expect("encode selected mission");
@@ -2610,30 +2610,27 @@ mod tests {
         .expect("member access");
         let mut provisioner = ReferenceProvisioner::from_seed([0x91; 32]).expect("provisioner");
         let control_authority = provisioner
-            .issue_control_authority(60, std::slice::from_ref(&access))
+            .issue_control_authority(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("control authority");
         let mut publishers = (1..=head_count)
-            .map(|index| {
+            .map(|_| {
                 provisioner
-                    .issue_node(
-                        u64::try_from(index).expect("publisher index"),
-                        std::slice::from_ref(&access),
-                    )
+                    .issue_node(std::slice::from_ref(&access))
                     .and_then(ReferenceEnvelopeSealer::open)
                     .expect("concurrent publisher")
             })
             .collect::<Vec<_>>();
         let late = provisioner
-            .issue_node(50, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("late publisher");
         let mut reader = provisioner
-            .issue_node(51, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .and_then(ReferenceEnvelopeSealer::open)
             .expect("fixture reader");
         let selected_bundle = provisioner
-            .issue_node(52, std::slice::from_ref(&access))
+            .issue_node(std::slice::from_ref(&access))
             .expect("selected node bundle");
         let selected_bytes = selected_bundle
             .to_bytes()

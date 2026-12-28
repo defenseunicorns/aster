@@ -6,10 +6,6 @@ Status: package implementation under validation; no runtime qualification
 or production authorization is claimed. Base: `feature/P0-3-SBOM` at `757e22a`.
 Development branch: `feature/P0-3-deb-package`.
 
-The compatibility findings and recorded runs below describe earlier packages.
-Current package instructions use raw bundles through `--mission-dir`; those
-earlier results do not validate this workflow.
-
 ## Agreed target and first exit
 
 One `aster` Debian binary package, built natively for Ubuntu 24.04 `amd64`
@@ -63,22 +59,6 @@ Public sources consulted, 2026-09-10:
   `encrypt --with-key=host --name=... - -` is supported.
 - [GitHub runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners):
   native `ubuntu-24.04` and `ubuntu-24.04-arm` runner labels.
-
-Local validation: amd64 package installation/runtime and two-node Compose
-checks passed. On 2026-09-14, native ARM64 package builds, protected systemd
-startup, Event delivery/acknowledgement, restart, removal/purge preservation,
-and same-runtime package upgrade/downgrade checks also passed. The package
-configuration example now includes the required `storage.operations` limits.
-See the [current validation record](2026-09-14-deb-observation.md) for artifact
-hashes, retained evidence, test-helper failures and qualification limits.
-Historical observations remain in [the earlier record](2026-09-10-deb-observation.md).
-
-The separate [two-node package Compose smoke](../../docker/deb-test/README.md)
-passed on amd64 and native ARM64, including offline backlog delivery and
-persistence across container recreation. Compose does not qualify systemd or
-the protected service. The full local `mise run check` passed on 2026-09-14;
-the earlier contact-deadline failure did not recur in that run. GitHub Actions
-package workflows remain unverified until their actual CI runs complete.
 
 The probe below is an optional compatibility diagnostic, not a required
 package-build or installation step.
@@ -135,26 +115,22 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
 - `/usr/bin/aster`, `/usr/bin/aster-agent`, and `/usr/bin/asterctl` use
   package-default features; no automatic discovery or acceptance-fixture
   binary. `asterctl` supplies the loopback Event and Blob operator client.
-- `systemd-creds encrypt` prepares raw bundles for the packaged service.
-  `/usr/sbin/aster-credential-admin` remains available
-  for separate non-directory provider consumers.
+- `/usr/sbin/aster-credential-admin` is the stopped-service root admin tool.
 - `aster-agent.service` runs as a dedicated static `aster` user, with
   restrictive umask and no automatic activation on install or upgrade.
 - Configuration is `/etc/aster/agent.json`. The example remains in the source
   checkout at `debian/agent.example.json`; no documentation, example, operational
   configuration or test provisioning is installed by the package.
-- `/etc/aster/provisioning` and `/var/lib/aster/provisioning-systemd` remain
-  available for the separate provider. The raw-bundle procedure uses a
-  root-owned mode-`0700` output directory on ext4 at `/etc/credstore.encrypted`.
+- `/etc/aster/provisioning` and `/var/lib/aster/provisioning-systemd` are
+  root-owned `0700` directories on local ext4, as required by the provider.
 - `/var/lib/aster-agent` holds service-owned persistent node state.
-- The encrypted bundle is `/etc/credstore.encrypted/aster-provisioning.bundle`.
-  The unit looks up `aster-provisioning.bundle` in systemd's encrypted credential
-  search path and passes `${CREDENTIALS_DIRECTORY}` to `--mission-dir`.
-  With configuration and an API token, the service can start without a mission.
-  A non-secret marker keeps the credential directory present.
-- The example's `credentials` object contains only `client_token_file`.
-  systemd decrypts the raw bundle at startup. Encrypted bundle changes require
-  a service restart. See [mission directories](../reference/mission-directories.md).
+- The encrypted input remains the provider's fixed
+  `/etc/aster/provisioning/active/credential.cred`, delivered by PID 1 as
+  `aster-provisioning.bundle`.
+- The operator procedure for atomic reference handoff must decode the complete success
+  output of an admin invocation that exited zero. It must set the final
+  service UID and `0600`, and bind the configured load-operation ID. Never
+  make provider-internal `active/reference` service-readable.
 - Per-executable CycloneDX SBOMs include the administration executable too;
   preserve the existing overinclusive-Cargo qualification. Include project
   license and build records alongside the package, outside the `.deb`; complete
@@ -170,12 +146,13 @@ probe nor an accepted metadata shape qualifies the v2 lifecycle on Ubuntu.
    maintainer scripts and operator documentation. Use debhelper 13 and native
    `dpkg-buildpackage`; calculate shared-library dependencies from the actual
    binaries. Use the repository Rust toolchain and locked offline Cargo inputs.
-3. Test raw-bundle encryption through `systemd-creds`, systemd delivery, and
-   directory-mode startup. Keep independent provider lifecycle tests separate.
+3. Document and test the existing admin CLI and manual reference handoff: reject nonzero admin exit,
+   partial/invalid output and insecure paths; make replacement atomic;
+   leave the service stopped on failure. Avoid a new provisioning backend.
 4. Add native Ubuntu 24.04 CI jobs for amd64 and arm64, including SBOM
    validation and package payload checks. Provision tools separately from the
    offline build, using the approved dependency source and corporate CA.
-5. On disposable booted targets, test install, missing-configuration rejection,
+5. On disposable booted targets, test install, missing-provisioning rejection,
    protected startup, health/readiness, local Event operation, restart, and
    removal with state preservation. Record package hash, exact systemd/kernel
    versions and architecture. Test privilege-bound operations on the target,
@@ -219,16 +196,6 @@ targets. Neither publishes a release or changes requirement status. The disposab
 harness is `tools/test-deb-install.sh`; it refuses existing Aster deployments,
 uses only the repository non-production fixture, and intentionally leaves
 preserved test state after package removal. Never run it on a deployed node.
-
-## Install and provision an evaluation candidate
-
-Follow the existing [provider operations procedure, Ubuntu 24.04 amd64
-package annex](../mvp/raspberry-pi-provider-v2-operations.md#ubuntu-2404-amd64-package-annex).
-Documentation stays in the repository and is not installed by the package.
-The annex links to the operator runbook for host-key setup, raw-bundle installation,
-configuration, and authenticated checks. The earlier results above apply to
-the packages tested there. They do not validate the raw-bundle workflow.
-Final device and production qualification remain open.
 
 ## Upgrade, removal, and remaining qualification
 

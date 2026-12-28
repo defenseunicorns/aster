@@ -1,4 +1,11 @@
 [graph]
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+  "aarch64-linux-android",
+]
 all-features = true
 exclude-dev = false
 
@@ -8,9 +15,6 @@ ignore = [
   # unmaintained. The scope checker enforces its exact version, registry source,
   # checksum, and reverse dependency graph.
   "RUSTSEC-2026-0374",
-  # chrono is unmaintained; Windows netwatch/wmi dependencies require it.
-  # Review by 2026-12-17; remove when netwatch/wmi drops chrono.
-  "RUSTSEC-2026-0543",
 ]
 
 [licenses]
