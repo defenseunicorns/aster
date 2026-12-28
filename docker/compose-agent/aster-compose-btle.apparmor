@@ -56,6 +56,12 @@ profile aster-compose-btle flags=(attach_disconnected,mediate_deleted) {
   dbus receive
        bus=system
        path=/org/bluez/bluer/advertising/**
+       interface=org.bluez.LEAdvertisement1
+       member=Release
+       peer=(label=unconfined),
+  dbus receive
+       bus=system
+       path=/org/bluez/bluer/advertising/**
        interface=org.freedesktop.DBus.Properties
        member={GetAll,Set}
        peer=(label=unconfined),

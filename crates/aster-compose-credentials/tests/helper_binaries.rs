@@ -302,6 +302,31 @@ fn rendered_btle_compose_model_adds_only_the_approved_host_access() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn apparmor_allows_only_bluez_advertisement_release_callback() {
+    let policy = fs::read_to_string(
+        workspace_root().join("docker/compose-agent/aster-compose-btle.apparmor"),
+    )
+    .expect("read BTLE AppArmor policy");
+    let release_rule = concat!(
+        "  dbus receive\n",
+        "       bus=system\n",
+        "       path=/org/bluez/bluer/advertising/**\n",
+        "       interface=org.bluez.LEAdvertisement1\n",
+        "       member=Release\n",
+        "       peer=(label=unconfined),",
+    );
+
+    assert!(policy.contains(release_rule));
+    assert_eq!(
+        policy
+            .matches("interface=org.bluez.LEAdvertisement1")
+            .count(),
+        1
+    );
+}
+
+#[cfg(target_os = "linux")]
 fn render_compose_model(project: &str) -> Value {
     render_compose_model_files(project, false)
 }
