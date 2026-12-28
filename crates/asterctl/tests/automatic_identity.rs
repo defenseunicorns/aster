@@ -57,9 +57,13 @@ fn missing_default_token_fails_before_network_io() {
     f.1.set_nonblocking(true).unwrap();
     let port = f.1.local_addr().unwrap().port().to_string();
     for args in [
+        vec![],
         vec!["status"],
         vec!["subscriptions"],
-        vec!["unsubscribe", "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="],
+        vec![
+            "unsubscribe",
+            "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+        ],
     ] {
         let output = f
             .command()
