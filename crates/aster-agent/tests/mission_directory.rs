@@ -621,7 +621,7 @@ fn single_mission_directory_reconciles_and_preserves_state() {
         vec![aster_mesh::Topic::new("test.events").unwrap()],
     )
     .unwrap();
-    let replacement = issuer.issue_node(1, &[access]).unwrap().to_bytes().unwrap();
+    let replacement = issuer.issue_node(&[access]).unwrap().to_bytes().unwrap();
     fs::write(&bundle, &replacement).unwrap();
     assert_eq!(fixture.reload(true)["identity"], first["identity"]);
     fs::remove_file(&bundle).unwrap();
