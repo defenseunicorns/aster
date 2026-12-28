@@ -405,7 +405,10 @@ mod tests {
         let service_uuid = bluer::Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID).to_string();
 
         assert_eq!(properties.advertisement_type, "peripheral");
-        assert_eq!(properties.service_uuids, [service_uuid.clone()]);
+        assert_eq!(
+            properties.service_uuids,
+            std::slice::from_ref(&service_uuid)
+        );
         assert_eq!(
             properties.service_data.get(&service_uuid),
             Some(&record.to_vec())
