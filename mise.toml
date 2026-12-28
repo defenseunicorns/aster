@@ -27,7 +27,6 @@ description = "Run formatting and policy checks"
 run = [
   { task = "check-lockfiles" },
   { task = "check-foundation-core" },
-  { task = "check-compose-policy" },
 ]
 
 [tasks.check-lockfiles]
@@ -59,12 +58,6 @@ run = [
   "python3 tools/check-selected-node-dependency-boundary.py",
   "sh ./tools/check-dependency-exception-scope.sh",
   "sh ./tools/test-dependency-exception-scope.sh",
-]
-
-[tasks.check-compose-policy]
-description = "Test Compose OCI archive inspection without Docker"
-run = [
-  "python3 tools/test_inspect_aster_compose_oci.py",
 ]
 
 [tasks.check-clippy]

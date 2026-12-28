@@ -1,8 +1,7 @@
 {
   "x-aster-metadata": {
     "copyright": "Copyright 2026 Defense Unicorns, Inc.",
-    "license": "SPDX-License-Identifier: Apache-2.0",
-    "qualified_source": "canonical-json-form-yaml/v1"
+    "license": "SPDX-License-Identifier: Apache-2.0"
   },
   "services": {
     "aster-agent": {

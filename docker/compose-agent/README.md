@@ -2,6 +2,8 @@
 
 The images run the shared `aster-agent` with plain credential files. The base
 image has no systemd provider. The admin image contains `asteradm` and `asterctl`.
+The agent and BTLE images use Debian Bookworm slim with curl. The BTLE image
+also installs the D-Bus runtime libraries. The admin image uses scratch.
 
 The agent command is:
 
@@ -15,6 +17,24 @@ aster-agent --config /config/agent.json --mission-bundle /keys/mission.bundle \
 Run these commands from the repository root. Use the same UID and GID for
 initialization and runtime. The following commands assume published image
 references in `ASTER_AGENT_IMAGE_DIGEST` and `ASTER_ADMIN_IMAGE_DIGEST`.
+
+Pull both images before initialization and startup. Compose uses `pull_policy: never`.
+
+```sh
+docker pull "$ASTER_AGENT_IMAGE_DIGEST"
+docker pull "$ASTER_ADMIN_IMAGE_DIGEST"
+```
+
+For offline use, load the matching architecture's Docker archives instead:
+
+```sh
+docker load --input 'aster-compose-agent-<arch>.docker.tar'
+docker load --input 'aster-compose-admin-<arch>.docker.tar'
+export ASTER_AGENT_IMAGE_DIGEST='aster-compose-agent:<revision>-<arch>'
+export ASTER_ADMIN_IMAGE_DIGEST='aster-compose-admin:<revision>-<arch>'
+```
+
+Replace `<arch>` and `<revision>` with the artifact's architecture and source revision.
 
 ```sh
 export ASTER_UID=$(id -u) ASTER_GID=$(id -g)
@@ -51,6 +71,14 @@ copies separately when retiring a node.
 The API and health listeners use loopback inside the container. An application
 can share its network namespace. For mesh access from other hosts, add
 `compose.remote-mesh.yaml` and set `ASTER_MESH_BIND_ADDRESS`.
+Compose inherits the image's readiness check:
+
+```sh
+curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8182/readyz
+```
+
+The Helm readiness probe runs curl inside the container against the configured
+health address. The health listener rejects non-loopback addresses.
 
 Replace credential files while the agent is stopped, then start it again.
 File mode does not reload the API token on SIGHUP.
@@ -58,7 +86,8 @@ File mode does not reload the API token on SIGHUP.
 ## BTLE
 
 Use the image built from `Dockerfile.agent-btle`. Set `ASTER_BTLE_ROSTER_FILE`
-to a plain roster file owned by the runtime UID with mode `0600`. Add the
+to a plain roster file owned by the runtime UID with mode `0600`. Pull or load
+the BTLE image and set `ASTER_AGENT_IMAGE_DIGEST` to its reference. Add the
 rostered `btle` policy to the configuration and use:
 
 ```sh
@@ -80,6 +109,13 @@ docker build --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
 docker build --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
   -f docker/compose-agent/Dockerfile.admin -t aster-admin:local .
 ```
+
+The agent Dockerfiles pin the public `debian:bookworm-slim` image by digest and
+use the package snapshot in `docker/debian.sources`. Both support amd64 and arm64.
+The build workflow exports OCI and Docker archives for each image and architecture.
+It includes Rust binary SBOMs, deployment files, and licenses. The SBOMs do not
+list Debian packages. The archives do not include build attestations.
+Debian package license files remain under `/usr/share/doc` in the images.
 
 Use `Dockerfile.agent-btle` for Linux BTLE. Kubernetes images add the
 `pod-secret-mounts` build feature. It accepts root-owned mode `0440` Secret files

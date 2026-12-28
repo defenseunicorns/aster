@@ -57,17 +57,7 @@
         "8183/udp"
       ],
       "stop_signal": "SIGTERM",
-      "stop_grace_period": "40s",
-      "healthcheck": {
-        "test": [
-          "CMD",
-          "/usr/local/bin/aster-agent-healthcheck"
-        ],
-        "interval": "5s",
-        "timeout": "3s",
-        "retries": 12,
-        "start_period": "5s"
-      }
+      "stop_grace_period": "40s"
     }
   }
 }

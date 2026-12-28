@@ -2,7 +2,9 @@
 # Copyright 2026 Defense Unicorns, Inc.
 # SPDX-License-Identifier: Apache-2.0
 
-ARG ASTER_RUST_BASE_IMAGE=rust@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+ARG ASTER_RUST_BASE_IMAGE=rust@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922
+
+ARG ASTER_RUNTIME_BASE_IMAGE=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 FROM ${ASTER_RUST_BASE_IMAGE} AS build
 WORKDIR /work
@@ -24,29 +26,22 @@ RUN --mount=type=secret,id=aster_build_ca,target=/etc/ssl/certs/ca-certificates.
     -p aster-agent \
     --no-default-features --features server,linux-btle \
     --bin aster-agent \
-    --bin aster-agent-healthcheck \
     && install -d -m 0755 /out/rootfs/usr/local/bin /out/rootfs/usr/share/licenses/aster \
     && install -m 0555 "target/$target/release/aster-agent" \
         /out/rootfs/usr/local/bin/aster-agent \
-    && install -m 0555 "target/$target/release/aster-agent-healthcheck" \
-        /out/rootfs/usr/local/bin/aster-agent-healthcheck \
     && install -m 0444 LICENSE /out/rootfs/usr/share/licenses/aster/LICENSE \
     && install -m 0444 THIRD_PARTY_NOTICES.md \
-        /out/rootfs/usr/share/licenses/aster/THIRD_PARTY_NOTICES.md \
-    && ldd /out/rootfs/usr/local/bin/aster-agent > /tmp/aster-agent.ldd \
-    && ldd /out/rootfs/usr/local/bin/aster-agent-healthcheck > /tmp/healthcheck.ldd \
-    && libraries="$( \
-        sed -n 's/.* => \(\/[^ ]*\).*/\1/p; s/^[[:space:]]*\(\/[^ ]*\).*/\1/p' \
-            /tmp/aster-agent.ldd /tmp/healthcheck.ldd \
-        | sort -u \
-    )" \
-    && test -n "$libraries" \
-    && for library in $libraries; do \
-        install -D -m 0555 "$library" "/out/rootfs$library"; \
-    done
+        /out/rootfs/usr/share/licenses/aster/THIRD_PARTY_NOTICES.md
 
-FROM scratch AS runtime
+FROM ${ASTER_RUNTIME_BASE_IMAGE} AS runtime
+COPY docker/debian.sources /etc/apt/sources.list.d/debian.sources
+RUN --mount=type=secret,id=aster_build_ca,target=/tmp/aster-build-ca.crt,mode=0444,required=true \
+    apt-get -o Acquire::https::CaInfo=/tmp/aster-build-ca.crt update \
+    && apt-get -o Acquire::https::CaInfo=/tmp/aster-build-ca.crt \
+        install --yes --no-install-recommends curl libdbus-1-3 libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /
 COPY --from=build /out/rootfs /
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/aster-agent"]
-HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 CMD ["/usr/local/bin/aster-agent-healthcheck"]
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 CMD ["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "2", "http://127.0.0.1:8182/readyz"]

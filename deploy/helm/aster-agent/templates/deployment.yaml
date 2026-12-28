@@ -48,7 +48,8 @@ spec:
             - /var/lib/aster/keys/api-token
           readinessProbe:
             exec:
-              command: ["/usr/local/bin/aster-agent-healthcheck", {{ .Values.config.health.listen | quote }}]
+              command: ["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "2", {{ printf "http://%s/readyz" .Values.config.health.listen | quote }}]
+            timeoutSeconds: 3
           volumeMounts:
             {{- include "aster-agent.inputMounts" . | nindent 12 }}
             - name: state

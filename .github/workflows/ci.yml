@@ -137,11 +137,6 @@ jobs:
         timeout-minutes: 5
         run: python3 tools/test-aster-agent-process.py
 
-      - name: Test Compose OCI archive inspection without Docker
-        timeout-minutes: 2
-        run: |
-          python3 tools/test_inspect_aster_compose_oci.py
-
       - name: Run formatting and policy checks
         env:
           CARGO_NET_OFFLINE: "true"

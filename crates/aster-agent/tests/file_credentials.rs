@@ -178,8 +178,6 @@ fn shared_agent_starts_and_restarts_with_plain_files() {
             assert!(Instant::now() < deadline, "agent readiness timed out");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(Command::new(env!("CARGO_BIN_EXE_aster-agent-healthcheck"))
-            .arg(fixture.health.to_string()).status().unwrap().success());
         assert!(Command::new("kill").args(["-TERM", &child.0.id().to_string()])
             .status().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(15);

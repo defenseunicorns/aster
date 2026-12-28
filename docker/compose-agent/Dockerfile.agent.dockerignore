@@ -8,3 +8,5 @@
 !THIRD_PARTY_NOTICES.md
 !crates/**
 !proto/**
+!docker/
+!docker/debian.sources
