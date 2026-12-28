@@ -78,9 +78,7 @@ aster playground-init --nodes 2 --root /tmp/aster-evaluation-mission
 Each `node-N` directory contains `identity.key` and
 `mission.unprotected-reference.bundle`. The generated mission authorizes only
 `mesh.messages@demo/playground`; it does not authorize the Event and Blob
-examples below. See the
-[two-Raspberry-Pi lab](quickstart/two-raspberry-pi-ci-package-lab.md) for the
-complete evaluation import procedure.
+examples below.
 
 ## 2. Debian package runbook
 
@@ -128,10 +126,18 @@ new host, initialize the systemd credential key once:
 sudo systemd-creds setup
 ```
 
-Do not replace an existing host key. Follow
-[Install and hand off the reference](mvp/raspberry-pi-provider-v2-operations.md#operation-1-install-and-hand-off-the-reference)
-using this node's bundle and retained operation IDs. Then confirm the reference
-permissions without printing its contents:
+Do not replace an existing host key. As root, install this node's bundle with
+`aster-credential-admin install`, using the retained install and load operation
+IDs. The [provider command reference](../crates/aster-systemd-credentials/README.md#current-implementation-boundary)
+defines the input, output, and retry rules. If installation fails, keep the service stopped.
+
+After a successful install, decode the returned `reference=HEX` value into
+`/etc/aster/agent-credentials/mission-reference`. Use a temporary file in that
+directory. Set owner `aster:aster` and mode `0600`, then atomically rename the
+file to the destination. Keep the provider's internal `active/reference` root-only.
+Use the same load-operation ID in Step 4.
+
+Confirm the reference permissions without printing its contents:
 
 ```sh
 sudo stat --format='%U:%G %a %n' \
@@ -687,8 +693,6 @@ sudo systemctl restart aster-agent.service
 sudo systemctl stop aster-agent.service
 ```
 
-For token rotation and protected backup/recovery, follow the
-[provider operations runbook](mvp/raspberry-pi-provider-v2-operations.md).
 Configuration and mission changes require a restart.
 
 ### Check CLI syntax
