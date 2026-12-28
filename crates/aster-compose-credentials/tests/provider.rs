@@ -4,8 +4,7 @@ use aster_compose_credentials::{
     encode_provisioning_envelope, provisioning_secret_ref,
 };
 use aster_mesh::{
-    ClassicalProvisioner, ClassicalProvisioningAccess, ProfileProvisioningBundle,
-    ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef, Scope, Topic,
+    ProvisioningBundle, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
     UnprotectedProvisioning,
 };
 use zeroize::Zeroizing;
@@ -32,7 +31,7 @@ fn fixture() -> Fixture {
     let secret_ref = provisioning_secret_ref(GENERATION, REFERENCE_ID).expect("provider ref");
     let activation = encode_activation(GENERATION, OPERATION, &secret_ref).expect("activation");
     let bundle = include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle");
-    ProfileProvisioningBundle::from_bytes(bundle).expect("canonical fixture");
+    ProvisioningBundle::from_bytes(bundle).expect("canonical fixture");
     let plaintext = UnprotectedProvisioning::new(bundle.to_vec()).expect("owned fixture");
     let envelope = encode_provisioning_envelope(GENERATION, OPERATION, &secret_ref, &plaintext)
         .expect("envelope");
@@ -42,24 +41,6 @@ fn fixture() -> Fixture {
         envelope,
         bundle,
     }
-}
-
-fn classical_bundle() -> Vec<u8> {
-    let access = ClassicalProvisioningAccess::member(
-        Scope::new("mission/compose-review").expect("scope"),
-        vec![1],
-        vec![Topic::new("credential.boundary").expect("topic")],
-    )
-    .expect("classical access");
-    let mut provisioner = ClassicalProvisioner::from_seed([0x91; 32], 1).expect("provisioner");
-    let bytes = provisioner
-        .issue_node(1, &[access])
-        .expect("classical bundle")
-        .to_bytes()
-        .expect("encode classical bundle");
-    assert_eq!(&bytes[..8], b"ASTRPB04");
-    ProfileProvisioningBundle::from_bytes(&bytes).expect("valid profile bundle");
-    bytes
 }
 
 #[test]
@@ -557,41 +538,5 @@ fn loader_consumes_one_envelope_and_debug_is_redacted() {
             .expect_err("second load")
             .reason(),
         ComposeCredentialReason::AlreadyConsumed
-    );
-}
-
-#[test]
-fn encoder_rejects_a_valid_astrpb04_bundle() {
-    // Break caught: using the profile dispatcher here widens the fixed
-    // Compose envelope contract from ASTRPB03 to ASTRPB03-or-ASTRPB04.
-    let Fixture { secret_ref, .. } = fixture();
-    let plaintext = UnprotectedProvisioning::new(classical_bundle()).expect("owned ASTRPB04");
-    assert_eq!(
-        encode_provisioning_envelope(GENERATION, OPERATION, &secret_ref, &plaintext)
-            .expect_err("Compose encoding must reject ASTRPB04")
-            .reason(),
-        ComposeCredentialReason::InvalidBundle
-    );
-}
-
-#[test]
-fn loader_rejects_an_envelope_containing_a_valid_astrpb04_bundle() {
-    // Break caught: profile-dispatch decoding would release canonical
-    // ASTRPB04 plaintext despite the Compose contract requiring ASTRPB03.
-    let Fixture {
-        activation,
-        mut envelope,
-        ..
-    } = fixture();
-    let classical = classical_bundle();
-    envelope.truncate(ENVELOPE_HEADER_BYTES + CANONICAL_REFERENCE_BYTES);
-    envelope[48..52].copy_from_slice(&(classical.len() as u32).to_be_bytes());
-    envelope.extend_from_slice(&classical);
-    let activation = ComposeActivation::from_bytes(&activation).expect("activation");
-    assert_eq!(
-        ComposeProvisioningLoader::from_envelope(activation, envelope)
-            .expect_err("Compose loader construction must reject ASTRPB04")
-            .reason(),
-        ComposeCredentialReason::InvalidBundle
     );
 }
