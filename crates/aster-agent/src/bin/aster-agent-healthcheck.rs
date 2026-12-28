@@ -2,17 +2,10 @@ use std::{
     env,
     io::{Read as _, Write as _},
     net::TcpStream,
-    path::PathBuf,
     process::ExitCode,
     time::Duration,
 };
 
-#[cfg(feature = "compose-btle")]
-use aster_agent::config::load_and_validate_compose_btle_config as load_compose_config;
-#[cfg(not(feature = "compose-btle"))]
-use aster_agent::config::load_and_validate_compose_config as load_compose_config;
-
-const DEFAULT_CONFIG: &str = "/etc/aster/agent.json";
 const DEADLINE: Duration = Duration::from_secs(2);
 const MAX_RESPONSE: usize = 4096;
 
@@ -30,11 +23,11 @@ fn main() -> ExitCode {
 }
 
 fn execute() -> Result<(), &'static str> {
-    let config = parse_config_path(env::args().skip(1))?;
-    let address = load_compose_config(&config)
-        .map_err(|_| "health configuration is invalid")?
-        .runtime()
-        .health();
+    let address = match env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => "127.0.0.1:8182".parse().map_err(|_| "invalid address")?,
+        [address] => address.parse().map_err(|_| "invalid address")?,
+        _ => return Err("expected an optional health address"),
+    };
     let mut stream = TcpStream::connect_timeout(&address, DEADLINE)
         .map_err(|_| "health endpoint is unavailable")?;
     stream
@@ -62,16 +55,4 @@ fn execute() -> Result<(), &'static str> {
         return Err("health status is not ready");
     }
     Ok(())
-}
-
-fn parse_config_path(mut arguments: impl Iterator<Item = String>) -> Result<PathBuf, &'static str> {
-    let path = match (arguments.next(), arguments.next(), arguments.next()) {
-        (None, None, None) => PathBuf::from(DEFAULT_CONFIG),
-        (Some(flag), Some(path), None) if flag == "--config" => PathBuf::from(path),
-        _ => return Err("invalid invocation"),
-    };
-    if !path.is_absolute() {
-        return Err("invalid invocation");
-    }
-    Ok(path)
 }

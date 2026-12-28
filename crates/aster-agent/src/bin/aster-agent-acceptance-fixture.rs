@@ -548,9 +548,6 @@ fn emission_mode_name(
 }
 
 fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Value, FixtureError> {
-    if !matches!(response.credential_generation.len(), 0 | 32) {
-        return Err(FixtureError::Local);
-    }
     let configured = emission_mode_name(response.configured_emission_mode)?;
     let effective = emission_mode_name(response.effective_emission_mode)?;
     let store = response
@@ -611,7 +608,7 @@ fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Valu
     {
         return Err(FixtureError::Local);
     }
-    let mut evidence = json!({
+    let evidence = json!({
         "status": "ok",
         "configured_emission_mode": configured,
         "effective_emission_mode": effective,
@@ -653,24 +650,9 @@ fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Valu
         "blob_variants_exhausted": blobs.variants_exhausted,
         "blob_chunks_exhausted": blobs.chunks_exhausted,
     });
-    if !response.credential_generation.is_empty() {
-        evidence.as_object_mut().ok_or(FixtureError::Local)?.insert(
-            "credential_generation".to_owned(),
-            lower_hex(&response.credential_generation).into(),
-        );
-    }
     Ok(evidence)
 }
 
-fn lower_hex(bytes: &[u8]) -> String {
-    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(LOWER_HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(LOWER_HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
-}
 
 fn operation_health(
     operations: &api::PublishOperationCapacityStatus,
@@ -1386,29 +1368,6 @@ mod tests {
             .get_or_insert_default()
             .profile_boundary = 2_048;
         assert!(status_evidence(&invalid).is_err());
-    }
-
-    #[test]
-    fn status_evidence_accepts_only_absent_or_exact_generation_bytes() {
-        // Break caught: verifier evidence accepts a malformed generation or
-        // emits a noncanonical representation that cannot match a manifest.
-        let empty = valid_status_response();
-        let empty_evidence = status_evidence(&empty).expect("empty generation is valid");
-        assert!(empty_evidence.get("credential_generation").is_none());
-
-        let mut exact = valid_status_response();
-        exact.credential_generation = (0_u8..32).collect();
-        let exact_evidence = status_evidence(&exact).expect("32-byte generation is valid");
-        assert_eq!(
-            exact_evidence["credential_generation"],
-            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-        );
-
-        for length in [31, 33] {
-            let mut malformed = valid_status_response();
-            malformed.credential_generation = vec![0xab; length];
-            assert!(status_evidence(&malformed).is_err(), "length {length}");
-        }
     }
 
     fn valid_status_response() -> api::GetStatusResponse {

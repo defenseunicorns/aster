@@ -97,7 +97,6 @@ async fn blob_interests_rpc_replaces_validates_clears_and_reopens() {
             node.selected_blobs(),
             fixture.0.clone(),
             aster_node::EventEmissionPolicy::Normal,
-            None,
             stop,
             None,
         )

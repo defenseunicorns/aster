@@ -12,7 +12,9 @@ default = ["server", "systemd-provider"]
 nearby-discovery = ["aster-node/nearby-discovery"]
 server = ["connectrpc/server"]
 client = ["connectrpc/client"]
-systemd-provider = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "dep:aster-systemd-credentials", "aster-transport-startup/linux-btle"]
+systemd-provider = ["linux-btle", "dep:aster-systemd-credentials"]
+linux-btle = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "aster-transport-startup/linux-btle"]
+pod-secret-mounts = []
 acceptance-test-provider = []
 # Internal integration-test controls; absent from default/customer builds.
 sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/test-support"]
@@ -20,7 +22,11 @@ sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/te
 [[bin]]
 name = "aster-agent"
 path = "src/main.rs"
-required-features = ["server", "systemd-provider"]
+required-features = ["server"]
+
+[[bin]]
+name = "aster-agent-healthcheck"
+path = "src/bin/aster-agent-healthcheck.rs"
 
 [[bin]]
 name = "aster-agent-acceptance-fixture"

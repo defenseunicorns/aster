@@ -62,19 +62,18 @@ EXPECTED_DIRECTORIES = {
 EXPECTED_FILES = {
     "agent": {
         "usr/local/bin/aster-agent": 0o555,
-        "usr/local/bin/aster-compose-healthcheck": 0o555,
+        "usr/local/bin/aster-agent-healthcheck": 0o555,
         "usr/share/licenses/aster/LICENSE": 0o444,
         "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": 0o444,
     },
     "btle-agent": {
         "usr/local/bin/aster-agent": 0o555,
-        "usr/local/bin/aster-compose-healthcheck": 0o555,
+        "usr/local/bin/aster-agent-healthcheck": 0o555,
         "usr/share/licenses/aster/LICENSE": 0o444,
         "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": 0o444,
     },
     "admin": {
-        "usr/local/bin/aster-compose-credential-admin": 0o555,
-        "usr/local/bin/aster-compose-verify": 0o555,
+        "usr/local/bin/asteradm": 0o555,
         "usr/local/bin/asterctl": 0o555,
         "usr/share/licenses/aster/LICENSE": 0o444,
         "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": 0o444,
@@ -95,7 +94,7 @@ EXPECTED_CONFIG = {
         "Entrypoint": ["/usr/local/bin/aster-agent"],
         "WorkingDir": "/",
         "Healthcheck": {
-            "Test": ["CMD", "/usr/local/bin/aster-compose-healthcheck"],
+            "Test": ["CMD", "/usr/local/bin/aster-agent-healthcheck"],
             "Interval": 5_000_000_000,
             "Timeout": 3_000_000_000,
             "StartPeriod": 5_000_000_000,
@@ -108,7 +107,7 @@ EXPECTED_CONFIG = {
         "Entrypoint": ["/usr/local/bin/aster-agent"],
         "WorkingDir": "/",
         "Healthcheck": {
-            "Test": ["CMD", "/usr/local/bin/aster-compose-healthcheck"],
+            "Test": ["CMD", "/usr/local/bin/aster-agent-healthcheck"],
             "Interval": 5_000_000_000,
             "Timeout": 3_000_000_000,
             "StartPeriod": 5_000_000_000,

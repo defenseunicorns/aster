@@ -76,12 +76,6 @@ impl fmt::Display for CredentialError {
 
 impl Error for CredentialError {}
 
-#[derive(Clone, Copy)]
-enum CredentialFileKind {
-    ClientToken,
-    MissionReference,
-}
-
 #[cfg(unix)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct CredentialFileMetadata {
@@ -151,7 +145,6 @@ impl ClientToken {
         let mut bytes = read_owner_only_bounded(
             path.as_ref(),
             MAX_CLIENT_TOKEN_FILE_BYTES,
-            CredentialFileKind::ClientToken,
         )?;
         while matches!(bytes.last(), Some(b'\n' | b'\r')) {
             bytes.pop();
@@ -191,30 +184,10 @@ impl ReloadableClientToken {
     }
 }
 
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub struct CredentialGeneration([u8; 32]);
-
-impl CredentialGeneration {
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for CredentialGeneration {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CredentialGeneration([REDACTED])")
-    }
-}
-
 pub struct StartupCredentials {
     token: ReloadableClientToken,
     mission_ref: ProvisioningSecretRef,
     mission_load: ProvisioningLoadId,
-    generation: Option<CredentialGeneration>,
 }
 
 impl StartupCredentials {
@@ -222,13 +195,11 @@ impl StartupCredentials {
         token: ClientToken,
         mission_ref: ProvisioningSecretRef,
         mission_load: ProvisioningLoadId,
-        generation: Option<CredentialGeneration>,
     ) -> Self {
         Self {
             token: ReloadableClientToken::new(token),
             mission_ref,
             mission_load,
-            generation,
         }
     }
 
@@ -243,10 +214,6 @@ impl StartupCredentials {
     pub const fn mission_load(&self) -> ProvisioningLoadId {
         self.mission_load
     }
-
-    pub const fn generation(&self) -> Option<CredentialGeneration> {
-        self.generation
-    }
 }
 
 pub fn load_startup_credentials(
@@ -258,7 +225,6 @@ pub fn load_startup_credentials(
         token,
         mission_ref,
         paths.mission_load_id(),
-        None,
     ))
 }
 
@@ -283,17 +249,22 @@ fn load_mission_reference(path: &Path) -> Result<ProvisioningSecretRef, Credenti
     let bytes = read_owner_only_bounded(
         path,
         MAX_PROVISIONING_SECRET_REF_BYTES,
-        CredentialFileKind::MissionReference,
     )?;
     ProvisioningSecretRef::from_bytes(&bytes)
         .map_err(|_| CredentialError::new(CredentialReason::InvalidMissionReference))
+}
+
+pub(crate) fn read_file_credential(
+    path: &Path,
+    maximum: usize,
+) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+    read_owner_only_bounded(path, maximum)
 }
 
 #[cfg(unix)]
 fn read_owner_only_bounded(
     path: &Path,
     maximum: usize,
-    _kind: CredentialFileKind,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -334,7 +305,7 @@ fn read_owner_only_bounded(
             .map_err(|_| CredentialError::new(CredentialReason::FileAccess))?,
     );
     validate_owner_only_metadata(&after)?;
-    if !metadata_is_stable(&before, &after) {
+    if !metadata_is_stable(&before, &after) || bytes.len() != declared {
         return Err(CredentialError::new(CredentialReason::Changed));
     }
     Ok(bytes)
@@ -345,7 +316,26 @@ fn validate_owner_only_metadata(metadata: &CredentialFileMetadata) -> Result<(),
     if !metadata.regular {
         return Err(CredentialError::new(CredentialReason::NotRegular));
     }
-    if metadata.owner != rustix::process::geteuid().as_raw() {
+    let pod_group =
+        cfg!(feature = "pod-secret-mounts").then(|| rustix::process::getegid().as_raw());
+    validate_file_access(metadata, rustix::process::geteuid().as_raw(), pod_group)
+}
+
+#[cfg(unix)]
+fn validate_file_access(
+    metadata: &CredentialFileMetadata,
+    effective_uid: u32,
+    pod_group: Option<u32>,
+) -> Result<(), CredentialError> {
+    if metadata.owner == 0
+        && effective_uid != 0
+        && metadata.group != 0
+        && pod_group == Some(metadata.group)
+        && metadata.mode == 0o440
+    {
+        return Ok(());
+    }
+    if metadata.owner != effective_uid {
         return Err(CredentialError::new(CredentialReason::Ownership));
     }
     if metadata.mode & !0o600 != 0 {
@@ -363,7 +353,6 @@ fn metadata_is_stable(before: &CredentialFileMetadata, after: &CredentialFileMet
 fn read_owner_only_bounded(
     _path: &Path,
     _maximum: usize,
-    _kind: CredentialFileKind,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     Err(CredentialError::new(CredentialReason::UnsupportedPlatform))
 }
@@ -382,6 +371,51 @@ mod tests {
     use aster_mesh::{MAX_PROVISIONING_SECRET_REF_BYTES, ProvisioningSecretRef};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(unix)]
+    #[test]
+    fn pod_secret_access_requires_root_owner_matching_group_and_read_only_mode() {
+        let metadata = CredentialFileMetadata {
+            regular: true,
+            owner: 0,
+            group: 10001,
+            mode: 0o440,
+            device: 1,
+            inode: 2,
+            links: 1,
+            size: 32,
+            modified_seconds: 0,
+            modified_nanoseconds: 0,
+            changed_seconds: 0,
+            changed_nanoseconds: 0,
+        };
+        assert!(super::validate_file_access(&metadata, 10001, Some(10001)).is_ok());
+        for group in [None, Some(0), Some(10002)] {
+            assert!(super::validate_file_access(&metadata, 10001, group).is_err());
+        }
+        for mode in [0o400, 0o444, 0o460, 0o640] {
+            assert!(
+                super::validate_file_access(
+                    &CredentialFileMetadata { mode, ..metadata },
+                    10001,
+                    Some(10001),
+                )
+                .is_err()
+            );
+        }
+        assert!(super::validate_file_access(&metadata, 0, Some(10001)).is_err());
+        assert!(
+            super::validate_file_access(
+                &CredentialFileMetadata {
+                    owner: 10002,
+                    ..metadata
+                },
+                10001,
+                Some(10001),
+            )
+            .is_err()
+        );
+    }
 
     #[cfg(unix)]
     #[test]

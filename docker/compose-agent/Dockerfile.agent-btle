@@ -12,27 +12,29 @@ RUN --mount=type=secret,id=aster_build_ca,target=/tmp/aster-build-ca.crt,mode=04
     && apt-get -o Acquire::https::CaInfo=/tmp/aster-build-ca.crt \
         install --yes --no-install-recommends libdbus-1-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY tools/stable-rust-version.sh ./tools/
 COPY crates ./crates
 COPY proto ./proto
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 RUN --mount=type=secret,id=aster_build_ca,target=/etc/ssl/certs/ca-certificates.crt,required=true \
-    target="$(rustc -vV | sed -n 's/^host: //p')" \
-    && cargo build --locked --release --target "$target" \
-    -p aster-compose-credentials \
-    --features compose-btle \
-    --bin aster-compose-agent \
-    --bin aster-compose-healthcheck \
+    toolchain="$(sh tools/stable-rust-version.sh)" \
+    && target="$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')" \
+    && rustup run "$toolchain" cargo build --locked --release --target "$target" \
+    -p aster-agent \
+    --no-default-features --features server,linux-btle \
+    --bin aster-agent \
+    --bin aster-agent-healthcheck \
     && install -d -m 0755 /out/rootfs/usr/local/bin /out/rootfs/usr/share/licenses/aster \
-    && install -m 0555 "target/$target/release/aster-compose-agent" \
+    && install -m 0555 "target/$target/release/aster-agent" \
         /out/rootfs/usr/local/bin/aster-agent \
-    && install -m 0555 "target/$target/release/aster-compose-healthcheck" \
-        /out/rootfs/usr/local/bin/aster-compose-healthcheck \
+    && install -m 0555 "target/$target/release/aster-agent-healthcheck" \
+        /out/rootfs/usr/local/bin/aster-agent-healthcheck \
     && install -m 0444 LICENSE /out/rootfs/usr/share/licenses/aster/LICENSE \
     && install -m 0444 THIRD_PARTY_NOTICES.md \
         /out/rootfs/usr/share/licenses/aster/THIRD_PARTY_NOTICES.md \
     && ldd /out/rootfs/usr/local/bin/aster-agent > /tmp/aster-agent.ldd \
-    && ldd /out/rootfs/usr/local/bin/aster-compose-healthcheck > /tmp/healthcheck.ldd \
+    && ldd /out/rootfs/usr/local/bin/aster-agent-healthcheck > /tmp/healthcheck.ldd \
     && libraries="$( \
         sed -n 's/.* => \(\/[^ ]*\).*/\1/p; s/^[[:space:]]*\(\/[^ ]*\).*/\1/p' \
             /tmp/aster-agent.ldd /tmp/healthcheck.ldd \
@@ -47,4 +49,4 @@ FROM scratch AS runtime
 COPY --from=build /out/rootfs /
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/aster-agent"]
-HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 CMD ["/usr/local/bin/aster-compose-healthcheck"]
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 CMD ["/usr/local/bin/aster-agent-healthcheck"]

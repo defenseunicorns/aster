@@ -5,14 +5,6 @@
     "qualified_source": "canonical-json-form-yaml/v1"
   },
   "services": {
-    "preflight": {
-      "secrets": [
-        {
-          "source": "aster-btle-roster",
-          "target": "/run/secrets/aster-btle-roster"
-        }
-      ]
-    },
     "aster-agent": {
       "network_mode": "host",
       "security_opt": [
@@ -37,12 +29,20 @@
           "target": "/run/aster-agent/btle-authority.lock",
           "read_only": true
         }
-      ]
-    },
-    "verify": {
+      ],
       "command": [
-        "/usr/local/bin/aster-compose-verify",
-        "--btle"
+        "--config",
+        "/config/agent.json",
+        "--mission-bundle",
+        "/keys/mission.bundle",
+        "--state",
+        "/data",
+        "--identity-key-file",
+        "/keys/identity.key",
+        "--client-token-file",
+        "/keys/api-token",
+        "--btle-roster",
+        "/run/secrets/aster-btle-roster"
       ]
     }
   },

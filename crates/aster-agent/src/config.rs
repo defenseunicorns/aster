@@ -30,10 +30,6 @@ use crate::{
 };
 
 const SYSTEMD_SCHEMA_VERSION: u32 = 1;
-const COMPOSE_SCHEMA_VERSION: u32 = 2;
-const COMPOSE_CLIENT_TOKEN_PATH: &str = "/run/secrets/aster-client-token";
-const COMPOSE_MISSION_ACTIVATION_PATH: &str = "/run/secrets/aster-mission-activation";
-const COMPOSE_STATE_PATH: &str = "/var/lib/aster";
 const MAX_CONFIGURED_PEERS: usize = 256;
 const MAX_SYNC_INTERVAL_MS: u64 = 60_000;
 const MAX_APPLICATION_CONNECTIONS: usize = 64;
@@ -56,7 +52,6 @@ pub enum ConfigReason {
     DistinctListenersRequired,
     DuplicatePeerCarrier,
     DuplicatePeerMission,
-    CredentialBoundary,
     FileAccess,
     InvalidMissionLoadId,
     InvalidEmissionPolicy,
@@ -70,7 +65,6 @@ pub enum ConfigReason {
     LoopbackListenerRequired,
     MissingField,
     StorageTooSmall,
-    StateBoundary,
     SyncIntervalOutOfRange,
     Syntax,
     TooManyPeers,
@@ -89,7 +83,6 @@ impl ConfigReason {
             Self::DistinctListenersRequired => "configuration listeners must be distinct",
             Self::DuplicatePeerCarrier => "configuration contains a duplicate peer carrier",
             Self::DuplicatePeerMission => "configuration contains a duplicate peer mission",
-            Self::CredentialBoundary => "credential file boundary is invalid",
             Self::FileAccess => "configuration file cannot be read",
             Self::InvalidMissionLoadId => "configuration mission load id is invalid",
             Self::InvalidEmissionPolicy => "configuration emission policy is invalid",
@@ -105,7 +98,6 @@ impl ConfigReason {
             Self::LoopbackListenerRequired => "configuration listener must be loopback",
             Self::MissingField => "configuration is missing a required field",
             Self::StorageTooSmall => "configuration storage cannot preserve required reserves",
-            Self::StateBoundary => "configuration state boundary is invalid",
             Self::SyncIntervalOutOfRange => {
                 "configuration synchronization interval is out of range"
             }
@@ -384,20 +376,6 @@ impl std::ops::Deref for ValidatedSystemdAgentConfig {
     }
 }
 
-pub struct ValidatedComposeAgentConfig {
-    runtime: ValidatedRuntimeConfig,
-}
-
-impl ValidatedComposeAgentConfig {
-    pub const fn runtime(&self) -> &ValidatedRuntimeConfig {
-        &self.runtime
-    }
-
-    pub fn into_runtime(self) -> ValidatedRuntimeConfig {
-        self.runtime
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAgentConfig<C, S = RawState> {
@@ -544,13 +522,6 @@ struct RawSystemdCredentials {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawComposeCredentials {
-    client_token_file: PathBuf,
-    mission_activation_file: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawStorage {
     max_items: u64,
     max_payload_bytes: u64,
@@ -619,34 +590,61 @@ pub fn load_and_validate_config_with_paths(
     validate_systemd(raw, paths, overrides)
 }
 
-pub fn load_and_validate_compose_config(
+/// Loads the shared runtime configuration for a plain mission bundle.
+pub fn load_and_validate_file_config(
     path: &Path,
-) -> Result<ValidatedComposeAgentConfig, ConfigError> {
+    paths: crate::paths::Paths,
+    overrides: ConfigPathOverrides,
+) -> Result<(ValidatedRuntimeConfig, PathBuf), ConfigError> {
     let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    validate_compose_config_bytes(&bytes)
+    let raw: RawAgentConfig<Option<RawFileCredentials>, Option<RawSystemdState>> =
+        serde_json::from_slice(&bytes).map_err(classify_json_error)?;
+    if raw.schema_version != SYSTEMD_SCHEMA_VERSION {
+        return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
+    }
+    let state = raw.state.as_ref();
+    let directory = overrides
+        .state
+        .or_else(|| state.and_then(|state| state.directory.clone()))
+        .map_or_else(|| paths.node_directory(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    let identity_file = overrides
+        .identity_key_file
+        .or_else(|| state.and_then(|state| state.identity_key_file.clone()))
+        .map_or_else(|| paths.identity_file(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    let token_file = overrides
+        .client_token_file
+        .or_else(|| {
+            raw.credentials
+                .as_ref()
+                .and_then(|value| value.client_token_file.clone())
+        })
+        .map_or_else(|| paths.token_file(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    require_absolute(&identity_file)?;
+    require_absolute(&token_file)?;
+    let raw = RawAgentConfig {
+        state: RawState { directory },
+        schema_version: raw.schema_version,
+        application: raw.application,
+        health: raw.health,
+        mesh: raw.mesh,
+        credentials: raw.credentials,
+        storage: raw.storage,
+        limits: raw.limits,
+        btle: raw.btle,
+        blob_progress: raw.blob_progress,
+    };
+    let mut runtime = validate_runtime(raw)?;
+    runtime.forwarding = runtime.forwarding.with_identity_file(identity_file);
+    Ok((runtime, token_file))
 }
 
-pub fn validate_compose_config_bytes(
-    bytes: &[u8],
-) -> Result<ValidatedComposeAgentConfig, ConfigError> {
-    let raw: RawAgentConfig<RawComposeCredentials> =
-        serde_json::from_slice(bytes).map_err(classify_json_error)?;
-    validate_compose(raw, false)
-}
-
-pub fn load_and_validate_compose_btle_config(
-    path: &Path,
-) -> Result<ValidatedComposeAgentConfig, ConfigError> {
-    let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    validate_compose_btle_config_bytes(&bytes)
-}
-
-pub fn validate_compose_btle_config_bytes(
-    bytes: &[u8],
-) -> Result<ValidatedComposeAgentConfig, ConfigError> {
-    let raw: RawAgentConfig<RawComposeCredentials> =
-        serde_json::from_slice(bytes).map_err(classify_json_error)?;
-    validate_compose(raw, true)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFileCredentials {
+    client_token_file: Option<PathBuf>,
 }
 
 pub fn check_config(path: &Path) -> Result<(), ConfigError> {
@@ -719,34 +717,6 @@ fn validate_systemd(
         runtime,
         credentials,
     })
-}
-
-fn validate_compose(
-    raw: RawAgentConfig<RawComposeCredentials>,
-    allow_btle: bool,
-) -> Result<ValidatedComposeAgentConfig, ConfigError> {
-    if raw.schema_version != COMPOSE_SCHEMA_VERSION {
-        return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
-    }
-    if raw.credentials.client_token_file != Path::new(COMPOSE_CLIENT_TOKEN_PATH)
-        || raw.credentials.mission_activation_file != Path::new(COMPOSE_MISSION_ACTIVATION_PATH)
-    {
-        return Err(ConfigError::new(ConfigReason::CredentialBoundary));
-    }
-    if raw.state.directory != Path::new(COMPOSE_STATE_PATH) {
-        return Err(ConfigError::new(ConfigReason::StateBoundary));
-    }
-    if raw.btle.is_some() && !allow_btle {
-        return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
-    }
-    if allow_btle && raw.mesh.relay.is_some() {
-        return Err(ConfigError::new(ConfigReason::InvalidRelay));
-    }
-    let runtime = validate_runtime(raw)?;
-    if allow_btle && runtime.btle_policy().is_none() {
-        return Err(ConfigError::new(ConfigReason::InvalidBtlePolicy));
-    }
-    Ok(ValidatedComposeAgentConfig { runtime })
 }
 
 fn validate_runtime<C>(raw: RawAgentConfig<C>) -> Result<ValidatedRuntimeConfig, ConfigError> {
@@ -1517,32 +1487,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v1_and_v2_configs_preserve_default_blob_depot_limits() {
+    fn v1_config_preserves_default_blob_depot_limits() {
         // Break caught: making the new optional Blob configuration replace the
-        // established depot limits for existing systemd-v1 or Compose-v2 files.
+        // established depot limits for schema-v1 files.
         let systemd = validate_json(config_with_storage(4_161, 17_891_328))
             .expect("legacy systemd-v1 configuration");
-        let compose = validate_compose_json(compose_config_with_state("/var/lib/aster"))
-            .expect("legacy Compose-v2 configuration");
         assert_eq!(
             systemd.forwarding().blob_depot_limits(),
             BlobDepotLimits::DEFAULT
         );
-        assert_eq!(
-            compose.runtime().forwarding().blob_depot_limits(),
-            BlobDepotLimits::DEFAULT
-        );
-    }
-
-    #[test]
-    fn compose_v2_config_keeps_state_and_record_defaults() {
-        let compose = validate_compose_json(compose_config_with_state("/var/lib/aster"))
-            .expect("legacy Compose-v2 configuration");
-        assert_eq!(
-            compose.runtime().mutable_interests,
-            aster_node::MutableSourceInterests::default()
-        );
-        let _options = compose.runtime().node_options();
     }
 
     #[test]
@@ -1579,98 +1532,6 @@ mod tests {
             assert_eq!(error.reason(), ConfigReason::InvalidBlobDepot);
             assert!(!error.to_string().contains(canary));
         }
-    }
-
-    #[test]
-    fn v2_accepts_only_the_compose_state_mount() {
-        let accepted = validate_compose_json(compose_config_with_state("/var/lib/aster"))
-            .expect("exact Compose state mount");
-        assert_eq!(
-            accepted.into_runtime().state(),
-            std::path::Path::new("/var/lib/aster")
-        );
-
-        for state in [
-            "/tmp/aster",
-            "/var/lib/aster/../aster",
-            "/var/lib/aster-agent",
-        ] {
-            let error = rejected(
-                validate_compose_json(compose_config_with_state(state)),
-                "alternate Compose state path must be rejected",
-            );
-            assert_eq!(error.reason(), ConfigReason::StateBoundary, "state {state}");
-        }
-    }
-
-    #[test]
-    fn compose_rejects_enabled_and_explicitly_disabled_btle_blocks() {
-        // Break caught: adding even an off BTLE block to the Compose schema
-        // must not create a second deployment or credential boundary.
-        for btle in [serde_json::json!({"enabled": false}), valid_btle_policy()] {
-            let mut config: serde_json::Value =
-                serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
-            config["btle"] = btle;
-            let error = rejected(
-                validate_compose_json(config.to_string()),
-                "Compose BTLE policy must be rejected",
-            );
-            assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
-        }
-    }
-
-    #[test]
-    fn compose_btle_validator_accepts_the_existing_rostered_policy() {
-        // Break caught: the BTLE image uses the normal Compose validator and
-        // rejects the only supported BTLE policy before startup.
-        let mut config: serde_json::Value =
-            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
-        config["btle"] = valid_btle_policy();
-
-        let encoded = config.to_string();
-        let validated = super::validate_compose_btle_config_bytes(encoded.as_bytes())
-            .expect("BTLE Compose validator accepts the rostered policy");
-
-        assert!(validated.runtime().btle_policy().is_some());
-    }
-
-    #[test]
-    fn compose_btle_validator_requires_an_enabled_policy() {
-        for btle in [None, Some(serde_json::json!({"enabled": false}))] {
-            let mut config: serde_json::Value =
-                serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
-            if let Some(btle) = btle {
-                config["btle"] = btle;
-            }
-
-            let encoded = config.to_string();
-            let error = rejected(
-                super::validate_compose_btle_config_bytes(encoded.as_bytes()),
-                "BTLE Compose requires one enabled policy",
-            );
-
-            assert_eq!(error.reason(), ConfigReason::InvalidBtlePolicy);
-        }
-    }
-
-    #[test]
-    fn compose_btle_validator_rejects_a_relay() {
-        let mut config: serde_json::Value =
-            serde_json::from_str(&compose_config_with_state("/var/lib/aster")).unwrap();
-        config["btle"] = valid_btle_policy();
-        config["mesh"]["relay"] = serde_json::json!({
-            "url": "https://relay.example.test",
-            "trust": "webpki",
-            "route_policy": "direct_preferred",
-        });
-
-        let encoded = config.to_string();
-        let error = rejected(
-            super::validate_compose_btle_config_bytes(encoded.as_bytes()),
-            "BTLE Compose must reject a relay",
-        );
-
-        assert_eq!(error.reason(), ConfigReason::InvalidRelay);
     }
 
     #[test]
@@ -2009,26 +1870,6 @@ mod tests {
         let result = load_and_validate_config(&path);
         fs::remove_file(&path).expect("remove configuration fixture");
         result
-    }
-
-    fn validate_compose_json(
-        json: String,
-    ) -> Result<super::ValidatedComposeAgentConfig, super::ConfigError> {
-        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "aster-compose-config-test-{}-{sequence}.json",
-            std::process::id()
-        ));
-        fs::write(&path, json).expect("write Compose configuration fixture");
-        let result = super::load_and_validate_compose_config(&path);
-        fs::remove_file(&path).expect("remove Compose configuration fixture");
-        result
-    }
-
-    fn compose_config_with_state(state: &str) -> String {
-        format!(
-            r#"{{"schema_version":2,"state":{{"directory":"{state}"}},"application":{{"listen":"127.0.0.1:8181"}},"health":{{"listen":"127.0.0.1:8182"}},"mesh":{{"bind":"127.0.0.1:8183","sync_interval_ms":500,"emission_policy":"normal","peers":[]}},"credentials":{{"client_token_file":"/run/secrets/aster-client-token","mission_activation_file":"/run/secrets/aster-mission-activation"}},"storage":{{"max_items":10000,"max_payload_bytes":67108864,"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#
-        )
     }
 
     fn config_with_storage(max_items: u64, max_payload_bytes: u64) -> String {

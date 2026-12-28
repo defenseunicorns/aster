@@ -16,16 +16,13 @@ RUN --mount=type=secret,id=aster_build_ca,target=/etc/ssl/certs/ca-certificates.
     toolchain="$(sh tools/stable-rust-version.sh)" \
     && target="$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')" \
     && rustup run "$toolchain" cargo build --locked --release --target "$target" \
-    -p aster-compose-credentials \
+    -p asteradm \
     -p asterctl \
-    --bin aster-compose-credential-admin \
-    --bin aster-compose-verify \
+    --bin asteradm \
     --bin asterctl \
     && install -d -m 0755 /out/rootfs/usr/local/bin /out/rootfs/usr/share/licenses/aster \
-    && install -m 0555 "target/$target/release/aster-compose-credential-admin" \
-        /out/rootfs/usr/local/bin/aster-compose-credential-admin \
-    && install -m 0555 "target/$target/release/aster-compose-verify" \
-        /out/rootfs/usr/local/bin/aster-compose-verify \
+    && install -m 0555 "target/$target/release/asteradm" \
+        /out/rootfs/usr/local/bin/asteradm \
     && install -m 0555 "target/$target/release/asterctl" \
         /out/rootfs/usr/local/bin/asterctl \
     && install -m 0444 LICENSE /out/rootfs/usr/share/licenses/aster/LICENSE \

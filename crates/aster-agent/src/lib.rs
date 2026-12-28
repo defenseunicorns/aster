@@ -18,6 +18,7 @@ pub mod config;
 pub use aster_mesh::paths;
 pub mod credentials;
 pub mod error;
+pub mod file_credentials;
 #[cfg(any(test, feature = "server"))]
 mod event_service;
 pub mod health;
@@ -97,7 +98,6 @@ impl BoundAgent {
         let service = event_service::application_service(
             events,
             aster_node::EventEmissionPolicy::Normal,
-            None,
             shutdown.clone(),
         );
         self.serve_service(service, token, shutdown).await
@@ -126,7 +126,6 @@ impl BoundAgent {
                 blobs,
                 state_root,
                 aster_node::EventEmissionPolicy::Normal,
-                None,
                 shutdown.clone(),
                 Some(progress.handle()),
             )?;

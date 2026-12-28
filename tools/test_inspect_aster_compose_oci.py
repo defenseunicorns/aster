@@ -27,7 +27,7 @@ SPEC.loader.exec_module(MODULE)
 
 AGENT_FILES = {
     "usr/local/bin/aster-agent": b"agent-binary",
-    "usr/local/bin/aster-compose-healthcheck": b"health-binary",
+    "usr/local/bin/aster-agent-healthcheck": b"health-binary",
     "usr/share/licenses/aster/LICENSE": b"Apache-2.0",
     "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": b"notices",
 }
@@ -45,8 +45,7 @@ BTLE_LIBRARY_NAMES = (
     "libzstd.so.1",
 )
 ADMIN_FILES = {
-    "usr/local/bin/aster-compose-credential-admin": b"admin-binary",
-    "usr/local/bin/aster-compose-verify": b"verify-binary",
+    "usr/local/bin/asteradm": b"admin-binary",
     "usr/local/bin/asterctl": b"asterctl-binary",
     "usr/share/licenses/aster/LICENSE": b"Apache-2.0",
     "usr/share/licenses/aster/THIRD_PARTY_NOTICES.md": b"notices",
@@ -165,7 +164,7 @@ class OciFixture:
             image_config.update({
                 "Entrypoint": ["/usr/local/bin/aster-agent"],
                 "Healthcheck": {
-                    "Test": ["CMD", "/usr/local/bin/aster-compose-healthcheck"],
+                    "Test": ["CMD", "/usr/local/bin/aster-agent-healthcheck"],
                     "Interval": 5_000_000_000,
                     "Timeout": 3_000_000_000,
                     "StartPeriod": 5_000_000_000,
@@ -761,7 +760,7 @@ class InspectorTests(unittest.TestCase):
                 self.root,
                 AGENT_FILES,
                 config_mutator=lambda value: value.update(
-                    {"Entrypoint": ["/usr/local/bin/aster-compose-credential-admin"]}
+                    {"Entrypoint": ["/usr/local/bin/asteradm"]}
                 ),
             ), "agent"),
             (OciFixture(
