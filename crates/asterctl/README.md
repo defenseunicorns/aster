@@ -26,7 +26,7 @@ The plaintext RPC client accepts only loopback IPv4 or IPv6 addresses. Remote
 agents require a local authenticated tunnel endpoint; `--host` cannot send
 bearer tokens or Event payloads directly over a remote plaintext connection.
 
-Currently it provides `status`, `publish`, `query`, `subscribe`,
+Currently it provides `status`, `mission list`, `publish`, `query`, `subscribe`,
 `subscriptions`, `unsubscribe`, `blob publish`, `blob status`, and `blob read`.
 
 See man page for usage details
@@ -38,6 +38,11 @@ cargo build --locked -p asterctl
 ./target/debug/asterctl --help
 man -l crates/asterctl/man/asterctl.1
 ```
+
+## Loaded missions
+
+`mission list` shows the loaded mission's authority ID and node identity.
+See [asterctl-mission(1)](man/asterctl-mission.1) for usage.
 
 ## Verification
 

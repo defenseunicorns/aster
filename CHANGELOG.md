@@ -13,12 +13,14 @@ compatibility matrix format.
 
 ### Removed
 
+- Removed the separate P-256-only security profile, its bundle format, and its runtime APIs.
 - Removed `asterctl publication-init`. The `publish`, `subscribe`, `unsubscribe`, and `client-status` commands create journals on first use.
 - Removed unused support for the CBOR binary format and all related code.
 
 ### Added
 
 - Add user-specific default paths and `--system` for configuration, keys, missions, and client data.
+- Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
 - Add an opt-in Kubernetes build of the agent image that accepts read-only
