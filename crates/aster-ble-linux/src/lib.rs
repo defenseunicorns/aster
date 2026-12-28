@@ -4,6 +4,8 @@
 #![cfg(target_os = "linux")]
 
 mod automatic_carrier;
+#[allow(dead_code)]
+mod bluez;
 mod carrier_contact;
 mod config;
 mod controller;
