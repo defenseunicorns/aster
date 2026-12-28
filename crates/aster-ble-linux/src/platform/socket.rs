@@ -1,4 +1,6 @@
-use super::{map_bluer_error, map_io_error};
+#[cfg(test)]
+use super::map_bluer_error;
+use super::map_io_error;
 use crate::{
     BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, CanonicalLocator, DriverError, DriverErrorKind,
     OpenCancellation, OpenRequest, ValidatedConfig, ValidatedControllerConfig,
@@ -7,13 +9,13 @@ use crate::{
     config::ControllerOperationBinding,
     configuration,
     controller_probe::ControllerProbeError,
+    platform::discovery::start_fixed_advertisement,
     stream::{MtuBoundedStream, MtuProbe, NegotiatedMtu, SocketOpen},
 };
 use aster_ble_l2cap::BleL2capContact;
 use aster_contact::TransientLocator;
 use bluer::{
     Address, AddressType,
-    adv::Advertisement,
     l2cap::{PSM_LE_DYN_START, PSM_LE_MAX, Socket, SocketAddr, Stream, StreamListener},
 };
 use std::{fmt, future::Future, io, pin::Pin, sync::Arc, time::Duration};
@@ -477,19 +479,26 @@ async fn open_bluez(request: OpenRequest) -> Result<SocketOpen, DriverError> {
             let listener = socket.listen(1).map_err(map_io_error)?;
             // Peripheral advertisements are connectable. Ring 1 provisions the
             // address and PSM out of band, so no discovery payload is emitted.
-            let session = bluer::Session::new().await.map_err(map_bluer_error)?;
-            let adapter = session.adapter(&adapter_name).map_err(map_bluer_error)?;
-            let _advertisement = adapter
-                .advertise(Advertisement::default())
-                .await
-                .map_err(map_bluer_error)?;
-            let (stream, peer) = listener.accept().await.map_err(map_io_error)?;
-            if peer.addr != expected_peer_address || peer.addr_type != expected_peer_address_type {
-                return Err(DriverError::new(
-                    DriverErrorKind::PeerRejected,
-                    "listener rejected a non-provisioned Bluetooth peer",
-                ));
-            }
+            let mut advertisement = start_fixed_advertisement(client, &adapter_name).await?;
+            let accepted =
+                listener
+                    .accept()
+                    .await
+                    .map_err(map_io_error)
+                    .and_then(|(stream, peer)| {
+                        if peer.addr == expected_peer_address
+                            && peer.addr_type == expected_peer_address_type
+                        {
+                            Ok(stream)
+                        } else {
+                            Err(DriverError::new(
+                                DriverErrorKind::PeerRejected,
+                                "listener rejected a non-provisioned Bluetooth peer",
+                            ))
+                        }
+                    });
+            advertisement.release().await?;
+            let stream = accepted?;
             wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
             Ok(SocketOpen::from_bluez(stream))
         }

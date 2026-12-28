@@ -2779,12 +2779,7 @@ async fn release_advertisement(
 ) -> Result<(), DriverError> {
     let terminated = owner.terminated();
     let release = owner.release();
-    stop_with_barrier(
-        release,
-        terminated,
-        "owned roster advertisement release timed out",
-    )
-    .await
+    release_with_barrier(release, terminated).await
 }
 
 async fn stop_scan(
@@ -2814,6 +2809,29 @@ async fn stop_with_barrier(
         Err(_) => Err(DriverError::new(
             DriverErrorKind::Transport,
             timeout_message,
+        )),
+    }
+}
+
+async fn release_with_barrier(
+    mut release: PlatformFuture<'_, ()>,
+    mut terminated: TerminationFuture<'static>,
+) -> Result<(), DriverError> {
+    let released = async {
+        tokio::select! {
+            biased;
+            result = release.as_mut() => result,
+            () = terminated.as_mut() => Err(DriverError::new(
+                DriverErrorKind::Transport,
+                "BlueZ removed the advertisement before the cleanup reply",
+            )),
+        }
+    };
+    match timeout(OWNED_STOP_DEADLINE, released).await {
+        Ok(result) => result,
+        Err(_) => Err(DriverError::new(
+            DriverErrorKind::Transport,
+            "owned roster advertisement release timed out",
         )),
     }
 }
@@ -2898,6 +2916,16 @@ mod tests {
         timeout(TEST_WAIT, future)
             .await
             .expect("rostered lifecycle test wait exceeded one second")
+    }
+
+    #[tokio::test]
+    async fn daemon_termination_does_not_acknowledge_advertisement_release() {
+        let release: PlatformFuture<'_, ()> = Box::pin(pending());
+        let terminated: TerminationFuture<'static> = Box::pin(async {});
+
+        let error = release_with_barrier(release, terminated).await.unwrap_err();
+
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
     }
 
     fn config() -> ValidatedRosteredSupervisorConfig {

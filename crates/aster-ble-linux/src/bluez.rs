@@ -2,7 +2,7 @@ use crate::{ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID};
 use bluer::{Address, AddressType};
 use dbus::{
     Message,
-    arg::{RefArg, Variant},
+    arg::{AppendAll, ReadAll, RefArg, Variant},
     message::{MatchRule, SignalArgs},
     nonblock::{
         MsgMatch, Proxy, SyncConnection,
@@ -28,6 +28,10 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     task::JoinHandle,
 };
+
+mod advertisement;
+
+pub(crate) use advertisement::{AdvertisementSpec, BluezAdvertisement};
 
 const BLUEZ_SERVICE: &str = "org.bluez";
 const DBUS_SERVICE: &str = "org.freedesktop.DBus";
@@ -447,6 +451,43 @@ impl BluezClient {
             Err(BluezError::Unavailable)
         }
     }
+
+    pub(super) fn connection(&self) -> Arc<SyncConnection> {
+        self.inner.connection.clone()
+    }
+
+    pub(super) fn owner(&self) -> BusName<'static> {
+        self.inner.owner.clone()
+    }
+
+    pub(super) fn validity(&self) -> watch::Receiver<bool> {
+        self.inner.valid.subscribe()
+    }
+
+    pub(super) async fn call_method<R, A>(
+        &self,
+        path: Path<'static>,
+        interface: &'static str,
+        member: &'static str,
+        arguments: A,
+    ) -> Result<R, BluezError>
+    where
+        R: ReadAll + 'static,
+        A: AppendAll,
+    {
+        self.ensure_owner_current().await?;
+        let result = Proxy::new(
+            BLUEZ_SERVICE,
+            path,
+            METHOD_TIMEOUT,
+            self.inner.connection.clone(),
+        )
+        .method_call(interface, member, arguments)
+        .await
+        .map_err(classify_dbus_error)?;
+        self.ensure_owner_current().await?;
+        Ok(result)
+    }
 }
 
 fn dbus_proxy(connection: &Arc<SyncConnection>) -> Proxy<'static, Arc<SyncConnection>> {
@@ -485,7 +526,7 @@ fn classify_dbus_error(error: dbus::Error) -> BluezError {
     }
 }
 
-fn adapter_path(adapter: &str) -> Result<Path<'static>, BluezError> {
+pub(super) fn adapter_path(adapter: &str) -> Result<Path<'static>, BluezError> {
     if !valid_adapter_name(adapter) {
         return Err(BluezError::InvalidData);
     }

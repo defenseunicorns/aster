@@ -1,9 +1,11 @@
 use super::map_bluer_error;
 use crate::{
     ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, CanonicalLocator, DriverError,
-    DriverErrorKind, ValidatedControllerConfig, config::ControllerOperationBinding,
+    DriverErrorKind, ValidatedControllerConfig,
+    bluez::{AdvertisementSpec, BluezAdvertisement, BluezClient, BluezError},
+    config::ControllerOperationBinding,
 };
-use bluer::{Address, AddressType, Uuid, adv};
+use bluer::{Address, AddressType, Uuid};
 use futures::{Stream, StreamExt, stream, stream::SelectAll};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -101,45 +103,13 @@ impl RosterAdvertisement {
         Self { record }
     }
 
+    #[cfg(test)]
     pub(crate) const fn service_uuid(&self) -> [u8; 16] {
         ASTER_ROSTER_SERVICE_UUID
     }
 
     pub(crate) const fn record(&self) -> &[u8; ASTER_ROSTER_BEACON_V1_BYTES] {
         &self.record
-    }
-}
-
-fn bluez_advertisement(roster: RosterAdvertisement) -> adv::Advertisement {
-    let service_uuid = Uuid::from_bytes(roster.service_uuid());
-    let service_uuids = [service_uuid].into_iter().collect();
-    let service_data = [(service_uuid, roster.record().to_vec())]
-        .into_iter()
-        .collect();
-    adv::Advertisement {
-        advertisement_type: adv::Type::Peripheral,
-        service_uuids,
-        service_data,
-        discoverable: Some(false),
-        secondary_channel: Some(adv::SecondaryChannel::OneM),
-        min_interval: Some(std::time::Duration::from_millis(250)),
-        max_interval: Some(std::time::Duration::from_millis(250)),
-        timeout: Some(std::time::Duration::from_secs(30)),
-        ..adv::Advertisement::default()
-    }
-}
-
-fn map_advertisement_registration_error(error: bluer::Error) -> DriverError {
-    if matches!(
-        &error.kind,
-        bluer::ErrorKind::InvalidArguments | bluer::ErrorKind::InvalidLength
-    ) {
-        DriverError::new(
-            DriverErrorKind::Unavailable,
-            "BlueZ advertisement registration rejected",
-        )
-    } else {
-        map_bluer_error(error)
     }
 }
 
@@ -177,28 +147,73 @@ trait AdvertisementBackend: Send + 'static {
 }
 
 struct BluezAdvertisementBackend {
-    handle: Option<adv::AdvertisementHandle>,
-    owner_loss: watch::Receiver<bool>,
+    advertisement: BluezAdvertisement,
+    forced_loss: Option<watch::Receiver<bool>>,
 }
 
 impl BluezAdvertisementBackend {
-    const fn new(handle: adv::AdvertisementHandle, owner_loss: watch::Receiver<bool>) -> Self {
+    const fn new(
+        advertisement: BluezAdvertisement,
+        forced_loss: Option<watch::Receiver<bool>>,
+    ) -> Self {
         Self {
-            handle: Some(handle),
-            owner_loss,
+            advertisement,
+            forced_loss,
         }
     }
 }
 
 impl AdvertisementBackend for BluezAdvertisementBackend {
     fn release(&mut self) -> PlatformFuture<'_, ()> {
-        self.handle.take();
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            self.advertisement
+                .unregister()
+                .await
+                .map_err(map_advertisement_error)
+        })
     }
 
     fn terminated(&self) -> TerminationFuture<'static> {
-        wait_for_owner_loss(self.owner_loss.clone())
+        let termination = self.advertisement.termination();
+        let Some(forced_loss) = self.forced_loss.clone() else {
+            return Box::pin(async move {
+                let _ = termination.await;
+            });
+        };
+        let forced_termination = wait_for_owner_loss(forced_loss);
+        Box::pin(async move {
+            tokio::select! {
+                _ = termination => {}
+                _ = forced_termination => {}
+            }
+        })
     }
+}
+
+fn map_advertisement_error(error: BluezError) -> DriverError {
+    let kind = match error {
+        BluezError::Unavailable
+        | BluezError::Absent
+        | BluezError::Unauthorized
+        | BluezError::Rejected
+        | BluezError::Unsupported
+        | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
+        BluezError::InvalidData => DriverErrorKind::Transport,
+    };
+    DriverError::new(kind, "BlueZ advertisement operation failed")
+}
+
+pub(crate) async fn start_fixed_advertisement(
+    client: BluezClient,
+    adapter_name: &str,
+) -> Result<Box<dyn OwnedAdvertisement>, DriverError> {
+    let advertisement =
+        BluezAdvertisement::register(client, adapter_name, AdvertisementSpec::Fixed)
+            .await
+            .map_err(map_advertisement_error)?;
+    Ok(Box::new(spawn_advertisement_owner(
+        BluezAdvertisementBackend::new(advertisement, None),
+    )))
 }
 
 enum AdvertisementCommand {
@@ -207,13 +222,19 @@ enum AdvertisementCommand {
 
 struct AdvertisementOwner {
     commands: mpsc::Sender<AdvertisementCommand>,
-    ceased: watch::Receiver<bool>,
-    task: tokio::task::JoinHandle<()>,
+    ceased: watch::Receiver<Option<AdvertisementCeased>>,
 }
 
-impl Drop for AdvertisementOwner {
-    fn drop(&mut self) {
-        self.task.abort();
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdvertisementCeased {
+    Requested,
+    Unexpected,
+}
+
+fn completed_advertisement_release(ceased: Option<AdvertisementCeased>) -> Result<(), DriverError> {
+    match ceased {
+        Some(AdvertisementCeased::Requested) => Ok(()),
+        Some(AdvertisementCeased::Unexpected) | None => Err(owner_lost()),
     }
 }
 
@@ -222,8 +243,9 @@ impl OwnedAdvertisement for AdvertisementOwner {
         let commands = self.commands.clone();
         let ceased = self.ceased.clone();
         Box::pin(async move {
-            if *ceased.borrow() {
-                return Ok(());
+            let outcome = *ceased.borrow();
+            if outcome.is_some() {
+                return completed_advertisement_release(outcome);
             }
             let (reply, result) = oneshot::channel();
             if commands
@@ -231,16 +253,11 @@ impl OwnedAdvertisement for AdvertisementOwner {
                 .await
                 .is_err()
             {
-                return if *ceased.borrow() {
-                    Ok(())
-                } else {
-                    Err(owner_lost())
-                };
+                return completed_advertisement_release(*ceased.borrow());
             }
             match result.await {
                 Ok(result) => result,
-                Err(_) if *ceased.borrow() => Ok(()),
-                Err(_) => Err(owner_lost()),
+                Err(_) => completed_advertisement_release(*ceased.borrow()),
             }
         })
     }
@@ -249,7 +266,7 @@ impl OwnedAdvertisement for AdvertisementOwner {
         let mut ceased = self.ceased.clone();
         Box::pin(async move {
             loop {
-                if *ceased.borrow_and_update() || ceased.changed().await.is_err() {
+                if ceased.borrow_and_update().is_some() || ceased.changed().await.is_err() {
                     return;
                 }
             }
@@ -262,63 +279,63 @@ where
     B: AdvertisementBackend,
 {
     let (commands, receiver) = mpsc::channel(1);
-    let (ceased, ceased_receiver) = watch::channel(false);
-    let task = tokio::spawn(run_advertisement_owner(backend, receiver, ceased));
+    let (ceased, ceased_receiver) = watch::channel(None);
+    tokio::spawn(run_advertisement_owner(backend, receiver, ceased));
     AdvertisementOwner {
         commands,
         ceased: ceased_receiver,
-        task,
     }
 }
 
 async fn run_advertisement_owner<B>(
     mut backend: B,
     mut commands: mpsc::Receiver<AdvertisementCommand>,
-    ceased: watch::Sender<bool>,
+    ceased: watch::Sender<Option<AdvertisementCeased>>,
 ) where
     B: AdvertisementBackend,
 {
     let mut terminated = backend.terminated();
-    loop {
-        enum OwnerEvent {
-            Command(Option<AdvertisementCommand>),
-            Terminated,
-        }
-        let event = tokio::select! {
-            command = commands.recv() => OwnerEvent::Command(command),
-            () = terminated.as_mut() => OwnerEvent::Terminated,
-        };
-        match event {
-            OwnerEvent::Command(Some(AdvertisementCommand::Release(reply))) => {
-                let mut release = backend.release();
-                tokio::select! {
-                    result = release.as_mut() => match result {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(()));
-                            break;
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                        }
-                    },
-                    () = terminated.as_mut() => {
-                        let _ = reply.send(Ok(()));
-                        break;
-                    }
-                }
-            }
-            OwnerEvent::Command(None) => {
-                let mut release = backend.release();
-                tokio::select! {
-                    _ = release.as_mut() => {},
-                    () = terminated.as_mut() => {},
-                }
-                break;
-            }
-            OwnerEvent::Terminated => break,
-        }
+    enum OwnerEvent {
+        Command(Option<AdvertisementCommand>),
+        Terminated,
     }
-    ceased.send_replace(true);
+    let event = tokio::select! {
+        command = commands.recv() => OwnerEvent::Command(command),
+        () = terminated.as_mut() => OwnerEvent::Terminated,
+    };
+    let outcome = match event {
+        OwnerEvent::Command(Some(AdvertisementCommand::Release(reply))) => {
+            let mut release = backend.release();
+            tokio::select! {
+                result = release.as_mut() => match result {
+                    Ok(()) => {
+                        let _ = reply.send(Ok(()));
+                        AdvertisementCeased::Requested
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        AdvertisementCeased::Unexpected
+                    }
+                },
+                () = terminated.as_mut() => {
+                    let _ = reply.send(Err(owner_lost()));
+                    AdvertisementCeased::Unexpected
+                }
+            }
+        }
+        OwnerEvent::Command(None) => {
+            let mut release = backend.release();
+            tokio::select! {
+                result = release.as_mut() => match result {
+                    Ok(()) => AdvertisementCeased::Requested,
+                    Err(_) => AdvertisementCeased::Unexpected,
+                },
+                () = terminated.as_mut() => AdvertisementCeased::Unexpected,
+            }
+        }
+        OwnerEvent::Terminated => AdvertisementCeased::Unexpected,
+    };
+    ceased.send_replace(Some(outcome));
 }
 
 fn owner_lost() -> DriverError {
@@ -1075,25 +1092,35 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
         advertisement: RosterAdvertisement,
     ) -> PlatformFuture<'a, Box<dyn OwnedAdvertisement>> {
         Box::pin(async move {
-            let guard = self.guard(controller);
-            // Passive controller compatibility is established by controller_probe.
-            // Exact registration is the operational advertisement capability
-            // and permission check for this policy-authorized radio epoch.
-            let handle = final_discovery_io(
-                &guard.controller,
-                || guard.adapter(),
-                |adapter| async move {
-                    adapter
-                        .advertise(bluez_advertisement(advertisement))
-                        .await
-                        .map_err(map_advertisement_registration_error)
-                },
+            let binding = controller.operation_binding();
+            binding.ensure_current()?;
+            let client = BluezClient::open().await.map_err(map_advertisement_error)?;
+            let snapshot = client
+                .adapter_snapshot(binding.adapter_name())
+                .await
+                .map_err(map_advertisement_error)?;
+            binding.ensure_current()?;
+            if !snapshot.powered
+                || snapshot.address != binding.local_address()
+                || snapshot.address_type != binding.local_address_type()
+            {
+                return Err(controller_unavailable());
+            }
+            let mut handle = BluezAdvertisement::register(
+                client,
+                binding.adapter_name(),
+                AdvertisementSpec::Rostered(*advertisement.record()),
             )
-            .await?;
+            .await
+            .map_err(map_advertisement_error)?;
+            if let Err(error) = binding.ensure_current() {
+                handle.unregister().await.map_err(map_advertisement_error)?;
+                return Err(error);
+            }
             Ok(
                 Box::new(spawn_advertisement_owner(BluezAdvertisementBackend::new(
                     handle,
-                    self.owner_loss.subscribe(),
+                    Some(self.owner_loss.subscribe()),
                 ))) as Box<dyn OwnedAdvertisement>,
             )
         })
@@ -1383,68 +1410,20 @@ mod tests {
     }
 
     #[test]
-    fn production_advertisement_uses_the_frozen_extended_tuple() {
-        let record = [0x55; ASTER_ROSTER_BEACON_V1_BYTES];
-        let advertisement = bluez_advertisement(RosterAdvertisement::new(record));
-        let service_uuid = bluer::Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID);
-
-        assert_eq!(
-            advertisement.advertisement_type,
-            bluer::adv::Type::Peripheral
-        );
-        assert_eq!(
-            advertisement.service_uuids.into_iter().collect::<Vec<_>>(),
-            [service_uuid]
-        );
-        assert_eq!(advertisement.service_data.len(), 1);
-        assert_eq!(
-            advertisement.service_data.get(&service_uuid),
-            Some(&record.to_vec())
-        );
-        assert_eq!(advertisement.discoverable, Some(false));
-        assert_eq!(
-            advertisement.secondary_channel,
-            Some(bluer::adv::SecondaryChannel::OneM)
-        );
-        assert_eq!(advertisement.min_interval, Some(Duration::from_millis(250)));
-        assert_eq!(advertisement.max_interval, Some(Duration::from_millis(250)));
-        assert_eq!(advertisement.timeout, Some(Duration::from_secs(30)));
-        assert!(advertisement.manufacturer_data.is_empty());
-        assert!(advertisement.solicit_uuids.is_empty());
-        assert!(advertisement.system_includes.is_empty());
-        assert!(advertisement.local_name.is_none());
-        assert!(advertisement.appearance.is_none());
-        assert!(advertisement.duration.is_none());
-        assert!(advertisement.tx_power.is_none());
-    }
-
-    #[test]
     fn advertisement_registration_errors_preserve_operational_categories() {
-        for kind in [
-            bluer::ErrorKind::InvalidArguments,
-            bluer::ErrorKind::InvalidLength,
-        ] {
-            let error = map_advertisement_registration_error(bluer::Error {
-                kind,
-                message: "sensitive BlueZ detail".to_owned(),
-            });
-
-            assert_eq!(
-                error,
-                DriverError::new(
-                    DriverErrorKind::Unavailable,
-                    "BlueZ advertisement registration rejected",
-                )
-            );
-        }
-
-        let timeout = map_advertisement_registration_error(bluer::Error {
-            kind: bluer::ErrorKind::AuthenticationTimeout,
-            message: "sensitive BlueZ detail".to_owned(),
-        });
         assert_eq!(
-            timeout,
-            DriverError::new(DriverErrorKind::Timeout, "BlueZ operation failed")
+            map_advertisement_error(BluezError::Rejected),
+            DriverError::new(
+                DriverErrorKind::Unavailable,
+                "BlueZ advertisement operation failed"
+            )
+        );
+        assert_eq!(
+            map_advertisement_error(BluezError::InvalidData),
+            DriverError::new(
+                DriverErrorKind::Transport,
+                "BlueZ advertisement operation failed"
+            )
         );
     }
 
@@ -1851,6 +1830,12 @@ mod tests {
         terminated: Arc<Notify>,
     }
 
+    struct RetainedAdvertisementBackend {
+        release_started: Arc<Notify>,
+        release_allowed: Arc<Notify>,
+        release_completed: Arc<Notify>,
+    }
+
     impl AdvertisementBackend for TerminatingAdvertisementBackend {
         fn release(&mut self) -> PlatformFuture<'_, ()> {
             Box::pin(async {
@@ -1870,6 +1855,21 @@ mod tests {
             Box::pin(async {
                 self.release_calls.fetch_add(1, Ordering::AcqRel);
                 self.release_completed.notified().await;
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
+        }
+    }
+
+    impl AdvertisementBackend for RetainedAdvertisementBackend {
+        fn release(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.release_started.notify_one();
+                self.release_allowed.notified().await;
+                self.release_completed.notify_one();
                 Ok(())
             })
         }
@@ -1910,9 +1910,31 @@ mod tests {
             terminated.notify_one();
         });
 
-        owner.release().await.unwrap();
+        let error = owner.release().await.unwrap_err();
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
         release.await.unwrap();
         owner.terminated().await;
+    }
+
+    #[tokio::test]
+    async fn advertisement_owner_retains_cleanup_after_handle_drop() {
+        let release_started = Arc::new(Notify::new());
+        let release_allowed = Arc::new(Notify::new());
+        let release_completed = Arc::new(Notify::new());
+        let owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
+            release_started: release_started.clone(),
+            release_allowed: release_allowed.clone(),
+            release_completed: release_completed.clone(),
+        });
+
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(1), release_started.notified())
+            .await
+            .unwrap();
+        release_allowed.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), release_completed.notified())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
