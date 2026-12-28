@@ -6,10 +6,10 @@ use crate::{
     OpenCancellation, OpenRequest, ValidatedConfig, ValidatedControllerConfig,
     ValidatedRosteredSupervisorConfig,
     bluez::{BluezClient, BluezError},
-    config::ControllerOperationBinding,
+    config::{ControllerOperationBinding, RING1_MAXIMUM_DEADLINE},
     configuration,
     controller_probe::ControllerProbeError,
-    platform::discovery::start_fixed_advertisement,
+    platform::discovery::{OwnedAdvertisement, start_fixed_advertisement},
     stream::{MtuBoundedStream, MtuProbe, NegotiatedMtu, SocketOpen},
 };
 use aster_ble_l2cap::BleL2capContact;
@@ -19,9 +19,10 @@ use bluer::{
     l2cap::{PSM_LE_DYN_START, PSM_LE_MAX, Socket, SocketAddr, Stream, StreamListener},
 };
 use std::{fmt, future::Future, io, pin::Pin, sync::Arc, time::Duration};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 const L2CAP_READINESS_POLL_INTERVAL: Duration = Duration::from_millis(1);
+const FIXED_ADVERTISEMENT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Bounded asynchronous socket-open result.
 pub type OpenFuture<'a> =
@@ -31,6 +32,18 @@ pub type OpenFuture<'a> =
 pub trait SocketFactory: Send + Sync {
     /// Opens one stream for the already-validated exact request.
     fn open(&self, request: OpenRequest) -> OpenFuture<'_>;
+
+    /// Opens one stream under the caller's cancellation and deadline bounds.
+    fn open_bounded<'a>(
+        &'a self,
+        request: OpenRequest,
+        cancellation: &'a OpenCancellation,
+        open_timeout: Duration,
+    ) -> OpenFuture<'a> {
+        Box::pin(async move {
+            finish_platform_open(self.open(request), cancellation, open_timeout).await
+        })
+    }
 }
 
 pub(crate) type RosteredBindFuture<'a, L> =
@@ -344,23 +357,9 @@ pub async fn open_contact_with_factory(
     factory: &dyn SocketFactory,
     cancellation: &OpenCancellation,
 ) -> Result<OpenedContact, DriverError> {
-    let open = factory.open(config.open_request());
-    let opened_socket = tokio::select! {
-        biased;
-        () = cancellation.cancelled() => {
-            return Err(DriverError::new(
-                DriverErrorKind::Cancelled,
-                "platform open was cancelled",
-            ));
-        }
-        result = timeout(config.open_timeout(), open) => match result {
-            Ok(result) => result?,
-            Err(_) => return Err(DriverError::new(
-                DriverErrorKind::Timeout,
-                "platform open exceeded its deadline",
-            )),
-        }
-    };
+    let opened_socket = factory
+        .open_bounded(config.open_request(), cancellation, config.open_timeout())
+        .await?;
     opened_contact(
         opened_socket,
         config.peer_locator()?,
@@ -368,6 +367,103 @@ pub async fn open_contact_with_factory(
         config.maximum_exchange_bytes(),
         config.operation_timeout(),
     )
+}
+
+async fn finish_platform_open<T>(
+    open: impl Future<Output = Result<T, DriverError>>,
+    cancellation: &OpenCancellation,
+    open_timeout: Duration,
+) -> Result<T, DriverError> {
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => {
+            Err(DriverError::new(
+                DriverErrorKind::Cancelled,
+                "platform open was cancelled",
+            ))
+        }
+        result = timeout(open_timeout, open) => match result {
+            Ok(result) => result,
+            Err(_) => Err(DriverError::new(
+                DriverErrorKind::Timeout,
+                "platform open exceeded its deadline",
+            )),
+        }
+    }
+}
+
+async fn finish_fixed_listener_open<T>(
+    open: impl Future<Output = Result<T, DriverError>>,
+    advertisement: &mut dyn OwnedAdvertisement,
+    cancellation: &OpenCancellation,
+    open_timeout: Duration,
+) -> Result<T, DriverError> {
+    let result = finish_platform_open(open, cancellation, open_timeout).await;
+    match timeout(FIXED_ADVERTISEMENT_CLEANUP_TIMEOUT, advertisement.release()).await {
+        Ok(Ok(())) => result,
+        Ok(Err(_)) => Err(DriverError::platform_cleanup_unconfirmed(
+            "fixed listener advertisement cleanup was not confirmed",
+        )),
+        Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+            "fixed listener advertisement cleanup exceeded its deadline",
+        )),
+    }
+}
+
+async fn finish_fixed_advertisement_registration<F>(
+    registration: F,
+    cancellation: &OpenCancellation,
+    open_timeout: Duration,
+) -> Result<Box<dyn OwnedAdvertisement>, DriverError>
+where
+    F: Future<Output = Result<Box<dyn OwnedAdvertisement>, DriverError>>,
+{
+    if cancellation.is_cancelled() {
+        return Err(DriverError::new(
+            DriverErrorKind::Cancelled,
+            "platform open was cancelled",
+        ));
+    }
+    tokio::pin!(registration);
+    if let Some(result) =
+        std::future::poll_fn(|context| match registration.as_mut().poll(context) {
+            std::task::Poll::Ready(result) => std::task::Poll::Ready(Some(result)),
+            std::task::Poll::Pending => std::task::Poll::Ready(None),
+        })
+        .await
+    {
+        return result;
+    }
+    let interrupted = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => DriverError::new(
+            DriverErrorKind::Cancelled,
+            "platform open was cancelled",
+        ),
+        result = timeout(open_timeout, registration.as_mut()) => match result {
+            Ok(result) => return result,
+            Err(_) => DriverError::new(
+                DriverErrorKind::Timeout,
+                "platform open exceeded its deadline",
+            ),
+        },
+    };
+    let cleanup = async {
+        match registration.await {
+            Ok(mut advertisement) => advertisement.release().await,
+            Err(error) if error.cleanup_unconfirmed() => Err(error),
+            Err(_) => Ok(()),
+        }
+    };
+    match timeout(FIXED_ADVERTISEMENT_CLEANUP_TIMEOUT, cleanup).await {
+        Ok(Ok(())) => Err(interrupted),
+        Ok(Err(_)) => Err(DriverError::platform_cleanup_unconfirmed(
+            "fixed advertisement registration cleanup was not confirmed",
+        )),
+        Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+            "fixed advertisement registration did not settle",
+        )),
+    }
 }
 
 pub(crate) fn opened_rostered_contact(
@@ -436,7 +532,18 @@ pub struct BluezSocketFactory;
 
 impl SocketFactory for BluezSocketFactory {
     fn open(&self, request: OpenRequest) -> OpenFuture<'_> {
-        Box::pin(open_bluez(request))
+        Box::pin(async move {
+            open_bluez_bounded(request, &OpenCancellation::new(), RING1_MAXIMUM_DEADLINE).await
+        })
+    }
+
+    fn open_bounded<'a>(
+        &'a self,
+        request: OpenRequest,
+        cancellation: &'a OpenCancellation,
+        open_timeout: Duration,
+    ) -> OpenFuture<'a> {
+        Box::pin(open_bluez_bounded(request, cancellation, open_timeout))
     }
 }
 
@@ -450,59 +557,132 @@ pub async fn open_contact(
     open_contact_with_factory(config, &BluezSocketFactory, cancellation).await
 }
 
-async fn open_bluez(request: OpenRequest) -> Result<SocketOpen, DriverError> {
+async fn open_bluez_initiator(
+    adapter_name: String,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> Result<SocketOpen, DriverError> {
     let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
+    verify_adapter(&client, &adapter_name, local).await?;
+    let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
+    socket.bind(local).map_err(map_io_error)?;
+    let stream = socket.connect(peer).await.map_err(map_io_error)?;
+    // BlueR may complete the async connect before the LE channel is ready for
+    // I/O. The kernel exposes the send MTU once it is ready.
+    wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
+    Ok(SocketOpen::from_bluez(stream))
+}
+
+async fn open_bluez_bounded(
+    request: OpenRequest,
+    cancellation: &OpenCancellation,
+    open_timeout: Duration,
+) -> Result<SocketOpen, DriverError> {
     match request {
-        OpenRequest::Initiator {
-            adapter_name,
-            local,
-            peer,
-        } => {
-            verify_adapter(&client, &adapter_name, local).await?;
-            let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
-            socket.bind(local).map_err(map_io_error)?;
-            let stream = socket.connect(peer).await.map_err(map_io_error)?;
-            // BlueR may complete the async connect before the LE channel is
-            // ready for I/O. The kernel exposes the send MTU once it is ready.
-            wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
-            Ok(SocketOpen::from_bluez(stream))
-        }
         OpenRequest::Listener {
             adapter_name,
             local,
             expected_peer_address,
             expected_peer_address_type,
         } => {
-            verify_adapter(&client, &adapter_name, local).await?;
-            let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
-            socket.bind(local).map_err(map_io_error)?;
-            let listener = socket.listen(1).map_err(map_io_error)?;
-            // Peripheral advertisements are connectable. Ring 1 provisions the
-            // address and PSM out of band, so no discovery payload is emitted.
-            let mut advertisement = start_fixed_advertisement(client, &adapter_name).await?;
-            let accepted =
-                listener
-                    .accept()
-                    .await
-                    .map_err(map_io_error)
-                    .and_then(|(stream, peer)| {
-                        if peer.addr == expected_peer_address
-                            && peer.addr_type == expected_peer_address_type
-                        {
-                            Ok(stream)
-                        } else {
-                            Err(DriverError::new(
-                                DriverErrorKind::PeerRejected,
-                                "listener rejected a non-provisioned Bluetooth peer",
-                            ))
-                        }
-                    });
-            advertisement.release().await?;
-            let stream = accepted?;
-            wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
-            Ok(SocketOpen::from_bluez(stream))
+            open_bluez_listener_bounded(
+                adapter_name,
+                local,
+                expected_peer_address,
+                expected_peer_address_type,
+                cancellation,
+                open_timeout,
+            )
+            .await
+        }
+        OpenRequest::Initiator {
+            adapter_name,
+            local,
+            peer,
+        } => {
+            finish_platform_open(
+                open_bluez_initiator(adapter_name, local, peer),
+                cancellation,
+                open_timeout,
+            )
+            .await
         }
     }
+}
+
+async fn prepare_fixed_listener_socket(
+    adapter_name: &str,
+    local: SocketAddr,
+) -> Result<(BluezClient, StreamListener), DriverError> {
+    let client = BluezClient::open().await.map_err(map_bluez_control_error)?;
+    verify_adapter(&client, adapter_name, local).await?;
+    let socket = Socket::<Stream>::new_stream().map_err(map_io_error)?;
+    socket.bind(local).map_err(map_io_error)?;
+    let listener = socket.listen(1).map_err(map_io_error)?;
+    Ok((client, listener))
+}
+
+async fn register_fixed_advertisement(
+    client: BluezClient,
+    adapter_name: &str,
+) -> Result<Box<dyn OwnedAdvertisement>, DriverError> {
+    // Peripheral advertisements are connectable. Ring 1 provisions the
+    // address and PSM out of band, so no discovery payload is emitted.
+    start_fixed_advertisement(client, adapter_name).await
+}
+
+async fn accept_fixed_stream(
+    listener: StreamListener,
+    expected_peer_address: Address,
+    expected_peer_address_type: AddressType,
+) -> Result<Stream, DriverError> {
+    let (stream, peer) = listener.accept().await.map_err(map_io_error)?;
+    if peer.addr != expected_peer_address || peer.addr_type != expected_peer_address_type {
+        return Err(DriverError::new(
+            DriverErrorKind::PeerRejected,
+            "listener rejected a non-provisioned Bluetooth peer",
+        ));
+    }
+    Ok(stream)
+}
+
+async fn open_bluez_listener_bounded(
+    adapter_name: String,
+    local: SocketAddr,
+    expected_peer_address: Address,
+    expected_peer_address_type: AddressType,
+    cancellation: &OpenCancellation,
+    open_timeout: Duration,
+) -> Result<SocketOpen, DriverError> {
+    let deadline = Instant::now() + open_timeout;
+    let (client, listener) = finish_platform_open(
+        prepare_fixed_listener_socket(&adapter_name, local),
+        cancellation,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .await?;
+    let mut advertisement = finish_fixed_advertisement_registration(
+        register_fixed_advertisement(client, &adapter_name),
+        cancellation,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .await?;
+    let stream = finish_fixed_listener_open(
+        accept_fixed_stream(listener, expected_peer_address, expected_peer_address_type),
+        advertisement.as_mut(),
+        cancellation,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .await?;
+    finish_platform_open(
+        async move {
+            wait_for_l2cap_readiness(|| stream.as_ref().send_mtu()).await?;
+            Ok(SocketOpen::from_bluez(stream))
+        },
+        cancellation,
+        deadline.saturating_duration_since(Instant::now()),
+    )
+    .await
 }
 
 async fn wait_for_l2cap_readiness(
@@ -538,6 +718,11 @@ async fn verify_adapter(
 }
 
 fn map_bluez_control_error(error: BluezError) -> DriverError {
+    if error == BluezError::CleanupUnconfirmed {
+        return DriverError::platform_cleanup_unconfirmed(
+            "BlueZ control operation cleanup was not confirmed",
+        );
+    }
     let kind = match error {
         BluezError::Unavailable
         | BluezError::Absent
@@ -545,6 +730,7 @@ fn map_bluez_control_error(error: BluezError) -> DriverError {
         | BluezError::Unsupported
         | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
         BluezError::Rejected | BluezError::InvalidData => DriverErrorKind::Transport,
+        BluezError::CleanupUnconfirmed => unreachable!("handled above"),
     };
     DriverError::new(kind, "BlueZ operation failed")
 }
@@ -872,6 +1058,30 @@ mod tests {
         }
     }
 
+    struct BoundedHookFactory {
+        used: Arc<AtomicBool>,
+    }
+
+    impl SocketFactory for BoundedHookFactory {
+        fn open(&self, _request: OpenRequest) -> OpenFuture<'_> {
+            panic!("the generic open path must not run")
+        }
+
+        fn open_bounded<'a>(
+            &'a self,
+            _request: OpenRequest,
+            _cancellation: &'a OpenCancellation,
+            _open_timeout: Duration,
+        ) -> OpenFuture<'a> {
+            let used = self.used.clone();
+            Box::pin(async move {
+                used.store(true, Ordering::Release);
+                let (stream, _peer) = tokio::io::duplex(4096);
+                SocketOpen::with_observed_mtu(Box::new(stream), 128, 96)
+            })
+        }
+    }
+
     #[tokio::test]
     async fn injected_factory_builds_a_bounded_contact_without_bluez() {
         let (stream, _peer) = tokio::io::duplex(4096);
@@ -898,6 +1108,19 @@ mod tests {
             factory.request.lock().unwrap().as_ref(),
             Some(&config.open_request())
         );
+    }
+
+    #[tokio::test]
+    async fn contact_open_uses_the_factory_bounded_hook() {
+        let used = Arc::new(AtomicBool::new(false));
+        let factory = BoundedHookFactory { used: used.clone() };
+        let config = config(FixedRole::Initiator).validate().unwrap();
+
+        open_contact_with_factory(&config, &factory, &OpenCancellation::new())
+            .await
+            .unwrap();
+
+        assert!(used.load(Ordering::Acquire));
     }
 
     #[tokio::test]
@@ -1028,6 +1251,10 @@ mod tests {
             map_bluez_control_error(crate::bluez::BluezError::InvalidData).kind(),
             DriverErrorKind::Transport
         );
+        assert!(
+            map_bluez_control_error(crate::bluez::BluezError::CleanupUnconfirmed)
+                .cleanup_unconfirmed()
+        );
     }
 
     #[test]
@@ -1088,6 +1315,25 @@ mod tests {
         dropped: Arc<AtomicBool>,
     }
 
+    struct GatedAdvertisement {
+        release_started: Arc<Notify>,
+        release_allowed: Arc<Notify>,
+    }
+
+    impl OwnedAdvertisement for GatedAdvertisement {
+        fn release(&mut self) -> crate::platform::discovery::PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.release_started.notify_one();
+                self.release_allowed.notified().await;
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> crate::platform::discovery::TerminationFuture<'static> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     struct DropWitness(Arc<AtomicBool>);
 
     impl Drop for DropWitness {
@@ -1129,10 +1375,143 @@ mod tests {
         started.notified().await;
         cancellation.cancel();
 
-        let error = task.await.unwrap().unwrap_err();
+        let error = match task.await.unwrap() {
+            Err(error) => error,
+            Ok(_) => panic!("registration must not survive cancellation"),
+        };
 
         assert_eq!(error.kind(), DriverErrorKind::Cancelled);
         assert!(dropped.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn fixed_listener_cancellation_waits_for_advertisement_release() {
+        let release_started = Arc::new(Notify::new());
+        let release_allowed = Arc::new(Notify::new());
+        let cancellation = OpenCancellation::new();
+        let task_cancellation = cancellation.clone();
+        let task = tokio::spawn({
+            let release_started = release_started.clone();
+            let release_allowed = release_allowed.clone();
+            async move {
+                let mut advertisement = GatedAdvertisement {
+                    release_started,
+                    release_allowed,
+                };
+                finish_fixed_listener_open(
+                    std::future::pending::<Result<(), DriverError>>(),
+                    &mut advertisement,
+                    &task_cancellation,
+                    Duration::from_secs(30),
+                )
+                .await
+            }
+        });
+
+        cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(1), release_started.notified())
+            .await
+            .expect("advertisement release must start before cancellation returns");
+        assert!(!task.is_finished());
+        release_allowed.notify_one();
+
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            DriverErrorKind::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_listener_cancellation_retains_inflight_registration() {
+        let registration_started = Arc::new(Notify::new());
+        let registration_allowed = Arc::new(Notify::new());
+        let release_started = Arc::new(Notify::new());
+        let release_allowed = Arc::new(Notify::new());
+        let cancellation = OpenCancellation::new();
+        let task_cancellation = cancellation.clone();
+        let task = tokio::spawn({
+            let registration_started = registration_started.clone();
+            let registration_allowed = registration_allowed.clone();
+            let release_started = release_started.clone();
+            let release_allowed = release_allowed.clone();
+            async move {
+                finish_fixed_advertisement_registration(
+                    async move {
+                        registration_started.notify_one();
+                        registration_allowed.notified().await;
+                        Ok(Box::new(GatedAdvertisement {
+                            release_started,
+                            release_allowed,
+                        }) as Box<dyn OwnedAdvertisement>)
+                    },
+                    &task_cancellation,
+                    Duration::from_secs(30),
+                )
+                .await
+            }
+        });
+
+        registration_started.notified().await;
+        cancellation.cancel();
+        assert!(!task.is_finished());
+        registration_allowed.notify_one();
+        release_started.notified().await;
+        assert!(!task.is_finished());
+        release_allowed.notify_one();
+
+        let error = match task.await.unwrap() {
+            Err(error) => error,
+            Ok(_) => panic!("unresolved registration must fail"),
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Cancelled);
+        assert!(!error.cleanup_unconfirmed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unresolved_fixed_registration_is_terminal_cleanup_uncertainty() {
+        let task = tokio::spawn(async {
+            finish_fixed_advertisement_registration(
+                std::future::pending::<Result<Box<dyn OwnedAdvertisement>, DriverError>>(),
+                &OpenCancellation::new(),
+                Duration::from_secs(1),
+            )
+            .await
+        });
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::advance(FIXED_ADVERTISEMENT_CLEANUP_TIMEOUT).await;
+
+        let error = match task.await.unwrap() {
+            Err(error) => error,
+            Ok(_) => panic!("unresolved registration must fail"),
+        };
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
+        assert!(error.cleanup_unconfirmed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unresolved_fixed_release_is_terminal_cleanup_uncertainty() {
+        let mut advertisement = GatedAdvertisement {
+            release_started: Arc::new(Notify::new()),
+            release_allowed: Arc::new(Notify::new()),
+        };
+        let cancellation = OpenCancellation::new();
+        cancellation.cancel();
+        let task = tokio::spawn(async move {
+            finish_fixed_listener_open(
+                std::future::pending::<Result<(), DriverError>>(),
+                &mut advertisement,
+                &cancellation,
+                Duration::from_secs(30),
+            )
+            .await
+        });
+
+        tokio::time::advance(FIXED_ADVERTISEMENT_CLEANUP_TIMEOUT).await;
+
+        let error = task.await.unwrap().unwrap_err();
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
+        assert!(error.cleanup_unconfirmed());
     }
 
     #[tokio::test]

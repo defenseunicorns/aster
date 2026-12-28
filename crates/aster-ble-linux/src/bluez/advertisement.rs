@@ -2,7 +2,7 @@ use super::{BluezClient, BluezError, adapter_path};
 use crate::{ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID};
 use dbus::{
     arg::{PropMap, Variant},
-    channel::{MatchingReceiver, Token},
+    channel::{MatchingReceiver, Sender, Token},
     message::MatchRule,
     nonblock::SyncConnection,
     strings::Path,
@@ -151,7 +151,10 @@ impl AdvertisementObject {
                 }
                 interface.method("Release", (), (), |context, object, ()| {
                     let sender = context.message().sender();
-                    if !release_sender_is_authorized(sender.as_deref(), &object.expected_owner) {
+                    if !advertisement_method_sender_is_authorized(
+                        sender.as_deref(),
+                        &object.expected_owner,
+                    ) {
                         return Err((
                             "org.freedesktop.DBus.Error.AccessDenied",
                             "Release caller is not the recorded BlueZ owner",
@@ -168,7 +171,7 @@ impl AdvertisementObject {
     }
 }
 
-fn release_sender_is_authorized(sender: Option<&str>, expected_owner: &str) -> bool {
+fn advertisement_method_sender_is_authorized(sender: Option<&str>, expected_owner: &str) -> bool {
     sender == Some(expected_owner)
 }
 
@@ -187,9 +190,10 @@ impl AdvertisementExport {
         properties: AdvertisementProperties,
     ) -> (Arc<Self>, watch::Receiver<Option<AdvertisementTermination>>) {
         let (termination, receiver) = watch::channel(None);
+        let expected_owner = client.owner().to_string();
         let object = AdvertisementObject {
             properties,
-            expected_owner: client.owner().to_string(),
+            expected_owner: expected_owner.clone(),
             termination,
         };
         let mut crossroads = Crossroads::new();
@@ -202,11 +206,12 @@ impl AdvertisementExport {
         let receiver_token = connection.start_receive(
             MatchRule::new_method_call().with_path(path.clone()),
             Box::new(move |message, connection| {
-                let mut crossroads = route_crossroads
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let _ = crossroads.handle_message(message, connection);
-                true
+                dispatch_advertisement_method(
+                    message,
+                    connection,
+                    &expected_owner,
+                    &route_crossroads,
+                )
             }),
         );
         (
@@ -241,34 +246,24 @@ impl AdvertisementExport {
     }
 }
 
-struct RegistrationState {
-    exported: bool,
-    unregister_started: bool,
-}
-
-impl RegistrationState {
-    const fn new() -> Self {
-        Self {
-            exported: true,
-            unregister_started: false,
-        }
+fn dispatch_advertisement_method<S: Sender>(
+    message: dbus::Message,
+    connection: &S,
+    expected_owner: &str,
+    crossroads: &Mutex<Crossroads>,
+) -> bool {
+    if !advertisement_method_sender_is_authorized(message.sender().as_deref(), expected_owner) {
+        let error_name = dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.AccessDenied")
+            .expect("static D-Bus error name");
+        let error_message = c"advertisement caller is not the recorded BlueZ owner";
+        let _ = connection.send(message.error(&error_name, error_message));
+        return true;
     }
-
-    fn begin_unregister(&mut self) -> bool {
-        if self.unregister_started || !self.exported {
-            return false;
-        }
-        self.unregister_started = true;
-        true
-    }
-
-    fn confirm_removed(&mut self) {
-        self.exported = false;
-    }
-
-    const fn is_exported(&self) -> bool {
-        self.exported
-    }
+    let mut crossroads = crossroads
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _ = crossroads.handle_message(message, connection);
+    true
 }
 
 pub(crate) struct BluezAdvertisement {
@@ -277,7 +272,6 @@ pub(crate) struct BluezAdvertisement {
     path: Path<'static>,
     export: Arc<AdvertisementExport>,
     release: watch::Receiver<Option<AdvertisementTermination>>,
-    state: RegistrationState,
 }
 
 impl BluezAdvertisement {
@@ -299,7 +293,7 @@ impl BluezAdvertisement {
             AdvertisementProperties::from(spec),
         );
         let registered: Result<(), BluezError> = client
-            .call_method(
+            .call_owned_method(
                 manager.clone(),
                 ADVERTISING_MANAGER_INTERFACE,
                 "RegisterAdvertisement",
@@ -316,30 +310,20 @@ impl BluezAdvertisement {
             path,
             export,
             release,
-            state: RegistrationState::new(),
         })
     }
 
     pub(crate) async fn unregister(&mut self) -> Result<(), BluezError> {
-        if !self.state.begin_unregister() {
-            return if self.state.is_exported() {
-                Err(BluezError::Unavailable)
-            } else {
-                Ok(())
-            };
-        }
-        let removed: () = self
-            .client
-            .call_method(
+        unregister_with(
+            self.client.call_owned_method(
                 self.manager.clone(),
                 ADVERTISING_MANAGER_INTERFACE,
                 "UnregisterAdvertisement",
                 (self.path.clone(),),
-            )
-            .await?;
-        self.state.confirm_removed();
-        self.export.remove();
-        Ok(removed)
+            ),
+            || self.export.remove(),
+        )
+        .await
     }
 
     pub(crate) fn termination(&self) -> AdvertisementTerminationFuture {
@@ -352,6 +336,15 @@ impl BluezAdvertisement {
             termination
         })
     }
+}
+
+async fn unregister_with(
+    request: impl Future<Output = Result<(), BluezError>>,
+    remove_export: impl FnOnce(),
+) -> Result<(), BluezError> {
+    request.await?;
+    remove_export();
+    Ok(())
 }
 
 async fn wait_for_advertisement_termination(
@@ -383,6 +376,9 @@ async fn wait_for_advertisement_termination(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbus::{Message, message::MessageType, strings::BusName};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::oneshot;
 
     #[test]
     fn fixed_advertisement_has_no_payload_or_timing() {
@@ -421,23 +417,79 @@ mod tests {
         assert_eq!(properties.timeout_seconds, Some(30));
     }
 
-    #[test]
-    fn release_accepts_only_the_recorded_bluez_owner() {
-        assert!(release_sender_is_authorized(Some(":1.42"), ":1.42"));
-        assert!(!release_sender_is_authorized(Some(":1.7"), ":1.42"));
-        assert!(!release_sender_is_authorized(None, ":1.42"));
+    fn release_message(sender: &str, serial: u32) -> Message {
+        let mut message = Message::new_method_call(
+            "org.bluez",
+            "/org/bluez/bluer/advertising/test",
+            ADVERTISEMENT_INTERFACE,
+            "Release",
+        )
+        .expect("test method call");
+        message.set_sender(Some(BusName::new(sender).expect("test sender")));
+        message.set_serial(serial);
+        message
     }
 
     #[test]
-    fn unregister_state_sends_once_and_removes_only_after_reply() {
-        let mut state = RegistrationState::new();
+    fn advertisement_dispatch_accepts_only_the_recorded_bluez_owner() {
+        let (termination, receiver) = watch::channel(None);
+        let mut crossroads = Crossroads::new();
+        let interface = AdvertisementObject::register_interface(&mut crossroads, false);
+        crossroads.insert(
+            "/org/bluez/bluer/advertising/test",
+            &[interface],
+            AdvertisementObject {
+                properties: AdvertisementSpec::Fixed.into(),
+                expected_owner: ":1.42".to_owned(),
+                termination,
+            },
+        );
+        let crossroads = Mutex::new(crossroads);
+        let replies = Mutex::new(Vec::new());
 
-        assert!(state.begin_unregister());
-        assert!(!state.begin_unregister());
-        assert!(state.is_exported());
+        dispatch_advertisement_method(release_message(":1.7", 1), &replies, ":1.42", &crossroads);
 
-        state.confirm_removed();
-        assert!(!state.is_exported());
+        assert_eq!(*receiver.borrow(), None);
+        let rejected = replies.lock().expect("reply lock").remove(0);
+        assert_eq!(rejected.msg_type(), MessageType::Error);
+
+        dispatch_advertisement_method(release_message(":1.42", 2), &replies, ":1.42", &crossroads);
+
+        assert_eq!(*receiver.borrow(), Some(AdvertisementTermination::Released));
+        let accepted = replies.lock().expect("reply lock").remove(0);
+        assert_eq!(accepted.msg_type(), MessageType::MethodReturn);
+    }
+
+    #[tokio::test]
+    async fn unregister_removes_export_only_after_acknowledgement() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let removals = Arc::new(AtomicUsize::new(0));
+        let (acknowledge, acknowledged) = oneshot::channel();
+        let task_requests = requests.clone();
+        let task_removals = removals.clone();
+        let task = tokio::spawn(async move {
+            unregister_with(
+                async move {
+                    task_requests.fetch_add(1, Ordering::SeqCst);
+                    acknowledged.await.expect("acknowledgement");
+                    Ok(())
+                },
+                || {
+                    task_removals.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .await
+        });
+
+        tokio::task::yield_now().await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(removals.load(Ordering::SeqCst), 0);
+
+        acknowledge.send(()).expect("send acknowledgement");
+        task.await.expect("unregister task").expect("unregister");
+
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(removals.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

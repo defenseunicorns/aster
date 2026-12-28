@@ -116,9 +116,9 @@ impl PeerAclProbe for BluezPeerAclProbe {
                 return Ok(None);
             }
             client
-                .device_snapshot(link.adapter_name(), link.peer_address())
+                .device_connected(link.adapter_name(), link.peer_address())
                 .await
-                .map(|snapshot| Some(snapshot.connected))
+                .map(Some)
                 .map_err(classify_bluez_error)
         })
     }
@@ -128,6 +128,7 @@ fn classify_bluez_error(error: BluezError) -> PeerAclProbeError {
     match error {
         BluezError::Absent => PeerAclProbeError::Absent,
         BluezError::Unavailable
+        | BluezError::CleanupUnconfirmed
         | BluezError::Unauthorized
         | BluezError::Rejected
         | BluezError::Unsupported

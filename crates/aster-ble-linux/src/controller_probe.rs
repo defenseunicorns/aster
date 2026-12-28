@@ -273,7 +273,9 @@ fn map_probe_bluez_error(error: BluezError) -> ControllerProbeError {
     match error {
         BluezError::Absent => ControllerProbeError::Removed,
         BluezError::Unauthorized => ControllerProbeError::PermissionDenied,
-        BluezError::Unavailable => ControllerProbeError::BluezUnavailable,
+        BluezError::Unavailable | BluezError::CleanupUnconfirmed => {
+            ControllerProbeError::BluezUnavailable
+        }
         BluezError::Unsupported => ControllerProbeError::UnsupportedProtocol,
         BluezError::CapacityExceeded => ControllerProbeError::ResourceExhausted,
         BluezError::Rejected | BluezError::InvalidData => {

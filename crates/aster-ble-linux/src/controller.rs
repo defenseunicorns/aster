@@ -1,5 +1,5 @@
 use crate::{
-    DriverError, FixedRole, OpenRequest, ValidatedLinkConfig,
+    DriverError, DriverErrorKind, FixedRole, OpenRequest, ValidatedLinkConfig,
     bluez::{BluezClient, BluezError, BluezSignal, SignalScope},
     policy::{CappedBackoff, LifecycleCancellation, RetryJitter},
 };
@@ -279,13 +279,13 @@ impl BluezFailure {
 pub(crate) enum SessionSignal {
     AdapterAdded(String),
     AdapterRemoved(String),
+    Overflow,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AdapterSignal {
     PropertiesChanged,
-    #[allow(dead_code)]
-    Unrelated,
+    Overflow,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -458,6 +458,14 @@ impl BluezAvailabilityMonitor {
             .await
             {
                 SessionOutcome::Cancelled => return Ok(()),
+                SessionOutcome::Overflow => {
+                    publish(
+                        &updates,
+                        &self.output,
+                        BtleAvailability::Unavailable(AvailabilityReason::ResourceExhausted),
+                    );
+                    return Err(signal_overflow_error());
+                }
                 SessionOutcome::Lost(failure) => {
                     if self
                         .retry_session(
@@ -531,6 +539,14 @@ impl ConfiguredController {
 enum SessionOutcome {
     Cancelled,
     Lost(BluezFailure),
+    Overflow,
+}
+
+pub(crate) fn signal_overflow_error() -> DriverError {
+    DriverError::new(
+        DriverErrorKind::Transport,
+        "BlueZ signal capacity was exceeded",
+    )
 }
 
 async fn monitor_session(
@@ -561,6 +577,7 @@ async fn monitor_session(
                 SessionEventOutcome::Ended => {
                     return SessionOutcome::Lost(BluezFailure::BluezUnavailable);
                 }
+                SessionEventOutcome::Overflow => return SessionOutcome::Overflow,
                 SessionEventOutcome::Cancelled => return SessionOutcome::Cancelled,
             };
             if !present {
@@ -614,6 +631,7 @@ async fn monitor_session(
             };
             match event {
                 Some(ControllerEvent::Session(session_event)) => match session_event {
+                    Some(SessionSignal::Overflow) => return SessionOutcome::Overflow,
                     Some(SessionSignal::AdapterRemoved(name)) if name == configured.name => {
                         publish(
                             updates,
@@ -649,7 +667,7 @@ async fn monitor_session(
                             WaitResult::Cancelled => return SessionOutcome::Cancelled,
                         }
                     }
-                    Some(AdapterSignal::Unrelated) => {}
+                    Some(AdapterSignal::Overflow) => return SessionOutcome::Overflow,
                     None => return SessionOutcome::Lost(BluezFailure::BluezUnavailable),
                 },
                 None => return SessionOutcome::Lost(BluezFailure::BluezUnavailable),
@@ -667,6 +685,7 @@ enum SessionEventOutcome {
     Added,
     Removed,
     Ended,
+    Overflow,
     Cancelled,
 }
 
@@ -685,6 +704,7 @@ async fn next_configured_session_event(
                 Some(SessionSignal::AdapterRemoved(name)) if name == configured_name => {
                     return SessionEventOutcome::Removed;
                 }
+                Some(SessionSignal::Overflow) => return SessionEventOutcome::Overflow,
                 Some(_) => {}
                 None => return SessionEventOutcome::Ended,
             }
@@ -757,10 +777,7 @@ impl BluezSession for ProductionSession {
                 .map_err(session_failure)?;
             Ok(events
                 .take_while(|event| {
-                    futures::future::ready(!matches!(
-                        event,
-                        BluezSignal::OwnerLost | BluezSignal::Overflow
-                    ))
+                    futures::future::ready(!matches!(event, BluezSignal::OwnerLost))
                 })
                 .filter_map(|event| async move {
                     match event {
@@ -768,12 +785,12 @@ impl BluezSession for ProductionSession {
                         BluezSignal::AdapterRemoved(name) => {
                             Some(SessionSignal::AdapterRemoved(name))
                         }
+                        BluezSignal::Overflow => Some(SessionSignal::Overflow),
                         BluezSignal::AdapterChanged(_)
                         | BluezSignal::DeviceAdded { .. }
                         | BluezSignal::DeviceRemoved { .. }
                         | BluezSignal::DeviceChanged { .. }
-                        | BluezSignal::OwnerLost
-                        | BluezSignal::Overflow => None,
+                        | BluezSignal::OwnerLost => None,
                     }
                 })
                 .boxed())
@@ -811,21 +828,19 @@ impl BluezAdapter for ProductionAdapter {
                 .take_while(|event| {
                     futures::future::ready(!matches!(
                         event,
-                        BluezSignal::OwnerLost
-                            | BluezSignal::Overflow
-                            | BluezSignal::AdapterRemoved(_)
+                        BluezSignal::OwnerLost | BluezSignal::AdapterRemoved(_)
                     ))
                 })
                 .filter_map(|event| async move {
                     match event {
                         BluezSignal::AdapterChanged(_) => Some(AdapterSignal::PropertiesChanged),
+                        BluezSignal::Overflow => Some(AdapterSignal::Overflow),
                         BluezSignal::AdapterAdded(_)
                         | BluezSignal::AdapterRemoved(_)
                         | BluezSignal::DeviceAdded { .. }
                         | BluezSignal::DeviceRemoved { .. }
                         | BluezSignal::DeviceChanged { .. }
-                        | BluezSignal::OwnerLost
-                        | BluezSignal::Overflow => None,
+                        | BluezSignal::OwnerLost => None,
                     }
                 })
                 .boxed())
@@ -852,6 +867,7 @@ fn session_failure(error: BluezError) -> BluezFailure {
     match error {
         BluezError::Unauthorized => BluezFailure::ControllerUnauthorized,
         BluezError::Unavailable
+        | BluezError::CleanupUnconfirmed
         | BluezError::Absent
         | BluezError::Rejected
         | BluezError::Unsupported
@@ -865,6 +881,7 @@ fn adapter_failure(error: BluezError) -> BluezFailure {
         BluezError::Unauthorized => BluezFailure::ControllerUnauthorized,
         BluezError::Absent => BluezFailure::ControllerAbsent,
         BluezError::Unavailable
+        | BluezError::CleanupUnconfirmed
         | BluezError::Rejected
         | BluezError::Unsupported
         | BluezError::CapacityExceeded
@@ -1336,6 +1353,62 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn monitor_terminates_on_session_signal_overflow() {
+        let (session_tx, session_rx) = mpsc::unbounded_channel();
+        let (_adapter_tx, adapter_rx) = mpsc::unbounded_channel();
+        let bluez = ScriptedBluez::new(
+            [Ok(())],
+            [session_rx],
+            [Ok(vec!["hci7".to_owned()])],
+            [adapter_rx],
+            [Ok(expected_snapshot(true))],
+        );
+        let (mut updates, _cancellation, task) = spawn_monitor(bluez.clone());
+        bluez.wait_for_calls(6).await;
+        assert_eq!(next_update(&mut updates).await, BtleAvailability::Available);
+
+        session_tx.send(SessionSignal::Overflow).unwrap();
+
+        assert_eq!(
+            next_update(&mut updates).await,
+            BtleAvailability::Unavailable(AvailabilityReason::ResourceExhausted)
+        );
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            crate::DriverErrorKind::Transport
+        );
+        assert_eq!(bluez.calls().len(), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn monitor_terminates_on_adapter_signal_overflow() {
+        let (_session_tx, session_rx) = mpsc::unbounded_channel();
+        let (adapter_tx, adapter_rx) = mpsc::unbounded_channel();
+        let bluez = ScriptedBluez::new(
+            [Ok(())],
+            [session_rx],
+            [Ok(vec!["hci7".to_owned()])],
+            [adapter_rx],
+            [Ok(expected_snapshot(true))],
+        );
+        let (mut updates, _cancellation, task) = spawn_monitor(bluez.clone());
+        bluez.wait_for_calls(6).await;
+        assert_eq!(next_update(&mut updates).await, BtleAvailability::Available);
+
+        adapter_tx.send(AdapterSignal::Overflow).unwrap();
+
+        assert_eq!(
+            next_update(&mut updates).await,
+            BtleAvailability::Unavailable(AvailabilityReason::ResourceExhausted)
+        );
+        assert_eq!(
+            task.await.unwrap().unwrap_err().kind(),
+            crate::DriverErrorKind::Transport
+        );
+        assert_eq!(bluez.calls().len(), 6);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn monitor_resnapshots_all_properties_after_relevant_change() {
         let (_session_tx, session_rx) = mpsc::unbounded_channel();
         let (adapter_tx, adapter_rx) = mpsc::unbounded_channel();
@@ -1378,7 +1451,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn monitor_ignores_unrelated_events() {
         let (session_tx, session_rx) = mpsc::unbounded_channel();
-        let (adapter_tx, adapter_rx) = mpsc::unbounded_channel();
+        let (_adapter_tx, adapter_rx) = mpsc::unbounded_channel();
         let bluez = ScriptedBluez::new(
             [Ok(())],
             [session_rx],
@@ -1396,7 +1469,6 @@ mod tests {
         session_tx
             .send(SessionSignal::AdapterRemoved("hci1".to_owned()))
             .unwrap();
-        adapter_tx.send(AdapterSignal::Unrelated).unwrap();
         tokio::task::yield_now().await;
 
         assert_eq!(bluez.calls().len(), 6);

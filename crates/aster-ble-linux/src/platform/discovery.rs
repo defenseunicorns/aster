@@ -10,10 +10,13 @@ use bluer::Address;
 #[cfg(test)]
 use bluer::AddressType;
 use std::{collections::VecDeque, fmt, future::Future, pin::Pin, time::Duration};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::timeout,
+};
 
 pub(crate) const DISCOVERY_OBSERVATION_QUEUE_CAPACITY: usize = 64;
-const BACKEND_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+const SCAN_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) type PlatformFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, DriverError>> + Send + 'a>>;
@@ -169,6 +172,11 @@ impl AdvertisementBackend for BluezAdvertisementBackend {
 }
 
 fn map_advertisement_error(error: BluezError) -> DriverError {
+    if error == BluezError::CleanupUnconfirmed {
+        return DriverError::platform_cleanup_unconfirmed(
+            "BlueZ advertisement operation cleanup was not confirmed",
+        );
+    }
     let kind = match error {
         BluezError::Unavailable
         | BluezError::Absent
@@ -177,6 +185,7 @@ fn map_advertisement_error(error: BluezError) -> DriverError {
         | BluezError::Unsupported
         | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
         BluezError::InvalidData => DriverErrorKind::Transport,
+        BluezError::CleanupUnconfirmed => unreachable!("handled above"),
     };
     DriverError::new(kind, "BlueZ advertisement operation failed")
 }
@@ -325,18 +334,27 @@ fn owner_lost() -> DriverError {
 
 enum ScanBackendEvent {
     Observation(DiscoveryObservation),
-    CapacityExceeded,
     NeedsDrain,
     Terminated,
 }
 
 type ScanEventFuture<'a> = Pin<Box<dyn Future<Output = ScanBackendEvent> + Send + 'a>>;
+type ScanInitializationFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), ScanInitializationError>> + Send + 'a>>;
+
+enum ScanInitializationError {
+    CapacityExceeded,
+    Failed(DriverError),
+}
 
 trait ScanBackend: Send + 'static {
+    fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn stop(&mut self) -> PlatformFuture<'_, ()>;
     fn terminated(&self) -> TerminationFuture<'static>;
     fn next_event(&mut self) -> ScanEventFuture<'_>;
-    fn force_owner_loss(&self) {}
 }
 
 enum ScanCommand {
@@ -399,13 +417,21 @@ where
     let (commands, receiver) = mpsc::channel(1);
     let (observations, observation_receiver) = mpsc::channel(DISCOVERY_OBSERVATION_QUEUE_CAPACITY);
     let (termination, termination_receiver) = watch::channel(None);
-    tokio::spawn(run_scan_owner(backend, receiver, observations, termination));
-    StartedScan::new(
+    let (readiness, readiness_receiver) = oneshot::channel();
+    tokio::spawn(run_scan_owner(
+        backend,
+        receiver,
+        observations,
+        termination,
+        readiness,
+    ));
+    StartedScan::awaiting_readiness(
         Box::new(ScanOwner {
             commands,
             termination: termination_receiver,
         }),
         observation_receiver,
+        readiness_receiver,
     )
 }
 
@@ -414,10 +440,108 @@ async fn run_scan_owner<B>(
     mut commands: mpsc::Receiver<ScanCommand>,
     observations: mpsc::Sender<DiscoveryObservation>,
     termination: watch::Sender<Option<ScanTermination>>,
+    readiness: oneshot::Sender<Result<(), DriverError>>,
 ) where
     B: ScanBackend,
 {
+    let mut readiness = Some(readiness);
     let mut terminated = backend.terminated();
+    enum Initialization {
+        Ready(Result<(), ScanInitializationError>),
+        Command(Option<ScanCommand>),
+        Terminated,
+    }
+    let initialization = {
+        let mut initialize = backend.initialize();
+        tokio::select! {
+            result = initialize.as_mut() => Initialization::Ready(result),
+            command = commands.recv() => Initialization::Command(command),
+            () = terminated.as_mut() => Initialization::Terminated,
+        }
+    };
+    match initialization {
+        Initialization::Ready(Ok(())) => {
+            send_scan_readiness(&mut readiness, Ok(()));
+        }
+        Initialization::Ready(Err(error)) => {
+            let (error, confirmed_reason) = match error {
+                ScanInitializationError::CapacityExceeded => (
+                    DriverError::new(
+                        DriverErrorKind::Unavailable,
+                        "initial BlueZ device capacity was exceeded",
+                    ),
+                    ScanTermination::CapacityExceeded,
+                ),
+                ScanInitializationError::Failed(error) => (error, ScanTermination::Unexpected),
+            };
+            let cleanup_confirmed = drain_scan_backend(&mut backend, || {
+                send_scan_readiness(
+                    &mut readiness,
+                    Err(DriverError::platform_cleanup_unconfirmed(
+                        "initial BlueZ scan cleanup exceeded its deadline",
+                    )),
+                );
+                termination.send_replace(Some(ScanTermination::Unexpected));
+            })
+            .await;
+            let result = if cleanup_confirmed {
+                Err(error)
+            } else {
+                Err(DriverError::platform_cleanup_unconfirmed(
+                    "initial BlueZ scan cleanup was not confirmed",
+                ))
+            };
+            send_scan_readiness(&mut readiness, result);
+            termination.send_replace(Some(if cleanup_confirmed {
+                confirmed_reason
+            } else {
+                ScanTermination::Unexpected
+            }));
+            return;
+        }
+        Initialization::Command(command) => {
+            let cleanup_confirmed = drain_scan_backend(&mut backend, || {
+                send_scan_readiness(
+                    &mut readiness,
+                    Err(DriverError::platform_cleanup_unconfirmed(
+                        "cancelled BlueZ scan cleanup exceeded its deadline",
+                    )),
+                );
+                termination.send_replace(Some(ScanTermination::Unexpected));
+            })
+            .await;
+            if let Some(ScanCommand::Stop(reply)) = command {
+                let _ = reply.send(if cleanup_confirmed {
+                    Ok(())
+                } else {
+                    Err(scan_owner_lost())
+                });
+            }
+            send_scan_readiness(
+                &mut readiness,
+                Err(DriverError::new(
+                    DriverErrorKind::Cancelled,
+                    "BlueZ scan start was cancelled",
+                )),
+            );
+            termination.send_replace(Some(if cleanup_confirmed {
+                ScanTermination::Requested
+            } else {
+                ScanTermination::Unexpected
+            }));
+            return;
+        }
+        Initialization::Terminated => {
+            send_scan_readiness(
+                &mut readiness,
+                Err(DriverError::platform_cleanup_unconfirmed(
+                    "BlueZ scan ended during initial snapshot",
+                )),
+            );
+            termination.send_replace(Some(ScanTermination::Unexpected));
+            return;
+        }
+    }
     let reason = loop {
         enum OwnerEvent {
             Command(Option<ScanCommand>),
@@ -450,7 +574,11 @@ async fn run_scan_owner<B>(
                 }
             }
             OwnerEvent::Command(None) => {
-                break if drain_scan_backend(&mut backend).await {
+                break if drain_scan_backend(&mut backend, || {
+                    termination.send_replace(Some(ScanTermination::Unexpected));
+                })
+                .await
+                {
                     ScanTermination::Requested
                 } else {
                     ScanTermination::Unexpected
@@ -460,14 +588,22 @@ async fn run_scan_owner<B>(
                 match observations.try_send(observation) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(_)) => {
-                        break if drain_scan_backend(&mut backend).await {
+                        break if drain_scan_backend(&mut backend, || {
+                            termination.send_replace(Some(ScanTermination::Unexpected));
+                        })
+                        .await
+                        {
                             ScanTermination::CapacityExceeded
                         } else {
                             ScanTermination::Unexpected
                         };
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
-                        break if drain_scan_backend(&mut backend).await {
+                        break if drain_scan_backend(&mut backend, || {
+                            termination.send_replace(Some(ScanTermination::Unexpected));
+                        })
+                        .await
+                        {
                             ScanTermination::Requested
                         } else {
                             ScanTermination::Unexpected
@@ -475,15 +611,11 @@ async fn run_scan_owner<B>(
                     }
                 }
             }
-            OwnerEvent::Backend(ScanBackendEvent::CapacityExceeded) => {
-                break if drain_scan_backend(&mut backend).await {
-                    ScanTermination::CapacityExceeded
-                } else {
-                    ScanTermination::Unexpected
-                };
-            }
             OwnerEvent::Backend(ScanBackendEvent::NeedsDrain) => {
-                drain_scan_backend(&mut backend).await;
+                drain_scan_backend(&mut backend, || {
+                    termination.send_replace(Some(ScanTermination::Unexpected));
+                })
+                .await;
                 break ScanTermination::Unexpected;
             }
             OwnerEvent::Backend(ScanBackendEvent::Terminated) => {
@@ -495,22 +627,30 @@ async fn run_scan_owner<B>(
     termination.send_replace(Some(reason));
 }
 
-async fn drain_scan_backend(backend: &mut dyn ScanBackend) -> bool {
-    let result = {
-        let mut terminated = backend.terminated();
-        let mut stop = backend.stop();
-        tokio::time::timeout(BACKEND_DRAIN_DEADLINE, async {
-            tokio::select! {
-                result = stop.as_mut() => result.is_ok(),
-                () = terminated.as_mut() => false,
-            }
-        })
-        .await
+fn send_scan_readiness(
+    readiness: &mut Option<oneshot::Sender<Result<(), DriverError>>>,
+    result: Result<(), DriverError>,
+) {
+    if let Some(readiness) = readiness.take() {
+        let _ = readiness.send(result);
+    }
+}
+
+async fn drain_scan_backend(backend: &mut dyn ScanBackend, on_deadline: impl FnOnce()) -> bool {
+    let mut terminated = backend.terminated();
+    let mut stop = backend.stop();
+    let completion = async {
+        tokio::select! {
+            result = stop.as_mut() => result.is_ok(),
+            () = terminated.as_mut() => false,
+        }
     };
-    match result {
-        Ok(acknowledged) => acknowledged,
+    tokio::pin!(completion);
+    match timeout(SCAN_DRAIN_DEADLINE, &mut completion).await {
+        Ok(result) => result,
         Err(_) => {
-            backend.force_owner_loss();
+            on_deadline();
+            completion.await;
             false
         }
     }
@@ -525,8 +665,7 @@ fn scan_owner_lost() -> DriverError {
 
 struct BluezScanBackend {
     discovery: BluezDiscovery,
-    initial_devices: VecDeque<Address>,
-    initial_capacity_exceeded: bool,
+    initial_devices: Option<VecDeque<Address>>,
     forced_loss: watch::Receiver<bool>,
 }
 
@@ -536,15 +675,12 @@ impl BluezScanBackend {
         adapter: &str,
         forced_loss: watch::Receiver<bool>,
     ) -> Result<Self, DriverError> {
-        let mut discovery = BluezDiscovery::start(client, adapter, ASTER_ROSTER_SERVICE_UUID)
+        let discovery = BluezDiscovery::start(client, adapter, ASTER_ROSTER_SERVICE_UUID)
             .await
             .map_err(map_discovery_error)?;
-        let initial_devices = discovery.initial_devices().into();
-        let initial_capacity_exceeded = discovery.initial_capacity_exceeded();
         Ok(Self {
             discovery,
-            initial_devices,
-            initial_capacity_exceeded,
+            initial_devices: None,
             forced_loss,
         })
     }
@@ -557,10 +693,10 @@ impl BluezScanBackend {
     }
 
     async fn next_bluez_event(&mut self) -> ScanBackendEvent {
-        if std::mem::take(&mut self.initial_capacity_exceeded) {
-            return ScanBackendEvent::CapacityExceeded;
+        if self.initial_devices.is_none() {
+            return ScanBackendEvent::NeedsDrain;
         }
-        while let Some(address) = self.initial_devices.pop_front() {
+        while let Some(address) = self.initial_devices.as_mut().and_then(VecDeque::pop_front) {
             match self.snapshot(address).await {
                 Ok(Some(observation)) => return ScanBackendEvent::Observation(observation),
                 Ok(None) | Err(BluezError::Absent) => {}
@@ -587,6 +723,21 @@ impl BluezScanBackend {
 }
 
 impl ScanBackend for BluezScanBackend {
+    fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+        Box::pin(async move {
+            self.initial_devices = Some(match self.discovery.initial_devices().await {
+                Ok(devices) => devices.into(),
+                Err(BluezError::CapacityExceeded) => {
+                    return Err(ScanInitializationError::CapacityExceeded);
+                }
+                Err(error) => {
+                    return Err(ScanInitializationError::Failed(map_discovery_error(error)));
+                }
+            });
+            Ok(())
+        })
+    }
+
     fn stop(&mut self) -> PlatformFuture<'_, ()> {
         Box::pin(async { self.discovery.stop().await.map_err(map_discovery_error) })
     }
@@ -614,6 +765,11 @@ fn observation_from_snapshot(
 }
 
 fn map_discovery_error(error: BluezError) -> DriverError {
+    if error == BluezError::CleanupUnconfirmed {
+        return DriverError::platform_cleanup_unconfirmed(
+            "BlueZ discovery operation cleanup was not confirmed",
+        );
+    }
     let kind = match error {
         BluezError::Unavailable
         | BluezError::Absent
@@ -622,6 +778,7 @@ fn map_discovery_error(error: BluezError) -> DriverError {
         | BluezError::Unsupported
         | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
         BluezError::InvalidData => DriverErrorKind::Transport,
+        BluezError::CleanupUnconfirmed => unreachable!("handled above"),
     };
     DriverError::new(kind, "BlueZ discovery operation failed")
 }
@@ -690,23 +847,26 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
             {
                 return Err(controller_unavailable());
             }
-            let mut handle = BluezAdvertisement::register(
+            let handle = BluezAdvertisement::register(
                 client,
                 binding.adapter_name(),
                 AdvertisementSpec::Rostered(*advertisement.record()),
             )
             .await
             .map_err(map_advertisement_error)?;
+            let mut owner = Box::new(spawn_advertisement_owner(BluezAdvertisementBackend::new(
+                handle,
+                Some(self.owner_loss.subscribe()),
+            ))) as Box<dyn OwnedAdvertisement>;
             if let Err(error) = binding.ensure_current() {
-                handle.unregister().await.map_err(map_advertisement_error)?;
+                if owner.release().await.is_err() {
+                    return Err(DriverError::platform_cleanup_unconfirmed(
+                        "stale BlueZ advertisement cleanup was not confirmed",
+                    ));
+                }
                 return Err(error);
             }
-            Ok(
-                Box::new(spawn_advertisement_owner(BluezAdvertisementBackend::new(
-                    handle,
-                    Some(self.owner_loss.subscribe()),
-                ))) as Box<dyn OwnedAdvertisement>,
-            )
+            Ok(owner)
         })
     }
 
@@ -729,17 +889,24 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
             {
                 return Err(controller_unavailable());
             }
-            let mut backend = BluezScanBackend::start(
+            let backend = BluezScanBackend::start(
                 client,
                 binding.adapter_name(),
                 self.owner_loss.subscribe(),
             )
             .await?;
+            let mut started = spawn_scan_owner(backend);
+            started.wait_until_ready().await?;
             if let Err(error) = binding.ensure_current() {
-                backend.stop().await?;
+                let (mut owner, _observations) = started.into_parts();
+                if owner.stop().await.is_err() {
+                    return Err(DriverError::platform_cleanup_unconfirmed(
+                        "stale BlueZ scan cleanup was not confirmed",
+                    ));
+                }
                 return Err(error);
             }
-            Ok(spawn_scan_owner(backend))
+            Ok(started)
         })
     }
 
@@ -758,9 +925,11 @@ fn controller_unavailable() -> DriverError {
 pub(crate) struct StartedScan {
     owner: Box<dyn OwnedScan>,
     observations: mpsc::Receiver<DiscoveryObservation>,
+    readiness: Option<oneshot::Receiver<Result<(), DriverError>>>,
 }
 
 impl StartedScan {
+    #[cfg(test)]
     pub(crate) const fn new(
         owner: Box<dyn OwnedScan>,
         observations: mpsc::Receiver<DiscoveryObservation>,
@@ -768,6 +937,31 @@ impl StartedScan {
         Self {
             owner,
             observations,
+            readiness: None,
+        }
+    }
+
+    fn awaiting_readiness(
+        owner: Box<dyn OwnedScan>,
+        observations: mpsc::Receiver<DiscoveryObservation>,
+        readiness: oneshot::Receiver<Result<(), DriverError>>,
+    ) -> Self {
+        Self {
+            owner,
+            observations,
+            readiness: Some(readiness),
+        }
+    }
+
+    pub(crate) async fn wait_until_ready(&mut self) -> Result<(), DriverError> {
+        let Some(readiness) = self.readiness.take() else {
+            return Ok(());
+        };
+        match readiness.await {
+            Ok(result) => result,
+            Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+                "BlueZ scan owner ended before readiness",
+            )),
         }
     }
 
@@ -961,7 +1155,6 @@ mod tests {
             address,
             DeviceSnapshot {
                 address_type: AddressType::LeRandom,
-                connected: false,
                 roster_data: RosterData::Exact([0x55; ASTER_ROSTER_BEACON_V1_BYTES]),
             },
         )
@@ -974,7 +1167,6 @@ mod tests {
             address,
             DeviceSnapshot {
                 address_type: AddressType::LePublic,
-                connected: false,
                 roster_data: RosterData::WrongLength,
             },
         )
@@ -986,7 +1178,6 @@ mod tests {
                 address,
                 DeviceSnapshot {
                     address_type: AddressType::LePublic,
-                    connected: false,
                     roster_data: RosterData::Absent,
                 },
             )
@@ -997,7 +1188,6 @@ mod tests {
                 address,
                 DeviceSnapshot {
                     address_type: AddressType::BrEdr,
-                    connected: false,
                     roster_data: RosterData::Exact([0x55; ASTER_ROSTER_BEACON_V1_BYTES]),
                 },
             )
@@ -1021,6 +1211,7 @@ mod tests {
                 "BlueZ discovery operation failed"
             )
         );
+        assert!(map_discovery_error(BluezError::CleanupUnconfirmed).cleanup_unconfirmed());
     }
 
     #[test]
@@ -1039,6 +1230,7 @@ mod tests {
                 "BlueZ advertisement operation failed"
             )
         );
+        assert!(map_advertisement_error(BluezError::CleanupUnconfirmed).cleanup_unconfirmed());
     }
 
     struct BlockingAdvertisementBackend {
@@ -1185,13 +1377,30 @@ mod tests {
     }
 
     struct BlockingDrainScanBackend {
-        event: Option<ScanBackendEvent>,
-        owner_loss_forced: Arc<AtomicBool>,
+        stop_started: Arc<Notify>,
+        stop_allowed: Arc<Notify>,
     }
 
-    impl ScanBackend for BlockingDrainScanBackend {
+    struct InitialCapacityScanBackend {
+        stop_calls: Arc<AtomicUsize>,
+    }
+
+    struct GatedInitializationBackend {
+        initialization_started: Arc<Notify>,
+        initialization_allowed: Arc<Notify>,
+    }
+
+    impl ScanBackend for GatedInitializationBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async {
+                self.initialization_started.notify_one();
+                self.initialization_allowed.notified().await;
+                Ok(())
+            })
+        }
+
         fn stop(&mut self) -> PlatformFuture<'_, ()> {
-            Box::pin(pending())
+            Box::pin(async { Ok(()) })
         }
 
         fn terminated(&self) -> TerminationFuture<'static> {
@@ -1199,14 +1408,50 @@ mod tests {
         }
 
         fn next_event(&mut self) -> ScanEventFuture<'_> {
-            match self.event.take() {
-                Some(event) => Box::pin(async move { event }),
-                None => Box::pin(pending()),
-            }
+            Box::pin(pending())
+        }
+    }
+
+    impl ScanBackend for BlockingDrainScanBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async { Err(ScanInitializationError::CapacityExceeded) })
         }
 
-        fn force_owner_loss(&self) {
-            self.owner_loss_forced.store(true, Ordering::Release);
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.stop_started.notify_one();
+                self.stop_allowed.notified().await;
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
+        }
+
+        fn next_event(&mut self) -> ScanEventFuture<'_> {
+            Box::pin(pending())
+        }
+    }
+
+    impl ScanBackend for InitialCapacityScanBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async { Err(ScanInitializationError::CapacityExceeded) })
+        }
+
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.stop_calls.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
+        }
+
+        fn next_event(&mut self) -> ScanEventFuture<'_> {
+            Box::pin(pending())
         }
     }
 
@@ -1300,8 +1545,7 @@ mod tests {
     #[tokio::test]
     async fn initial_device_capacity_stops_and_reports_bounded_idle_reason() {
         let stop_calls = Arc::new(AtomicUsize::new(0));
-        let started = spawn_scan_owner(QueuedScanBackend {
-            events: [ScanBackendEvent::CapacityExceeded].into_iter().collect(),
+        let started = spawn_scan_owner(InitialCapacityScanBackend {
             stop_calls: stop_calls.clone(),
         });
         let (owner, _observations) = started.into_parts();
@@ -1311,19 +1555,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn blocked_scan_drain_forces_owner_loss_at_the_platform_deadline() {
-        let owner_loss_forced = Arc::new(AtomicBool::new(false));
+    async fn blocked_scan_drain_reports_uncertainty_at_the_owner_deadline() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
         let started = spawn_scan_owner(BlockingDrainScanBackend {
-            event: Some(ScanBackendEvent::CapacityExceeded),
-            owner_loss_forced: owner_loss_forced.clone(),
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
         });
         let (owner, _observations) = started.into_parts();
         let termination = tokio::spawn(async move { owner.termination().await });
 
-        tokio::time::advance(BACKEND_DRAIN_DEADLINE).await;
+        stop_started.notified().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert!(termination.is_finished());
 
         assert_eq!(termination.await.unwrap(), ScanTermination::Unexpected);
-        assert!(owner_loss_forced.load(Ordering::Acquire));
+        stop_allowed.notify_one();
+    }
+
+    #[tokio::test]
+    async fn scan_start_waits_for_initial_snapshot_readiness() {
+        let initialization_started = Arc::new(Notify::new());
+        let initialization_allowed = Arc::new(Notify::new());
+        let mut started = spawn_scan_owner(GatedInitializationBackend {
+            initialization_started: initialization_started.clone(),
+            initialization_allowed: initialization_allowed.clone(),
+        });
+        let task = tokio::spawn(async move { started.wait_until_ready().await });
+
+        initialization_started.notified().await;
+        assert!(!task.is_finished());
+        initialization_allowed.notify_one();
+
+        assert_eq!(task.await.unwrap(), Ok(()));
     }
 
     #[tokio::test]

@@ -2,13 +2,13 @@ use crate::{ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID};
 use bluer::{Address, AddressType};
 use dbus::{
     Message,
-    arg::{AppendAll, ReadAll, RefArg, Variant},
+    arg::{AppendAll, Dict, Iter, ReadAll, RefArg, TypeMismatchError, Variant},
     message::{MatchRule, SignalArgs},
     nonblock::{
-        MsgMatch, Proxy, SyncConnection,
+        MsgMatch, NonblockReply, Proxy, SyncConnection,
         stdintf::org_freedesktop_dbus::{
-            ObjectManager, ObjectManagerInterfacesAdded, ObjectManagerInterfacesRemoved,
-            Properties, PropertiesPropertiesChanged,
+            ObjectManagerInterfacesAdded, ObjectManagerInterfacesRemoved, Properties,
+            PropertiesPropertiesChanged,
         },
     },
     strings::{BusName, Path},
@@ -25,8 +25,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
+    time::timeout,
 };
 
 mod advertisement;
@@ -42,12 +43,14 @@ const DEVICE_INTERFACE: &str = "org.bluez.Device1";
 const BLUEZ_ROOT: &str = "/org/bluez";
 const METHOD_TIMEOUT: Duration = Duration::from_secs(120);
 const ADAPTER_NAME_MAX_BYTES: usize = 64;
+const MANAGED_ADAPTER_CAPACITY: usize = 256;
 const INITIAL_DEVICE_CAPACITY: usize = 256;
 const SIGNAL_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BluezError {
     Unavailable,
+    CleanupUnconfirmed,
     Absent,
     Unauthorized,
     Rejected,
@@ -73,7 +76,6 @@ pub(crate) enum RosterData {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DeviceSnapshot {
     pub(crate) address_type: AddressType,
-    pub(crate) connected: bool,
     pub(crate) roster_data: RosterData,
 }
 
@@ -100,8 +102,7 @@ impl SignalScope {
     fn accepts(&self, signal: &BluezSignal) -> bool {
         match (self, signal) {
             (Self::Controllers, BluezSignal::AdapterAdded(_))
-            | (Self::Controllers, BluezSignal::AdapterRemoved(_))
-            | (Self::Controllers, BluezSignal::AdapterChanged(_)) => true,
+            | (Self::Controllers, BluezSignal::AdapterRemoved(_)) => true,
             (Self::Adapter(expected), BluezSignal::AdapterRemoved(name))
             | (Self::Adapter(expected), BluezSignal::AdapterChanged(name)) => expected == name,
             (
@@ -131,10 +132,75 @@ enum BluezObject {
     Device { adapter: String, address: Address },
 }
 
+struct AdapterObjectsReply(Result<Vec<String>, BluezError>);
+
+impl AdapterObjectsReply {
+    fn into_names(self) -> Result<Vec<String>, BluezError> {
+        self.0
+    }
+}
+
+type ManagedProperties<'a> = Dict<'a, &'a str, Variant<Iter<'a>>, Iter<'a>>;
+type ManagedInterfaces<'a> = Dict<'a, &'a str, ManagedProperties<'a>, Iter<'a>>;
+type ManagedObjectEntries<'a> = Dict<'a, Path<'static>, ManagedInterfaces<'a>, Iter<'a>>;
+
+impl ReadAll for AdapterObjectsReply {
+    fn read(iter: &mut Iter<'_>) -> Result<Self, TypeMismatchError> {
+        let objects: ManagedObjectEntries<'_> = iter.read()?;
+        let mut adapters = Vec::new();
+        for (path, interfaces) in objects {
+            let Some(BluezObject::Adapter(name)) = parse_object_path(path.as_ref()) else {
+                continue;
+            };
+            if !interfaces
+                .into_iter()
+                .any(|(interface, _)| interface == ADAPTER_INTERFACE)
+            {
+                continue;
+            }
+            if adapters.len() == MANAGED_ADAPTER_CAPACITY {
+                return Ok(Self(Err(BluezError::CapacityExceeded)));
+            }
+            adapters.push(name);
+        }
+        Ok(Self(Ok(adapters)))
+    }
+}
+
+fn device_addresses_from_reply(
+    reply: &Message,
+    selected_adapter: &str,
+) -> Result<Vec<Address>, BluezError> {
+    let mut iter = reply.iter_init();
+    let objects: ManagedObjectEntries<'_> = iter.read().map_err(|_| BluezError::InvalidData)?;
+    let mut addresses = Vec::new();
+    for (path, interfaces) in objects {
+        let Some(BluezObject::Device { adapter, address }) = parse_object_path(path.as_ref())
+        else {
+            continue;
+        };
+        if adapter != selected_adapter
+            || !interfaces
+                .into_iter()
+                .any(|(interface, _)| interface == DEVICE_INTERFACE)
+        {
+            continue;
+        }
+        if addresses.len() == INITIAL_DEVICE_CAPACITY {
+            return Err(BluezError::CapacityExceeded);
+        }
+        addresses.push(address);
+    }
+    addresses.sort_unstable();
+    addresses.dedup();
+    Ok(addresses)
+}
+
 struct BluezClientInner {
     connection: Arc<SyncConnection>,
     owner: BusName<'static>,
     valid: watch::Sender<bool>,
+    _owner_match: MsgMatch,
     io_task: JoinHandle<()>,
 }
 
@@ -161,41 +227,25 @@ impl BluezClient {
             .await
             .map_err(|_| BluezError::Unavailable)?
             .map_err(|_| BluezError::Unavailable)?;
-        let owner = bluez_owner(&connection).await.and_then(|name| {
-            BusName::new(name)
-                .map(BusName::into_static)
-                .map_err(|_| BluezError::InvalidData)
-        })?;
         let (valid, _) = watch::channel(true);
         let validity = valid.clone();
         let io_task = tokio::spawn(async move {
             let _ = resource.await;
             validity.send_replace(false);
         });
-        Ok(Self {
-            inner: Arc::new(BluezClientInner {
-                connection,
-                owner,
-                valid,
-                io_task,
-            }),
-        })
-    }
-
-    pub(crate) async fn subscribe(&self, scope: SignalScope) -> Result<BluezSignals, BluezError> {
-        scope.validate()?;
-        self.ensure_owner_current().await?;
-        let (admission, mut signals) = signal_channel();
-        let mut matches = Vec::with_capacity(4);
-
-        let owner_change = MatchRule::new_signal(DBUS_SERVICE, "NameOwnerChanged")
-            .with_strict_sender(DBUS_SERVICE)
-            .with_path("/org/freedesktop/DBus");
-        let expected_owner = self.inner.owner.clone();
-        let owner_validity = self.inner.valid.clone();
-        matches.push(
-            self.inner
-                .connection
+        connection.set_signal_match_mode(true);
+        let setup = async {
+            let owner = bluez_owner(&connection).await.and_then(|name| {
+                BusName::new(name)
+                    .map(BusName::into_static)
+                    .map_err(|_| BluezError::InvalidData)
+            })?;
+            let owner_change = MatchRule::new_signal(DBUS_SERVICE, "NameOwnerChanged")
+                .with_strict_sender(DBUS_SERVICE)
+                .with_path("/org/freedesktop/DBus");
+            let expected_owner = owner.clone();
+            let owner_validity = valid.clone();
+            let owner_match = connection
                 .add_match(owner_change)
                 .await
                 .map_err(classify_dbus_error)?
@@ -215,8 +265,36 @@ impl BluezClient {
                         owner_validity.send_replace(false);
                     }
                     true
-                }),
-        );
+                });
+            if bluez_owner(&connection).await? != owner.as_ref() || !*valid.borrow() {
+                return Err(BluezError::Unavailable);
+            }
+            Ok((owner, owner_match))
+        }
+        .await;
+        let (owner, owner_match) = match setup {
+            Ok(setup) => setup,
+            Err(error) => {
+                io_task.abort();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            inner: Arc::new(BluezClientInner {
+                connection,
+                owner,
+                valid,
+                _owner_match: owner_match,
+                io_task,
+            }),
+        })
+    }
+
+    pub(crate) async fn subscribe(&self, scope: SignalScope) -> Result<BluezSignals, BluezError> {
+        scope.validate()?;
+        self.ensure_owner_current().await?;
+        let (admission, mut signals) = signal_channel();
+        let mut matches = Vec::with_capacity(3);
 
         matches.push(
             self.add_bluez_signal_match(
@@ -245,6 +323,7 @@ impl BluezClient {
             )
             .await?,
         );
+        self.ensure_owner_current().await?;
 
         let mut validity = self.inner.valid.subscribe();
         signals.validity_task = Some(tokio::spawn(async move {
@@ -281,19 +360,8 @@ impl BluezClient {
     }
 
     pub(crate) async fn adapter_names(&self) -> Result<Vec<String>, BluezError> {
-        let objects = self.managed_objects().await?;
-        let mut names = objects
-            .into_iter()
-            .filter_map(|(path, interfaces)| {
-                if !interfaces.contains_key(ADAPTER_INTERFACE) {
-                    return None;
-                }
-                match parse_object_path(path.as_ref()) {
-                    Some(BluezObject::Adapter(name)) => Some(name),
-                    _ => None,
-                }
-            })
-            .collect::<Vec<_>>();
+        let reply: AdapterObjectsReply = self.managed_objects().await?;
+        let mut names = reply.into_names()?;
         names.sort_unstable();
         Ok(names)
     }
@@ -327,31 +395,21 @@ impl BluezClient {
         if !valid_adapter_name(adapter) {
             return Err(BluezError::InvalidData);
         }
-        let objects = self.managed_objects().await?;
-        let mut addresses = objects
-            .into_iter()
-            .filter_map(|(path, interfaces)| {
-                if !interfaces.contains_key(DEVICE_INTERFACE) {
-                    return None;
-                }
-                match parse_object_path(path.as_ref()) {
-                    Some(BluezObject::Device {
-                        adapter: found,
-                        address,
-                    }) if found == adapter => Some(address),
-                    _ => None,
-                }
-            })
-            .collect::<Vec<_>>();
-        addresses.sort_unstable();
-        addresses.dedup();
-        if addresses.len() > INITIAL_DEVICE_CAPACITY {
-            return Err(BluezError::CapacityExceeded);
-        }
-        Ok(addresses)
+        let reply = self.managed_objects_reply().await?;
+        device_addresses_from_reply(&reply, adapter)
     }
 
-    pub(crate) async fn device_snapshot(
+    pub(crate) async fn device_connected(
+        &self,
+        adapter: &str,
+        address: Address,
+    ) -> Result<bool, BluezError> {
+        let path = device_path(adapter, address)?;
+        self.property::<bool>(&path, DEVICE_INTERFACE, "Connected")
+            .await
+    }
+
+    pub(crate) async fn discovery_snapshot(
         &self,
         adapter: &str,
         address: Address,
@@ -362,13 +420,9 @@ impl BluezClient {
             .await?
             .parse()
             .map_err(|_| BluezError::InvalidData)?;
-        let connected = self
-            .property::<bool>(&path, DEVICE_INTERFACE, "Connected")
-            .await?;
         let roster_data = self.roster_data(&path).await?;
         Ok(DeviceSnapshot {
             address_type,
-            connected,
             roster_data,
         })
     }
@@ -400,21 +454,56 @@ impl BluezClient {
             .unwrap_or(RosterData::WrongLength))
     }
 
-    async fn managed_objects(
-        &self,
-    ) -> Result<HashMap<Path<'static>, HashMap<String, dbus::arg::PropMap>>, BluezError> {
+    async fn managed_objects<R>(&self) -> Result<R, BluezError>
+    where
+        R: ReadAll + 'static,
+    {
         self.ensure_owner_current().await?;
-        let result = Proxy::new(
-            BLUEZ_SERVICE,
+        let result: R = Proxy::new(
+            self.inner.owner.clone(),
             "/",
             METHOD_TIMEOUT,
             self.inner.connection.clone(),
         )
-        .get_managed_objects()
+        .method_call(
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            (),
+        )
         .await
         .map_err(classify_dbus_error)?;
         self.ensure_owner_current().await?;
         Ok(result)
+    }
+
+    async fn managed_objects_reply(&self) -> Result<Message, BluezError> {
+        self.ensure_owner_current().await?;
+        let message = Message::new_method_call(
+            self.inner.owner.clone(),
+            "/",
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+        )
+        .map_err(|_| BluezError::InvalidData)?;
+        let (reply_sender, reply_receiver) = oneshot::channel();
+        let callback = <SyncConnection as NonblockReply>::make_f(move |message, _| {
+            let _ = reply_sender.send(message);
+        });
+        let token = self
+            .inner
+            .connection
+            .send_with_reply(message, callback)
+            .map_err(|_| BluezError::Unavailable)?;
+        let mut reply = match timeout(METHOD_TIMEOUT, reply_receiver).await {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(_)) | Err(_) => {
+                self.inner.connection.cancel_reply(token);
+                return Err(BluezError::Unavailable);
+            }
+        };
+        reply.as_result().map_err(classify_dbus_error)?;
+        self.ensure_owner_current().await?;
+        Ok(reply)
     }
 
     async fn property<T>(
@@ -428,7 +517,7 @@ impl BluezClient {
     {
         self.ensure_owner_current().await?;
         let result = Proxy::new(
-            BLUEZ_SERVICE,
+            self.inner.owner.clone(),
             path.clone().into_static(),
             METHOD_TIMEOUT,
             self.inner.connection.clone(),
@@ -476,17 +565,60 @@ impl BluezClient {
         R: ReadAll + 'static,
         A: AppendAll,
     {
+        self.call_method_inner(path, interface, member, arguments, false)
+            .await
+    }
+
+    pub(super) async fn call_owned_method<R, A>(
+        &self,
+        path: Path<'static>,
+        interface: &'static str,
+        member: &'static str,
+        arguments: A,
+    ) -> Result<R, BluezError>
+    where
+        R: ReadAll + 'static,
+        A: AppendAll,
+    {
+        self.call_method_inner(path, interface, member, arguments, true)
+            .await
+    }
+
+    async fn call_method_inner<R, A>(
+        &self,
+        path: Path<'static>,
+        interface: &'static str,
+        member: &'static str,
+        arguments: A,
+        cleanup_on_ambiguous_result: bool,
+    ) -> Result<R, BluezError>
+    where
+        R: ReadAll + 'static,
+        A: AppendAll,
+    {
         self.ensure_owner_current().await?;
         let result = Proxy::new(
-            BLUEZ_SERVICE,
+            self.inner.owner.clone(),
             path,
             METHOD_TIMEOUT,
             self.inner.connection.clone(),
         )
         .method_call(interface, member, arguments)
         .await
-        .map_err(classify_dbus_error)?;
-        self.ensure_owner_current().await?;
+        .map_err(|error| {
+            if cleanup_on_ambiguous_result {
+                classify_owned_dbus_error(error)
+            } else {
+                classify_dbus_error(error)
+            }
+        })?;
+        if let Err(error) = self.ensure_owner_current().await {
+            return Err(if cleanup_on_ambiguous_result {
+                BluezError::CleanupUnconfirmed
+            } else {
+                error
+            });
+        }
         Ok(result)
     }
 }
@@ -524,6 +656,17 @@ fn classify_dbus_error(error: dbus::Error) -> BluezError {
         | "org.bluez.Error.Rejected" => BluezError::Rejected,
         "org.bluez.Error.NotSupported" => BluezError::Unsupported,
         _ => BluezError::Unavailable,
+    }
+}
+
+fn classify_owned_dbus_error(error: dbus::Error) -> BluezError {
+    let explicit_bluez_reply = error
+        .name()
+        .is_some_and(|name| name.starts_with("org.bluez.Error."));
+    match classify_dbus_error(error) {
+        BluezError::Unavailable if explicit_bluez_reply => BluezError::Unavailable,
+        BluezError::Unavailable => BluezError::CleanupUnconfirmed,
+        error => error,
     }
 }
 
@@ -653,11 +796,26 @@ fn translate_interfaces_removed(message: &Message) -> Option<BluezSignal> {
 fn translate_properties_changed(message: &Message) -> Option<BluezSignal> {
     let path = message.path()?;
     let changed = PropertiesPropertiesChanged::from_message(message)?;
+    let includes = |property: &str| {
+        changed.changed_properties.contains_key(property)
+            || changed
+                .invalidated_properties
+                .iter()
+                .any(|invalidated| invalidated == property)
+    };
     match parse_object_path(path.as_ref())? {
-        BluezObject::Adapter(name) if changed.interface_name == ADAPTER_INTERFACE => {
+        BluezObject::Adapter(name)
+            if changed.interface_name == ADAPTER_INTERFACE
+                && ["Address", "AddressType", "Powered"]
+                    .into_iter()
+                    .any(includes) =>
+        {
             Some(BluezSignal::AdapterChanged(name))
         }
-        BluezObject::Device { adapter, address } if changed.interface_name == DEVICE_INTERFACE => {
+        BluezObject::Device { adapter, address }
+            if changed.interface_name == DEVICE_INTERFACE
+                && ["AddressType", "ServiceData"].into_iter().any(includes) =>
+        {
             Some(BluezSignal::DeviceChanged { adapter, address })
         }
         _ => None,
@@ -791,19 +949,17 @@ mod tests {
     #[test]
     fn rejects_wrong_signal_sender() {
         let expected = BusName::new(":1.42").expect("test unique bus name");
+        let mut changed_properties = dbus::arg::PropMap::new();
+        changed_properties.insert("Powered".to_owned(), Variant(Box::new(true)));
         let mut message = Message::new_signal(
             "/org/bluez/hci0",
             "org.freedesktop.DBus.Properties",
             "PropertiesChanged",
         )
         .expect("test signal")
-        .append3(
-            ADAPTER_INTERFACE,
-            dbus::arg::PropMap::new(),
-            Vec::<String>::new(),
-        );
+        .append3(ADAPTER_INTERFACE, changed_properties, Vec::<String>::new());
         let (admission, mut signals) = signal_channel();
-        let scope = SignalScope::Controllers;
+        let scope = SignalScope::Adapter("hci0".to_owned());
 
         message.set_sender(Some(BusName::new(":1.41").expect("test sender")));
         route_bluez_signal(
@@ -830,6 +986,89 @@ mod tests {
     }
 
     #[test]
+    fn ignores_properties_that_do_not_affect_control_or_observation() {
+        let adapter = Message::new_signal(
+            "/org/bluez/hci0",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("test signal")
+        .append3(
+            ADAPTER_INTERFACE,
+            {
+                let mut properties = dbus::arg::PropMap::new();
+                properties.insert("Discovering".to_owned(), Variant(Box::new(true)));
+                properties
+            },
+            Vec::<String>::new(),
+        );
+        assert_eq!(translate_properties_changed(&adapter), None);
+
+        let device = Message::new_signal(
+            "/org/bluez/hci0/dev_02_00_00_00_00_0A",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("test signal")
+        .append3(
+            DEVICE_INTERFACE,
+            {
+                let mut properties = dbus::arg::PropMap::new();
+                properties.insert("RSSI".to_owned(), Variant(Box::new(-40_i16)));
+                properties
+            },
+            Vec::<String>::new(),
+        );
+        assert_eq!(translate_properties_changed(&device), None);
+
+        assert!(!SignalScope::Controllers.accepts(&BluezSignal::AdapterChanged("hci0".to_owned())));
+    }
+
+    #[test]
+    fn admits_properties_used_by_control_and_observation() {
+        let adapter = Message::new_signal(
+            "/org/bluez/hci0",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("test signal")
+        .append3(
+            ADAPTER_INTERFACE,
+            dbus::arg::PropMap::new(),
+            vec!["Powered".to_owned()],
+        );
+        assert_eq!(
+            translate_properties_changed(&adapter),
+            Some(BluezSignal::AdapterChanged("hci0".to_owned()))
+        );
+
+        let device = Message::new_signal(
+            "/org/bluez/hci0/dev_02_00_00_00_00_0A",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("test signal")
+        .append3(
+            DEVICE_INTERFACE,
+            {
+                let mut properties = dbus::arg::PropMap::new();
+                properties.insert(
+                    "ServiceData".to_owned(),
+                    Variant(Box::new(HashMap::<String, Vec<u8>>::new())),
+                );
+                properties
+            },
+            Vec::<String>::new(),
+        );
+        assert!(matches!(
+            translate_properties_changed(&device),
+            Some(BluezSignal::DeviceChanged { adapter, address })
+                if adapter == "hci0"
+                    && address == Address::from_str("02:00:00:00:00:0A").expect("test address")
+        ));
+    }
+
+    #[test]
     fn parses_only_canonical_adapter_and_device_paths() {
         assert_eq!(
             parse_object_path("/org/bluez/hci7"),
@@ -849,6 +1088,164 @@ mod tests {
         assert_eq!(
             parse_object_path(&format!("/org/bluez/{}", "a".repeat(65))),
             None
+        );
+    }
+
+    #[test]
+    fn owned_control_distinguishes_rejection_from_ambiguous_failure() {
+        assert_eq!(
+            classify_owned_dbus_error(dbus::Error::new_custom(
+                "org.bluez.Error.Rejected",
+                "test rejection",
+            )),
+            BluezError::Rejected
+        );
+        for name in [
+            "org.bluez.Error.NotReady",
+            "org.bluez.Error.Failed",
+            "org.bluez.Error.InProgress",
+            "org.bluez.Error.AlreadyExists",
+        ] {
+            assert_eq!(
+                classify_owned_dbus_error(dbus::Error::new_custom(name, "test rejection")),
+                BluezError::Unavailable,
+                "{name} is an explicit daemon reply"
+            );
+        }
+        assert_eq!(
+            classify_owned_dbus_error(dbus::Error::new_custom(
+                "org.freedesktop.DBus.Error.NoReply",
+                "test missing reply",
+            )),
+            BluezError::CleanupUnconfirmed
+        );
+        assert_eq!(
+            classify_owned_dbus_error(dbus::Error::new_custom(
+                "org.freedesktop.DBus.Error.Timeout",
+                "test timeout",
+            )),
+            BluezError::CleanupUnconfirmed
+        );
+    }
+
+    #[test]
+    fn adapter_object_decode_ignores_device_overflow() {
+        let mut objects = HashMap::new();
+        for index in 0..=INITIAL_DEVICE_CAPACITY {
+            let path = Path::new(format!(
+                "/org/bluez/hci0/dev_02_00_00_00_{:02X}_{:02X}",
+                index >> 8,
+                index & 0xff
+            ))
+            .expect("test device path")
+            .into_static();
+            let mut interfaces = HashMap::new();
+            interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+            objects.insert(path, interfaces);
+        }
+        let mut interfaces = HashMap::new();
+        interfaces.insert(ADAPTER_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+        objects.insert(
+            Path::new("/org/bluez/hci7")
+                .expect("test adapter path")
+                .into_static(),
+            interfaces,
+        );
+        let message = Message::new_signal("/test", "test.Interface", "Objects")
+            .expect("test message")
+            .append1(objects);
+
+        let decoded = message
+            .read_all::<AdapterObjectsReply>()
+            .expect("typed adapter-object reply")
+            .into_names()
+            .expect("bounded adapter names");
+
+        assert_eq!(decoded, ["hci7"]);
+    }
+
+    #[test]
+    fn device_object_decode_bounds_only_the_selected_adapter() {
+        let mut objects = HashMap::new();
+        for index in 0..=INITIAL_DEVICE_CAPACITY {
+            let path = Path::new(format!(
+                "/org/bluez/hci1/dev_02_00_00_00_{:02X}_{:02X}",
+                index >> 8,
+                index & 0xff
+            ))
+            .expect("test device path")
+            .into_static();
+            let mut interfaces = HashMap::new();
+            interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+            objects.insert(path, interfaces);
+        }
+        let mut interfaces = HashMap::new();
+        interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+        objects.insert(
+            Path::new("/org/bluez/hci0/dev_02_00_00_00_00_0A")
+                .expect("test device path")
+                .into_static(),
+            interfaces,
+        );
+        let message = Message::new_signal("/test", "test.Interface", "Objects")
+            .expect("test message")
+            .append1(objects);
+
+        assert_eq!(
+            device_addresses_from_reply(&message, "hci0"),
+            Ok(vec![
+                Address::from_str("02:00:00:00:00:0A").expect("test address")
+            ])
+        );
+
+        let message = Message::new_signal("/test", "test.Interface", "Objects")
+            .expect("test message")
+            .append1({
+                let mut objects = HashMap::new();
+                for index in 0..=INITIAL_DEVICE_CAPACITY {
+                    let path = Path::new(format!(
+                        "/org/bluez/hci1/dev_02_00_00_00_{:02X}_{:02X}",
+                        index >> 8,
+                        index & 0xff
+                    ))
+                    .expect("test device path")
+                    .into_static();
+                    let mut interfaces = HashMap::new();
+                    interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+                    objects.insert(path, interfaces);
+                }
+                objects
+            });
+        assert_eq!(
+            device_addresses_from_reply(&message, "hci1"),
+            Err(BluezError::CapacityExceeded)
+        );
+
+        let mut objects = HashMap::new();
+        for index in 1..=MANAGED_ADAPTER_CAPACITY + 1 {
+            let path = Path::new(format!("/org/bluez/hci{index}/dev_02_00_00_00_00_0A"))
+                .expect("test device path")
+                .into_static();
+            let mut interfaces = HashMap::new();
+            interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+            objects.insert(path, interfaces);
+        }
+        let mut interfaces = HashMap::new();
+        interfaces.insert(DEVICE_INTERFACE.to_owned(), dbus::arg::PropMap::new());
+        objects.insert(
+            Path::new("/org/bluez/hci0/dev_02_00_00_00_00_0B")
+                .expect("test device path")
+                .into_static(),
+            interfaces,
+        );
+        let message = Message::new_signal("/test", "test.Interface", "Objects")
+            .expect("test message")
+            .append1(objects);
+        assert_eq!(
+            device_addresses_from_reply(&message, "hci0"),
+            Ok(vec![
+                Address::from_str("02:00:00:00:00:0B").expect("test address")
+            ])
         );
     }
 

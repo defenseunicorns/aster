@@ -29,7 +29,6 @@ trait DiscoveryControl {
     async fn subscribe(&self, scope: SignalScope) -> Result<Self::Signals, BluezError>;
     async fn set_filter(&self, path: Path<'static>, filter: PropMap) -> Result<(), BluezError>;
     async fn start_discovery(&self, path: Path<'static>) -> Result<(), BluezError>;
-    async fn device_addresses(&self, adapter: &str) -> Result<Vec<Address>, BluezError>;
     async fn stop_discovery(&self, path: Path<'static>) -> Result<(), BluezError>;
 }
 
@@ -46,31 +45,21 @@ impl DiscoveryControl for BluezClient {
     }
 
     async fn start_discovery(&self, path: Path<'static>) -> Result<(), BluezError> {
-        self.call_method(path, ADAPTER_INTERFACE, "StartDiscovery", ())
+        self.call_owned_method(path, ADAPTER_INTERFACE, "StartDiscovery", ())
             .await
-    }
-
-    async fn device_addresses(&self, adapter: &str) -> Result<Vec<Address>, BluezError> {
-        BluezClient::device_addresses(self, adapter).await
     }
 
     async fn stop_discovery(&self, path: Path<'static>) -> Result<(), BluezError> {
-        self.call_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
+        self.call_owned_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
             .await
     }
-}
-
-struct DiscoveryStart<S> {
-    signals: S,
-    initial_devices: Vec<Address>,
-    initial_capacity_exceeded: bool,
 }
 
 async fn start_with<C>(
     control: &C,
     adapter: &str,
     service_uuid: [u8; 16],
-) -> Result<DiscoveryStart<C::Signals>, BluezError>
+) -> Result<C::Signals, BluezError>
 where
     C: DiscoveryControl,
 {
@@ -82,22 +71,7 @@ where
         .set_filter(path.clone(), discovery_filter(service_uuid))
         .await?;
     control.start_discovery(path.clone()).await?;
-    let (initial_devices, initial_capacity_exceeded) = match control.device_addresses(adapter).await
-    {
-        Ok(addresses) => (addresses, false),
-        Err(BluezError::CapacityExceeded) => (Vec::new(), true),
-        Err(error) => {
-            return match control.stop_discovery(path).await {
-                Ok(()) => Err(error),
-                Err(cleanup_error) => Err(cleanup_error),
-            };
-        }
-    };
-    Ok(DiscoveryStart {
-        signals,
-        initial_devices,
-        initial_capacity_exceeded,
-    })
+    Ok(signals)
 }
 
 fn discovery_filter(service_uuid: [u8; 16]) -> PropMap {
@@ -159,8 +133,6 @@ pub(crate) struct BluezDiscovery {
     client: BluezClient,
     adapter: String,
     signals: BluezSignals,
-    initial_devices: Vec<Address>,
-    initial_capacity_exceeded: bool,
     stop: StopState,
 }
 
@@ -170,27 +142,21 @@ impl BluezDiscovery {
         adapter: &str,
         service_uuid: [u8; 16],
     ) -> Result<Self, BluezError> {
-        let started = start_with(&client, adapter, service_uuid).await?;
+        let signals = start_with(&client, adapter, service_uuid).await?;
         Ok(Self {
             client,
             adapter: adapter.to_owned(),
-            signals: started.signals,
-            initial_devices: started.initial_devices,
-            initial_capacity_exceeded: started.initial_capacity_exceeded,
+            signals,
             stop: StopState::default(),
         })
     }
 
-    pub(crate) fn initial_devices(&mut self) -> Vec<Address> {
-        std::mem::take(&mut self.initial_devices)
-    }
-
-    pub(crate) const fn initial_capacity_exceeded(&self) -> bool {
-        self.initial_capacity_exceeded
+    pub(crate) async fn initial_devices(&self) -> Result<Vec<Address>, BluezError> {
+        self.client.device_addresses(&self.adapter).await
     }
 
     pub(crate) async fn snapshot(&self, address: Address) -> Result<DeviceSnapshot, BluezError> {
-        self.client.device_snapshot(&self.adapter, address).await
+        self.client.discovery_snapshot(&self.adapter, address).await
     }
 
     pub(crate) async fn next_signal(&mut self) -> DiscoverySignal {
@@ -240,7 +206,6 @@ mod tests {
         calls: Mutex<Vec<&'static str>>,
         filter: Mutex<Option<CapturedFilter>>,
         signals: Mutex<VecDeque<BluezSignal>>,
-        addresses: Mutex<Option<Result<Vec<Address>, BluezError>>>,
         stop_calls: AtomicUsize,
         stop_started: Notify,
         stop_allowed: Notify,
@@ -248,12 +213,11 @@ mod tests {
     }
 
     impl FakeControl {
-        fn new(addresses: Result<Vec<Address>, BluezError>) -> Self {
+        fn new() -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
                 filter: Mutex::new(None),
                 signals: Mutex::new(VecDeque::new()),
-                addresses: Mutex::new(Some(addresses)),
                 stop_calls: AtomicUsize::new(0),
                 stop_started: Notify::new(),
                 stop_allowed: Notify::new(),
@@ -291,11 +255,6 @@ mod tests {
             Ok(())
         }
 
-        async fn device_addresses(&self, _adapter: &str) -> Result<Vec<Address>, BluezError> {
-            self.calls.lock().unwrap().push("snapshot");
-            self.addresses.lock().unwrap().take().unwrap()
-        }
-
         async fn stop_discovery(&self, _path: Path<'static>) -> Result<(), BluezError> {
             self.calls.lock().unwrap().push("stop");
             self.stop_calls.fetch_add(1, Ordering::AcqRel);
@@ -320,16 +279,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn subscribes_before_filter_start_and_snapshot() {
-        let control = FakeControl::new(Ok(Vec::new()));
+    async fn subscribes_before_filter_and_start() {
+        let control = FakeControl::new();
 
-        start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
+        let _signals = start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
             .await
             .unwrap();
 
         assert_eq!(
             *control.calls.lock().unwrap(),
-            ["subscribe", "filter", "start", "snapshot"]
+            ["subscribe", "filter", "start"]
         );
         assert_eq!(
             *control.filter.lock().unwrap(),
@@ -338,35 +297,6 @@ mod tests {
                 transport: "le".to_owned(),
                 duplicate_data: true,
             })
-        );
-    }
-
-    #[tokio::test]
-    async fn keeps_the_256_device_boundary_separate_from_other_snapshot_failures() {
-        let addresses = (0..256).map(test_address).collect::<Vec<_>>();
-        let control = FakeControl::new(Ok(addresses.clone()));
-        let started = start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
-            .await
-            .unwrap();
-        assert_eq!(started.initial_devices, addresses);
-        assert!(!started.initial_capacity_exceeded);
-
-        let control = FakeControl::new(Err(BluezError::CapacityExceeded));
-        let started = start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
-            .await
-            .unwrap();
-        assert!(started.initial_devices.is_empty());
-        assert!(started.initial_capacity_exceeded);
-
-        let control = FakeControl::new(Err(BluezError::Unavailable));
-        assert!(
-            start_with(&control, "hci0", ASTER_ROSTER_SERVICE_UUID)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            *control.calls.lock().unwrap(),
-            ["subscribe", "filter", "start", "snapshot", "stop"]
         );
     }
 
@@ -401,7 +331,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_sends_once_and_waits_for_the_reply() {
-        let control = Arc::new(FakeControl::new(Ok(Vec::new())));
+        let control = Arc::new(FakeControl::new());
         control.block_stop.store(true, Ordering::Release);
         let task_control = control.clone();
         let stop = tokio::spawn(async move {

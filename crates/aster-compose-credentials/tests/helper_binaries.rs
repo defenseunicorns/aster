@@ -303,7 +303,7 @@ fn rendered_btle_compose_model_adds_only_the_approved_host_access() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn apparmor_allows_only_bluez_advertisement_release_callback() {
+fn apparmor_limits_bluez_control_to_unique_owner_traffic() {
     let policy = fs::read_to_string(
         workspace_root().join("docker/compose-agent/aster-compose-btle.apparmor"),
     )
@@ -314,16 +314,30 @@ fn apparmor_allows_only_bluez_advertisement_release_callback() {
         "       path=/org/bluez/bluer/advertising/**\n",
         "       interface=org.bluez.LEAdvertisement1\n",
         "       member=Release\n",
-        "       peer=(label=unconfined),",
+        "       peer=(name=\":[0-9]*.[0-9]*\", label=unconfined),",
     );
 
     assert!(policy.contains(release_rule));
+    assert_eq!(
+        policy
+            .matches("peer=(name=\":[0-9]*.[0-9]*\", label=unconfined),")
+            .count(),
+        8
+    );
+    assert!(!policy.contains("peer=(label=unconfined),"));
+    assert!(!policy.contains("peer=(name=org.bluez"));
+    assert!(!policy.contains("member={GetAll,Set}"));
+    assert!(!policy.contains(
+        "path=/org/bluez/bluer/advertising/**\n       interface=org.freedesktop.DBus.ObjectManager"
+    ));
     assert_eq!(
         policy
             .matches("interface=org.bluez.LEAdvertisement1")
             .count(),
         1
     );
+    assert!(policy.contains("member={RegisterAdvertisement,UnregisterAdvertisement}"));
+    assert!(policy.contains("member={SetDiscoveryFilter,StartDiscovery,StopDiscovery}"));
 }
 
 #[cfg(target_os = "linux")]

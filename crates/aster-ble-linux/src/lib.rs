@@ -119,6 +119,7 @@ pub struct DriverError {
     kind: DriverErrorKind,
     detail: &'static str,
     reselection_authority: bool,
+    cleanup_unconfirmed: bool,
 }
 
 impl DriverError {
@@ -128,6 +129,7 @@ impl DriverError {
             kind,
             detail,
             reselection_authority: false,
+            cleanup_unconfirmed: false,
         }
     }
 
@@ -136,6 +138,16 @@ impl DriverError {
             kind: DriverErrorKind::Unavailable,
             detail,
             reselection_authority: true,
+            cleanup_unconfirmed: false,
+        }
+    }
+
+    pub(crate) const fn platform_cleanup_unconfirmed(detail: &'static str) -> Self {
+        Self {
+            kind: DriverErrorKind::Transport,
+            detail,
+            reselection_authority: false,
+            cleanup_unconfirmed: true,
         }
     }
 
@@ -153,6 +165,11 @@ impl DriverError {
     /// authorizes Event to reselect another adapter.
     pub const fn authorizes_reselection(&self) -> bool {
         self.reselection_authority
+    }
+
+    /// Whether the platform can still own a resource after this failure.
+    pub(crate) const fn cleanup_unconfirmed(&self) -> bool {
+        self.cleanup_unconfirmed
     }
 }
 
@@ -199,6 +216,10 @@ impl OpenCancellation {
         if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
             self.inner.notify.notify_waiters();
         }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::Acquire)
     }
 
     pub(crate) async fn cancelled(&self) {

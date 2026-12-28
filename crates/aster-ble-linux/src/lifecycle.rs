@@ -1,12 +1,12 @@
 use crate::{
-    BluezSocketFactory, BtleAvailability, DriverError, DriverErrorKind, FixedRole,
-    OpenCancellation, ValidatedConfig, ValidatedSupervisorConfig,
+    BtleAvailability, DriverError, DriverErrorKind, FixedRole, OpenCancellation, ValidatedConfig,
+    ValidatedSupervisorConfig,
     carrier_contact::{
         LinuxBtleCarrierContact as CarrierContact,
         LinuxBtleCarrierContactOperation as CarrierContactOperation,
     },
     controller::{AvailabilityMonitor, BluezAvailabilityMonitor},
-    open_contact_with_factory,
+    open_contact,
     peer::{BluezPeerAclObserver, PeerAclObserver},
     policy::{CappedBackoff, LifecycleCancellation},
 };
@@ -28,8 +28,7 @@ struct ProductionContactOpener;
 impl ContactOpener for ProductionContactOpener {
     fn open(&self, config: ValidatedConfig, cancellation: OpenCancellation) -> ContactOpenFuture {
         Box::pin(async move {
-            let opened =
-                open_contact_with_factory(&config, &BluezSocketFactory, &cancellation).await?;
+            let opened = open_contact(&config, &cancellation).await?;
             Ok(opened.into_contact() as Arc<dyn OrderedContact>)
         })
     }
@@ -305,12 +304,12 @@ async fn run_attempt(
         biased;
         () = cancellation.cancelled() => {
             open_cancellation.cancel();
-            let _ = open.await;
+            confirm_interrupted_open(open.await)?;
             return Ok(AttemptOutcome::Stopped);
         }
         changed = availability.changed() => {
             open_cancellation.cancel();
-            let _ = open.await;
+            confirm_interrupted_open(open.await)?;
             return Ok(if changed.is_ok() {
                 AttemptOutcome::Changed
             } else {
@@ -319,6 +318,9 @@ async fn run_attempt(
         }
         result = &mut open => match result {
             Ok(contact) => contact,
+            Err(error) if error.cleanup_unconfirmed() => {
+                return Err(SupervisorError::PlatformCleanupUnconfirmed);
+            }
             Err(error) if error.kind() == DriverErrorKind::Configuration => {
                 return Err(SupervisorError::Configuration);
             }
@@ -361,6 +363,17 @@ async fn run_attempt(
         DrainedContactOutcome::Completed(result) => result,
         DrainedContactOutcome::Changed => Ok(AttemptOutcome::Changed),
         DrainedContactOutcome::Stopped => Ok(AttemptOutcome::Stopped),
+    }
+}
+
+fn confirm_interrupted_open(
+    result: Result<Arc<dyn OrderedContact>, DriverError>,
+) -> Result<(), SupervisorError> {
+    match result {
+        Err(error) if error.cleanup_unconfirmed() => {
+            Err(SupervisorError::PlatformCleanupUnconfirmed)
+        }
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 
@@ -675,6 +688,8 @@ mod tests {
 
     enum OpenAction {
         Fail(DriverErrorKind),
+        CleanupUnconfirmed,
+        CleanupUnconfirmedOnCancel,
         Succeed(Arc<TestContact>),
         Pending,
     }
@@ -722,6 +737,15 @@ mod tests {
                 let _guard = guard;
                 match action {
                     OpenAction::Fail(kind) => Err(DriverError::new(kind, "test open failure")),
+                    OpenAction::CleanupUnconfirmed => Err(
+                        DriverError::platform_cleanup_unconfirmed("test cleanup was not confirmed"),
+                    ),
+                    OpenAction::CleanupUnconfirmedOnCancel => {
+                        cancellation.cancelled().await;
+                        Err(DriverError::platform_cleanup_unconfirmed(
+                            "test cleanup was not confirmed",
+                        ))
+                    }
                     OpenAction::Succeed(contact) => Ok(contact as Arc<dyn OrderedContact>),
                     OpenAction::Pending => {
                         cancellation.cancelled().await;
@@ -1271,6 +1295,56 @@ mod tests {
         supervisor.shutdown().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn cleanup_uncertainty_is_terminal_without_retry() {
+        let activity = Arc::new(Activity::default());
+        let (monitor, events) = fake_monitor();
+        let opener = FakeOpener::new([OpenAction::CleanupUnconfirmed], activity.clone());
+        let supervisor = spawn_test(
+            config(1, 2, Duration::from_secs(10)),
+            monitor,
+            opener.clone(),
+            FakeCarrierContact::new([], activity),
+        );
+
+        events.send(BtleAvailability::Available).unwrap();
+        supervisor.wait_for_completion().await;
+
+        assert_eq!(opener.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            supervisor.shutdown().await,
+            Err(SupervisorError::PlatformCleanupUnconfirmed)
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_uncertainty_after_availability_loss_is_not_discarded() {
+        let activity = Arc::new(Activity::default());
+        let (monitor, events) = fake_monitor();
+        let opener = FakeOpener::new([OpenAction::CleanupUnconfirmedOnCancel], activity.clone());
+        let supervisor = spawn_test(
+            config(1, 2, Duration::from_secs(10)),
+            monitor,
+            opener.clone(),
+            FakeCarrierContact::new([], activity),
+        );
+
+        events.send(BtleAvailability::Available).unwrap();
+        settle().await;
+        events
+            .send(BtleAvailability::Unavailable(
+                AvailabilityReason::ControllerAbsent,
+            ))
+            .unwrap();
+        supervisor.wait_for_completion().await;
+
+        assert_eq!(opener.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            supervisor.shutdown().await,
+            Err(SupervisorError::PlatformCleanupUnconfirmed)
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn availability_epoch_and_success_reset_peer_backoff() {
         let activity = Arc::new(Activity::default());
@@ -1505,7 +1579,10 @@ mod tests {
                 .iter()
                 .filter_map(|action| match action {
                     OpenAction::Succeed(contact) => Some(contact.clone()),
-                    OpenAction::Fail(_) | OpenAction::Pending => None,
+                    OpenAction::Fail(_)
+                    | OpenAction::CleanupUnconfirmed
+                    | OpenAction::CleanupUnconfirmedOnCancel
+                    | OpenAction::Pending => None,
                 })
                 .collect::<Vec<_>>();
             let activity = Arc::new(Activity::default());
