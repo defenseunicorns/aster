@@ -32,7 +32,9 @@ The scan uses its own observing connection.
 Callbacks retain only the event type and bounded adapter or device identity.
 Each stream accepts up to 64 normal events and reserves one slot for a
 terminal marker. Overflow closes admission and places the marker after the
-accepted events. The initial scan snapshot retains up to 256 device paths.
+accepted events. The observing client retains the overflow state when it
+replaces a stream or stops a scan. The initial scan snapshot retains up to 256
+device paths.
 These limits apply to retained events and paths. D-Bus uses separate buffers
 and allocations for message decoding.
 
@@ -45,9 +47,11 @@ advertisement cleanup contract.
 
 The scan and advertisement owners retain cleanup across caller cancellation.
 A successful reply to `StopDiscovery` or `UnregisterAdvertisement` confirms
-the corresponding request. The BlueZ `Release` callback can independently
-report advertisement removal. An explicit BlueZ error reports a failed
-request. A timeout or owner or connection loss can leave the result unknown.
+the corresponding request. A BlueZ `Release` callback confirms advertisement
+removal. An in-flight unregister still requires its own reply. A
+`Discovering=false` signal ends the selected adapter's scan window. An explicit
+BlueZ error reports a failed request. A timeout or owner or connection loss can
+leave the result unknown.
 If Aster cannot confirm requested cleanup, the owner terminates and blocks
 replacement in the same process. Signal ingress overflow also terminates the
 affected owner. A full observation queue remains a separate scan outcome.

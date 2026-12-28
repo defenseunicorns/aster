@@ -51,6 +51,8 @@ pub enum SupervisorError {
     TaskStopped,
     /// Consuming shutdown forced owner loss without confirming platform cleanup.
     PlatformCleanupUnconfirmed,
+    /// BlueZ signal ingress dropped an event after reaching capacity.
+    SignalOverflow,
 }
 
 impl fmt::Display for SupervisorError {
@@ -66,6 +68,9 @@ impl fmt::Display for SupervisorError {
             Self::TaskStopped => formatter.write_str("Linux BTLE supervisor task stopped"),
             Self::PlatformCleanupUnconfirmed => {
                 formatter.write_str("Linux BTLE platform cleanup could not be confirmed")
+            }
+            Self::SignalOverflow => {
+                formatter.write_str("Linux BTLE BlueZ signal capacity was exceeded")
             }
         }
     }
@@ -111,7 +116,13 @@ impl LinuxBtleCarrierSupervisor {
         let monitor_result = monitor_result.map_err(|_| SupervisorError::TaskStopped);
         eprintln!("BTLE_CARRIER status=stopped");
         contact_result??;
-        monitor_result?.map_err(|error| SupervisorError::Controller(error.kind()))
+        monitor_result?.map_err(|error| {
+            if error.signal_overflowed() {
+                SupervisorError::SignalOverflow
+            } else {
+                SupervisorError::Controller(error.kind())
+            }
+        })
     }
 }
 

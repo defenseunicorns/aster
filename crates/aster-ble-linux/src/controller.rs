@@ -1,5 +1,5 @@
 use crate::{
-    DriverError, DriverErrorKind, FixedRole, OpenRequest, ValidatedLinkConfig,
+    DriverError, FixedRole, OpenRequest, ValidatedLinkConfig,
     bluez::{BluezClient, BluezError, BluezSignal, SignalScope},
     policy::{CappedBackoff, LifecycleCancellation, RetryJitter},
 };
@@ -303,6 +303,9 @@ pub(crate) trait BluezSession: Send + Sync {
     fn subscribe(&self) -> BluezFuture<'_, SessionStream>;
     fn adapter_names(&self) -> BluezFuture<'_, Vec<String>>;
     fn adapter<'a>(&'a self, name: &'a str) -> BluezFuture<'a, Box<dyn BluezAdapter>>;
+    fn signal_overflowed(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) trait BluezAdapter: Send + Sync {
@@ -424,7 +427,11 @@ impl BluezAvailabilityMonitor {
                 }
                 WaitResult::Cancelled => return Ok(()),
             };
-            let adapter_names = match wait_for(&cancellation, session.adapter_names()).await {
+            let names = wait_for(&cancellation, session.adapter_names()).await;
+            if !matches!(names, WaitResult::Cancelled) && session.signal_overflowed() {
+                return report_signal_overflow(&updates, &self.output);
+            }
+            let adapter_names = match names {
                 WaitResult::Value(Ok(names)) => names,
                 WaitResult::Value(Err(failure)) => {
                     if self
@@ -446,7 +453,7 @@ impl BluezAvailabilityMonitor {
 
             backoff.reset();
             let present = adapter_names.iter().any(|name| name == &configured.name);
-            match monitor_session(
+            let outcome = monitor_session(
                 session.as_ref(),
                 session_events,
                 &configured,
@@ -455,17 +462,13 @@ impl BluezAvailabilityMonitor {
                 &self.output,
                 &cancellation,
             )
-            .await
-            {
+            .await;
+            if !matches!(outcome, SessionOutcome::Cancelled) && session.signal_overflowed() {
+                return report_signal_overflow(&updates, &self.output);
+            }
+            match outcome {
                 SessionOutcome::Cancelled => return Ok(()),
-                SessionOutcome::Overflow => {
-                    publish(
-                        &updates,
-                        &self.output,
-                        BtleAvailability::Unavailable(AvailabilityReason::ResourceExhausted),
-                    );
-                    return Err(signal_overflow_error());
-                }
+                SessionOutcome::Overflow => return report_signal_overflow(&updates, &self.output),
                 SessionOutcome::Lost(failure) => {
                     if self
                         .retry_session(
@@ -543,10 +546,19 @@ enum SessionOutcome {
 }
 
 pub(crate) fn signal_overflow_error() -> DriverError {
-    DriverError::new(
-        DriverErrorKind::Transport,
-        "BlueZ signal capacity was exceeded",
-    )
+    DriverError::platform_signal_overflow()
+}
+
+fn report_signal_overflow(
+    updates: &watch::Sender<BtleAvailability>,
+    output: &BtleOperatorOutput,
+) -> Result<(), DriverError> {
+    publish(
+        updates,
+        output,
+        BtleAvailability::Unavailable(AvailabilityReason::ResourceExhausted),
+    );
+    Err(signal_overflow_error())
 }
 
 async fn monitor_session(
@@ -559,6 +571,9 @@ async fn monitor_session(
     cancellation: &LifecycleCancellation,
 ) -> SessionOutcome {
     loop {
+        if session.signal_overflowed() {
+            return SessionOutcome::Overflow;
+        }
         if !present {
             publish(
                 updates,
@@ -612,6 +627,9 @@ async fn monitor_session(
             WaitResult::Value(Err(failure)) => return SessionOutcome::Lost(failure),
             WaitResult::Cancelled => return SessionOutcome::Cancelled,
         };
+        if session.signal_overflowed() {
+            return SessionOutcome::Overflow;
+        }
         publish(updates, output, configured.classify(initial));
 
         let session_observations = session_events
@@ -648,6 +666,9 @@ async fn monitor_session(
                     Some(AdapterSignal::PropertiesChanged) => {
                         match wait_for(cancellation, adapter.snapshot()).await {
                             WaitResult::Value(Ok(snapshot)) => {
+                                if session.signal_overflowed() {
+                                    return SessionOutcome::Overflow;
+                                }
                                 publish(updates, output, configured.classify(snapshot));
                             }
                             WaitResult::Value(Err(BluezFailure::ControllerAbsent)) => {
@@ -768,6 +789,10 @@ impl BluezBackend for ProductionBluez {
 struct ProductionSession(BluezClient);
 
 impl BluezSession for ProductionSession {
+    fn signal_overflowed(&self) -> bool {
+        self.0.signal_overflowed()
+    }
+
     fn subscribe(&self) -> BluezFuture<'_, SessionStream> {
         Box::pin(async move {
             let events = self
@@ -788,7 +813,7 @@ impl BluezSession for ProductionSession {
                         BluezSignal::Overflow => Some(SessionSignal::Overflow),
                         BluezSignal::AdapterChanged(_)
                         | BluezSignal::DeviceAdded { .. }
-                        | BluezSignal::DeviceRemoved { .. }
+                        | BluezSignal::DiscoveryStopped(_)
                         | BluezSignal::DeviceChanged { .. }
                         | BluezSignal::OwnerLost => None,
                     }
@@ -838,7 +863,7 @@ impl BluezAdapter for ProductionAdapter {
                         BluezSignal::AdapterAdded(_)
                         | BluezSignal::AdapterRemoved(_)
                         | BluezSignal::DeviceAdded { .. }
-                        | BluezSignal::DeviceRemoved { .. }
+                        | BluezSignal::DiscoveryStopped(_)
                         | BluezSignal::DeviceChanged { .. }
                         | BluezSignal::OwnerLost => None,
                     }

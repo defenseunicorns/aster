@@ -474,7 +474,41 @@ copy remains, or a custody check fails.
 
 ### Step 4 — Start both nodes
 
-Run this block in each node's shell:
+Run these helper definitions in each node's shell. The helper checks the latest
+BTLE record since the current container process started. It also checks Docker
+health for that process.
+
+```sh
+inspect_agent() {
+  docker inspect --format \
+    '{{.State.StartedAt}} {{.RestartCount}} {{.State.Status}} {{.State.Health.Status}}' \
+    "$agent_container_id"
+}
+
+wait_for_btle() {
+  local expected=$1 mark=${2:-} previous_start=${3:-}
+  local process started_at restart_count state health record
+  for _ in $(seq 1 45); do
+    if process=$(inspect_agent) && \
+      read -r started_at restart_count state health <<<"$process" && \
+      test "$started_at" != "$previous_start" && \
+      test "$state $health" = 'running healthy' && \
+      record=$(docker logs --since "$started_at" --timestamps "$agent_container_id" 2>&1 | \
+        awk -v mark="$mark" '$1 >= mark && $2 == "BTLE" && $3 ~ /^status=/ {
+          sub(/^[^ ]+ /, "")
+          record = $0
+        } END {print record}') && \
+      [[ $record == "$expected"?* ]] && test "$process" = "$(inspect_agent)"; then
+      agent_process=$process
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+```
+
+Start the agents:
 
 <details>
 <summary>Start and check the BTLE agent on both nodes</summary>
@@ -487,17 +521,6 @@ ASTER_ACTIVE_COMPOSE_FILES=(
   -f "$ASTER_BTLE_COMPOSE_FILE"
 )
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" config --quiet
-wait_for_btle() {
-  expected=$1
-  since=$2
-  for attempt in $(seq 1 45); do
-    if docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
-      logs --no-color --since "$since" aster-agent \
-      | grep -F "BTLE status=$expected" >/dev/null; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
 proof_passed=0
 cleanup_node_proof() {
   cleanup_status=0
@@ -513,7 +536,6 @@ cleanup_node_proof() {
 }
 trap cleanup_node_proof EXIT
 trap 'exit 1' HUP INT TERM
-mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 activate_selected_generation "${ASTER_ACTIVE_COMPOSE_FILES[@]}"
 ```
 
@@ -535,34 +557,13 @@ case "$(sudo stat -c '%u:%g %a %h' "$ASTER_TOKEN_INPUT")" in
 esac
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" run --rm asterctl status \
   >/dev/null
-wait_for_btle available "$mark"
 agent_container_id="$(
   docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" ps -q aster-agent
 )"
 test -n "$agent_container_id"
 test "$(docker inspect --format '{{.AppArmorProfile}}' \
   "$agent_container_id")" = aster-compose-btle
-agent_restart_count="$(
-  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
-)"
-wait_for_agent_restart() {
-  previous_restart_count=$1
-  for attempt in $(seq 1 45); do
-    if current_restart_count="$(docker inspect --format \
-      '{{.RestartCount}}' "$agent_container_id" 2>/dev/null)" && \
-      current_running="$(docker inspect --format '{{.State.Running}}' \
-        "$agent_container_id" 2>/dev/null)" && \
-      test "$current_restart_count" -gt "$previous_restart_count" && \
-      test "$current_running" = true; then
-      agent_restart_count=$current_restart_count
-      unset current_restart_count current_running
-      return 0
-    fi
-    sleep 2
-  done
-  unset current_restart_count current_running
-  return 1
-}
+wait_for_btle 'BTLE status=available support='
 ```
 
 </details>
@@ -730,7 +731,7 @@ after Step 4.
 
 Record one node as the recovery-test node. Run every recovery action in that
 node's open shell, one action at a time. Use direction A to B for each Event
-proof. Use a fresh log marker for each action.
+proof.
 
 #### Adapter power cycle
 
@@ -767,14 +768,19 @@ fi
 ! pgrep -f '^/usr/bin/python3 /usr/bin/blueman-manager( |$)' >/dev/null
 mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 sudo bluetoothctl power off
-wait_for_btle unavailable "$mark"
+bluetoothctl show | grep -F 'Powered: no' >/dev/null
+wait_for_btle 'BTLE status=unavailable reason=ControllerUnpowered support=' "$mark"
+powered_off_process=$agent_process
 mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 sudo bluetoothctl power on
-wait_for_btle available "$mark"
-agent_restart_count="$(
-  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
-)"
 bluetoothctl show | grep -F 'Powered: yes' >/dev/null
+wait_for_btle 'BTLE status=available support=' "$mark"
+if test "$agent_process" != "$powered_off_process"; then
+  read -r previous_started_at previous_restart_count _ <<<"$powered_off_process"
+  read -r started_at restart_count _ <<<"$agent_process"
+  test "$started_at" != "$previous_started_at"
+  test "$restart_count" -gt "$previous_restart_count"
+fi
 if test "$blueman_applet_was_active" -eq 1; then
   systemctl --user start blueman-applet.service
   systemctl --user is-active --quiet blueman-applet.service
@@ -790,17 +796,17 @@ Then repeat only publish, query, and acknowledge.
 
 #### BlueZ restart
 
-On one node only, restart BlueZ. Unconfirmed cleanup is terminal, so the
-Compose restart policy must replace the agent process without an operator
-restart:
+On one node only, restart BlueZ. Unconfirmed cleanup is terminal. Require
+Compose to replace the agent process automatically. The new process must be
+healthy and report BTLE as available.
 
 ```sh
-mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
-previous_restart_count=$agent_restart_count
+previous_process=$(inspect_agent)
+read -r previous_started_at previous_restart_count _ <<<"$previous_process"
 sudo systemctl restart bluetooth.service
-wait_for_agent_restart "$previous_restart_count"
-unset previous_restart_count
-wait_for_btle available "$mark"
+wait_for_btle 'BTLE status=available support=' '' "$previous_started_at"
+read -r started_at restart_count _ <<<"$agent_process"
+test "$restart_count" -gt "$previous_restart_count"
 ```
 
 Set `PROOF_MESSAGE=btle-proof-bluez` in both node shells. Then repeat publish,
@@ -808,17 +814,14 @@ query, and acknowledge.
 
 #### Agent restart
 
-On one node only, restart the agent:
+On one node only, restart the agent. Require the new process to be healthy
+and report BTLE as available.
 
 ```sh
-mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
+previous_process=$(inspect_agent)
+read -r previous_started_at _ <<<"$previous_process"
 docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" restart aster-agent
-docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
-  up -d --wait --wait-timeout 60 aster-agent
-wait_for_btle available "$mark"
-agent_restart_count="$(
-  docker inspect --format '{{.RestartCount}}' "$agent_container_id"
-)"
+wait_for_btle 'BTLE status=available support=' '' "$previous_started_at"
 ```
 
 Set `PROOF_MESSAGE=btle-proof-agent` in both node shells. Then repeat publish,
@@ -968,28 +971,21 @@ cleanup_node_proof() {
 }
 trap cleanup_node_proof EXIT
 trap 'exit 1' HUP INT TERM
-mark=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 activate_selected_generation "${ASTER_ACTIVE_COMPOSE_FILES[@]}"
 ```
 
 If a roster check fails, keep the agent stopped and use **Recovery — Roster
 loss**.
 
-Require BTLE availability:
+Run the helper definitions from **Step 4 — Start both nodes** in this shell.
+Require the current agent process to be healthy and report BTLE as available:
 
 ```sh
-wait_for_btle() {
-  expected=$1
-  since=$2
-  for attempt in $(seq 1 45); do
-    if docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" \
-      logs --no-color --since "$since" aster-agent \
-      | grep -F "BTLE status=$expected" >/dev/null; then return 0; fi
-    sleep 2
-  done
-  return 1
-}
-wait_for_btle available "$mark"
+agent_container_id="$(
+  docker compose "${ASTER_ACTIVE_COMPOSE_FILES[@]}" ps -q aster-agent
+)"
+test -n "$agent_container_id"
+wait_for_btle 'BTLE status=available support='
 ```
 
 Arm cleanup before the site restores the raw client token:
@@ -1022,10 +1018,11 @@ trap - EXIT HUP INT TERM
 
 </details>
 
-**Expected result:** BTLE becomes unavailable when the controller is off and
-recovers without an operator restart. A BlueZ restart causes automatic process
-replacement. BTLE becomes available after each action. Event transfer succeeds
-after the adapter, BlueZ, agent, and host restart tests.
+**Expected result:** The healthy agent reports `ControllerUnpowered` when the
+controller is off. That process or its automatic replacement reports BTLE as
+available after power returns.
+A BlueZ restart causes automatic process replacement. BTLE becomes available
+after each action. Event transfer succeeds after all recovery tests.
 
 **Stop if:** The adapter test does not show unavailable and available. Stop if
 the BlueZ test does not increase the container restart count. Stop if an agent

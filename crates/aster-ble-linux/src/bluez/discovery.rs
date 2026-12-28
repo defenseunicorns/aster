@@ -14,12 +14,12 @@ const ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
 pub(crate) enum DiscoveryTermination {
     OwnerLost,
     IngressOverflow,
+    DaemonStopped,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DiscoverySignal {
     Snapshot(Address),
-    Removed(Address),
     Terminated(DiscoveryTermination),
 }
 
@@ -82,7 +82,9 @@ fn map_signal(signal: BluezSignal) -> Option<DiscoverySignal> {
         BluezSignal::DeviceAdded { address, .. } | BluezSignal::DeviceChanged { address, .. } => {
             Some(DiscoverySignal::Snapshot(address))
         }
-        BluezSignal::DeviceRemoved { address, .. } => Some(DiscoverySignal::Removed(address)),
+        BluezSignal::DiscoveryStopped(_) => Some(DiscoverySignal::Terminated(
+            DiscoveryTermination::DaemonStopped,
+        )),
         BluezSignal::OwnerLost | BluezSignal::AdapterRemoved(_) => {
             Some(DiscoverySignal::Terminated(DiscoveryTermination::OwnerLost))
         }
@@ -138,9 +140,20 @@ impl BluezDiscovery {
 
     pub(crate) async fn stop(&mut self) -> Result<(), BluezError> {
         let path = adapter_path(&self.adapter)?;
-        self.client
-            .call_owned_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
-            .await
+        let result = self
+            .client
+            .call_cleanup_method(path, ADAPTER_INTERFACE, "StopDiscovery", ())
+            .await;
+        self.signals.close();
+        result
+    }
+
+    pub(crate) fn signal_overflowed(&self) -> bool {
+        self.client.signal_overflowed()
+    }
+
+    pub(crate) fn close_signals(&mut self) {
+        self.signals.close();
     }
 }
 

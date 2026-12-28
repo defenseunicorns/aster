@@ -33,7 +33,9 @@ use tokio::{
 mod advertisement;
 mod discovery;
 
-pub(crate) use advertisement::{AdvertisementSpec, BluezAdvertisement};
+pub(crate) use advertisement::{
+    AdvertisementSpec, AdvertisementTermination, AdvertisementTerminationFuture, BluezAdvertisement,
+};
 pub(crate) use discovery::{BluezDiscovery, DiscoverySignal, DiscoveryTermination};
 
 const BLUEZ_SERVICE: &str = "org.bluez";
@@ -86,8 +88,8 @@ pub(crate) enum BluezSignal {
     AdapterRemoved(String),
     AdapterChanged(String),
     DeviceAdded { adapter: String, address: Address },
-    DeviceRemoved { adapter: String, address: Address },
     DeviceChanged { adapter: String, address: Address },
+    DiscoveryStopped(String),
     Overflow,
 }
 
@@ -108,10 +110,12 @@ impl SignalScope {
             (
                 Self::Devices(expected),
                 BluezSignal::DeviceAdded { adapter, .. }
-                | BluezSignal::DeviceRemoved { adapter, .. }
                 | BluezSignal::DeviceChanged { adapter, .. },
             ) => expected == adapter,
-            (Self::Devices(expected), BluezSignal::AdapterRemoved(name)) => expected == name,
+            (
+                Self::Devices(expected),
+                BluezSignal::AdapterRemoved(name) | BluezSignal::DiscoveryStopped(name),
+            ) => expected == name,
             (_, BluezSignal::OwnerLost | BluezSignal::Overflow) => true,
             _ => false,
         }
@@ -199,7 +203,11 @@ fn device_addresses_from_reply(
 // A resolver can retain an old and a new set of adapter streams during refresh.
 const SIGNAL_SUBSCRIPTION_CAPACITY: usize =
     1 + 2 * crate::controller_selection::MAX_CONTROLLER_CANDIDATES;
-type SignalRoutes = Mutex<Vec<(SignalScope, SignalAdmission)>>;
+#[derive(Default)]
+struct SignalRoutes {
+    subscriptions: Vec<(SignalScope, SignalAdmission)>,
+    overflowed: bool,
+}
 
 struct BluezIoTask(JoinHandle<()>);
 
@@ -213,9 +221,16 @@ struct BluezClientInner {
     connection: Arc<SyncConnection>,
     owner: BusName<'static>,
     valid: watch::Sender<bool>,
-    routes: Option<Arc<SignalRoutes>>,
+    routes: Option<Arc<Mutex<SignalRoutes>>>,
     _matches: Vec<MsgMatch>,
     _io_task: BluezIoTask,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ControlCall {
+    Configure,
+    Acquire,
+    Cleanup,
 }
 
 #[derive(Clone)]
@@ -252,7 +267,7 @@ impl BluezClient {
         observe: bool,
     ) -> Result<Self, BluezError> {
         let (valid, _) = watch::channel(true);
-        let routes = observe.then(|| Arc::new(SignalRoutes::default()));
+        let routes = observe.then(|| Arc::new(Mutex::new(SignalRoutes::default())));
         let io_valid = valid.clone();
         let io_routes = routes.clone();
         let io_task = BluezIoTask(tokio::spawn(async move {
@@ -344,13 +359,24 @@ impl BluezClient {
         if !*self.inner.valid.borrow() {
             return Err(BluezError::Unavailable);
         }
-        routes.retain(|(_, admission)| !admission.sender.is_closed());
-        if routes.len() == SIGNAL_SUBSCRIPTION_CAPACITY {
+        routes
+            .subscriptions
+            .retain(|(_, admission)| !admission.sender.is_closed());
+        if routes.subscriptions.len() == SIGNAL_SUBSCRIPTION_CAPACITY {
             return Err(BluezError::CapacityExceeded);
         }
         let (admission, signals) = signal_channel();
-        routes.push((scope, admission));
+        routes.subscriptions.push((scope, admission));
         Ok(signals)
+    }
+
+    pub(crate) fn signal_overflowed(&self) -> bool {
+        self.inner.routes.as_ref().is_some_and(|routes| {
+            routes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .overflowed
+        })
     }
 
     pub(crate) async fn adapter_names(&self) -> Result<Vec<String>, BluezError> {
@@ -528,7 +554,7 @@ impl BluezClient {
             return Err(BluezError::Unavailable);
         }
         let current = bluez_owner(&self.inner.connection).await?;
-        if current == self.inner.owner.as_ref() {
+        if current == self.inner.owner.as_ref() && *self.inner.valid.borrow() {
             Ok(())
         } else {
             invalidate(&self.inner.valid, self.inner.routes.as_deref());
@@ -559,7 +585,7 @@ impl BluezClient {
         R: ReadAll + 'static,
         A: AppendAll,
     {
-        self.call_method_inner(path, interface, member, arguments, false)
+        self.call_method_inner(path, interface, member, arguments, ControlCall::Configure)
             .await
     }
 
@@ -574,7 +600,18 @@ impl BluezClient {
         R: ReadAll + 'static,
         A: AppendAll,
     {
-        self.call_method_inner(path, interface, member, arguments, true)
+        self.call_method_inner(path, interface, member, arguments, ControlCall::Acquire)
+            .await
+    }
+
+    pub(super) async fn call_cleanup_method<A: AppendAll>(
+        &self,
+        path: Path<'static>,
+        interface: &'static str,
+        member: &'static str,
+        arguments: A,
+    ) -> Result<(), BluezError> {
+        self.call_method_inner(path, interface, member, arguments, ControlCall::Cleanup)
             .await
     }
 
@@ -584,7 +621,7 @@ impl BluezClient {
         interface: &'static str,
         member: &'static str,
         arguments: A,
-        cleanup_on_ambiguous_result: bool,
+        call: ControlCall,
     ) -> Result<R, BluezError>
     where
         R: ReadAll + 'static,
@@ -600,14 +637,17 @@ impl BluezClient {
         .method_call(interface, member, arguments)
         .await
         .map_err(|error| {
-            if cleanup_on_ambiguous_result {
+            if call != ControlCall::Configure {
                 classify_owned_dbus_error(error)
             } else {
                 classify_dbus_error(error)
             }
         })?;
-        if let Err(error) = self.ensure_owner_current().await {
-            return Err(if cleanup_on_ambiguous_result {
+        // The reply from the pinned destination confirms cleanup even if BlueZ now restarts.
+        if call != ControlCall::Cleanup
+            && let Err(error) = self.ensure_owner_current().await
+        {
+            return Err(if call == ControlCall::Acquire {
                 BluezError::CleanupUnconfirmed
             } else {
                 error
@@ -737,7 +777,7 @@ fn is_expected_sender_name(message: &Message, expected: &str) -> bool {
 fn route_bluez_signal(
     message: &Message,
     expected_owner: &BusName<'_>,
-    routes: &SignalRoutes,
+    routes: &Mutex<SignalRoutes>,
     translate: fn(&Message) -> Option<BluezSignal>,
 ) {
     if is_expected_sender(message, expected_owner)
@@ -746,21 +786,25 @@ fn route_bluez_signal(
         let mut routes = routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (scope, admission) in routes.iter_mut() {
+        let SignalRoutes {
+            subscriptions,
+            overflowed,
+        } = &mut *routes;
+        for (scope, admission) in subscriptions {
             if scope.accepts(&signal) {
-                admission.admit(signal.clone());
+                admission.admit(signal.clone(), overflowed);
             }
         }
     }
 }
 
-fn invalidate(valid: &watch::Sender<bool>, routes: Option<&SignalRoutes>) {
+fn invalidate(valid: &watch::Sender<bool>, routes: Option<&Mutex<SignalRoutes>>) {
     valid.send_replace(false);
     if let Some(routes) = routes {
         let mut routes = routes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (_, mut admission) in routes.drain(..) {
+        for (_, mut admission) in routes.subscriptions.drain(..) {
             admission.terminate(BluezSignal::OwnerLost);
         }
     }
@@ -792,14 +836,6 @@ fn translate_interfaces_removed(message: &Message) -> Option<BluezSignal> {
         {
             Some(BluezSignal::AdapterRemoved(name))
         }
-        BluezObject::Device { adapter, address }
-            if removed
-                .interfaces
-                .iter()
-                .any(|name| name == DEVICE_INTERFACE) =>
-        {
-            Some(BluezSignal::DeviceRemoved { adapter, address })
-        }
         _ => None,
     }
 }
@@ -815,6 +851,16 @@ fn translate_properties_changed(message: &Message) -> Option<BluezSignal> {
                 .any(|invalidated| invalidated == property)
     };
     match parse_object_path(path.as_ref())? {
+        BluezObject::Adapter(name)
+            if changed.interface_name == ADAPTER_INTERFACE
+                && changed
+                    .changed_properties
+                    .get("Discovering")
+                    .and_then(|value| dbus::arg::cast::<bool>(value.0.as_ref()))
+                    == Some(&false) =>
+        {
+            Some(BluezSignal::DiscoveryStopped(name))
+        }
         BluezObject::Adapter(name)
             if changed.interface_name == ADAPTER_INTERFACE
                 && ["Address", "AddressType", "Powered"]
@@ -839,16 +885,18 @@ struct SignalAdmission {
 }
 
 impl SignalAdmission {
-    fn admit(&mut self, signal: BluezSignal) -> bool {
+    fn admit(&mut self, signal: BluezSignal, overflowed: &mut bool) -> bool {
         if !self.open {
             return false;
         }
         // Only this admission holds the sender. Leave its last slot for a terminal event.
-        if self.sender.capacity() <= 1 {
-            self.terminate(BluezSignal::Overflow);
-            return false;
-        }
-        self.open = self.sender.try_send(signal).is_ok();
+        self.open = if self.sender.capacity() <= 1 {
+            // A closed receiver does not establish an event gap.
+            *overflowed |= self.sender.try_send(BluezSignal::Overflow).is_ok();
+            false
+        } else {
+            self.sender.try_send(signal).is_ok()
+        };
         self.open
     }
 
@@ -873,6 +921,10 @@ pub(crate) struct BluezSignals {
 }
 
 impl BluezSignals {
+    pub(crate) fn close(&mut self) {
+        self.receiver.close();
+    }
+
     #[cfg(test)]
     pub(crate) async fn recv(&mut self) -> Option<BluezSignal> {
         self.receiver.recv().await
@@ -1014,6 +1066,90 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn bus_unregister_keeps_export_until_reply_and_retains_acknowledgement_on_owner_loss() {
+        use dbus::channel::{MatchingReceiver, Sender};
+
+        let (_bus, address) = TestBus::start();
+        let (resource, owner) = connect_to_bus(&address);
+        let _owner_io = BluezIoTask(tokio::spawn(async move {
+            let _ = resource.await;
+        }));
+        let (reply,): (u32,) = dbus_proxy(&owner)
+            .method_call(DBUS_SERVICE, "RequestName", (BLUEZ_SERVICE, 0_u32))
+            .await
+            .unwrap();
+        assert_eq!(reply, 1);
+        let (send, mut requests) = mpsc::channel(2);
+        owner.start_receive(
+            MatchRule::new_method_call().with_path("/org/bluez/hci0"),
+            Box::new(move |message, connection| {
+                if message
+                    .member()
+                    .is_some_and(|member| member == "RegisterAdvertisement")
+                {
+                    connection.send(message.method_return()).unwrap();
+                }
+                send.try_send(message).unwrap();
+                true
+            }),
+        );
+        let (resource, connection) = connect_to_bus(&address);
+        let client = BluezClient::initialize(resource, connection, false)
+            .await
+            .unwrap();
+        let mut validity = client.validity();
+        let name = client.connection().unique_name().into_static();
+        let mut advertisement = timeout(
+            Duration::from_secs(1),
+            BluezAdvertisement::register(client, "hci0", AdvertisementSpec::Fixed),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let path: Path<'static> = requests.recv().await.unwrap().read1().unwrap();
+        let export = Proxy::new(name, path, Duration::from_secs(1), owner.clone());
+        let unregister = tokio::spawn(async move { advertisement.unregister().await });
+        let request = timeout(Duration::from_secs(1), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.member().as_deref(), Some("UnregisterAdvertisement"));
+        let (properties,): (dbus::arg::PropMap,) = export
+            .method_call(
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                ("org.bluez.LEAdvertisement1",),
+            )
+            .await
+            .unwrap();
+        assert!(properties.contains_key("Type"));
+        let _: () = export
+            .method_call("org.bluez.LEAdvertisement1", "Release", ())
+            .await
+            .unwrap();
+        assert!(!unregister.is_finished());
+
+        let (reply,): (u32,) = dbus_proxy(&owner)
+            .method_call(DBUS_SERVICE, "ReleaseName", (BLUEZ_SERVICE,))
+            .await
+            .unwrap();
+        assert_eq!(reply, 1);
+        timeout(Duration::from_secs(1), validity.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!*validity.borrow());
+        owner.send(request.method_return()).unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), unregister)
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        );
+    }
+
     #[test]
     fn rejects_wrong_signal_sender() {
         let expected = BusName::new(":1.42").expect("test unique bus name");
@@ -1027,7 +1163,10 @@ mod tests {
         .expect("test signal")
         .append3(ADAPTER_INTERFACE, changed_properties, Vec::<String>::new());
         let (admission, mut signals) = signal_channel();
-        let routes = Mutex::new(vec![(SignalScope::Adapter("hci0".to_owned()), admission)]);
+        let routes = Mutex::new(SignalRoutes {
+            subscriptions: vec![(SignalScope::Adapter("hci0".to_owned()), admission)],
+            ..SignalRoutes::default()
+        });
 
         message.set_sender(Some(BusName::new(":1.41").expect("test sender")));
         route_bluez_signal(&message, &expected, &routes, translate_properties_changed);
@@ -1078,6 +1217,26 @@ mod tests {
         assert_eq!(translate_properties_changed(&device), None);
 
         assert!(!SignalScope::Controllers.accepts(&BluezSignal::AdapterChanged("hci0".to_owned())));
+    }
+
+    #[test]
+    fn only_discovering_false_ends_discovery() {
+        let signal = |discovering| {
+            let mut changed = dbus::arg::PropMap::new();
+            changed.insert("Discovering".to_owned(), Variant(Box::new(discovering)));
+            Message::new_signal(
+                "/org/bluez/hci0",
+                "org.freedesktop.DBus.Properties",
+                "PropertiesChanged",
+            )
+            .unwrap()
+            .append3(ADAPTER_INTERFACE, changed, Vec::<String>::new())
+        };
+        assert_eq!(translate_properties_changed(&signal(true)), None);
+        let stopped = translate_properties_changed(&signal(false)).unwrap();
+        assert!(SignalScope::Devices("hci0".to_owned()).accepts(&stopped));
+        assert!(!SignalScope::Devices("hci1".to_owned()).accepts(&stopped));
+        assert!(!SignalScope::Adapter("hci0".to_owned()).accepts(&stopped));
     }
 
     #[test]
@@ -1308,11 +1467,19 @@ mod tests {
     #[tokio::test]
     async fn preserves_accepted_order_before_overflow() {
         let (mut admission, mut signals) = signal_channel();
+        let mut overflowed = false;
 
         for index in 0..SIGNAL_CAPACITY {
-            assert!(admission.admit(BluezSignal::AdapterChanged(format!("hci{index}"))));
+            assert!(admission.admit(
+                BluezSignal::AdapterChanged(format!("hci{index}")),
+                &mut overflowed
+            ));
         }
-        assert!(!admission.admit(BluezSignal::AdapterChanged("hci-overflow".to_owned())));
+        assert!(!admission.admit(
+            BluezSignal::AdapterChanged("hci-overflow".to_owned()),
+            &mut overflowed
+        ));
+        assert!(overflowed);
 
         for index in 0..SIGNAL_CAPACITY {
             assert_eq!(
@@ -1321,25 +1488,10 @@ mod tests {
             );
         }
         assert_eq!(signals.recv().await, Some(BluezSignal::Overflow));
-    }
-
-    #[tokio::test]
-    async fn accepts_no_normal_signal_after_overflow() {
-        let (mut admission, mut signals) = signal_channel();
-
-        for index in 0..SIGNAL_CAPACITY {
-            assert!(admission.admit(BluezSignal::AdapterChanged(format!("hci{index}"))));
-        }
-        assert!(!admission.admit(BluezSignal::AdapterRemoved("hci0".to_owned())));
-        assert!(!admission.admit(BluezSignal::AdapterAdded("hci1".to_owned())));
-
-        for _ in 0..SIGNAL_CAPACITY {
-            assert!(matches!(
-                signals.recv().await,
-                Some(BluezSignal::AdapterChanged(_))
-            ));
-        }
-        assert_eq!(signals.recv().await, Some(BluezSignal::Overflow));
+        assert!(!admission.admit(
+            BluezSignal::AdapterAdded("hci1".to_owned()),
+            &mut overflowed
+        ));
         assert!(signals.try_recv().is_err());
     }
 }

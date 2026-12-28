@@ -12,10 +12,7 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
 
@@ -168,7 +165,6 @@ struct AdvertisementExport {
     crossroads: Arc<Mutex<Crossroads>>,
     path: Path<'static>,
     receiver: Mutex<Option<Token>>,
-    removed: AtomicBool,
 }
 
 impl AdvertisementExport {
@@ -179,6 +175,7 @@ impl AdvertisementExport {
     ) -> (Arc<Self>, watch::Receiver<Option<AdvertisementTermination>>) {
         let (termination, receiver) = watch::channel(None);
         let expected_owner = client.owner().to_string();
+        let validity = client.validity();
         let object = AdvertisementObject {
             properties,
             termination,
@@ -197,6 +194,7 @@ impl AdvertisementExport {
                     message,
                     connection,
                     &expected_owner,
+                    &validity,
                     &route_crossroads,
                 )
             }),
@@ -207,24 +205,21 @@ impl AdvertisementExport {
                 crossroads,
                 path,
                 receiver: Mutex::new(Some(receiver_token)),
-                removed: AtomicBool::new(false),
             }),
             receiver,
         )
     }
 
     fn remove(&self) {
-        if self.removed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        if let Some(receiver) = self
+        let Some(receiver) = self
             .receiver
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-        {
-            self.connection.stop_receive(receiver);
-        }
+        else {
+            return;
+        };
+        self.connection.stop_receive(receiver);
         let _: Option<AdvertisementObject> = self
             .crossroads
             .lock()
@@ -237,9 +232,12 @@ fn dispatch_advertisement_method<S: Sender>(
     message: dbus::Message,
     connection: &S,
     expected_owner: &str,
+    validity: &watch::Receiver<bool>,
     crossroads: &Mutex<Crossroads>,
 ) -> bool {
-    if !advertisement_method_sender_is_authorized(message.sender().as_deref(), expected_owner) {
+    if !*validity.borrow()
+        || !advertisement_method_sender_is_authorized(message.sender().as_deref(), expected_owner)
+    {
         let error_name = dbus::strings::ErrorName::new("org.freedesktop.DBus.Error.AccessDenied")
             .expect("static D-Bus error name");
         let error_message = c"advertisement caller is not the recorded BlueZ owner";
@@ -301,16 +299,16 @@ impl BluezAdvertisement {
     }
 
     pub(crate) async fn unregister(&mut self) -> Result<(), BluezError> {
-        unregister_with(
-            self.client.call_owned_method(
+        self.client
+            .call_cleanup_method(
                 self.manager.clone(),
                 ADVERTISING_MANAGER_INTERFACE,
                 "UnregisterAdvertisement",
                 (self.path.clone(),),
-            ),
-            || self.export.remove(),
-        )
-        .await
+            )
+            .await?;
+        self.export.remove();
+        Ok(())
     }
 
     pub(crate) fn termination(&self) -> AdvertisementTerminationFuture {
@@ -323,15 +321,6 @@ impl BluezAdvertisement {
             termination
         })
     }
-}
-
-async fn unregister_with(
-    request: impl Future<Output = Result<(), BluezError>>,
-    remove_export: impl FnOnce(),
-) -> Result<(), BluezError> {
-    request.await?;
-    remove_export();
-    Ok(())
 }
 
 async fn wait_for_advertisement_termination(
@@ -364,8 +353,6 @@ async fn wait_for_advertisement_termination(
 mod tests {
     use super::*;
     use dbus::{Message, message::MessageType, strings::BusName};
-    use std::sync::atomic::AtomicUsize;
-    use tokio::sync::oneshot;
 
     #[test]
     fn fixed_advertisement_has_no_payload_or_timing() {
@@ -432,50 +419,43 @@ mod tests {
         );
         let crossroads = Mutex::new(crossroads);
         let replies = Mutex::new(Vec::new());
+        let (valid, validity) = watch::channel(true);
 
-        dispatch_advertisement_method(release_message(":1.7", 1), &replies, ":1.42", &crossroads);
+        dispatch_advertisement_method(
+            release_message(":1.7", 1),
+            &replies,
+            ":1.42",
+            &validity,
+            &crossroads,
+        );
 
         assert_eq!(*receiver.borrow(), None);
         let rejected = replies.lock().expect("reply lock").remove(0);
         assert_eq!(rejected.msg_type(), MessageType::Error);
 
-        dispatch_advertisement_method(release_message(":1.42", 2), &replies, ":1.42", &crossroads);
+        valid.send_replace(false);
+        dispatch_advertisement_method(
+            release_message(":1.42", 2),
+            &replies,
+            ":1.42",
+            &validity,
+            &crossroads,
+        );
+        assert_eq!(*receiver.borrow(), None);
+        let rejected = replies.lock().expect("reply lock").remove(0);
+        assert_eq!(rejected.msg_type(), MessageType::Error);
 
+        valid.send_replace(true);
+        dispatch_advertisement_method(
+            release_message(":1.42", 3),
+            &replies,
+            ":1.42",
+            &validity,
+            &crossroads,
+        );
         assert_eq!(*receiver.borrow(), Some(AdvertisementTermination::Released));
         let accepted = replies.lock().expect("reply lock").remove(0);
         assert_eq!(accepted.msg_type(), MessageType::MethodReturn);
-    }
-
-    #[tokio::test]
-    async fn unregister_removes_export_only_after_acknowledgement() {
-        let requests = Arc::new(AtomicUsize::new(0));
-        let removals = Arc::new(AtomicUsize::new(0));
-        let (acknowledge, acknowledged) = oneshot::channel();
-        let task_requests = requests.clone();
-        let task_removals = removals.clone();
-        let task = tokio::spawn(async move {
-            unregister_with(
-                async move {
-                    task_requests.fetch_add(1, Ordering::SeqCst);
-                    acknowledged.await.expect("acknowledgement");
-                    Ok(())
-                },
-                || {
-                    task_removals.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-            .await
-        });
-
-        tokio::task::yield_now().await;
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
-        assert_eq!(removals.load(Ordering::SeqCst), 0);
-
-        acknowledge.send(()).expect("send acknowledgement");
-        task.await.expect("unregister task").expect("unregister");
-
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
-        assert_eq!(removals.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

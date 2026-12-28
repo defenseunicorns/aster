@@ -2,8 +2,9 @@ use crate::{
     ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, CanonicalLocator, DriverError,
     DriverErrorKind, ValidatedControllerConfig,
     bluez::{
-        AdvertisementSpec, BluezAdvertisement, BluezClient, BluezDiscovery, BluezError,
-        DeviceSnapshot, DiscoverySignal, DiscoveryTermination, RosterData,
+        AdvertisementSpec, AdvertisementTermination, AdvertisementTerminationFuture,
+        BluezAdvertisement, BluezClient, BluezDiscovery, BluezError, DeviceSnapshot,
+        DiscoverySignal, DiscoveryTermination, RosterData,
     },
 };
 use bluer::Address;
@@ -28,6 +29,8 @@ pub(crate) type ScanTerminationFuture<'a> =
 pub(crate) enum ScanTermination {
     Requested,
     CapacityExceeded,
+    SignalOverflow,
+    DaemonStopped,
     Unexpected,
 }
 
@@ -124,7 +127,7 @@ pub(crate) trait OwnedScan: Send {
 
 trait AdvertisementBackend: Send + 'static {
     fn release(&mut self) -> PlatformFuture<'_, ()>;
-    fn terminated(&self) -> TerminationFuture<'static>;
+    fn terminated(&self) -> AdvertisementTerminationFuture;
 }
 
 struct BluezAdvertisementBackend {
@@ -154,18 +157,16 @@ impl AdvertisementBackend for BluezAdvertisementBackend {
         })
     }
 
-    fn terminated(&self) -> TerminationFuture<'static> {
+    fn terminated(&self) -> AdvertisementTerminationFuture {
         let termination = self.advertisement.termination();
         let Some(forced_loss) = self.forced_loss.clone() else {
-            return Box::pin(async move {
-                let _ = termination.await;
-            });
+            return termination;
         };
         let forced_termination = wait_for_owner_loss(forced_loss);
         Box::pin(async move {
             tokio::select! {
-                _ = termination => {}
-                _ = forced_termination => {}
+                reason = termination => reason,
+                () = forced_termination => AdvertisementTermination::OwnerLost,
             }
         })
     }
@@ -215,12 +216,13 @@ struct AdvertisementOwner {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AdvertisementCeased {
     Requested,
+    Removed,
     Unexpected,
 }
 
 fn completed_advertisement_release(ceased: Option<AdvertisementCeased>) -> Result<(), DriverError> {
     match ceased {
-        Some(AdvertisementCeased::Requested) => Ok(()),
+        Some(AdvertisementCeased::Requested | AdvertisementCeased::Removed) => Ok(()),
         Some(AdvertisementCeased::Unexpected) | None => Err(owner_lost()),
     }
 }
@@ -284,43 +286,39 @@ async fn run_advertisement_owner<B>(
     let mut terminated = backend.terminated();
     enum OwnerEvent {
         Command(Option<AdvertisementCommand>),
-        Terminated,
+        Terminated(AdvertisementTermination),
     }
     let event = tokio::select! {
+        biased;
+        reason = terminated.as_mut() => OwnerEvent::Terminated(reason),
         command = commands.recv() => OwnerEvent::Command(command),
-        () = terminated.as_mut() => OwnerEvent::Terminated,
     };
     let outcome = match event {
-        OwnerEvent::Command(Some(AdvertisementCommand::Release(reply))) => {
+        OwnerEvent::Command(command) => {
             let mut release = backend.release();
-            tokio::select! {
-                result = release.as_mut() => match result {
-                    Ok(()) => {
-                        let _ = reply.send(Ok(()));
-                        AdvertisementCeased::Requested
-                    }
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                        AdvertisementCeased::Unexpected
-                    }
+            let result = tokio::select! {
+                biased;
+                result = release.as_mut() => result,
+                reason = terminated.as_mut() => match reason {
+                    // This callback confirms removal, but the in-flight request still needs a reply.
+                    AdvertisementTermination::Released => release.await,
+                    AdvertisementTermination::OwnerLost => Err(owner_lost()),
                 },
-                () = terminated.as_mut() => {
-                    let _ = reply.send(Err(owner_lost()));
-                    AdvertisementCeased::Unexpected
-                }
+            };
+            let outcome = if result.is_ok() {
+                AdvertisementCeased::Requested
+            } else {
+                AdvertisementCeased::Unexpected
+            };
+            if let Some(AdvertisementCommand::Release(reply)) = command {
+                let _ = reply.send(result);
             }
+            outcome
         }
-        OwnerEvent::Command(None) => {
-            let mut release = backend.release();
-            tokio::select! {
-                result = release.as_mut() => match result {
-                    Ok(()) => AdvertisementCeased::Requested,
-                    Err(_) => AdvertisementCeased::Unexpected,
-                },
-                () = terminated.as_mut() => AdvertisementCeased::Unexpected,
-            }
+        OwnerEvent::Terminated(AdvertisementTermination::Released) => AdvertisementCeased::Removed,
+        OwnerEvent::Terminated(AdvertisementTermination::OwnerLost) => {
+            AdvertisementCeased::Unexpected
         }
-        OwnerEvent::Terminated => AdvertisementCeased::Unexpected,
     };
     ceased.send_replace(Some(outcome));
 }
@@ -335,6 +333,7 @@ fn owner_lost() -> DriverError {
 enum ScanBackendEvent {
     Observation(DiscoveryObservation),
     NeedsDrain,
+    DaemonStopped,
     Terminated,
 }
 
@@ -355,6 +354,9 @@ trait ScanBackend: Send + 'static {
     fn stop(&mut self) -> PlatformFuture<'_, ()>;
     fn terminated(&self) -> TerminationFuture<'static>;
     fn next_event(&mut self) -> ScanEventFuture<'_>;
+    fn signal_overflowed(&self) -> bool {
+        false
+    }
 }
 
 enum ScanCommand {
@@ -368,7 +370,8 @@ struct ScanOwner {
 
 fn completed_scan_stop(reason: Option<ScanTermination>) -> Result<(), DriverError> {
     match reason {
-        Some(ScanTermination::Requested) => Ok(()),
+        Some(ScanTermination::Requested | ScanTermination::DaemonStopped) => Ok(()),
+        Some(ScanTermination::SignalOverflow) => Err(DriverError::platform_signal_overflow()),
         Some(ScanTermination::CapacityExceeded | ScanTermination::Unexpected) | None => {
             Err(scan_owner_lost())
         }
@@ -459,6 +462,12 @@ async fn run_scan_owner<B>(
             () = terminated.as_mut() => Initialization::Terminated,
         }
     };
+    let initialization = match initialization {
+        Initialization::Ready(_) if backend.signal_overflowed() => Initialization::Ready(Err(
+            ScanInitializationError::Failed(DriverError::platform_signal_overflow()),
+        )),
+        result => result,
+    };
     match initialization {
         Initialization::Ready(Ok(())) => {
             send_scan_readiness(&mut readiness, Ok(()));
@@ -474,7 +483,7 @@ async fn run_scan_owner<B>(
                 ),
                 ScanInitializationError::Failed(error) => (error, ScanTermination::Unexpected),
             };
-            let cleanup_confirmed = drain_scan_backend(&mut backend, || {
+            let cleanup = drain_scan_backend(&mut backend, || {
                 send_scan_readiness(
                     &mut readiness,
                     Err(DriverError::platform_cleanup_unconfirmed(
@@ -484,23 +493,20 @@ async fn run_scan_owner<B>(
                 termination.send_replace(Some(ScanTermination::Unexpected));
             })
             .await;
-            let result = if cleanup_confirmed {
-                Err(error)
-            } else {
-                Err(DriverError::platform_cleanup_unconfirmed(
+            let reason = scan_stop_reason(&cleanup, confirmed_reason);
+            let result = match cleanup {
+                Ok(()) => Err(error),
+                Err(error) if error.signal_overflowed() => Err(error),
+                Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
                     "initial BlueZ scan cleanup was not confirmed",
-                ))
+                )),
             };
             send_scan_readiness(&mut readiness, result);
-            termination.send_replace(Some(if cleanup_confirmed {
-                confirmed_reason
-            } else {
-                ScanTermination::Unexpected
-            }));
+            termination.send_replace(Some(reason));
             return;
         }
         Initialization::Command(command) => {
-            let cleanup_confirmed = drain_scan_backend(&mut backend, || {
+            let cleanup = drain_scan_backend(&mut backend, || {
                 send_scan_readiness(
                     &mut readiness,
                     Err(DriverError::platform_cleanup_unconfirmed(
@@ -510,25 +516,24 @@ async fn run_scan_owner<B>(
                 termination.send_replace(Some(ScanTermination::Unexpected));
             })
             .await;
-            if let Some(ScanCommand::Stop(reply)) = command {
-                let _ = reply.send(if cleanup_confirmed {
-                    Ok(())
-                } else {
-                    Err(scan_owner_lost())
-                });
-            }
+            let reason = scan_stop_reason(&cleanup, ScanTermination::Requested);
             send_scan_readiness(
                 &mut readiness,
-                Err(DriverError::new(
-                    DriverErrorKind::Cancelled,
-                    "BlueZ scan start was cancelled",
-                )),
+                match &cleanup {
+                    Ok(()) => Err(DriverError::new(
+                        DriverErrorKind::Cancelled,
+                        "BlueZ scan start was cancelled",
+                    )),
+                    Err(error) if error.signal_overflowed() => Err(error.clone()),
+                    Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+                        "cancelled BlueZ scan cleanup was not confirmed",
+                    )),
+                },
             );
-            termination.send_replace(Some(if cleanup_confirmed {
-                ScanTermination::Requested
-            } else {
-                ScanTermination::Unexpected
-            }));
+            if let Some(ScanCommand::Stop(reply)) = command {
+                let _ = reply.send(cleanup);
+            }
+            termination.send_replace(Some(reason));
             return;
         }
         Initialization::Terminated => {
@@ -555,68 +560,50 @@ async fn run_scan_owner<B>(
         };
         match event {
             OwnerEvent::Command(Some(ScanCommand::Stop(reply))) => {
-                let mut stop = backend.stop();
-                tokio::select! {
-                    result = stop.as_mut() => match result {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(()));
-                            break ScanTermination::Requested;
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                            break ScanTermination::Unexpected;
-                        }
-                    },
-                    () = terminated.as_mut() => {
-                        let _ = reply.send(Err(scan_owner_lost()));
-                        break ScanTermination::Unexpected;
-                    }
-                }
+                let result = stop_scan_backend(&mut backend, &mut terminated).await;
+                let reason = scan_stop_reason(&result, ScanTermination::Requested);
+                let _ = reply.send(result);
+                break reason;
             }
             OwnerEvent::Command(None) => {
-                break if drain_scan_backend(&mut backend, || {
+                let result = drain_scan_backend(&mut backend, || {
                     termination.send_replace(Some(ScanTermination::Unexpected));
                 })
-                .await
-                {
-                    ScanTermination::Requested
-                } else {
-                    ScanTermination::Unexpected
-                };
+                .await;
+                break scan_stop_reason(&result, ScanTermination::Requested);
             }
             OwnerEvent::Backend(ScanBackendEvent::Observation(observation)) => {
                 match observations.try_send(observation) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(_)) => {
-                        break if drain_scan_backend(&mut backend, || {
+                        let result = drain_scan_backend(&mut backend, || {
                             termination.send_replace(Some(ScanTermination::Unexpected));
                         })
-                        .await
-                        {
-                            ScanTermination::CapacityExceeded
-                        } else {
-                            ScanTermination::Unexpected
-                        };
+                        .await;
+                        break scan_stop_reason(&result, ScanTermination::CapacityExceeded);
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
-                        break if drain_scan_backend(&mut backend, || {
+                        let result = drain_scan_backend(&mut backend, || {
                             termination.send_replace(Some(ScanTermination::Unexpected));
                         })
-                        .await
-                        {
-                            ScanTermination::Requested
-                        } else {
-                            ScanTermination::Unexpected
-                        };
+                        .await;
+                        break scan_stop_reason(&result, ScanTermination::Requested);
                     }
                 }
             }
             OwnerEvent::Backend(ScanBackendEvent::NeedsDrain) => {
-                drain_scan_backend(&mut backend, || {
+                let result = drain_scan_backend(&mut backend, || {
                     termination.send_replace(Some(ScanTermination::Unexpected));
                 })
                 .await;
-                break ScanTermination::Unexpected;
+                break scan_stop_reason(&result, ScanTermination::Unexpected);
+            }
+            OwnerEvent::Backend(ScanBackendEvent::DaemonStopped) => {
+                break if backend.signal_overflowed() {
+                    ScanTermination::SignalOverflow
+                } else {
+                    ScanTermination::DaemonStopped
+                };
             }
             OwnerEvent::Backend(ScanBackendEvent::Terminated) => {
                 break ScanTermination::Unexpected;
@@ -636,22 +623,45 @@ fn send_scan_readiness(
     }
 }
 
-async fn drain_scan_backend(backend: &mut dyn ScanBackend, on_deadline: impl FnOnce()) -> bool {
-    let mut terminated = backend.terminated();
-    let mut stop = backend.stop();
-    let completion = async {
+fn scan_stop_reason(result: &Result<(), DriverError>, clean: ScanTermination) -> ScanTermination {
+    match result {
+        Ok(()) => clean,
+        Err(error) if error.signal_overflowed() => ScanTermination::SignalOverflow,
+        Err(_) => ScanTermination::Unexpected,
+    }
+}
+
+async fn stop_scan_backend(
+    backend: &mut dyn ScanBackend,
+    terminated: &mut TerminationFuture<'static>,
+) -> Result<(), DriverError> {
+    {
+        let mut stop = backend.stop();
         tokio::select! {
-            result = stop.as_mut() => result.is_ok(),
-            () = terminated.as_mut() => false,
+            biased;
+            result = stop.as_mut() => result?,
+            () = terminated.as_mut() => return Err(scan_owner_lost()),
         }
-    };
+    }
+    if backend.signal_overflowed() {
+        return Err(DriverError::platform_signal_overflow());
+    }
+    Ok(())
+}
+
+async fn drain_scan_backend(
+    backend: &mut dyn ScanBackend,
+    on_deadline: impl FnOnce(),
+) -> Result<(), DriverError> {
+    let mut terminated = backend.terminated();
+    let completion = stop_scan_backend(backend, &mut terminated);
     tokio::pin!(completion);
     match timeout(SCAN_DRAIN_DEADLINE, &mut completion).await {
         Ok(result) => result,
         Err(_) => {
             on_deadline();
-            completion.await;
-            false
+            let _ = completion.await;
+            Err(scan_owner_lost())
         }
     }
 }
@@ -710,7 +720,10 @@ impl BluezScanBackend {
                     Ok(None) | Err(BluezError::Absent) => {}
                     Err(_) => return ScanBackendEvent::NeedsDrain,
                 },
-                DiscoverySignal::Removed(_) => {}
+                DiscoverySignal::Terminated(DiscoveryTermination::DaemonStopped) => {
+                    self.discovery.close_signals();
+                    return ScanBackendEvent::DaemonStopped;
+                }
                 DiscoverySignal::Terminated(DiscoveryTermination::IngressOverflow) => {
                     return ScanBackendEvent::NeedsDrain;
                 }
@@ -748,6 +761,10 @@ impl ScanBackend for BluezScanBackend {
 
     fn next_event(&mut self) -> ScanEventFuture<'_> {
         Box::pin(self.next_bluez_event())
+    }
+
+    fn signal_overflowed(&self) -> bool {
+        self.discovery.signal_overflowed()
     }
 }
 
@@ -816,9 +833,9 @@ fn wait_for_owner_loss(mut owner_loss: watch::Receiver<bool>) -> TerminationFutu
 }
 
 impl BluezDiscoveryPlatform {
-    pub(crate) async fn open() -> Result<Self, DriverError> {
+    pub(crate) fn new() -> Self {
         let (owner_loss, _) = BluezOwnerLoss::channel();
-        Ok(Self { owner_loss })
+        Self { owner_loss }
     }
 
     pub(crate) fn owner_loss(&self) -> BluezOwnerLoss {
@@ -1249,6 +1266,7 @@ mod tests {
         release_started: Arc<Notify>,
         release_allowed: Arc<Notify>,
         release_completed: Arc<Notify>,
+        removed: Option<(Arc<Notify>, Arc<Notify>)>,
     }
 
     impl AdvertisementBackend for TerminatingAdvertisementBackend {
@@ -1259,9 +1277,12 @@ mod tests {
             })
         }
 
-        fn terminated(&self) -> TerminationFuture<'static> {
+        fn terminated(&self) -> AdvertisementTerminationFuture {
             let terminated = self.terminated.clone();
-            Box::pin(async move { terminated.notified().await })
+            Box::pin(async move {
+                terminated.notified().await;
+                AdvertisementTermination::OwnerLost
+            })
         }
     }
 
@@ -1274,7 +1295,7 @@ mod tests {
             })
         }
 
-        fn terminated(&self) -> TerminationFuture<'static> {
+        fn terminated(&self) -> AdvertisementTerminationFuture {
             Box::pin(pending())
         }
     }
@@ -1289,8 +1310,18 @@ mod tests {
             })
         }
 
-        fn terminated(&self) -> TerminationFuture<'static> {
-            Box::pin(pending())
+        fn terminated(&self) -> AdvertisementTerminationFuture {
+            let removed = self.removed.clone();
+            Box::pin(async move {
+                match removed {
+                    Some((removed, observed)) => {
+                        removed.notified().await;
+                        observed.notify_one();
+                        AdvertisementTermination::Released
+                    }
+                    None => pending().await,
+                }
+            })
         }
     }
 
@@ -1340,6 +1371,7 @@ mod tests {
             release_started: release_started.clone(),
             release_allowed: release_allowed.clone(),
             release_completed: release_completed.clone(),
+            removed: None,
         });
 
         drop(owner);
@@ -1350,6 +1382,53 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), release_completed.notified())
             .await
             .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn release_callback_does_not_cancel_the_unregister_reply() {
+        let release_started = Arc::new(Notify::new());
+        let release_allowed = Arc::new(Notify::new());
+        let removed = Arc::new(Notify::new());
+        let observed = Arc::new(Notify::new());
+        let mut owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
+            release_started: release_started.clone(),
+            release_allowed: release_allowed.clone(),
+            release_completed: Arc::new(Notify::new()),
+            removed: Some((removed.clone(), observed.clone())),
+        });
+        let mut ceased = owner.terminated();
+        let release = tokio::spawn(async move { owner.release().await });
+        release_started.notified().await;
+        removed.notify_one();
+        observed.notified().await;
+        assert!(futures::poll!(&mut ceased).is_pending());
+        release_allowed.notify_one();
+        assert_eq!(release.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn unsolicited_release_needs_no_unregister_request() {
+        let release_started = Arc::new(Notify::new());
+        let removed = Arc::new(Notify::new());
+        let mut owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
+            release_started: release_started.clone(),
+            release_allowed: Arc::new(Notify::new()),
+            release_completed: Arc::new(Notify::new()),
+            removed: Some((removed.clone(), Arc::new(Notify::new()))),
+        });
+        removed.notify_one();
+        timeout(Duration::from_secs(1), owner.terminated())
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), owner.release())
+                .await
+                .unwrap(),
+            Ok(())
+        );
+        let started = release_started.notified();
+        tokio::pin!(started);
+        assert!(futures::poll!(&mut started).is_pending());
     }
 
     #[tokio::test]
@@ -1376,6 +1455,7 @@ mod tests {
         stop_started: Arc<Notify>,
         stop_allowed: Arc<Notify>,
         stop_completed: Arc<Notify>,
+        overflowed: Arc<AtomicBool>,
     }
 
     struct BlockingDrainScanBackend {
@@ -1476,6 +1556,10 @@ mod tests {
     }
 
     impl ScanBackend for RetainedScanBackend {
+        fn signal_overflowed(&self) -> bool {
+            self.overflowed.load(Ordering::Acquire)
+        }
+
         fn stop(&mut self) -> PlatformFuture<'_, ()> {
             Box::pin(async {
                 self.stop_started.notify_one();
@@ -1622,6 +1706,7 @@ mod tests {
             stop_started: stop_started.clone(),
             stop_allowed: stop_allowed.clone(),
             stop_completed: stop_completed.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
         });
         let (owner, _observations) = started.into_parts();
 
@@ -1644,6 +1729,7 @@ mod tests {
             stop_started: stop_started.clone(),
             stop_allowed: stop_allowed.clone(),
             stop_completed: stop_completed.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
         });
         let (mut owner, _observations) = started.into_parts();
 
@@ -1664,6 +1750,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(owner.termination().await, ScanTermination::Requested);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_stop_acknowledgement_does_not_hide_an_ingress_gap() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let scan = spawn_scan_owner(RetainedScanBackend {
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
+            stop_completed: Arc::new(Notify::new()),
+            overflowed: overflowed.clone(),
+        });
+        let (mut owner, _observations) = scan.into_parts();
+        let end = owner.termination();
+        let stop = tokio::spawn(async move { owner.stop().await });
+        stop_started.notified().await;
+        overflowed.store(true, Ordering::Release);
+        stop_allowed.notify_one();
+        assert!(stop.await.unwrap().unwrap_err().signal_overflowed());
+        assert_eq!(end.await, ScanTermination::SignalOverflow);
+    }
+
+    #[tokio::test]
+    async fn daemon_stopped_scan_ends_without_a_redundant_stop_request() {
+        let stop_calls = Arc::new(AtomicUsize::new(0));
+        let scan = spawn_scan_owner(QueuedScanBackend {
+            events: VecDeque::from([ScanBackendEvent::DaemonStopped]),
+            stop_calls: stop_calls.clone(),
+        });
+        let (mut owner, _observations) = scan.into_parts();
+        assert_eq!(owner.termination().await, ScanTermination::DaemonStopped);
+        assert_eq!(owner.stop().await, Ok(()));
+        assert_eq!(stop_calls.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

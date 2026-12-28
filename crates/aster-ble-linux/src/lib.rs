@@ -119,7 +119,13 @@ pub struct DriverError {
     kind: DriverErrorKind,
     detail: &'static str,
     reselection_authority: bool,
-    cleanup_unconfirmed: bool,
+    platform_failure: Option<PlatformFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlatformFailure {
+    CleanupUnconfirmed,
+    SignalOverflow,
 }
 
 impl DriverError {
@@ -129,7 +135,7 @@ impl DriverError {
             kind,
             detail,
             reselection_authority: false,
-            cleanup_unconfirmed: false,
+            platform_failure: None,
         }
     }
 
@@ -138,7 +144,7 @@ impl DriverError {
             kind: DriverErrorKind::Unavailable,
             detail,
             reselection_authority: true,
-            cleanup_unconfirmed: false,
+            platform_failure: None,
         }
     }
 
@@ -147,7 +153,16 @@ impl DriverError {
             kind: DriverErrorKind::Transport,
             detail,
             reselection_authority: false,
-            cleanup_unconfirmed: true,
+            platform_failure: Some(PlatformFailure::CleanupUnconfirmed),
+        }
+    }
+
+    pub(crate) const fn platform_signal_overflow() -> Self {
+        Self {
+            kind: DriverErrorKind::Transport,
+            detail: "BlueZ signal capacity was exceeded",
+            reselection_authority: false,
+            platform_failure: Some(PlatformFailure::SignalOverflow),
         }
     }
 
@@ -169,7 +184,14 @@ impl DriverError {
 
     /// Whether the platform can still own a resource after this failure.
     pub(crate) const fn cleanup_unconfirmed(&self) -> bool {
-        self.cleanup_unconfirmed
+        matches!(
+            self.platform_failure,
+            Some(PlatformFailure::CleanupUnconfirmed)
+        )
+    }
+
+    pub(crate) const fn signal_overflowed(&self) -> bool {
+        matches!(self.platform_failure, Some(PlatformFailure::SignalOverflow))
     }
 }
 

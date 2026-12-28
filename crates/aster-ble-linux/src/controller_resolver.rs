@@ -330,6 +330,9 @@ trait ResolverSession: Send {
         selected: Option<&'a str>,
     ) -> ResolverFuture<'a, ObservedInventory>;
     fn next_event(&mut self) -> ResolverEventFuture<'_>;
+    fn signal_overflowed(&self) -> bool {
+        false
+    }
 }
 
 trait ResolverProbe: Send + Sync {
@@ -415,6 +418,10 @@ struct BluezResolverSession {
 }
 
 impl ResolverSession for BluezResolverSession {
+    fn signal_overflowed(&self) -> bool {
+        self.session.signal_overflowed()
+    }
+
     fn observe<'a>(
         &'a mut self,
         selected: Option<&'a str>,
@@ -628,7 +635,13 @@ impl ResolverActor {
                 }
             };
 
-            match self.run_session(session.as_mut()).await {
+            let action = self.run_session(session.as_mut()).await;
+            let action = if matches!(action, SessionAction::Lost) && session.signal_overflowed() {
+                self.terminate_signal_overflow().await
+            } else {
+                action
+            };
+            match action {
                 SessionAction::Cancelled => break,
                 SessionAction::Terminal(error) => return Err(error),
                 SessionAction::Suppressed => {
@@ -683,6 +696,9 @@ impl ResolverActor {
                 session.observe(selected.as_deref()),
             )
             .await;
+            if !self.cancellation.is_cancelled() && session.signal_overflowed() {
+                return self.terminate_signal_overflow().await;
+            }
             let observed = match observed {
                 Ok(observed) => observed,
                 Err(ResolverFailure::Cancelled) => return SessionAction::Cancelled,
@@ -1096,7 +1112,7 @@ impl ResolverActor {
             return EventDrain::Action(SessionAction::Cancelled);
         }
         if matches!(first, ResolverEvent::Overflow) {
-            return self.terminate_signal_overflow().await;
+            return EventDrain::Action(self.terminate_signal_overflow().await);
         }
         let now = Instant::now();
         if self
@@ -1117,7 +1133,7 @@ impl ResolverActor {
             match session.next_event().now_or_never() {
                 Some(Some(event)) => {
                     if matches!(event, ResolverEvent::Overflow) {
-                        return self.terminate_signal_overflow().await;
+                        return EventDrain::Action(self.terminate_signal_overflow().await);
                     }
                     if self.apply_event(event) {
                         return self.invalidate_selected_event().await;
@@ -1140,7 +1156,7 @@ impl ResolverActor {
             match session.next_event().now_or_never() {
                 Some(Some(event)) => {
                     if matches!(event, ResolverEvent::Overflow) {
-                        return self.terminate_signal_overflow().await;
+                        return EventDrain::Action(self.terminate_signal_overflow().await);
                     }
                     if self.apply_event(event) {
                         return self.invalidate_selected_event().await;
@@ -1157,16 +1173,16 @@ impl ResolverActor {
         completed
     }
 
-    async fn terminate_signal_overflow(&mut self) -> EventDrain {
+    async fn terminate_signal_overflow(&mut self) -> SessionAction {
         let result = self
             .invalidate_owner(ProbeDisposition::Indeterminate(
                 ProbeReason::ResourceExhausted,
             ))
             .await;
-        EventDrain::Action(SessionAction::Terminal(match result {
+        SessionAction::Terminal(match result {
             Ok(_) => signal_overflow_error(),
             Err(error) => error,
-        }))
+        })
     }
 
     async fn invalidate_selected_event(&mut self) -> EventDrain {
@@ -1932,6 +1948,7 @@ mod tests {
         observations: Arc<AtomicUsize>,
         saturated_sweep_started: Arc<Notify>,
         allow_saturated_sweep: Arc<Notify>,
+        overflowed: Arc<AtomicBool>,
     }
 
     impl ResolverSession for CancellationStormSession {
@@ -2008,6 +2025,10 @@ mod tests {
     }
 
     impl ResolverSession for SaturationGateSession {
+        fn signal_overflowed(&self) -> bool {
+            self.overflowed.load(Ordering::Acquire)
+        }
+
         fn observe<'a>(
             &'a mut self,
             _selected: Option<&'a str>,
@@ -3068,6 +3089,7 @@ mod tests {
             observations: observations.clone(),
             saturated_sweep_started: saturated_sweep_started.clone(),
             allow_saturated_sweep: allow_saturated_sweep.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
         });
         let activator = Arc::new(RecordingActivator::default());
         let (resolver, mut operator_events, _epochs) =
@@ -3106,6 +3128,41 @@ mod tests {
             1,
             "the retained state must publish once after an idle queue is proven: {emitted:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolver_stops_when_refresh_discards_an_overflowed_stream() {
+        let refresh = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let (events, receiver) = mpsc::unbounded_channel();
+        let session = Box::new(SaturationGateSession {
+            controller: controller("hci0", 1, fingerprint("a")),
+            events: receiver,
+            observations: Arc::new(AtomicUsize::new(0)),
+            saturated_sweep_started: refresh.clone(),
+            allow_saturated_sweep: resume.clone(),
+            overflowed: overflowed.clone(),
+        });
+        let activator = Arc::new(RecordingActivator::default());
+        let (resolver, _operator_events, _epochs) = spawn_with_output(session, activator.clone());
+        let mut status = resolver.status();
+        wait_for_disposition(&mut status, ProbeDisposition::Compatible).await;
+        activator.latest_state(OperationalEpochState::Available);
+        events
+            .send(ResolverEvent::InventoryChanged { removed: None })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), refresh.notified())
+            .await
+            .unwrap();
+        overflowed.store(true, Ordering::Release);
+        resume.notify_one();
+        wait_for_disposition(
+            &mut status,
+            ProbeDisposition::Indeterminate(ProbeReason::ResourceExhausted),
+        )
+        .await;
+        assert!(resolver.shutdown().await.unwrap_err().signal_overflowed());
     }
 
     #[tokio::test(flavor = "current_thread")]
