@@ -19,6 +19,7 @@ compatibility matrix format.
 
 ### Added
 
+- Add user-specific default paths and `--system` for configuration, keys, missions, and client data.
 - Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.

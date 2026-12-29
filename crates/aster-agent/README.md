@@ -1,3 +1,15 @@
+## Default paths
+
+`aster-agent` reads `$XDG_CONFIG_HOME/aster/agent.json` by default.
+Data defaults to `$XDG_DATA_HOME/aster`: `keys/identity.key`, `keys/api-token`, and `node/`.
+If an XDG root is unset, empty, or relative, use `$HOME/.config` for configuration or `$HOME/.local/share` for data.
+`--system` selects `/etc/aster/agent.json` and `/var/lib/aster`.
+`asteradm node init` creates the keys and API token.
+
+In schema 1, `state` and its path fields are optional, as is `credentials.client_token_file`.
+`--config FILE` selects the configuration.
+`--state DIR`, `--identity-key-file FILE`, and `--client-token-file FILE` override its paths.
+
 ## Checked Rust API examples
 
 <!-- ASTER-BLOB-CAPABILITY:BEGIN -->
@@ -101,9 +113,9 @@ async fn grpc_status(
 
 The running agent exposes bounded `PublishBlob` and `ReadBlob` streams. The
 ready-to-use client is `asterctl`, which uses native gRPC over HTTP/2 for these
-two commands. The plaintext listener remains loopback-only, and every command
-requires exactly one bearer-token source. Prefer a protected token file rather
-than a literal token in shell history:
+two commands. The plaintext listener remains loopback-only.
+The CLI uses the default API token file unless you supply `--token` or `--token-file`.
+Prefer a protected token file rather than a literal token in shell history:
 
 `PublishBlob` streams directly into the running node's durable upload
 authority on platforms supported by the selected node and store. The agent
