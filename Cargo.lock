@@ -196,7 +196,7 @@ dependencies = [
  "aster-redb-store",
  "aster-systemd-credentials",
  "aster-transport-startup",
- "buffa",
+ "buffa 0.10.0",
  "bytes",
  "connectrpc",
  "connectrpc-build",
@@ -450,7 +450,7 @@ name = "asterctl"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aster-agent",
- "buffa",
+ "buffa 0.10.0",
  "bytes",
  "connectrpc",
  "connectrpc-build",
@@ -629,12 +629,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "buffa"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b51dccc1a176916a7ae01ba0269c4684ea6c70bc741225d5d83f59f4452ac55e"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "foldhash 0.1.5",
+ "hashbrown 0.15.5",
+ "itoa",
+ "once_cell",
+ "rustversion",
+ "serde",
+ "serde_json",
+ "smoothutf8",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "buffa-codegen"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb4bea10ef85ea3d06a20412c67cb612527feb25f33367eab850139441fb5dd9"
 dependencies = [
- "buffa",
+ "buffa 0.9.2",
  "buffa-descriptor",
  "prettyplease",
  "proc-macro2",
@@ -649,7 +668,7 @@ version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b7dd79a6898e70dac8adae959c8ad2cae51ed96397935c91c996280cedcb55e"
 dependencies = [
- "buffa",
+ "buffa 0.9.2",
  "rustversion",
  "serde",
  "serde_json",
@@ -813,7 +832,7 @@ checksum = "179d899e8b2aa52194add45e0b7e66d6e47dfd46f56233c37b1b5770876cbf1e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
- "buffa",
+ "buffa 0.9.2",
  "bytes",
  "futures",
  "http",
@@ -843,7 +862,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "029b83b8982dffe347ff15e423636a310a08472b9d2893339625bc76c3663e14"
 dependencies = [
  "anyhow",
- "buffa",
+ "buffa 0.9.2",
  "buffa-codegen",
  "connectrpc-codegen",
  "tempfile",
@@ -856,7 +875,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c7c7da717d03412c04410a7ae7df484a0bbb6924bd61ec99ce81057889b06f6"
 dependencies = [
  "anyhow",
- "buffa",
+ "buffa 0.9.2",
  "buffa-codegen",
  "heck",
  "prettyplease",
