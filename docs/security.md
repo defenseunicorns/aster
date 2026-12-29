@@ -192,41 +192,7 @@ Protected artifacts are bounded to one MiB. Provider errors retain only safe
 typed categories, and failure cannot fall back to interpreting the artifact as
 plaintext.
 
-The interface does not itself guarantee encryption. The repository ships an
-optional `aster-provisioning-age` provider using exactly pinned Rust `age`
-0.11.5 with `default-features = false`. The
-configuration accepts only 1–16 classic X25519 recipients or identities; it
-does not expose passphrases, SSH identities, plugins, tagged hardware
-recipients, or any post-quantum recipient profile. Its
-streaming path remains inside Aster's outer and recovered-plaintext bounds and
-must authenticate through EOF before plaintext can be returned. A narrow
-`age-core` custom-identity wrapper examines age's parsed stanza metadata and
-requires 1–16 X25519 stanzas, rejects scrypt and more than one extension stanza,
-and does so before attempting any identity unwrap. This bounds peer-controlled
-work without implementing a second file parser.
-
-Standard age adds one mandatory GREASE/unknown stanza to non-scrypt files. The
-parser does not label it separately, so the wrapper permits one non-scrypt
-unknown stanza and cannot prove that it is GREASE rather than another meaningful
-extension recipient. The provider never executes or loads such an extension,
-and decryption still requires a matching X25519 stanza, but strict byte-level
-X25519/GREASE-only classification remains an upstream-API residual.
-
-Memory clearing is best-effort and specifically bounded. The provider clears
-the plaintext/ciphertext buffers owned by its Aster wrapper and returns no
-partial plaintext after authentication failure. Rust `age` 0.11.5 does not
-comprehensively zeroize its internal plaintext encryption buffer or every
-intermediate created while decoding an X25519 identity. No claim extends to
-those upstream temporaries, allocator/compiler copies, crash dumps, swap, or
-complete process-memory erasure. This residual is separate from successful
-ciphertext authentication and is another production-review gate.
-
-This Rust-only provider is disabled by default and is not production admitted.
-Its build-time advisory exceptions are listed in [deny.toml](../deny.toml).
-They do not establish production readiness.
-
-The profile is X25519 and ChaCha20-Poly1305 based. It provides no post-quantum
-artifact-confidentiality or FIPS 140-3 validation claim. The C ABI v2, Go,
+The interface does not itself guarantee encryption. The C ABI v2, Go,
 and Python constructors use unprotected reference provisioning; they do not
 expose protected-provider callbacks. The stock `aster node`,
 `control-revoke`, and `control-rekey` CLI paths also still require an owner-only
