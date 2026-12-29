@@ -31,9 +31,9 @@ Local Blob publication commits without waiting for a peer. Rust, the native-gRPC
 The shared binary uses schema v1 and requires `--mission-bundle FILE` to start.
 `--btle-roster FILE` supplies the plain roster for an enabled BTLE policy.
 A systemd service can use `LoadCredentialEncrypted=` to deliver these files and
-pass their paths to the same flags. By default, files owned by the service user
-with mode `0400` or `0600` are accepted; final symlinks and broader permissions
-are rejected.
+pass their paths to the same flags. Mission and roster files use OS access
+permissions. The loader rejects final symlinks and non-regular files.
+Identity keys and API tokens retain their separate ownership and permission checks.
 Default builds include Linux BTLE hardware support.
 The file configuration can omit `credentials`, or set `credentials.client_token_file`.
 File mode reloads credentials at runtime startup and ignores SIGHUP token reloads.
@@ -372,7 +372,7 @@ provision fresh state. See the
 customer runtime. Customer binaries use `runtime::run_customer_agent_with_credentials`
 with the bounded file loader; follow the
 [customer runtime boundary](../../docs/quickstart/connect-agent.md#choose-the-correct-runtime-boundary)
-for configuration, provisioning, health, token reload, and supervision.
+for configuration, provisioning, health, and supervision.
 
 For an existing development node, use `BoundAgent` (the default `server`
 feature) with a running node's `selected_events()` handle, a provisioned `ClientToken`, and a shutdown watch

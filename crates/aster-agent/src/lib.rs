@@ -143,7 +143,6 @@ impl BoundAgent {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let status = lifecycle::ServiceStatus::starting();
         status.transition(lifecycle::LifecycleState::Ready)?;
-        let reloadable = credentials::ReloadableClientToken::new(token);
         let (stop_send, stop_receive) = tokio::sync::watch::channel(server::ServerStop::Run);
         let stop_status = status.clone();
         let stop_task = tokio::spawn(async move {
@@ -159,7 +158,7 @@ impl BoundAgent {
             .server
             .serve(
                 service,
-                reloadable,
+                token,
                 status,
                 config::AgentLimits::default(),
                 stop_receive,

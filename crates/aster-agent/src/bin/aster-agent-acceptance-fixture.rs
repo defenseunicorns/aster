@@ -18,7 +18,7 @@ use aster_agent::{
     file_credentials::FileMissionLoader,
     proto::aster::application::v1alpha1 as api,
     runtime::{
-        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent,
+        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent_with_credentials,
         wait_for_retained_runtime_cleanup,
     },
 };
@@ -116,8 +116,8 @@ fn run_agent_process(arguments: &[String]) -> ExitCode {
     let token_path = config.client_token_file().to_path_buf();
     // Recovery checks copy the config but keep the prepared credentials together.
     let bundle = token_path.with_file_name("SECRET_PATH_CANARY-mission-bundle");
-    let result = runtime.block_on(run_customer_agent(
-        config,
+    let result = runtime.block_on(run_customer_agent_with_credentials(
+        config.into_parts().0,
         move || {
             let loader = FileMissionLoader::new(bundle.clone());
             let credentials = loader

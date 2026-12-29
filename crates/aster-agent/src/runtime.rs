@@ -1,6 +1,6 @@
 //! Customer runtime supervision for the protected selected Event and Blob service.
 
-use std::{error::Error, fmt, path::PathBuf, time::Duration};
+use std::{error::Error, fmt, time::Duration};
 
 use aster_mesh::ProvisioningSecretLoader;
 use aster_node::{
@@ -36,7 +36,7 @@ use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
     blob_progress::{RunningBlobProgress, spawn_progress},
-    config::{ConfigReason, ValidatedAgentConfig, ValidatedRuntimeConfig},
+    config::{ConfigReason, ValidatedRuntimeConfig},
     credentials::{CredentialReason, StartupCredentials, open_node_config},
     event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
@@ -58,24 +58,19 @@ pub fn wait_for_retained_runtime_cleanup() {
 /// One process-control signal after platform-specific translation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentSignal {
-    /// Reload the configured client bearer-token file.
+    /// Report unsupported token reload without changing the active credentials.
     Hangup,
     /// Begin or force process shutdown.
     Terminate,
 }
 
-pub enum TokenReloadPolicy {
-    Disabled,
-    ReloadFrom(PathBuf),
-}
-
 #[derive(Default)]
-struct TokenReloadObserver {
+struct HangupObserver {
     #[cfg(feature = "sdk-test-support")]
     handled: Option<mpsc::UnboundedSender<()>>,
 }
 
-impl TokenReloadObserver {
+impl HangupObserver {
     #[cfg(feature = "sdk-test-support")]
     fn for_test(handled: mpsc::UnboundedSender<()>) -> Self {
         Self {
@@ -142,7 +137,7 @@ type BtleArtifactProviderFactory = dyn FnMut() -> Result<Box<dyn DiscoveryCreden
 
 #[derive(Default)]
 struct RuntimeControls {
-    reload_observer: TokenReloadObserver,
+    hangup_observer: HangupObserver,
     generation_observer: GenerationObserver,
     generation_options: GenerationOptions,
 }
@@ -164,15 +159,6 @@ impl GenerationObserver {
         }
         #[cfg(not(feature = "sdk-test-support"))]
         let _ = runtime;
-    }
-}
-
-impl fmt::Debug for TokenReloadPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Disabled => formatter.write_str("Disabled"),
-            Self::ReloadFrom(_) => formatter.write_str("ReloadFrom([REDACTED])"),
-        }
     }
 }
 
@@ -211,60 +197,11 @@ impl fmt::Display for AgentRuntimeError {
 
 impl Error for AgentRuntimeError {}
 
-/// Runs one protected customer agent until a translated terminal signal or a
-/// bounded fatal task transition.
-pub async fn run_customer_agent<L, F>(
-    config: ValidatedAgentConfig,
-    source: F,
-    signals: mpsc::Receiver<AgentSignal>,
-) -> Result<AgentExit, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
-{
-    let (runtime, token_path) = config.into_parts();
-    Box::pin(run_customer_agent_inner(
-        runtime,
-        source,
-        signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
-        RuntimeControls::default(),
-    ))
-    .await
-}
-
-/// Runs the configured customer agent and exposes feature-gated generation fault controls.
-#[cfg(feature = "sdk-test-support")]
-#[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer<L, F>(
-    config: ValidatedAgentConfig,
-    source: F,
-    signals: mpsc::Receiver<AgentSignal>,
-    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
-) -> Result<AgentExit, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
-{
-    let (runtime, token_path) = config.into_parts();
-    Box::pin(run_customer_agent_inner(
-        runtime,
-        source,
-        signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
-        RuntimeControls {
-            generation_observer: GenerationObserver::for_test(started),
-            ..RuntimeControls::default()
-        },
-    ))
-    .await
-}
-
 /// Runs the agent with a feature-gated replacement pre-Ready boundary.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>(
-    config: ValidatedAgentConfig,
+    config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -291,7 +228,7 @@ where
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
 pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<L, F>(
-    config: ValidatedAgentConfig,
+    config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -316,7 +253,7 @@ where
 
 #[cfg(feature = "sdk-test-support")]
 async fn run_customer_agent_with_replacement_gate<L, F>(
-    config: ValidatedAgentConfig,
+    config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -328,12 +265,10 @@ where
     L: ProvisioningSecretLoader,
     F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    let (runtime, token_path) = config.into_parts();
     Box::pin(run_customer_agent_inner(
-        runtime,
+        config,
         source,
         signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
         RuntimeControls {
             generation_observer: GenerationObserver::for_test(started),
             generation_options: GenerationOptions {
@@ -357,7 +292,6 @@ pub async fn run_customer_agent_with_credentials<L, F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
@@ -367,7 +301,6 @@ where
         config,
         source,
         signals,
-        reload,
         RuntimeControls::default(),
     ))
     .await
@@ -404,7 +337,6 @@ where
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_options,
             ..RuntimeControls::default()
@@ -413,15 +345,14 @@ where
     .await
 }
 
-/// Runs the credential-ready customer agent and acknowledges handled reloads.
+/// Runs the credential-ready customer agent and acknowledges handled hangups.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_reload_observer<L, F>(
+pub async fn run_customer_agent_with_credentials_and_hangup_observer<L, F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
-    reload_handled: mpsc::UnboundedSender<()>,
+    hangup_handled: mpsc::UnboundedSender<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
@@ -431,9 +362,8 @@ where
         config,
         source,
         signals,
-        reload,
         RuntimeControls {
-            reload_observer: TokenReloadObserver::for_test(reload_handled),
+            hangup_observer: HangupObserver::for_test(hangup_handled),
             ..RuntimeControls::default()
         },
     ))
@@ -457,7 +387,6 @@ where
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_observer: GenerationObserver::for_test(started),
             ..RuntimeControls::default()
@@ -492,7 +421,6 @@ where
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_options: GenerationOptions {
                 btle_factory: Some(Box::new(factory)),
@@ -529,14 +457,13 @@ async fn run_customer_agent_inner<L, F>(
     config: ValidatedRuntimeConfig,
     mut credential_source: F,
     mut signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
     mut controls: RuntimeControls,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
     L: ProvisioningSecretLoader,
     F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
 {
-    let (mut credentials, mut loader) = credential_source()?;
+    let (credentials, mut loader) = credential_source()?;
     let (initial_runtime_config, initial_forwarding) = {
         compose_runtime_config(
             &config,
@@ -575,6 +502,7 @@ where
             return Err(error);
         }
     };
+    drop(credentials);
     controls.generation_observer.started(&generation.runtime);
     status
         .transition(LifecycleState::Ready)
@@ -586,16 +514,14 @@ where
             biased;
             signal = signals.recv() => match signal {
                 Some(AgentSignal::Hangup) => {
-                    let (reason, retryable, response_code) =
-                        apply_token_reload(&reload, &credentials);
                     emit_lifecycle(
                         LifecycleState::Ready,
                         "token_reload",
-                        reason,
-                        retryable,
-                        response_code,
+                        "unsupported",
+                        false,
+                        501,
                     );
-                    controls.reload_observer.handled();
+                    controls.hangup_observer.handled();
                     continue;
                 }
                 Some(AgentSignal::Terminate) => RunningTransition::Drain,
@@ -715,7 +641,6 @@ where
                                 let _ = cancel_generation(*replacement).await;
                                 return fail_runtime(status, health_stop, health_task).await;
                             }
-                            credentials = replacement_credentials;
                             generation = *replacement;
                             break;
                         }
@@ -1420,22 +1345,6 @@ fn classify_runtime_startup(error: AsterRuntimeStartupError) -> AgentRuntimeErro
         #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         AsterRuntimeStartupError::LinuxBtle(_) => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
-        }
-    }
-}
-
-fn apply_token_reload(
-    policy: &TokenReloadPolicy,
-    credentials: &StartupCredentials,
-) -> (&'static str, bool, u16) {
-    match policy {
-        TokenReloadPolicy::Disabled => ("unsupported", false, 501),
-        TokenReloadPolicy::ReloadFrom(token_path) => {
-            if credentials.token().reload_from(token_path).is_ok() {
-                ("reloaded", false, 200)
-            } else {
-                ("rejected", true, 503)
-            }
         }
     }
 }

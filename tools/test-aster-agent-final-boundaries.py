@@ -109,8 +109,8 @@ class ProcessBoundaries(unittest.TestCase):
                 path.write_bytes(original)
                 path.chmod(0o600)
 
-    def test_fifo_reload_keeps_authentication_and_handles_termination(self):
-        # Break caught: synchronous SIGHUP FIFO open blocks supervisor signals.
+    def test_disabled_hangup_keeps_authentication_and_handles_termination(self):
+        # SIGHUP must not open the token path or block shutdown.
         process = self.start()
         self.token_path.unlink()
         os.mkfifo(self.token_path, 0o600)
@@ -122,7 +122,7 @@ class ProcessBoundaries(unittest.TestCase):
         try:
             stdout, stderr = process.communicate(timeout=4)
         except subprocess.TimeoutExpired:
-            self.fail("FIFO reload prevented bounded termination")
+            self.fail("Hangup prevented bounded termination")
         self.assertEqual(process.returncode, 0)
         self.assertIn(b'"operation":"token_reload"', stdout + stderr)
         self.assertNotIn(b"SECRET_", stdout + stderr)

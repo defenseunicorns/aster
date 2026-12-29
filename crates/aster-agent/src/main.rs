@@ -180,13 +180,8 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
                 ));
             }
             Ok(Some(
-                aster_agent::runtime::run_customer_agent_with_credentials(
-                    config,
-                    source,
-                    signals,
-                    aster_agent::runtime::TokenReloadPolicy::Disabled,
-                )
-                .await?,
+                aster_agent::runtime::run_customer_agent_with_credentials(config, source, signals)
+                    .await?,
             ))
         }
         Invocation::LegacyDevelopment(mut arguments, paths) => {

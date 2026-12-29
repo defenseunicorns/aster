@@ -1,10 +1,4 @@
-use std::{
-    error::Error,
-    fmt,
-    io::Read as _,
-    path::Path,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::{error::Error, fmt, io::Read as _, path::Path, sync::Arc};
 
 use aster_mesh::{ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef};
 use aster_node::{NodeBootstrapError, NodeConfig};
@@ -154,30 +148,8 @@ impl ClientToken {
     }
 }
 
-#[derive(Clone)]
-pub struct ReloadableClientToken(Arc<RwLock<ClientToken>>);
-
-impl ReloadableClientToken {
-    pub fn new(token: ClientToken) -> Self {
-        Self(Arc::new(RwLock::new(token)))
-    }
-
-    pub fn authorizes(&self, provided: Option<&[u8]>) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .authorizes(provided)
-    }
-
-    pub fn reload_from(&self, path: &Path) -> Result<(), CredentialError> {
-        let replacement = ClientToken::load(path)?;
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = replacement;
-        Ok(())
-    }
-}
-
 pub struct StartupCredentials {
-    token: ReloadableClientToken,
+    token: ClientToken,
     mission_ref: ProvisioningSecretRef,
     mission_load: ProvisioningLoadId,
 }
@@ -189,13 +161,13 @@ impl StartupCredentials {
         mission_load: ProvisioningLoadId,
     ) -> Self {
         Self {
-            token: ReloadableClientToken::new(token),
+            token,
             mission_ref,
             mission_load,
         }
     }
 
-    pub(crate) fn token(&self) -> &ReloadableClientToken {
+    pub(crate) fn token(&self) -> &ClientToken {
         &self.token
     }
 
@@ -344,7 +316,7 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use super::{ClientToken, CredentialReason, ReloadableClientToken, read_file_credential};
+    use super::{ClientToken, CredentialReason, read_file_credential};
     #[cfg(unix)]
     use super::{CredentialFileMetadata, metadata_is_stable, validate_owner_only_metadata};
     const FILE_BOUND: usize = 1024;
@@ -424,17 +396,6 @@ mod tests {
                 .reason(),
             CredentialReason::FinalSymlink
         );
-    }
-
-    #[test]
-    fn failed_reload_keeps_the_old_token() {
-        // Break caught: assigning an unvalidated replacement before loading
-        // completes would deauthenticate all requests after a bad reload.
-        let active = ReloadableClientToken::new(token(b'a'));
-        let invalid = invalid_token_file();
-
-        assert!(active.reload_from(invalid.path()).is_err());
-        assert!(active.authorizes(Some(b"Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
     }
 
     #[cfg(unix)]
@@ -607,10 +568,6 @@ mod tests {
         }
     }
 
-    fn token(byte: u8) -> ClientToken {
-        ClientToken::from_bytes(vec![byte; 32]).expect("valid token")
-    }
-
     struct OwnerOnlyFixture {
         root: PathBuf,
         path: PathBuf,
@@ -681,17 +638,5 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
-    }
-
-    fn invalid_token_file() -> OwnerOnlyFixture {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let fixture = OwnerOnlyFixture::new("invalid-token");
-        fs::write(&fixture.path, b"not a valid local token").expect("write invalid token fixture");
-        #[cfg(unix)]
-        fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
-            .expect("protect invalid token fixture");
-        fixture
     }
 }

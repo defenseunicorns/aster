@@ -23,9 +23,9 @@ use aster_agent::{
     credentials::{CredentialReason, StartupCredentials},
     lifecycle::FailureReason,
     runtime::{
-        AgentExit, AgentRuntimeError, AgentSignal, TokenReloadPolicy, run_customer_agent,
-        run_customer_agent_with_credentials_and_reload_observer,
-        run_customer_agent_with_runtime_observer,
+        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent_with_credentials,
+        run_customer_agent_with_credentials_and_hangup_observer,
+        run_customer_agent_with_credentials_and_runtime_observer,
         run_customer_agent_with_runtime_observer_and_replacement_gate,
         run_customer_agent_with_runtime_observer_and_replacement_server_gate,
     },
@@ -54,8 +54,8 @@ async fn startup_validates_credentials_before_binding_any_listener() {
     let observed_loader = loader.clone();
 
     assert_eq!(
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, loader.clone())),
             receiver
         )
@@ -79,8 +79,8 @@ async fn enabled_btle_requires_a_roster_provider_before_startup() {
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
 
     assert_eq!(
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
             receiver
         )
@@ -151,8 +151,8 @@ async fn protected_bootstrap_finishes_before_binding_any_listener() {
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let task = tokio::spawn(async move {
         let mut released = Some(released);
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || {
                 Ok((
                     test_credentials(&token_path)?,
@@ -199,8 +199,8 @@ async fn rejected_protected_bootstrap_leaves_no_listener_or_state_side_effect() 
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
 
     assert_eq!(
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, RejectingLoader)),
             receiver
         )
@@ -256,63 +256,10 @@ async fn no_transport_generation_reaches_ready_and_stops_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hangup_reloads_only_the_client_token() {
-    let fixture = CustomerFixture::new();
-    let old_token = fixture.token_bytes().to_vec();
-    let replacement = b"replacement-client-token-00000001";
-    let running = RunningFixture::start(&fixture).await;
-    fixture.write_token(replacement);
-    running
-        .signals
-        .send(AgentSignal::Hangup)
-        .await
-        .expect("request token reload");
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while application_status_with_token(&fixture, replacement).await != 200 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "token reload deadline"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        application_status_with_token(&fixture, &old_token).await,
-        401
-    );
-    assert_eq!(running.stop().await, AgentExit::Clean);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_hangup_keeps_the_old_token_and_readiness() {
-    let fixture = CustomerFixture::new();
-    let (running, mut reloads) = RunningFixture::start_with_reload_observer(
-        &fixture,
-        TokenReloadPolicy::ReloadFrom(fixture.token.clone()),
-    )
-    .await;
-    fixture.write_token(b"invalid");
-
-    running
-        .signals
-        .send(AgentSignal::Hangup)
-        .await
-        .expect("request failed reload");
-    reloads.recv().await.expect("failed reload handled");
-    assert_eq!(
-        application_status_with_token(&fixture, fixture.token_bytes()).await,
-        200
-    );
-    assert_eq!(health_status(fixture.health(), "/readyz").await, 200);
-    assert_eq!(running.stop().await, AgentExit::Clean);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabled_hangup_retains_the_current_token() {
     let fixture = CustomerFixture::new();
     let old_token = fixture.token_bytes().to_vec();
-    let (running, mut reloads) =
-        RunningFixture::start_with_reload_observer(&fixture, TokenReloadPolicy::Disabled).await;
+    let (running, mut reloads) = RunningFixture::start_with_hangup_observer(&fixture).await;
     let replacement = b"replacement-client-token-00000002";
     fixture.write_token(replacement);
 
@@ -558,8 +505,8 @@ async fn application_bind_preflight_failure_leaves_all_listeners_available() {
     let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
     assert_eq!(
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
             receiver
         )
@@ -660,8 +607,8 @@ async fn termination_during_credential_construction_prevents_replacement_acquisi
     let (release_send, release_receive) = std::sync::mpsc::channel();
     let mut calls = 0_u8;
     let task = tokio::spawn(async move {
-        run_customer_agent_with_runtime_observer(
-            config,
+        run_customer_agent_with_credentials_and_runtime_observer(
+            config.into_parts().0,
             move || {
                 if calls > 0 {
                     entered_send.send(()).expect("announce credential read");
@@ -713,7 +660,7 @@ async fn termination_during_completed_replacement_startup_propagates_unconfirmed
     let (release_commit, commit_release) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_gate(
-            config,
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, OneShotLoader::default())),
             receiver,
             started,
@@ -762,7 +709,7 @@ async fn termination_at_replacement_server_boundary_prevents_server_spawn() {
     let (release_server, server_release) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_server_gate(
-            config,
+            config.into_parts().0,
             move || Ok((test_credentials(&token_path)?, OneShotLoader::default())),
             receiver,
             started,
@@ -808,8 +755,8 @@ impl RunningFixture {
         let token_path = config.client_token_file().to_path_buf();
         let (signals, receiver) = tokio::sync::mpsc::channel(4);
         let task = tokio::spawn(async move {
-            run_customer_agent(
-                config,
+            run_customer_agent_with_credentials(
+                config.into_parts().0,
                 move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
                 receiver,
             )
@@ -819,9 +766,8 @@ impl RunningFixture {
         Self { signals, task }
     }
 
-    async fn start_with_reload_observer(
+    async fn start_with_hangup_observer(
         fixture: &CustomerFixture,
-        reload: TokenReloadPolicy,
     ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
         let config = load_and_validate_config(fixture.config_path()).expect("validated config");
         let token_path = config.client_token_file().to_path_buf();
@@ -829,14 +775,13 @@ impl RunningFixture {
         let (signals, receiver) = tokio::sync::mpsc::channel(4);
         let (handled, reloads) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            run_customer_agent_with_credentials_and_reload_observer(
+            run_customer_agent_with_credentials_and_hangup_observer(
                 runtime,
                 move || {
                     let credentials = test_credentials(&token_path)?;
                     Ok((credentials, RecordingLoader::default()))
                 },
                 receiver,
-                reload,
                 handled,
             )
             .await
@@ -957,8 +902,8 @@ impl ObservedFixture {
         let credential_reads = Arc::new(AtomicUsize::new(0));
         let observed_reads = credential_reads.clone();
         let task = tokio::spawn(async move {
-            run_customer_agent_with_runtime_observer(
-                config,
+            run_customer_agent_with_credentials_and_runtime_observer(
+                config.into_parts().0,
                 move || {
                     observed_reads.fetch_add(1, Ordering::Relaxed);
                     Ok((test_credentials(&token_path)?, OneShotLoader::default()))

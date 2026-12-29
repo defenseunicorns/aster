@@ -46,7 +46,6 @@ CANARY_TOPIC = "chat.events"
 CANARY_SCOPE = "mission/team/alpha"
 CANARY_PAYLOAD = b"SECRET_PAYLOAD_CANARY"
 CANARY_LOGICAL_KEY = b"SECRET_LOGICAL_KEY_CANARY"
-ROTATED_TOKEN = b"SECRET_ROTATED_TOKEN_CANARY_0123456789ABCDEF"
 PUBLIC_CLIENT_ERROR_CODES = frozenset(
     {
         "cancelled",
@@ -70,8 +69,7 @@ PUBLIC_CLIENT_ERROR_CODES = frozenset(
 PUBLIC_LIFECYCLE_CATEGORIES = (
     ("startup", "started"),
     ("readiness", "ready"),
-    ("token_reload", "reloaded"),
-    ("token_reload", "rejected"),
+    ("token_reload", "unsupported"),
     ("drain_start", "terminating"),
     ("shutdown_result", "clean"),
     ("shutdown_result", "forced"),
@@ -1127,25 +1125,7 @@ def _readiness_probe(host: str, port: int, deadline: float) -> bool:
     return headers.get(b"content-length") == b"0" and b"transfer-encoding" not in headers
 
 
-@dataclasses.dataclass
-class PreservedClientToken:
-    path: Path
-    contents: bytes
-    mode: int
-    token: bytes
-    modified: bool = False
-
-    def replace(self, contents: bytes) -> None:
-        self.modified = True
-        _write_owner_only(self.path, contents, 0o600)
-
-    def restore(self) -> None:
-        if self.modified:
-            _write_owner_only(self.path, self.contents, self.mode)
-
-
-@contextlib.contextmanager
-def preserve_client_token(path: Path) -> Iterable[PreservedClientToken]:
+def read_client_token(path: Path) -> bytes:
     require_regular_file(path, "client token")
     flags = os.O_RDONLY
     if hasattr(os, "O_CLOEXEC"):
@@ -1176,41 +1156,7 @@ def preserve_client_token(path: Path) -> Iterable[PreservedClientToken]:
     token = bytes(contents).rstrip(b"\r\n")
     if not token:
         raise AcceptanceError("client token is invalid")
-    preserved = PreservedClientToken(
-        path=path,
-        contents=bytes(contents),
-        mode=stat.S_IMODE(metadata.st_mode),
-        token=token,
-    )
-    try:
-        yield preserved
-    finally:
-        preserved.restore()
-
-
-def _write_owner_only(path: Path, contents: bytes, mode: int = 0o600) -> None:
-    flags = os.O_WRONLY | os.O_TRUNC
-    if hasattr(os, "O_CLOEXEC"):
-        flags |= os.O_CLOEXEC
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        descriptor = os.open(path, flags)
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise AcceptanceError("client token file is invalid")
-            view = memoryview(contents)
-            while view:
-                written = os.write(descriptor, view)
-                if written <= 0:
-                    raise AcceptanceError("client token could not be replaced")
-                view = view[written:]
-            os.fsync(descriptor)
-            os.fchmod(descriptor, mode)
-        finally:
-            os.close(descriptor)
-    except OSError as error:
-        raise AcceptanceError("client token could not be replaced") from error
+    return token
 
 
 def _write_private_json(path: Path, document: dict[str, Any]) -> None:
@@ -1340,7 +1286,6 @@ def _process_canaries(
         str(contract.token_file),
         str(contract.mission_bundle_file),
         old_token.decode("ascii", errors="ignore"),
-        ROTATED_TOKEN.decode("ascii"),
         CANARY_TOPIC,
         CANARY_SCOPE,
         CANARY_PAYLOAD.decode("ascii"),
@@ -1498,8 +1443,8 @@ def run_acceptance(arguments: Arguments) -> None:
     require_executable(arguments.agent, "agent")
     require_executable(arguments.client, "client")
     contract = load_config_contract(arguments.config)
-    with preserve_client_token(contract.token_file) as preserved:
-        receipt_names = run_acceptance_with_token(arguments, contract, preserved)
+    token = read_client_token(contract.token_file)
+    receipt_names = run_acceptance_with_token(arguments, contract, token)
     for name in receipt_names:
         print(f"RECEIPT status=pass name={name}")
     print(
@@ -1511,9 +1456,8 @@ def run_acceptance(arguments: Arguments) -> None:
 def run_acceptance_with_token(
     arguments: Arguments,
     contract: ConfigContract,
-    preserved: PreservedClientToken,
+    old_token: bytes,
 ) -> list[str]:
-    old_token = preserved.token
     registry = ProcessRegistry()
     captures = CaptureLedger(_process_canaries(arguments, contract, old_token))
     receipt_names: list[str] = []
@@ -1662,10 +1606,6 @@ def run_acceptance_with_token(
         with registry.private_directory(captures, arguments.timeout_seconds) as temporary:
             temporary_path = Path(temporary)
             temporary_path.chmod(0o700)
-            old_token_file = temporary_path / "old-client-token"
-            old_token_file.write_bytes(old_token + b"\n")
-            old_token_file.chmod(0o600)
-
             # Keep the client-only publication and ACK out of the crash store.
             # Reuse the authorized provisioning and listeners sequentially, but
             # give this peerless fixture its own fresh, privately owned state.
@@ -1783,30 +1723,6 @@ def run_acceptance_with_token(
             if completed.get("deliveries") != []:
                 raise AcceptanceError("acknowledged delivery reappeared after restart")
             receipt_names.append("acknowledgement-persistence")
-
-            preserved.replace(ROTATED_TOKEN + b"\n")
-            agent.signal(signal.SIGHUP)
-            deadline = time.monotonic() + arguments.timeout_seconds
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AcceptanceError("rotated token was not accepted within the bound")
-                try:
-                    call("status", attempt_timeout_seconds=remaining)
-                    break
-                except ClientInvocationError as error:
-                    if not expected_client_failure(error.result, "unauthenticated"):
-                        raise AcceptanceError(
-                            "rotated token probe did not match the contract"
-                        ) from error
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise AcceptanceError("rotated token was not accepted within the bound")
-                    time.sleep(min(0.05, remaining))
-            rejected = call("status", token_file=old_token_file, expect_failure=True)
-            if rejected.record.get("code") != "unauthenticated":
-                raise AcceptanceError("old token was not rejected after reload")
-            receipt_names.append("token-reload")
 
             unary = start_active_client(
                 registry,
