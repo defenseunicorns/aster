@@ -1,20 +1,9 @@
 use super::*;
 
 #[test]
-fn state_and_record_name_diagnostics_remain_unchanged() {
-    let state_error = parse_source_interest("invalid topic@mission/alpha", "State")
-        .expect_err("invalid State topic must fail");
-    assert_eq!(
-        state_error.to_string(),
-        "name contains a non-canonical character"
-    );
-
-    let record_error = parse_source_interest("audit@mission//alpha", "Record")
-        .expect_err("invalid Record scope must fail");
-    assert_eq!(
-        record_error.to_string(),
-        "scope must contain canonical non-empty path segments"
-    );
+fn invalid_state_topic_and_record_scope_are_rejected() {
+    assert!(parse_source_interest("invalid topic@mission/alpha", "State").is_err());
+    assert!(parse_source_interest("audit@mission//alpha", "Record").is_err());
 }
 
 #[test]

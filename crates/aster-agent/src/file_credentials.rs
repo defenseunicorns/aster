@@ -7,7 +7,9 @@ use aster_mesh::{
     ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
 
-use crate::credentials::{ClientToken, CredentialError, StartupCredentials, read_file_credential};
+use crate::credentials::{
+    ClientToken, CredentialError, StartupCredentials, read_owner_only_bounded,
+};
 
 pub struct FileMissionLoader {
     path: PathBuf,
@@ -41,7 +43,7 @@ impl ProvisioningSecretLoader for FileMissionLoader {
         if reference != &self.reference {
             return Err(ProvisioningSecretStoreError::Rejected);
         }
-        let mut bytes = read_file_credential(&self.path, MAX_UNPROTECTED_PROVISIONING_BYTES)
+        let mut bytes = read_owner_only_bounded(&self.path, MAX_UNPROTECTED_PROVISIONING_BYTES)
             .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
         ProvisioningBundle::from_bytes(&bytes)
             .map_err(|_| ProvisioningSecretStoreError::Rejected)?;
@@ -84,7 +86,7 @@ impl aster_host::DiscoveryCredentialArtifactProvider for FileBtleRosterLoader {
         if std::mem::replace(&mut self.consumed, true) {
             return Err(DiscoveryCredentialError::ArtifactUnavailable);
         }
-        let bytes = read_file_credential(&self.path, MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES)
+        let bytes = read_owner_only_bounded(&self.path, MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES)
             .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)?;
         BoundedDiscoveryCredentialArtifact::from_zeroizing(bytes)
             .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)

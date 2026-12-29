@@ -248,15 +248,8 @@ fn load_mission_reference(path: &Path) -> Result<ProvisioningSecretRef, Credenti
         .map_err(|_| CredentialError::new(CredentialReason::InvalidMissionReference))
 }
 
-pub(crate) fn read_file_credential(
-    path: &Path,
-    maximum: usize,
-) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
-    read_owner_only_bounded(path, maximum)
-}
-
 #[cfg(unix)]
-fn read_owner_only_bounded(
+pub(crate) fn read_owner_only_bounded(
     path: &Path,
     maximum: usize,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
@@ -344,7 +337,7 @@ fn metadata_is_stable(before: &CredentialFileMetadata, after: &CredentialFileMet
 }
 
 #[cfg(not(unix))]
-fn read_owner_only_bounded(
+pub(crate) fn read_owner_only_bounded(
     _path: &Path,
     _maximum: usize,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
