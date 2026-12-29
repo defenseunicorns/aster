@@ -30,8 +30,8 @@ use crate::bridge::{
     self, AuthorizationEnvelope, BridgeAuthorization, BridgeOuterKind, BridgeRoute,
 };
 use crate::custody::{
-    CustodyClaims, CustodyExpectation, MAX_CUSTODY_WRAPPER_BYTES, MIN_CUSTODY_SEMANTIC_VERSION,
-    VerifiedCustodyClaims, decode_claims, encode_claims,
+    CustodyClaims, CustodyExpectation, MAX_CUSTODY_WRAPPER_BYTES, VerifiedCustodyClaims,
+    decode_claims, encode_claims,
 };
 use crate::engine::{
     EnvelopeError, EnvelopeHeader, EnvelopeSealer, SealRequest, SealedEnvelope, VerifiedControl,
@@ -89,21 +89,6 @@ const ENVELOPE_FORMAT_VERSION: u16 = 2;
 const BATCH_ENVELOPE_MAGIC: &[u8; 8] = b"ASTRENV3";
 const BATCH_PUBLIC_HEADER_LEN: usize = 44;
 const PROTOCOL_VERSION: u16 = super::PROTOCOL_VERSION;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V1: u16 = super::SEMANTIC_PROTOCOL_V1;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V2: u16 = super::SEMANTIC_PROTOCOL_V2;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V3: u16 = super::SEMANTIC_PROTOCOL_V3;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V4: u16 = super::SEMANTIC_PROTOCOL_V4;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V5: u16 = super::SEMANTIC_PROTOCOL_V5;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V6: u16 = super::SEMANTIC_PROTOCOL_V6;
-const SEMANTIC_PROTOCOL_V7: u16 = super::SEMANTIC_PROTOCOL_V7;
-#[cfg(test)]
-const SEMANTIC_PROTOCOL_V8: u16 = super::SEMANTIC_PROTOCOL_V8;
 const SEMANTIC_PROTOCOL_V9: u16 = super::SEMANTIC_PROTOCOL_V9;
 const TRANSFER_PROFILE_OFFER_FRAME_PREFIX: &[u8; 5] = b"ASM\x01\xd1";
 const SUITE_ID: u16 = super::HYBRID_SUITE_ID;
@@ -3550,7 +3535,7 @@ impl BatchCryptoProvider for ReferenceEnvelopeSealer {
         {
             return Err(authentication_failed());
         }
-        let parsed = parse_batch_envelope(sealed, batch::SEMANTIC_PROTOCOL_VERSION)?;
+        let parsed = parse_batch_envelope(sealed, SEMANTIC_PROTOCOL_V9)?;
         if parsed.object_kind != EnvelopeKind::Data as u8
             || pending.content_ciphertext_len
                 != u64::try_from(parsed.content_ciphertext.len())
@@ -3614,7 +3599,7 @@ impl BatchCryptoProvider for ReferenceEnvelopeSealer {
         if verified.envelope_id != batch::proof_envelope_id(sealed) {
             return Err(authentication_failed());
         }
-        let parsed = parse_batch_envelope(sealed, batch::SEMANTIC_PROTOCOL_VERSION)?;
+        let parsed = parse_batch_envelope(sealed, SEMANTIC_PROTOCOL_V9)?;
         if parsed.object_kind != EnvelopeKind::Data as u8
             || verified.content_ciphertext_len
                 != u64::try_from(parsed.content_ciphertext.len())
@@ -4222,15 +4207,12 @@ impl EnvelopeSealer for ReferenceEnvelopeSealer {
         compact: &[u8],
         proof: &[u8],
     ) -> Result<(VerifiedEnvelope, Vec<u8>), EnvelopeError> {
-        let proof = <Self as BatchCryptoProvider>::open_batch_proof(
-            self,
-            proof,
-            batch::SEMANTIC_PROTOCOL_VERSION,
-        )?;
+        let proof =
+            <Self as BatchCryptoProvider>::open_batch_proof(self, proof, SEMANTIC_PROTOCOL_V9)?;
         let pending = <Self as BatchCryptoProvider>::open_compact_batch_item(
             self,
             compact,
-            batch::SEMANTIC_PROTOCOL_VERSION,
+            SEMANTIC_PROTOCOL_V9,
         )?;
         if <Self as BatchCryptoProvider>::pending_batch_proof_id(self, &pending)
             != proof.proof_envelope_id()
@@ -4512,49 +4494,13 @@ impl fmt::Debug for ReferenceSessionInitiator {
 impl ReferenceSessionInitiator {
     /// Starts a session and returns `(state, ClientHello bytes)`.
     pub fn start(bundle: ProvisioningBundle) -> Result<(Self, Vec<u8>), EnvelopeError> {
-        Self::start_with_semantic_versions(
-            bundle,
-            super::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS.to_vec(),
-        )
-    }
-
-    /// Starts a session for an adapter that fully implements semantic versions
-    /// only through `semantic_ceiling`.
-    ///
-    /// This declares implementation capability; it is not an application
-    /// protocol preference or an in-session downgrade mechanism.
-    pub fn start_with_semantic_ceiling(
-        bundle: ProvisioningBundle,
-        semantic_ceiling: u16,
-    ) -> Result<(Self, Vec<u8>), EnvelopeError> {
-        if semantic_ceiling == 0 || semantic_ceiling > super::SEMANTIC_PROTOCOL_V9 {
-            return Err(invalid_envelope());
-        }
-        Self::start_with_semantic_versions(bundle, (1..=semantic_ceiling).rev().collect())
-    }
-
-    /// Compatibility-only constructor for downstream authenticated transport
-    /// tests representing an older implementation. This symbol is absent
-    /// unless the non-default `test-utils` feature is selected.
-    #[cfg(feature = "test-utils")]
-    #[doc(hidden)]
-    pub fn start_with_semantic_versions_for_test(
-        bundle: ProvisioningBundle,
-        supported_versions: Vec<u16>,
-    ) -> Result<(Self, Vec<u8>), EnvelopeError> {
-        Self::start_with_semantic_versions(bundle, supported_versions)
-    }
-
-    /// Test/compatibility entry point for representing an older implementation.
-    /// Production callers do not choose session semantics.
-    pub(crate) fn start_with_semantic_versions(
-        bundle: ProvisioningBundle,
-        supported_versions: Vec<u16>,
-    ) -> Result<(Self, Vec<u8>), EnvelopeError> {
         let mut endpoint = SessionEndpoint::open(bundle)?;
-        let (handshake, hello) =
-            InitiatorHandshake::start(&mut endpoint.provider, supported_versions, vec![SUITE_ID])
-                .map_err(handshake_error)?;
+        let (handshake, hello) = InitiatorHandshake::start(
+            &mut endpoint.provider,
+            super::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS.to_vec(),
+            vec![SUITE_ID],
+        )
+        .map_err(handshake_error)?;
         let mission_proof = create_mission_proof(&endpoint, &hello)?;
         let mission_proof_commitment = mission_proof_commitment(&mission_proof)?;
         let flight = encode_client_flight(&hello, &mission_proof)?;
@@ -4703,7 +4649,6 @@ impl ReferenceSessionAwaitingFinished {
 /// Initial responder state for the four-flight authenticated session.
 pub struct ReferenceSessionResponder {
     endpoint: SessionEndpoint,
-    supported_versions: Vec<u16>,
 }
 
 impl fmt::Debug for ReferenceSessionResponder {
@@ -4719,34 +4664,8 @@ impl fmt::Debug for ReferenceSessionResponder {
 impl ReferenceSessionResponder {
     /// Opens a responder from an opaque provisioning package.
     pub fn open(bundle: ProvisioningBundle) -> Result<Self, EnvelopeError> {
-        Self::open_with_semantic_versions(
-            bundle,
-            super::SUPPORTED_SEMANTIC_PROTOCOL_VERSIONS.to_vec(),
-        )
-    }
-
-    /// Opens a responder for an adapter that fully implements semantic
-    /// versions only through `semantic_ceiling`.
-    ///
-    /// See [`ReferenceSessionInitiator::start_with_semantic_ceiling`].
-    pub fn open_with_semantic_ceiling(
-        bundle: ProvisioningBundle,
-        semantic_ceiling: u16,
-    ) -> Result<Self, EnvelopeError> {
-        if semantic_ceiling == 0 || semantic_ceiling > super::SEMANTIC_PROTOCOL_V9 {
-            return Err(invalid_envelope());
-        }
-        Self::open_with_semantic_versions(bundle, (1..=semantic_ceiling).rev().collect())
-    }
-
-    pub(crate) fn open_with_semantic_versions(
-        bundle: ProvisioningBundle,
-        supported_versions: Vec<u16>,
-    ) -> Result<Self, EnvelopeError> {
-        super::validate_version_offer(&supported_versions).map_err(handshake_error)?;
         Ok(Self {
             endpoint: SessionEndpoint::open(bundle)?,
-            supported_versions,
         })
     }
 
@@ -4786,14 +4705,11 @@ impl ReferenceSessionResponder {
             };
         // Mission proof verification deliberately precedes P-256 agreement and ML-KEM
         // encapsulation so unauthenticated probes cannot trigger the expensive response.
-        let prepared = match ResponderHandshakePrepared::respond_with_supported_versions(
-            &mut self.endpoint.provider,
-            &hello,
-            &self.supported_versions,
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => return Err((self, handshake_error(error))),
-        };
+        let prepared =
+            match ResponderHandshakePrepared::respond(&mut self.endpoint.provider, &hello) {
+                Ok(prepared) => prepared,
+                Err(error) => return Err((self, handshake_error(error))),
+            };
         let (handshake, server_hello) = match prepared.seal_server_auth(
             &mut self.endpoint.provider,
             &self.endpoint.signing_key,
@@ -5289,9 +5205,7 @@ impl ReferenceAuthenticatedSession {
         &mut self,
         offer: &TransferProfileOfferV1,
     ) -> Result<Vec<u8>, EnvelopeError> {
-        if self.semantic_version < SEMANTIC_PROTOCOL_V7
-            || self.transfer_profiles.local_offer.is_some()
-        {
+        if self.transfer_profiles.local_offer.is_some() {
             return Err(transfer_profile_negotiation_failed());
         }
         let body = offer
@@ -5317,9 +5231,7 @@ impl ReferenceAuthenticatedSession {
         &mut self,
         frame: &[u8],
     ) -> Result<TransferProfileOfferV1, EnvelopeError> {
-        if self.semantic_version < SEMANTIC_PROTOCOL_V7
-            || self.transfer_profiles.authenticated_peer_offer.is_some()
-        {
+        if self.transfer_profiles.authenticated_peer_offer.is_some() {
             return Err(transfer_profile_negotiation_failed());
         }
         let plaintext = self.open_frame(frame)?;
@@ -5374,9 +5286,6 @@ impl ReferenceAuthenticatedSession {
         &mut self,
         claims: &CustodyClaims,
     ) -> Result<Vec<u8>, EnvelopeError> {
-        if self.semantic_version < MIN_CUSTODY_SEMANTIC_VERSION {
-            return Err(custody_version_unavailable());
-        }
         let mut plaintext =
             encode_claims(*claims, self.session_id).map_err(|_| custody_authentication_failed())?;
         let record = self
@@ -5399,9 +5308,6 @@ impl ReferenceAuthenticatedSession {
         wrapper: &[u8],
         expected: CustodyExpectation,
     ) -> Result<VerifiedCustodyClaims, EnvelopeError> {
-        if self.semantic_version < MIN_CUSTODY_SEMANTIC_VERSION {
-            return Err(custody_version_unavailable());
-        }
         if wrapper.is_empty() || wrapper.len() > MAX_CUSTODY_WRAPPER_BYTES {
             return Err(custody_authentication_failed());
         }
@@ -5460,10 +5366,6 @@ fn custody_channel_error(error: CryptoError) -> EnvelopeError {
 
 fn custody_authentication_failed() -> EnvelopeError {
     EnvelopeError("custody wrapper authentication failed".into())
-}
-
-fn custody_version_unavailable() -> EnvelopeError {
-    EnvelopeError("semantic protocol v3 custody is unavailable".into())
 }
 
 fn blob_custody_contact_unavailable() -> EnvelopeError {
@@ -6823,17 +6725,7 @@ fn parse_batch_envelope(
     sealed: &[u8],
     selected_semantic_version: u16,
 ) -> Result<ParsedBatchEnvelope<'_>, EnvelopeError> {
-    if !matches!(
-        selected_semantic_version,
-        batch::SEMANTIC_PROTOCOL_VERSION
-            | MIN_CUSTODY_SEMANTIC_VERSION
-            | super::SEMANTIC_PROTOCOL_V4
-            | super::SEMANTIC_PROTOCOL_V5
-            | super::SEMANTIC_PROTOCOL_V6
-            | super::SEMANTIC_PROTOCOL_V7
-            | super::SEMANTIC_PROTOCOL_V8
-            | super::SEMANTIC_PROTOCOL_V9
-    ) {
+    if selected_semantic_version != SEMANTIC_PROTOCOL_V9 {
         return Err(authentication_failed());
     }
     let mut reader = Reader::new(sealed);
@@ -7782,14 +7674,12 @@ mod tests {
             .identity
     }
 
-    fn complete_sessions_with_versions(
+    fn complete_sessions(
         initiator_bundle: ProvisioningBundle,
         responder_bundle: ProvisioningBundle,
-        versions: Vec<u16>,
     ) -> (ReferenceAuthenticatedSession, ReferenceAuthenticatedSession) {
-        let (initiator, flight_one) =
-            ReferenceSessionInitiator::start_with_semantic_versions(initiator_bundle, versions)
-                .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
+        let (initiator, flight_one) = ReferenceSessionInitiator::start(initiator_bundle)
+            .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
         let responder = ReferenceSessionResponder::open(responder_bundle)
             .unwrap_or_else(|error| panic!("responder open failed: {error}"));
         let (responder_pending, flight_two) = responder
@@ -8173,7 +8063,7 @@ mod tests {
     }
 
     fn open_test_batch_route(service: &ReferenceEnvelopeSealer, sealed: &[u8]) -> Vec<u8> {
-        let parsed = parse_batch_envelope(sealed, batch::SEMANTIC_PROTOCOL_VERSION)
+        let parsed = parse_batch_envelope(sealed, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("batch test parse failed: {error}"));
         service
             .open_batch_route_for_any_local_grant(&parsed)
@@ -8186,7 +8076,7 @@ mod tests {
         original: &[u8],
         mut route_plaintext: Vec<u8>,
     ) -> Vec<u8> {
-        let parsed = parse_batch_envelope(original, batch::SEMANTIC_PROTOCOL_VERSION)
+        let parsed = parse_batch_envelope(original, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("batch test original parse failed: {error}"));
         let content_ciphertext = parsed.content_ciphertext.to_vec();
         let result = service.seal_batch_envelope(
@@ -9459,7 +9349,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_flights_keep_stable_profile_and_negotiate_semantic_v2() {
+    fn handshake_flights_keep_stable_profile_and_negotiate_semantic_v9() {
         let mut provisioner = ReferenceProvisioner::from_seed([0x31; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
         let initiator_bundle = provisioner
@@ -9473,7 +9363,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator endpoint failed: {error}"));
         let (_handshake, hello) = InitiatorHandshake::start(
             &mut endpoint.provider,
-            vec![PROTOCOL_VERSION + 1, PROTOCOL_VERSION],
+            vec![SEMANTIC_PROTOCOL_V9 + 1, SEMANTIC_PROTOCOL_V9],
             vec![0x0202, SUITE_ID],
         )
         .unwrap_or_else(|error| panic!("client start failed: {error}"));
@@ -9503,7 +9393,7 @@ mod tests {
         assert_eq!(&flight_one[14..16], &2u16.to_be_bytes());
         assert_eq!(
             &flight_one[16..20],
-            &[PROTOCOL_VERSION + 1, PROTOCOL_VERSION]
+            &[SEMANTIC_PROTOCOL_V9 + 1, SEMANTIC_PROTOCOL_V9]
                 .into_iter()
                 .flat_map(u16::to_be_bytes)
                 .collect::<Vec<_>>()
@@ -9521,8 +9411,8 @@ mod tests {
         assert_eq!(decoded, hello);
         assert_eq!(decoded_proof, mission_proof);
         let mut reordered_versions = flight_one.clone();
-        reordered_versions[16..18].copy_from_slice(&PROTOCOL_VERSION.to_be_bytes());
-        reordered_versions[18..20].copy_from_slice(&(PROTOCOL_VERSION + 1).to_be_bytes());
+        reordered_versions[16..18].copy_from_slice(&SEMANTIC_PROTOCOL_V9.to_be_bytes());
+        reordered_versions[18..20].copy_from_slice(&(SEMANTIC_PROTOCOL_V9 + 1).to_be_bytes());
         assert!(decode_client_flight(&reordered_versions).is_err());
 
         let responder = ReferenceSessionResponder::open(responder_bundle)
@@ -9531,113 +9421,17 @@ mod tests {
             .receive_client(&flight_one)
             .unwrap_or_else(|error| panic!("future-compatible client flight failed: {error}"));
         assert_eq!(&flight_two[..14], &handshake_prefix(2));
-        assert_eq!(&flight_two[14..16], &SEMANTIC_PROTOCOL_V2.to_be_bytes());
+        assert_eq!(&flight_two[14..16], &SEMANTIC_PROTOCOL_V9.to_be_bytes());
         assert_eq!(&flight_two[16..18], &SUITE_ID.to_be_bytes());
         let selected = decode_server_flight(&flight_two)
             .unwrap_or_else(|error| panic!("server flight decoding failed: {error}"));
-        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V2);
+        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V9);
         assert_eq!(selected.selected_suite, SUITE_ID);
         assert_eq!(
             encode_server_flight(&selected)
                 .unwrap_or_else(|error| panic!("server flight re-encoding failed: {error}")),
             flight_two
         );
-    }
-
-    #[test]
-    fn reference_handshake_falls_back_for_a_v1_only_peer() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x39; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-        let (_initiator, first_flight) = ReferenceSessionInitiator::start_with_semantic_versions(
-            initiator_bundle,
-            vec![SEMANTIC_PROTOCOL_V1],
-        )
-        .unwrap_or_else(|error| panic!("v1 initiator start failed: {error}"));
-        let (hello, _) = decode_client_flight(&first_flight)
-            .unwrap_or_else(|error| panic!("v1 client flight failed: {error}"));
-        assert_eq!(hello.supported_versions, vec![SEMANTIC_PROTOCOL_V1]);
-
-        let responder = ReferenceSessionResponder::open(responder_bundle)
-            .unwrap_or_else(|error| panic!("responder open failed: {error}"));
-        let (_pending, second_flight) = responder
-            .receive_client(&first_flight)
-            .unwrap_or_else(|error| panic!("v1 client flight rejected: {error}"));
-        let selected = decode_server_flight(&second_flight)
-            .unwrap_or_else(|error| panic!("v1 server flight failed: {error}"));
-        assert_eq!(selected.selected_version, SEMANTIC_PROTOCOL_V1);
-    }
-
-    #[test]
-    fn reference_handshake_selects_v4_for_a_v4_only_offer() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x3a; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-        let (initiator, responder) = complete_sessions_with_versions(
-            initiator_bundle,
-            responder_bundle,
-            vec![
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ],
-        );
-        assert_eq!(initiator.semantic_version(), SEMANTIC_PROTOCOL_V4);
-        assert_eq!(responder.semantic_version(), SEMANTIC_PROTOCOL_V4);
-    }
-
-    #[test]
-    fn semantic_registry_negotiates_each_supported_version_and_rejects_neighbors() {
-        for version in [
-            SEMANTIC_PROTOCOL_V1,
-            SEMANTIC_PROTOCOL_V2,
-            SEMANTIC_PROTOCOL_V3,
-            SEMANTIC_PROTOCOL_V4,
-            SEMANTIC_PROTOCOL_V5,
-            SEMANTIC_PROTOCOL_V6,
-            SEMANTIC_PROTOCOL_V7,
-            SEMANTIC_PROTOCOL_V8,
-            SEMANTIC_PROTOCOL_V9,
-        ] {
-            let mut provisioner = ReferenceProvisioner::from_seed([0x40 + version as u8; 32])
-                .unwrap_or_else(|error| panic!("v{version} provisioner failed: {error}"));
-            let initiator_bundle = provisioner
-                .issue_node(&[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("v{version} initiator issue failed: {error}"));
-            let responder_bundle = provisioner
-                .issue_node(&[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("v{version} responder issue failed: {error}"));
-            let (initiator, responder) =
-                complete_sessions_with_versions(initiator_bundle, responder_bundle, vec![version]);
-            assert_eq!(initiator.semantic_version(), version);
-            assert_eq!(responder.semantic_version(), version);
-        }
-
-        for unsupported in [0, SEMANTIC_PROTOCOL_V9 + 1] {
-            let mut provisioner = ReferenceProvisioner::from_seed([0x50 + unsupported as u8; 32])
-                .unwrap_or_else(|error| panic!("v{unsupported} provisioner failed: {error}"));
-            let initiator_bundle = provisioner
-                .issue_node(&[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("v{unsupported} initiator issue failed: {error}"));
-            assert!(
-                ReferenceSessionInitiator::start_with_semantic_versions(
-                    initiator_bundle,
-                    vec![unsupported],
-                )
-                .is_err()
-            );
-        }
     }
 
     #[test]
@@ -9655,7 +9449,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator endpoint failed: {error}"));
         let (_handshake, hello) = InitiatorHandshake::start(
             &mut endpoint.provider,
-            vec![PROTOCOL_VERSION + 1, PROTOCOL_VERSION],
+            vec![SEMANTIC_PROTOCOL_V9 + 1, SEMANTIC_PROTOCOL_V9],
             vec![0x0202, SUITE_ID],
         )
         .unwrap_or_else(|error| panic!("client start failed: {error}"));
@@ -9686,55 +9480,6 @@ mod tests {
     }
 
     #[test]
-    fn mission_proof_rejects_stripping_v9_from_the_default_offer() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x74; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-        let (_initiator, first_flight) = ReferenceSessionInitiator::start(initiator_bundle)
-            .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
-        let (mut hello, mission_proof) = decode_client_flight(&first_flight)
-            .unwrap_or_else(|error| panic!("client flight decode failed: {error}"));
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
-        hello.supported_versions.remove(0);
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
-        let stripped = encode_client_flight(&hello, &mission_proof)
-            .unwrap_or_else(|error| panic!("stripped flight encoding failed: {error}"));
-        let responder = ReferenceSessionResponder::open(responder_bundle)
-            .unwrap_or_else(|error| panic!("responder open failed: {error}"));
-        assert!(responder.receive_client(&stripped).is_err());
-    }
-
-    #[test]
     fn public_four_flight_session_authenticates_peers_and_rejects_frame_replay() {
         let mut provisioner = ReferenceProvisioner::from_seed([12u8; 32])
             .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
@@ -9749,20 +9494,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
         let (default_hello, _) = decode_client_flight(&flight_one)
             .unwrap_or_else(|error| panic!("default client flight failed: {error}"));
-        assert_eq!(
-            default_hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
+        assert_eq!(default_hello.supported_versions, vec![SEMANTIC_PROTOCOL_V9]);
         let initiator_id = initiator.endpoint.credential.identity;
         let responder = ReferenceSessionResponder::open(responder_bundle)
             .unwrap_or_else(|error| panic!("responder open failed: {error}"));
@@ -9830,16 +9562,11 @@ mod tests {
             .and_then(|bundle| bundle.to_bytes())
             .unwrap_or_else(|error| panic!("responder fixture failed: {error}"));
         let pair = || {
-            complete_sessions_with_versions(
+            complete_sessions(
                 ProvisioningBundle::from_bytes(&initiator_bytes)
                     .unwrap_or_else(|error| panic!("initiator parse failed: {error}")),
                 ProvisioningBundle::from_bytes(&responder_bytes)
                     .unwrap_or_else(|error| panic!("responder parse failed: {error}")),
-                vec![
-                    SEMANTIC_PROTOCOL_V3,
-                    SEMANTIC_PROTOCOL_V2,
-                    SEMANTIC_PROTOCOL_V1,
-                ],
             )
         };
         let (mut sender, mut receiver) = pair();
@@ -9963,8 +9690,7 @@ mod tests {
         let mut provisioner = ReferenceProvisioner::from_seed([0x85; 32]).unwrap();
         let initiator = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
         let responder = provisioner.issue_node(&[member_access(vec![0])]).unwrap();
-        let (mut sender, mut receiver) =
-            complete_sessions_with_versions(initiator, responder, vec![SEMANTIC_PROTOCOL_V9]);
+        let (mut sender, mut receiver) = complete_sessions(initiator, responder);
         let offer =
             crate::TransferProfileOfferV1::for_semantic_version(SEMANTIC_PROTOCOL_V9).unwrap();
         let request = sender.seal_transfer_profile_offer(&offer).unwrap();
@@ -10029,56 +9755,6 @@ mod tests {
             *byte = u8::from_str_radix(&HEX[index * 2..index * 2 + 2], 16).unwrap();
         }
         output
-    }
-
-    #[test]
-    fn v1_v2_keep_durable_frames_and_refuse_finite_custody_wrappers() {
-        for version in [SEMANTIC_PROTOCOL_V1, SEMANTIC_PROTOCOL_V2] {
-            let mut provisioner = ReferenceProvisioner::from_seed([version as u8; 32])
-                .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-            let initiator_bundle = provisioner
-                .issue_node(&[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-            let responder_bundle = provisioner
-                .issue_node(&[member_access(vec![0])])
-                .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-            let (mut sender, mut receiver) =
-                complete_sessions_with_versions(initiator_bundle, responder_bundle, vec![version]);
-            assert_eq!(sender.semantic_version(), version);
-            assert_eq!(receiver.semantic_version(), version);
-            let durable = sender
-                .seal_frame(b"durable source bytes")
-                .unwrap_or_else(|error| panic!("v{version} durable seal failed: {error}"));
-            assert_eq!(
-                receiver
-                    .open_frame(&durable)
-                    .unwrap_or_else(|error| panic!("v{version} durable open failed: {error}")),
-                b"durable source bytes"
-            );
-            let transfer = crate::custody::CustodyTransferClaims::new(
-                crate::custody::CustodyTransferId::from_exact_hash([version as u8; 32]),
-                128,
-                Some(1_000),
-                Priority::Flash,
-            )
-            .unwrap_or_else(|error| panic!("transfer fixture failed: {error}"));
-            let finite = CustodyClaims::new(
-                transfer,
-                1,
-                1,
-                crate::custody::CustodyHop::new(
-                    0,
-                    crate::custody::CustodySample {
-                        clock_id: [version as u8; 16],
-                        tick_ms: 1,
-                    },
-                    0,
-                )
-                .unwrap_or_else(|error| panic!("finite hop failed: {error}")),
-            )
-            .unwrap_or_else(|error| panic!("finite claims failed: {error}"));
-            assert!(sender.seal_custody_wrapper(&finite).is_err());
-        }
     }
 
     #[test]
@@ -10303,32 +9979,15 @@ mod tests {
         assert!(!format!("{sealed:?}").contains("green"));
         assert!(format!("{sealed:?}").contains("plaintext: \"[NONE]\""));
 
-        let v4_reader_proof = services
-            .reader
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V4)
-            .unwrap_or_else(|error| panic!("v4 reader proof open failed: {error}"));
-        let v4_pending = services
-            .reader
-            .open_compact_batch_item(&sealed.items[1].bytes, SEMANTIC_PROTOCOL_V4)
-            .unwrap_or_else(|error| panic!("v4 reader compact open failed: {error}"));
-        assert_eq!(
-            v4_reader_proof.proof_envelope_id(),
-            sealed.proof_envelope_id
-        );
-        assert_eq!(
-            services.reader.pending_batch_proof_id(&v4_pending),
-            sealed.proof_envelope_id
-        );
-
         let reader_proof = services
             .reader
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("reader proof open failed: {error}"));
         assert_eq!(reader_proof.proof_envelope_id(), sealed.proof_envelope_id);
         assert_eq!(reader_proof.batch_id(), sealed.batch_id);
         let pending = services
             .reader
-            .open_compact_batch_item(&sealed.items[1].bytes, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&sealed.items[1].bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("reader compact open failed: {error}"));
         assert_eq!(
             services.reader.pending_batch_proof_id(&pending),
@@ -10360,11 +10019,11 @@ mod tests {
 
         let relay_proof = services
             .relay
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("relay proof open failed: {error}"));
         let relay_pending = services
             .relay
-            .open_compact_batch_item(&sealed.items[1].bytes, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&sealed.items[1].bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("relay compact open failed: {error}"));
         let relay_verified = services
             .relay
@@ -10384,11 +10043,11 @@ mod tests {
 
         let wrong_content_proof = services
             .wrong_content
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-content proof open failed: {error}"));
         let wrong_content_pending = services
             .wrong_content
-            .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-content compact open failed: {error}"));
         let wrong_content_verified = services
             .wrong_content
@@ -10412,34 +10071,22 @@ mod tests {
         assert!(
             services
                 .content_only
-                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         assert!(
             services
                 .content_only
-                .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V2)
+                .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
-        assert!(
-            services
-                .reader
-                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V1)
-                .is_err()
-        );
-        assert!(
-            services
-                .reader
-                .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V1)
-                .is_err()
-        );
         assert!(services.reader.inspect(&sealed.items[0].bytes).is_err());
         let raw_kind_three = open_test_batch_route(&services.publisher, &sealed.proof_bytes);
         assert!(
             services
                 .reader
-                .open_batch_proof(&raw_kind_three, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&raw_kind_three, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         let mut invented_magic = sealed.proof_bytes.clone();
@@ -10447,7 +10094,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&invented_magic, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&invented_magic, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
@@ -10463,7 +10110,7 @@ mod tests {
         );
         let alternate_proof = services
             .reader
-            .open_batch_proof(&alternate_proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&alternate_proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("alternate proof open failed: {error}"));
         assert_eq!(alternate_proof.batch_id(), sealed.batch_id);
         assert_ne!(
@@ -10495,7 +10142,7 @@ mod tests {
         );
         let rebound_pending = services
             .reader
-            .open_compact_batch_item(&rebound_item, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&rebound_item, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("rebound compact open failed: {error}"));
         assert!(
             services
@@ -10507,7 +10154,7 @@ mod tests {
         let second = seal_batch_fixture(&mut services.publisher, 20, &[b"other", b"proof"]);
         let wrong_proof = services
             .reader
-            .open_batch_proof(&second.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&second.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong proof open failed: {error}"));
         assert!(
             services
@@ -10518,12 +10165,12 @@ mod tests {
         let outsider = batch_provider_services(0xd2).reader;
         assert!(
             outsider
-                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         assert!(
             outsider
-                .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V2)
+                .open_compact_batch_item(&sealed.items[0].bytes, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
@@ -10532,10 +10179,10 @@ mod tests {
                 .unwrap_or_else(|error| panic!("reader restart parse failed: {error}")),
         );
         let restarted_proof = restarted_reader
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("reader restart proof failed: {error}"));
         let restarted_pending = restarted_reader
-            .open_compact_batch_item(&sealed.items[2].bytes, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&sealed.items[2].bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("reader restart compact failed: {error}"));
         let restarted_verified = restarted_reader
             .verify_compact_batch_item(
@@ -10556,7 +10203,7 @@ mod tests {
         );
         assert!(
             restarted_relay
-                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
                 .is_ok()
         );
         let mut restarted_publisher = service(
@@ -10567,7 +10214,7 @@ mod tests {
             seal_batch_fixture(&mut restarted_publisher, 40, &[b"restart", b"source"]);
         assert!(
             restarted_reader
-                .open_batch_proof(&restarted_source_batch.proof_bytes, SEMANTIC_PROTOCOL_V2,)
+                .open_batch_proof(&restarted_source_batch.proof_bytes, SEMANTIC_PROTOCOL_V9,)
                 .is_ok()
         );
 
@@ -10578,7 +10225,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         assert!(
@@ -10696,12 +10343,12 @@ mod tests {
             .unwrap_or_else(|error| panic!("valid Event batch failed: {error}"));
         let event_proof = services
             .reader
-            .open_batch_proof(&event_batch.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&event_batch.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("Event proof failed: {error}"));
         assert_eq!(event_proof.manifest().preamble.first_event_sequence, 900);
         let event_pending = services
             .reader
-            .open_compact_batch_item(&event_batch.items[1].bytes, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&event_batch.items[1].bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("Event compact open failed: {error}"));
         let event_verified = services
             .reader
@@ -10873,7 +10520,7 @@ mod tests {
         let sealed = seal_batch_fixture(&mut services.publisher, 30, &[b"one", b"two", b"three"]);
         let proof = services
             .reader
-            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V2)
+            .open_batch_proof(&sealed.proof_bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("baseline proof open failed: {error}"));
 
         for (name, mutate) in [
@@ -10890,7 +10537,7 @@ mod tests {
             assert!(
                 services
                     .reader
-                    .open_batch_proof(&damaged, SEMANTIC_PROTOCOL_V2)
+                    .open_batch_proof(&damaged, SEMANTIC_PROTOCOL_V9)
                     .is_err(),
                 "damaged public-header {name} was accepted"
             );
@@ -10900,7 +10547,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&wrong_route_length, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&wrong_route_length, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         let mut nonzero_proof_content = sealed.proof_bytes.clone();
@@ -10908,7 +10555,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&nonzero_proof_content, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&nonzero_proof_content, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         let mut trailing_proof = sealed.proof_bytes.clone();
@@ -10916,7 +10563,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&trailing_proof, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&trailing_proof, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         assert!(
@@ -10924,7 +10571,7 @@ mod tests {
                 .reader
                 .open_batch_proof(
                     &sealed.proof_bytes[..sealed.proof_bytes.len() - 1],
-                    SEMANTIC_PROTOCOL_V2,
+                    SEMANTIC_PROTOCOL_V9,
                 )
                 .is_err()
         );
@@ -10954,7 +10601,7 @@ mod tests {
             assert!(
                 services
                     .reader
-                    .open_batch_proof(&damaged, SEMANTIC_PROTOCOL_V2)
+                    .open_batch_proof(&damaged, SEMANTIC_PROTOCOL_V9)
                     .is_err(),
                 "damaged manifest {name} was accepted"
             );
@@ -10975,7 +10622,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&bad_source_signature, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&bad_source_signature, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
@@ -11011,7 +10658,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&bad_authority_signature, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&bad_authority_signature, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
@@ -11025,7 +10672,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&credential_mismatch, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&credential_mismatch, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
         let mut proof_aead_tamper = sealed.proof_bytes.clone();
@@ -11035,7 +10682,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_batch_proof(&proof_aead_tamper, SEMANTIC_PROTOCOL_V2)
+                .open_batch_proof(&proof_aead_tamper, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
 
@@ -11061,7 +10708,7 @@ mod tests {
         );
         let wrong_index_pending = services
             .reader
-            .open_compact_batch_item(&wrong_index, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_index, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-index pending failed: {error}"));
         assert!(
             services
@@ -11087,7 +10734,7 @@ mod tests {
         );
         let wrong_path_pending = services
             .reader
-            .open_compact_batch_item(&wrong_path, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_path, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-path pending failed: {error}"));
         assert!(
             services
@@ -11113,7 +10760,7 @@ mod tests {
         );
         let wrong_leaf_pending = services
             .reader
-            .open_compact_batch_item(&wrong_leaf, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_leaf, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-leaf pending failed: {error}"));
         assert!(
             services
@@ -11139,7 +10786,7 @@ mod tests {
         );
         let wrong_header_pending = services
             .reader
-            .open_compact_batch_item(&wrong_header, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_header, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-header pending failed: {error}"));
         assert!(
             services
@@ -11165,7 +10812,7 @@ mod tests {
         );
         let wrong_signature_pending = services
             .reader
-            .open_compact_batch_item(&wrong_signature, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_signature, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-signature pending failed: {error}"));
         assert!(
             services
@@ -11178,14 +10825,14 @@ mod tests {
                 .is_err()
         );
 
-        let parsed_item = parse_batch_envelope(&item.bytes, SEMANTIC_PROTOCOL_V2)
+        let parsed_item = parse_batch_envelope(&item.bytes, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("item parse failed: {error}"));
         let content_offset = BATCH_PUBLIC_HEADER_LEN + parsed_item.route_ciphertext.len();
         let mut wrong_ciphertext = item.bytes.clone();
         wrong_ciphertext[content_offset] ^= 1;
         let wrong_ciphertext_pending = services
             .reader
-            .open_compact_batch_item(&wrong_ciphertext, SEMANTIC_PROTOCOL_V2)
+            .open_compact_batch_item(&wrong_ciphertext, SEMANTIC_PROTOCOL_V9)
             .unwrap_or_else(|error| panic!("wrong-ciphertext pending failed: {error}"));
         assert!(
             services
@@ -11202,7 +10849,7 @@ mod tests {
         assert!(
             services
                 .reader
-                .open_compact_batch_item(&route_aead_tamper, SEMANTIC_PROTOCOL_V2)
+                .open_compact_batch_item(&route_aead_tamper, SEMANTIC_PROTOCOL_V9)
                 .is_err()
         );
     }
@@ -12366,52 +12013,5 @@ mod tests {
                 .verify_bridge_wrapper_source(&forged_pending, &source_envelope.bytes)
                 .is_err()
         );
-    }
-
-    #[test]
-    fn on_path_rewrite_of_an_offered_v9_selection_to_v5_fails_authentication() {
-        let mut provisioner = ReferenceProvisioner::from_seed([0x8e; 32])
-            .unwrap_or_else(|error| panic!("provisioner failed: {error}"));
-        let initiator_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("initiator issue failed: {error}"));
-        let responder_bundle = provisioner
-            .issue_node(&[member_access(vec![0])])
-            .unwrap_or_else(|error| panic!("responder issue failed: {error}"));
-
-        let (initiator, first_flight) = ReferenceSessionInitiator::start(initiator_bundle)
-            .unwrap_or_else(|error| panic!("initiator start failed: {error}"));
-        let (hello, _) = decode_client_flight(&first_flight)
-            .unwrap_or_else(|error| panic!("client flight decode failed: {error}"));
-        assert_eq!(
-            hello.supported_versions,
-            vec![
-                SEMANTIC_PROTOCOL_V9,
-                SEMANTIC_PROTOCOL_V8,
-                SEMANTIC_PROTOCOL_V7,
-                SEMANTIC_PROTOCOL_V6,
-                SEMANTIC_PROTOCOL_V5,
-                SEMANTIC_PROTOCOL_V4,
-                SEMANTIC_PROTOCOL_V3,
-                SEMANTIC_PROTOCOL_V2,
-                SEMANTIC_PROTOCOL_V1,
-            ]
-        );
-        let responder = ReferenceSessionResponder::open(responder_bundle)
-            .unwrap_or_else(|error| panic!("responder open failed: {error}"));
-        let (_pending, second_flight) = responder
-            .receive_client(&first_flight)
-            .unwrap_or_else(|error| panic!("client flight failed: {error}"));
-        let mut server_hello = decode_server_flight(&second_flight)
-            .unwrap_or_else(|error| panic!("server flight decode failed: {error}"));
-        assert_eq!(server_hello.selected_version, SEMANTIC_PROTOCOL_V9);
-
-        // Version 5 was genuinely offered, so membership checks alone would
-        // accept it. The rewrite must still fail because selection is bound
-        // into the transcript, key schedule, confirmation, and server auth.
-        server_hello.selected_version = SEMANTIC_PROTOCOL_V5;
-        let rewritten = encode_server_flight(&server_hello)
-            .unwrap_or_else(|error| panic!("rewritten server flight encode failed: {error}"));
-        assert!(initiator.receive_server(&rewritten).is_err());
     }
 }

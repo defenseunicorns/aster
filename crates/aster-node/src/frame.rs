@@ -1,10 +1,9 @@
-use aster_mesh::{
-    MAX_CUSTODY_WRAPPER_BYTES, MAX_SELECTED_BRIDGE_WRAPPER_BYTES, Priority, Scope, Topic,
-};
+use aster_mesh::{MAX_SELECTED_BRIDGE_WRAPPER_BYTES, Priority, Scope, Topic};
 use aster_negentropy::{MAX_CARDINALITY_LIMIT, MAX_FRAME_SIZE_LIMIT};
-use aster_redb_store::{
-    BlobTransferId, ControlTransferId, EventTransferId, RecordTransferId, StateTransferId,
-};
+use aster_redb_store::{BlobTransferId, ControlTransferId, RecordTransferId, StateTransferId};
+
+#[cfg(test)]
+use aster_redb_store::EventTransferId;
 
 use crate::NodeError;
 use crate::event_pages::{
@@ -14,8 +13,6 @@ use crate::stream_transfer::{STREAM_TAGS, StreamFrame};
 
 const MAGIC: &[u8; 4] = b"ASM\x01";
 pub(crate) const MECHANICS_FRAME_PREFIX_BYTES: usize = MAGIC.len() + 1;
-const EVENT_INTEREST: u8 = 0x09;
-const EVENT_INTEREST_REPLY: u8 = 0x0a;
 const EVENT_INTEREST_REPLY_V3: u8 = 0x0b;
 const EVENT_INTEREST_V3: u8 = 0x0c;
 const INVENTORY_QUERY: u8 = 0x11;
@@ -28,18 +25,7 @@ const DIFFERENCE_BOUND: u8 = 0x17;
 const DIFFERENCE_BOUND_ACK: u8 = 0x18;
 const EVENT_LANE_DEFERRED: u8 = 0x19;
 const EVENT_LANE_DEFERRED_ACK: u8 = 0x1a;
-const FETCH: u8 = 0x21;
-const OBJECT: u8 = 0x22;
-const OFFER: u8 = 0x23;
-const APPLY_RESULT: u8 = 0x24;
-const OFFER_V3: u8 = 0x25;
-const APPLY_RESULT_V3: u8 = 0x26;
-const FINISH: u8 = 0x31;
-const FINISHED: u8 = 0x32;
-const FINISH_V3: u8 = 0x33;
-const FINISHED_V3: u8 = 0x34;
 const CONTROL_INVENTORY_QUERY: u8 = 0x41;
-const CONTROL_INVENTORY_REPLY: u8 = 0x42;
 const CONTROL_INVENTORY_COMPLETE: u8 = 0x43;
 const CONTROL_INVENTORY_COMPLETE_ACK: u8 = 0x44;
 const CONTROL_DIFFERENCE_QUERY: u8 = 0x45;
@@ -125,38 +111,6 @@ pub(crate) struct BlobStreamSourceOfferV1 {
     pub source_len: u32,
     pub source_digest: [u8; 32],
     pub finite: bool,
-}
-
-/// Receiver-relative result for one authenticated semantic-v3 Event offer.
-///
-/// This reports whether the exact bytes satisfied the receiver's requested
-/// durability level. `Satisfied` preserves ambiguity between Carry retention
-/// and Consume acceptance. `ContentAcceptancePending` deliberately reveals,
-/// only for this offered object, that stronger acceptance was required but
-/// unavailable; it discloses neither the selector set nor unrelated inventory.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum EventApplyDisposition {
-    Satisfied,
-    ContentAcceptancePending,
-}
-
-impl EventApplyDisposition {
-    const fn encode(self) -> u8 {
-        match self {
-            Self::Satisfied => 1,
-            Self::ContentAcceptancePending => 2,
-        }
-    }
-
-    fn decode(value: u8) -> Result<Self, NodeError> {
-        match value {
-            1 => Ok(Self::Satisfied),
-            2 => Ok(Self::ContentAcceptancePending),
-            _ => Err(NodeError::Protocol(
-                "v3 Event apply disposition is unknown".into(),
-            )),
-        }
-    }
 }
 
 impl FrameEmissionPolicy {
@@ -497,14 +451,12 @@ impl BlobInterest {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Frame {
-    EventInterest(EventInterest),
     EventInterestV3 {
         interest: EventInterest,
         selector_revision: u64,
         policy: FrameEmissionPolicy,
         policy_revision: u64,
     },
-    EventInterestReply(EventInterest),
     EventInterestReplyV3 {
         interest: EventInterest,
         selector_revision: u64,
@@ -547,41 +499,7 @@ pub(crate) enum Frame {
     EventLaneDeferredAck {
         direction: EventDirection,
     },
-    Fetch {
-        direction: EventDirection,
-        id: EventTransferId,
-    },
-    Object {
-        direction: EventDirection,
-        id: EventTransferId,
-        bytes: Vec<u8>,
-    },
-    Offer {
-        direction: EventDirection,
-        id: EventTransferId,
-        bytes: Vec<u8>,
-    },
-    OfferV3 {
-        direction: EventDirection,
-        id: EventTransferId,
-        exchange_id: u64,
-        custody: Vec<u8>,
-        bytes: Vec<u8>,
-    },
-    ApplyResult {
-        direction: EventDirection,
-        id: EventTransferId,
-        inserted: bool,
-    },
-    ApplyResultV3 {
-        direction: EventDirection,
-        id: EventTransferId,
-        exchange_id: u64,
-        inserted: bool,
-        disposition: EventApplyDisposition,
-    },
     ControlInventoryQuery(Vec<u8>),
-    ControlInventoryReply(Vec<u8>),
     ControlInventoryReplyV3 {
         bytes: Vec<u8>,
         policy: FrameEmissionPolicy,
@@ -608,20 +526,6 @@ pub(crate) enum Frame {
     },
     ControlFinish,
     ControlFinished,
-    Finish {
-        direction: EventDirection,
-    },
-    Finished {
-        direction: EventDirection,
-    },
-    FinishV3 {
-        direction: EventDirection,
-        remaining: u64,
-    },
-    FinishedV3 {
-        direction: EventDirection,
-        remaining: u64,
-    },
     MutableInterest {
         class: MutableClass,
         interest: EventInterest,
@@ -764,10 +668,7 @@ impl Frame {
     pub(crate) const fn serves_application_or_control_object(&self) -> bool {
         matches!(
             self,
-            Self::Object { .. }
-                | Self::Offer { .. }
-                | Self::OfferV3 { .. }
-                | Self::ControlObject { .. }
+            Self::ControlObject { .. }
                 | Self::ControlOffer { .. }
                 | Self::MutableObject { .. }
                 | Self::MutableOffer { .. }
@@ -779,10 +680,6 @@ impl Frame {
         let mut output = Vec::new();
         output.extend_from_slice(MAGIC);
         match self {
-            Self::EventInterest(interest) => {
-                output.push(EVENT_INTEREST);
-                encode_event_interest(&mut output, interest)?;
-            }
             Self::EventInterestV3 {
                 interest,
                 selector_revision,
@@ -794,10 +691,6 @@ impl Frame {
                 output.push(policy.encode());
                 output.extend_from_slice(&policy_revision.to_be_bytes());
                 output.extend_from_slice(&selector_revision.to_be_bytes());
-                encode_event_interest(&mut output, interest)?;
-            }
-            Self::EventInterestReply(interest) => {
-                output.push(EVENT_INTEREST_REPLY);
                 encode_event_interest(&mut output, interest)?;
             }
             Self::EventInterestReplyV3 {
@@ -865,74 +758,6 @@ impl Frame {
                 output.push(EVENT_LANE_DEFERRED_ACK);
                 output.push(direction.encode());
             }
-            Self::Fetch { direction, id } => {
-                output.push(FETCH);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-            }
-            Self::Object {
-                direction,
-                id,
-                bytes,
-            } => {
-                output.push(OBJECT);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-                encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "Event object")?;
-            }
-            Self::Offer {
-                direction,
-                id,
-                bytes,
-            } => {
-                output.push(OFFER);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-                encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "Event offer")?;
-            }
-            Self::OfferV3 {
-                direction,
-                id,
-                exchange_id,
-                custody,
-                bytes,
-            } => {
-                output.push(OFFER_V3);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-                output.extend_from_slice(&exchange_id.to_be_bytes());
-                encode_bytes(
-                    &mut output,
-                    custody,
-                    MAX_CUSTODY_WRAPPER_BYTES,
-                    "custody wrapper",
-                )?;
-                encode_bytes(&mut output, bytes, MAX_OBJECT_BYTES, "Event object")?;
-            }
-            Self::ApplyResult {
-                direction,
-                id,
-                inserted,
-            } => {
-                output.push(APPLY_RESULT);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-                output.push(u8::from(*inserted));
-            }
-            Self::ApplyResultV3 {
-                direction,
-                id,
-                exchange_id,
-                inserted,
-                disposition,
-            } => {
-                output.push(APPLY_RESULT_V3);
-                output.push(direction.encode());
-                output.extend_from_slice(id.as_bytes());
-                output.extend_from_slice(&exchange_id.to_be_bytes());
-                output.push(u8::from(*inserted));
-                output.push(disposition.encode());
-            }
             Self::ControlInventoryQuery(bytes) => {
                 output.push(CONTROL_INVENTORY_QUERY);
                 encode_bytes(
@@ -940,15 +765,6 @@ impl Frame {
                     bytes,
                     MAX_FRAME_SIZE_LIMIT,
                     "control inventory query",
-                )?;
-            }
-            Self::ControlInventoryReply(bytes) => {
-                output.push(CONTROL_INVENTORY_REPLY);
-                encode_bytes(
-                    &mut output,
-                    bytes,
-                    MAX_FRAME_SIZE_LIMIT,
-                    "control inventory reply",
                 )?;
             }
             Self::ControlInventoryReplyV3 {
@@ -1009,22 +825,6 @@ impl Frame {
             }
             Self::ControlFinish => output.push(CONTROL_FINISH),
             Self::ControlFinished => output.push(CONTROL_FINISHED),
-            Self::Finish { direction } => {
-                output.push(FINISH);
-                output.push(direction.encode());
-            }
-            Self::Finished { direction } => {
-                output.push(FINISHED);
-                output.push(direction.encode());
-            }
-            Self::FinishV3 {
-                direction,
-                remaining,
-            } => encode_v3_finish(&mut output, FINISH_V3, *direction, *remaining)?,
-            Self::FinishedV3 {
-                direction,
-                remaining,
-            } => encode_v3_finish(&mut output, FINISHED_V3, *direction, *remaining)?,
             Self::MutableInterest { class, interest } => {
                 if *class == MutableClass::Blob {
                     return Err(NodeError::Protocol(
@@ -1286,16 +1086,6 @@ impl Frame {
         semantic_version: u16,
     ) -> Result<Vec<u8>, NodeError> {
         validate_semantic_version(semantic_version)?;
-        if semantic_version < crate::event_pages::SEMANTIC_PROTOCOL_V7 && self.is_v7_only() {
-            return Err(NodeError::Protocol(
-                "semantic v1-v6 session cannot emit a v7-only mechanics frame".into(),
-            ));
-        }
-        if semantic_version != crate::event_pages::SEMANTIC_PROTOCOL_V9 && self.is_v9_only() {
-            return Err(NodeError::Protocol(
-                "Blob stream plan requires semantic v9".into(),
-            ));
-        }
         self.encode()
     }
 
@@ -1332,41 +1122,7 @@ impl Frame {
         semantic_version: u16,
     ) -> Result<Self, NodeError> {
         validate_semantic_version(semantic_version)?;
-        if input.len() < 5 || &input[..4] != MAGIC {
-            return Err(NodeError::Protocol(
-                "invalid mechanics frame version".into(),
-            ));
-        }
-        if semantic_version < crate::event_pages::SEMANTIC_PROTOCOL_V7 && is_v7_only_tag(input[4]) {
-            return Err(NodeError::Protocol(
-                "semantic v1-v6 session rejected a v7-only mechanics frame".into(),
-            ));
-        }
-        if semantic_version != crate::event_pages::SEMANTIC_PROTOCOL_V9 && is_v9_only_tag(input[4])
-        {
-            return Err(NodeError::Protocol(
-                "semantic session rejected a v9-only mechanics frame".into(),
-            ));
-        }
         Self::decode(input)
-    }
-
-    const fn is_v7_only(&self) -> bool {
-        matches!(
-            self,
-            Self::TransferProfileOffer(_)
-                | Self::EventTurnPlan(_)
-                | Self::ChangeTurnHeader(_)
-                | Self::ChangePage(_)
-                | Self::ChangeTurnFinished(_)
-        )
-    }
-
-    const fn is_v9_only(&self) -> bool {
-        matches!(
-            self,
-            Self::BlobStreamPlan { .. } | Self::BlobStreamPlanAck { .. } | Self::Stream(_)
-        )
     }
 
     pub(crate) fn decode(input: &[u8]) -> Result<Self, NodeError> {
@@ -1378,7 +1134,6 @@ impl Frame {
         let tag = input[4];
         let body = &input[5..];
         match tag {
-            EVENT_INTEREST => Ok(Self::EventInterest(decode_event_interest(body)?)),
             EVENT_INTEREST_V3 => {
                 if body.len() < 17 {
                     return Err(NodeError::Protocol(
@@ -1405,7 +1160,6 @@ impl Frame {
                     policy_revision,
                 })
             }
-            EVENT_INTEREST_REPLY => Ok(Self::EventInterestReply(decode_event_interest(body)?)),
             EVENT_INTEREST_REPLY_V3 => {
                 if body.len() < 17 {
                     return Err(NodeError::Protocol(
@@ -1480,88 +1234,8 @@ impl Frame {
             EVENT_LANE_DEFERRED_ACK => Ok(Self::EventLaneDeferredAck {
                 direction: decode_direction_only(body)?,
             }),
-            FETCH => {
-                let (direction, body) = decode_direction(body)?;
-                Ok(Self::Fetch {
-                    direction,
-                    id: decode_exact_id(body)?,
-                })
-            }
-            OBJECT | OFFER => {
-                let (direction, body) = decode_direction(body)?;
-                if body.len() < 32 {
-                    return Err(NodeError::Protocol("object frame is truncated".into()));
-                }
-                let id = decode_exact_id(&body[..32])?;
-                let bytes = decode_bytes(&body[32..], MAX_OBJECT_BYTES, "Event object")?.to_vec();
-                if tag == OBJECT {
-                    Ok(Self::Object {
-                        direction,
-                        id,
-                        bytes,
-                    })
-                } else {
-                    Ok(Self::Offer {
-                        direction,
-                        id,
-                        bytes,
-                    })
-                }
-            }
-            OFFER_V3 => {
-                let (direction, body) = decode_direction(body)?;
-                if body.len() < 40 {
-                    return Err(NodeError::Protocol("v3 Event object is truncated".into()));
-                }
-                let id = decode_exact_id(&body[..32])?;
-                let exchange_id = u64::from_be_bytes(body[32..40].try_into().map_err(|_| {
-                    NodeError::Protocol("v3 Event exchange identifier differs".into())
-                })?);
-                let (custody, body) = decode_leading_bytes(
-                    &body[40..],
-                    MAX_CUSTODY_WRAPPER_BYTES,
-                    "custody wrapper",
-                )?;
-                let bytes = decode_bytes(body, MAX_OBJECT_BYTES, "Event object")?.to_vec();
-                Ok(Self::OfferV3 {
-                    direction,
-                    id,
-                    exchange_id,
-                    custody: custody.to_vec(),
-                    bytes,
-                })
-            }
-            APPLY_RESULT => {
-                let (direction, body) = decode_direction(body)?;
-                if body.len() != 33 || body[32] > 1 {
-                    return Err(NodeError::Protocol("apply result frame differs".into()));
-                }
-                Ok(Self::ApplyResult {
-                    direction,
-                    id: decode_exact_id(&body[..32])?,
-                    inserted: body[32] == 1,
-                })
-            }
-            APPLY_RESULT_V3 => {
-                let (direction, body) = decode_direction(body)?;
-                if body.len() != 42 || body[40] > 1 {
-                    return Err(NodeError::Protocol("v3 apply result frame differs".into()));
-                }
-                Ok(Self::ApplyResultV3 {
-                    direction,
-                    id: decode_exact_id(&body[..32])?,
-                    exchange_id: u64::from_be_bytes(body[32..40].try_into().map_err(|_| {
-                        NodeError::Protocol("v3 apply exchange identifier differs".into())
-                    })?),
-                    inserted: body[40] == 1,
-                    disposition: EventApplyDisposition::decode(body[41])?,
-                })
-            }
             CONTROL_INVENTORY_QUERY => Ok(Self::ControlInventoryQuery(
                 decode_bytes(body, MAX_FRAME_SIZE_LIMIT, "control inventory query")?.to_vec(),
-            )),
-            CONTROL_INVENTORY_REPLY => Ok(Self::ControlInventoryReply(
-                decode_bytes(body, MAX_FRAME_SIZE_LIMIT, "control inventory reply")?.to_vec(),
             )),
             CONTROL_INVENTORY_REPLY_V3 => {
                 if body.len() < 9 {
@@ -1624,26 +1298,6 @@ impl Frame {
             }
             CONTROL_FINISH if body.is_empty() => Ok(Self::ControlFinish),
             CONTROL_FINISHED if body.is_empty() => Ok(Self::ControlFinished),
-            FINISH => Ok(Self::Finish {
-                direction: decode_direction_only(body)?,
-            }),
-            FINISHED => Ok(Self::Finished {
-                direction: decode_direction_only(body)?,
-            }),
-            FINISH_V3 => {
-                let (direction, remaining) = decode_v3_finish(body)?;
-                Ok(Self::FinishV3 {
-                    direction,
-                    remaining,
-                })
-            }
-            FINISHED_V3 => {
-                let (direction, remaining) = decode_v3_finish(body)?;
-                Ok(Self::FinishedV3 {
-                    direction,
-                    remaining,
-                })
-            }
             MUTABLE_INTEREST | MUTABLE_INTEREST_REPLY => {
                 let (class, body) = decode_mutable_class(body)?;
                 if class == MutableClass::Blob {
@@ -1898,23 +1552,8 @@ fn event_pages_protocol_error(error: crate::event_pages::EventPagesError) -> Nod
     NodeError::Protocol(error.to_string())
 }
 
-const fn is_v7_only_tag(tag: u8) -> bool {
-    matches!(
-        tag,
-        TRANSFER_PROFILE_OFFER_V1
-            | EVENT_TURN_PLAN_V1
-            | CHANGE_TURN_HEADER_V1
-            | CHANGE_PAGE_V7
-            | CHANGE_TURN_FINISHED_V1
-    )
-}
-
-const fn is_v9_only_tag(tag: u8) -> bool {
-    matches!(tag, BLOB_STREAM_PLAN_V1 | BLOB_STREAM_PLAN_ACK_V1)
-}
-
 fn validate_semantic_version(semantic_version: u16) -> Result<(), NodeError> {
-    if !(1..=crate::event_pages::SEMANTIC_PROTOCOL_V9).contains(&semantic_version) {
+    if semantic_version != crate::event_pages::SEMANTIC_PROTOCOL_V9 {
         return Err(NodeError::Protocol(format!(
             "unsupported semantic protocol version {semantic_version}"
         )));
@@ -2121,23 +1760,6 @@ fn decode_bridge_remaining(body: &[u8]) -> Result<u64, NodeError> {
     Ok(remaining)
 }
 
-fn encode_v3_finish(
-    output: &mut Vec<u8>,
-    tag: u8,
-    direction: EventDirection,
-    remaining: u64,
-) -> Result<(), NodeError> {
-    if remaining > MAX_CARDINALITY_LIMIT as u64 {
-        return Err(NodeError::Protocol(
-            "v3 Event lane remaining count exceeds the selected cardinality bound".into(),
-        ));
-    }
-    output.push(tag);
-    output.push(direction.encode());
-    output.extend_from_slice(&remaining.to_be_bytes());
-    Ok(())
-}
-
 fn encode_mutable_remaining(output: &mut Vec<u8>, remaining: u64) -> Result<(), NodeError> {
     if remaining > MAX_CARDINALITY_LIMIT as u64 {
         return Err(NodeError::Protocol(
@@ -2164,25 +1786,6 @@ fn decode_mutable_remaining(body: &[u8]) -> Result<u64, NodeError> {
         ));
     }
     Ok(remaining)
-}
-
-fn decode_v3_finish(body: &[u8]) -> Result<(EventDirection, u64), NodeError> {
-    let (direction, body) = decode_direction(body)?;
-    if body.len() != 8 {
-        return Err(NodeError::Protocol(
-            "v3 Event lane remaining count length differs".into(),
-        ));
-    }
-    let remaining = u64::from_be_bytes(
-        body.try_into()
-            .map_err(|_| NodeError::Protocol("v3 Event lane remaining count differs".into()))?,
-    );
-    if remaining > MAX_CARDINALITY_LIMIT as u64 {
-        return Err(NodeError::Protocol(
-            "v3 Event lane remaining count exceeds the selected cardinality bound".into(),
-        ));
-    }
-    Ok((direction, remaining))
 }
 
 fn encode_event_interest(output: &mut Vec<u8>, interest: &EventInterest) -> Result<(), NodeError> {
@@ -2580,17 +2183,6 @@ fn decode_leading_bytes<'a>(
     Ok((&input[4..end], &input[end..]))
 }
 
-fn decode_exact_id(input: &[u8]) -> Result<EventTransferId, NodeError> {
-    if input.len() != 32 {
-        return Err(NodeError::Protocol(
-            "Event transfer identifier length differs".into(),
-        ));
-    }
-    let mut bytes = [0u8; 32];
-    bytes.copy_from_slice(input);
-    Ok(EventTransferId::new(bytes))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2605,7 +2197,6 @@ mod tests {
 
     #[test]
     fn every_frame_round_trips_and_rejects_trailing_bytes() {
-        let id = EventTransferId::new([0x44; 32]);
         let control_id = ControlTransferId::new([0x55; 32]);
         let state_id = MutableTransferId::State(StateTransferId::new([0x66; 32]));
         let record_id = MutableTransferId::Record(RecordTransferId::new([0x77; 32]));
@@ -2626,14 +2217,12 @@ mod tests {
         let to_initiator = EventDirection::ToSessionInitiator;
         let to_responder = EventDirection::ToSessionResponder;
         let frames = [
-            Frame::EventInterest(EventInterest::empty()),
             Frame::EventInterestV3 {
                 interest: EventInterest::empty(),
                 selector_revision: 0,
                 policy: FrameEmissionPolicy::Normal,
                 policy_revision: 5,
             },
-            Frame::EventInterestReply(interest.clone()),
             Frame::EventInterestReplyV3 {
                 interest,
                 selector_revision: 11,
@@ -2676,41 +2265,7 @@ mod tests {
             Frame::EventLaneDeferredAck {
                 direction: to_initiator,
             },
-            Frame::Fetch {
-                direction: to_initiator,
-                id,
-            },
-            Frame::Object {
-                direction: to_initiator,
-                id,
-                bytes: b"object".to_vec(),
-            },
-            Frame::Offer {
-                direction: to_responder,
-                id,
-                bytes: b"offer".to_vec(),
-            },
-            Frame::OfferV3 {
-                direction: to_responder,
-                id,
-                exchange_id: 17,
-                custody: b"bounded-custody-offer".to_vec(),
-                bytes: b"v3-offer".to_vec(),
-            },
-            Frame::ApplyResult {
-                direction: to_responder,
-                id,
-                inserted: true,
-            },
-            Frame::ApplyResultV3 {
-                direction: to_responder,
-                id,
-                exchange_id: 17,
-                inserted: false,
-                disposition: EventApplyDisposition::ContentAcceptancePending,
-            },
             Frame::ControlInventoryQuery(vec![9, 10]),
-            Frame::ControlInventoryReply(vec![11, 12]),
             Frame::ControlInventoryReplyV3 {
                 bytes: vec![11, 12],
                 policy: FrameEmissionPolicy::ReceiveOnly,
@@ -2737,20 +2292,6 @@ mod tests {
             },
             Frame::ControlFinish,
             Frame::ControlFinished,
-            Frame::Finish {
-                direction: to_responder,
-            },
-            Frame::Finished {
-                direction: to_initiator,
-            },
-            Frame::FinishV3 {
-                direction: to_responder,
-                remaining: 17,
-            },
-            Frame::FinishedV3 {
-                direction: to_initiator,
-                remaining: 17,
-            },
             Frame::MutableInterest {
                 class: MutableClass::State,
                 interest: EventInterest::empty(),
@@ -3092,38 +2633,9 @@ mod tests {
     }
 
     #[test]
-    fn v3_custody_prefix_is_bounded_before_payload_parsing() {
-        let frame = Frame::OfferV3 {
-            direction: EventDirection::ToSessionResponder,
-            id: EventTransferId::new([0x73; 32]),
-            exchange_id: 99,
-            custody: vec![0x44; 8],
-            bytes: b"stable-source".to_vec(),
-        };
-        let mut encoded = frame.encode().expect("encode v3 offer");
-        encoded[46..50].copy_from_slice(
-            &u32::try_from(MAX_CUSTODY_WRAPPER_BYTES + 1)
-                .expect("custody bound fits u32")
-                .to_be_bytes(),
-        );
-        assert!(Frame::decode(&encoded).is_err());
-        assert!(frame.serves_application_or_control_object());
-    }
-
-    #[test]
     fn tag_specific_plaintext_limits_reject_before_body_clone() {
         let oversized = vec![0u8; MAX_OBJECT_BYTES + 1];
-        let event_id = EventTransferId::new([0x61; 32]);
         let control_id = ControlTransferId::new([0x62; 32]);
-        assert!(
-            Frame::Object {
-                direction: EventDirection::ToSessionInitiator,
-                id: event_id,
-                bytes: oversized.clone(),
-            }
-            .encode()
-            .is_err()
-        );
         assert!(
             Frame::ControlOffer {
                 id: control_id,
@@ -3132,29 +2644,12 @@ mod tests {
             .encode()
             .is_err()
         );
-        assert!(
-            Frame::OfferV3 {
-                direction: EventDirection::ToSessionResponder,
-                id: event_id,
-                exchange_id: 1,
-                custody: vec![0u8; MAX_CUSTODY_WRAPPER_BYTES + 1],
-                bytes: Vec::new(),
-            }
-            .encode()
-            .is_err()
-        );
 
-        for (tag, id) in [
-            (OBJECT, event_id.as_bytes()),
-            (CONTROL_OBJECT, control_id.as_bytes()),
-        ] {
-            let is_event = tag == OBJECT;
+        {
+            let (tag, id) = (CONTROL_OBJECT, control_id.as_bytes());
             let mut encoded = Vec::with_capacity(6 + 32 + 4 + oversized.len());
             encoded.extend_from_slice(MAGIC);
             encoded.push(tag);
-            if is_event {
-                encoded.push(EventDirection::ToSessionInitiator.encode());
-            }
             encoded.extend_from_slice(id);
             encoded.extend_from_slice(
                 &u32::try_from(oversized.len())
@@ -3203,12 +2698,22 @@ mod tests {
             &Topic::new("alpha").expect("topic"),
             &Scope::new("mission/alpha").expect("scope")
         ));
-        let encoded = Frame::EventInterest(empty)
-            .encode()
-            .expect("empty interest");
+        let encoded = Frame::EventInterestV3 {
+            interest: empty,
+            selector_revision: 0,
+            policy: FrameEmissionPolicy::Normal,
+            policy_revision: 1,
+        }
+        .encode()
+        .expect("empty interest");
         assert_eq!(
             Frame::decode(&encoded).expect("decode empty interest"),
-            Frame::EventInterest(EventInterest::empty())
+            Frame::EventInterestV3 {
+                interest: EventInterest::empty(),
+                selector_revision: 0,
+                policy: FrameEmissionPolicy::Normal,
+                policy_revision: 1
+            }
         );
     }
 
@@ -3219,10 +2724,8 @@ mod tests {
             selector("bravo", "mission/bravo", true),
         ])
         .expect("canonical interest");
-        let legacy_len = Frame::EventInterest(interest.clone())
-            .encode()
-            .expect("legacy interest")
-            .len();
+        let mut encoded_interest = Vec::new();
+        encode_event_interest(&mut encoded_interest, &interest).expect("interest payload");
         let encoded = Frame::EventInterestV3 {
             interest: interest.clone(),
             selector_revision: 2,
@@ -3231,7 +2734,10 @@ mod tests {
         }
         .encode()
         .expect("v3 interest");
-        assert_eq!(encoded.len(), legacy_len + 17);
+        assert_eq!(
+            encoded.len(),
+            MECHANICS_FRAME_PREFIX_BYTES + encoded_interest.len() + 17
+        );
 
         assert!(
             Frame::EventInterestV3 {
@@ -3266,7 +2772,12 @@ mod tests {
             .collect::<Vec<_>>();
         let interest = EventInterest::new(selectors.clone()).expect("maximum interest");
         assert_eq!(interest.len(), MAX_EVENT_INTEREST_SELECTORS);
-        let frame = Frame::EventInterestReply(interest);
+        let frame = Frame::EventInterestReplyV3 {
+            interest,
+            selector_revision: MAX_EVENT_INTEREST_SELECTORS as u64,
+            policy: FrameEmissionPolicy::Normal,
+            policy_revision: 1,
+        };
         assert_eq!(
             Frame::decode(&frame.encode().expect("encode maximum")).expect("decode maximum"),
             frame
@@ -3296,9 +2807,12 @@ mod tests {
         }
 
         fn interest_frame(body: &[u8]) -> Vec<u8> {
-            let mut frame = Vec::with_capacity(5 + body.len());
+            let mut frame = Vec::with_capacity(5 + 17 + body.len());
             frame.extend_from_slice(MAGIC);
-            frame.push(EVENT_INTEREST);
+            frame.push(EVENT_INTEREST_V3);
+            frame.push(FrameEmissionPolicy::Normal.encode());
+            frame.extend_from_slice(&1u64.to_be_bytes());
+            frame.extend_from_slice(&(MAX_EVENT_INTEREST_SELECTORS as u64).to_be_bytes());
             frame.extend_from_slice(body);
             frame
         }
@@ -3326,9 +2840,14 @@ mod tests {
         truncated.extend_from_slice(b"four");
         assert!(Frame::decode(&interest_frame(&truncated)).is_err());
 
-        let mut trailing = Frame::EventInterest(EventInterest::empty())
-            .encode()
-            .expect("empty interest");
+        let mut trailing = Frame::EventInterestV3 {
+            interest: EventInterest::empty(),
+            selector_revision: 0,
+            policy: FrameEmissionPolicy::Normal,
+            policy_revision: 1,
+        }
+        .encode()
+        .expect("empty interest");
         trailing.push(0);
         assert!(Frame::decode(&trailing).is_err());
 
@@ -3343,7 +2862,6 @@ mod tests {
 
     #[test]
     fn every_event_lane_frame_requires_and_preserves_its_direction() {
-        let id = EventTransferId::new([0x77; 32]);
         let direction = EventDirection::ToSessionResponder;
         let frames = [
             Frame::InventoryQuery {
@@ -3366,39 +2884,6 @@ mod tests {
             },
             Frame::DifferenceBound { direction },
             Frame::DifferenceBoundAck { direction },
-            Frame::Fetch { direction, id },
-            Frame::Object {
-                direction,
-                id,
-                bytes: vec![5],
-            },
-            Frame::Offer {
-                direction,
-                id,
-                bytes: vec![6],
-            },
-            Frame::ApplyResult {
-                direction,
-                id,
-                inserted: false,
-            },
-            Frame::ApplyResultV3 {
-                direction,
-                id,
-                exchange_id: 19,
-                inserted: true,
-                disposition: EventApplyDisposition::Satisfied,
-            },
-            Frame::Finish { direction },
-            Frame::Finished { direction },
-            Frame::FinishV3 {
-                direction,
-                remaining: 23,
-            },
-            Frame::FinishedV3 {
-                direction,
-                remaining: 23,
-            },
         ];
         for frame in frames {
             let encoded = frame.encode().expect("directional encode");
@@ -3413,43 +2898,6 @@ mod tests {
             unknown[5] = 3;
             assert!(Frame::decode(&unknown).is_err());
         }
-
-        let mut invalid_disposition = Frame::ApplyResultV3 {
-            direction,
-            id,
-            exchange_id: 23,
-            inserted: true,
-            disposition: EventApplyDisposition::Satisfied,
-        }
-        .encode()
-        .expect("v3 apply result");
-        *invalid_disposition
-            .last_mut()
-            .expect("v3 apply result has disposition") = 0;
-        assert!(Frame::decode(&invalid_disposition).is_err());
-    }
-
-    #[test]
-    fn v3_finish_remaining_is_canonical_and_cardinality_bounded() {
-        let direction = EventDirection::ToSessionResponder;
-        let boundary = Frame::FinishV3 {
-            direction,
-            remaining: MAX_CARDINALITY_LIMIT as u64,
-        };
-        let encoded = boundary.encode().expect("boundary finish");
-        assert_eq!(Frame::decode(&encoded).expect("decode boundary"), boundary);
-
-        assert!(
-            Frame::FinishV3 {
-                direction,
-                remaining: MAX_CARDINALITY_LIMIT as u64 + 1,
-            }
-            .encode()
-            .is_err()
-        );
-        let mut oversized = encoded;
-        oversized[6..14].copy_from_slice(&(MAX_CARDINALITY_LIMIT as u64 + 1).to_be_bytes());
-        assert!(Frame::decode(&oversized).is_err());
     }
 
     #[test]
@@ -3606,7 +3054,7 @@ mod tests {
     }
 
     #[test]
-    fn semantic_version_gate_rejects_every_v7_only_frame_for_v1_through_v6() {
+    fn current_semantic_page_frames_round_trip() {
         use crate::event_pages::{
             ChangePageEntry, ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1,
             EventTurnPlanV1, TransferProfileOfferV1, empty_set_commitment, schedule_digest,
@@ -3653,37 +3101,13 @@ mod tests {
         ];
 
         for frame in frames {
-            for semantic_version in 7..=8 {
-                let encoded = frame
-                    .encode_for_semantic_version(semantic_version)
-                    .expect("v7-or-later frame encodes");
-                assert_eq!(
-                    Frame::decode_for_semantic_version(&encoded, semantic_version)
-                        .expect("v7-or-later frame decodes"),
-                    frame
-                );
-            }
-            let encoded = frame.encode().expect("mechanics frame");
-            for legacy_version in 1..=6 {
-                assert!(frame.encode_for_semantic_version(legacy_version).is_err());
-                assert!(Frame::decode_for_semantic_version(&encoded, legacy_version).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn semantic_v7_through_v9_keep_legacy_frame_bytes_and_acceptance_unchanged() {
-        let frame = Frame::Finish {
-            direction: EventDirection::ToSessionInitiator,
-        };
-        let raw = frame.encode().unwrap();
-        for semantic_version in 1..=9 {
+            let semantic_version = crate::event_pages::SEMANTIC_PROTOCOL_V9;
+            let encoded = frame
+                .encode_for_semantic_version(semantic_version)
+                .expect("current frame encodes");
             assert_eq!(
-                frame.encode_for_semantic_version(semantic_version).unwrap(),
-                raw
-            );
-            assert_eq!(
-                Frame::decode_for_semantic_version(&raw, semantic_version).unwrap(),
+                Frame::decode_for_semantic_version(&encoded, semantic_version)
+                    .expect("current frame decodes"),
                 frame
             );
         }
@@ -3724,8 +3148,6 @@ mod tests {
                 Frame::decode_for_semantic_version(&encoded, 9).expect("v9 plan decode"),
                 frame
             );
-            assert!(frame.encode_for_semantic_version(8).is_err());
-            assert!(Frame::decode_for_semantic_version(&encoded, 8).is_err());
         }
         let mut zero_nonce = Frame::BlobStreamPlan {
             direction: EventDirection::ToSessionResponder,

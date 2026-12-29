@@ -342,23 +342,20 @@ async fn blob_policy_admitted_transfer_finishes(receiver_is_server: bool) {
                 receiver_cache,
             )
         };
-        with_test_semantic_version(
-            SEMANTIC_PROTOCOL_V9,
-            blob_contact_test_pair_with_caches_results(
-                server_store,
-                server_mission,
-                MutableSourceInterests::default(),
-                server_cache,
-                client_store,
-                client_mission,
-                MutableSourceInterests::default(),
-                client_cache,
-                None,
-                None,
-                None,
-                None,
-                0,
-            ),
+        blob_contact_test_pair_with_caches_results(
+            server_store,
+            server_mission,
+            MutableSourceInterests::default(),
+            server_cache,
+            client_store,
+            client_mission,
+            MutableSourceInterests::default(),
+            client_cache,
+            None,
+            None,
+            None,
+            None,
+            0,
         )
     };
     let running = tokio::spawn(contact(
