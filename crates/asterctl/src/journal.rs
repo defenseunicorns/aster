@@ -10,6 +10,7 @@ pub enum Preparation {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Identity {
+    pub system: bool,
     pub path: PathBuf,
     pub client_id: Vec<u8>,
 }
@@ -44,12 +45,11 @@ impl Identity {
     /// Resolve defaults only after argument validation, never during parsing.
     fn resolve(&mut self, address: std::net::SocketAddr, mode: Preparation) -> Result<(), String> {
         if self.client_id.is_empty() {
-            self.client_id = default_client_id(mode == Preparation::Initialize)?;
+            self.client_id = default_client_id(mode == Preparation::Initialize, self.system)?;
         }
         if self.path.as_os_str().is_empty() {
-            let root = xdg_root("XDG_STATE_HOME", ".local/state")?;
-            let directory = root
-                .join("aster/asterctl")
+            let directory = aster_agent::paths::Paths::new(self.system)
+                .client_directory()?
                 .join(path_component(&self.client_id))
                 .join(format!("{}_{}", address.ip(), address.port()));
             if mode != Preparation::Existing {
@@ -103,19 +103,6 @@ impl Identity {
 
 fn local_error(error: std::io::Error) -> String {
     format!("cannot access asterctl defaults: {error}")
-}
-
-fn xdg_root(variable: &str, fallback: &str) -> Result<PathBuf, String> {
-    if let Some(value) = std::env::var_os(variable).filter(|s| !s.is_empty()) {
-        let path = PathBuf::from(value);
-        if path.is_absolute() {
-            return Ok(path);
-        }
-    }
-    std::env::var_os("HOME")
-        .filter(|s| !s.is_empty())
-        .map(|home| PathBuf::from(home).join(fallback))
-        .ok_or_else(|| format!("set {variable} or HOME to locate asterctl defaults"))
 }
 
 fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
@@ -217,9 +204,9 @@ fn path_component(id: &[u8]) -> String {
     encoded
 }
 
-fn default_client_id(create: bool) -> Result<Vec<u8>, String> {
+fn default_client_id(create: bool, system: bool) -> Result<Vec<u8>, String> {
     use std::io::{Read, Write};
-    let directory = xdg_root("XDG_DATA_HOME", ".local/share")?.join("aster/asterctl");
+    let directory = aster_agent::paths::Paths::new(system).client_directory()?;
     if create {
         private_directory(&directory).map_err(local_error)?;
     }

@@ -31,6 +31,7 @@ def agent_argv(role: str, state: Path = Path("/clab/state")) -> list[str]:
     return [
         "/usr/local/bin/aster-agent",
         "--state", str(state),
+        "--identity-key-file", str(state / "identity.key"),
         "--mesh-bind", addresses[role],
         "--listen", "127.0.0.1:8181",
         "--mission-bundle-unprotected-reference", str(state / "mission.unprotected-reference.bundle"),

@@ -4,7 +4,7 @@ use std::{fs::File, io::Write as _, path::PathBuf};
 #[cfg(target_os = "linux")]
 use std::{ffi::OsString, path::Path};
 
-pub const HELP: &str = "Usage: asterctl (--token TOKEN | --token-file PATH) [OPTIONS] blob read
+pub const HELP: &str = "Usage: asterctl [OPTIONS] blob read
                 --id ID --topic TOPIC --scope SCOPE --output PATH
 
 Read an authenticated Blob to a new local file without overwriting an existing path.

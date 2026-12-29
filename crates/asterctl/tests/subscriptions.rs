@@ -284,8 +284,6 @@ fn subscriptions_rejects_filters_positionals_and_multiple_commands() {
         assert!(output.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN));
     }
-    let output = cli(&["subscriptions"]);
-    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]

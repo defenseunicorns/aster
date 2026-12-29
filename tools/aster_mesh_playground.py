@@ -1389,6 +1389,8 @@ class PlaygroundController:
             str(self.agent),
             "--state",
             str(node.state),
+            "--identity-key-file",
+            str(node.state / "identity.key"),
             "--mesh-bind",
             "127.0.0.1:%d" % node.mesh_port,
             "--listen",

@@ -215,14 +215,13 @@ fn stops_on_write_error() {
     assert!(!state.join("api-token").exists());
 }
 
-// Uses a path whose parent directory does not exist. Checks that init fails and does
-// not create the target directory.
+// Missing parents are created for nested standard and explicit key directories.
 #[test]
-fn missing_parent_prevents_creation() {
+fn missing_parents_are_created() {
     let fixture = Fixture::new();
     let absent = fixture.0.join("missing/node");
-    failure(&init(&absent));
-    assert!(!absent.exists());
+    success(&init(&absent));
+    assert_compatible_state(&absent);
 }
 
 // Uses a relative --state path. Checks that the command creates all three files under
@@ -309,4 +308,54 @@ fn accepts_non_utf8_state_path() {
         success(&output);
         assert_eq!(snapshot(&path).len(), 3);
     }
+}
+
+#[test]
+fn default_paths_follow_absolute_xdg_and_home_fallback() {
+    for xdg in ["data", "", "relative"] {
+        let fixture = Fixture::new();
+        let data = fixture.0.join("data");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_asteradm"));
+        command
+            .env("HOME", &fixture.0)
+            .env("XDG_CONFIG_HOME", fixture.0.join("config"));
+        command.env(
+            "XDG_DATA_HOME",
+            if xdg == "data" {
+                data.as_os_str()
+            } else {
+                std::ffi::OsStr::new(xdg)
+            },
+        );
+        let output = command.args(["node", "init", "--json"]).output().unwrap();
+        success(&output);
+        let base = if xdg == "data" {
+            data
+        } else {
+            fixture.0.join(".local/share")
+        };
+        let keys = base.join("aster/keys");
+        assert_compatible_state(&keys);
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["state"], keys.to_string_lossy().as_ref());
+        assert!(!base.join("aster/node/identity.key").exists());
+        assert!(!fixture.0.join("config/aster/agent.json").exists());
+    }
+}
+
+#[test]
+fn force_rejects_target_directories_before_any_file_write() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    fs::create_dir_all(state.join("identity.key.pub")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["--system", "node", "init", "--force", "--state"])
+        .arg(&state)
+        .env_remove("HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    failure(&output);
+    assert!(!state.join("identity.key").exists());
+    assert!(!state.join("api-token").exists());
 }

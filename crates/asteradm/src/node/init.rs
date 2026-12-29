@@ -3,8 +3,9 @@ use ed25519_dalek::SigningKey;
 use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{DirBuilder, File},
     io::Write,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -29,6 +30,10 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
     let (directory, directory_created, parent) = match open(&path, DIRECTORY, Mode::empty()) {
         Ok(directory) => (File::from(directory), false, None),
         Err(rustix::io::Errno::NOENT) => {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(path.parent().ok_or("state parent missing")?)?;
             let parent = open(
                 path.parent().ok_or("state parent missing")?,
                 DIRECTORY,
@@ -46,13 +51,17 @@ pub(super) fn init(path: &Path, force: bool) -> Result<InitResult, Error> {
     };
     // Check all names before generating secrets or writing any file. Do not
     // follow links: a dangling link is also an existing directory entry.
-    if !force {
-        for name in ["identity.key", "identity.key.pub", "api-token"] {
-            match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(_) => return Err(format!("{name} already exists").into()),
-                Err(rustix::io::Errno::NOENT) => (),
-                Err(error) => return Err(error.into()),
+    for name in ["identity.key", "identity.key.pub", "api-token"] {
+        match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(entry)
+                if !force
+                    || rustix::fs::FileType::from_raw_mode(entry.st_mode)
+                        == rustix::fs::FileType::Directory =>
+            {
+                return Err(format!("{name} already exists").into());
             }
+            Ok(_) | Err(rustix::io::Errno::NOENT) => (),
+            Err(error) => return Err(error.into()),
         }
     }
     let mut seed = Zeroizing::new([0u8; 32]);
