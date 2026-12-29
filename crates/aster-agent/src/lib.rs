@@ -250,7 +250,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn client_token_file_must_be_owner_only_and_not_a_symlink() {
+    fn client_token_file_uses_os_access_and_rejects_symlinks() {
         use std::os::unix::{fs::PermissionsExt as _, fs::symlink};
 
         let root = std::env::temp_dir().join(format!(
@@ -263,7 +263,7 @@ mod tests {
         std::fs::write(&path, b"0123456789abcdef0123456789abcdef\n").expect("write token fixture");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
             .expect("set broad fixture mode");
-        assert!(ClientToken::load(&path).is_err());
+        assert!(ClientToken::load(&path).is_ok());
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .expect("set owner-only fixture mode");

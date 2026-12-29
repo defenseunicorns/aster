@@ -1405,6 +1405,22 @@ impl NodeConfig {
         NodeConfigOptions::new(bind, Duration::from_millis(500)).into_config(state.into(), mission)
     }
 
+    /// Opens a decoded mission with the normal state preflight checks.
+    pub fn from_mission(
+        state: impl AsRef<Path>,
+        mission: UnprotectedReferenceMission,
+        options: NodeConfigOptions,
+    ) -> Result<Self, NodeBootstrapError> {
+        let operation = "open mission bundle";
+        let path_base = std::env::current_dir().map_err(|_| {
+            NodeBootstrapError::new(operation, NodeBootstrapErrorKind::StateUnavailable)
+        })?;
+        let state = absolute_path_from(&path_base, state.as_ref()).map_err(|_| {
+            NodeBootstrapError::new(operation, NodeBootstrapErrorKind::StateUnavailable)
+        })?;
+        Self::open_with_protected_mission(state, options, operation, || Ok(mission))
+    }
+
     /// Opens one provider-protected mission artifact without creating state.
     pub fn open_protected<P>(
         state: impl AsRef<Path>,

@@ -13,7 +13,6 @@ nearby-discovery = ["aster-node/nearby-discovery"]
 server = ["connectrpc/server"]
 client = ["connectrpc/client"]
 linux-btle = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "aster-transport-startup/linux-btle"]
-pod-secret-mounts = []
 acceptance-test-provider = []
 # Internal integration-test controls; absent from default/customer builds.
 sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/test-support"]

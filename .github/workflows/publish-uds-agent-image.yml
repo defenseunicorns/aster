@@ -59,7 +59,6 @@ jobs:
         run: |
           docker buildx build --pull=false --platform "linux/$ARCH" --provenance=mode=max \
             --build-arg SOURCE_DATE_EPOCH=946684800 \
-            --build-arg ASTER_AGENT_FEATURES=pod-secret-mounts \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
             --file docker/compose-agent/Dockerfile.agent \

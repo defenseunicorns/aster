@@ -13,10 +13,9 @@ use std::{
 
 use aster_agent::{
     config::{ConfigPathOverrides, load_and_validate_config_with_paths},
-    file_credentials::FileMissionLoader,
+    file_credentials::load_credentials,
     paths::Paths,
 };
-use aster_mesh::{ProvisioningLoadId, ProvisioningSecretLoader as _, ProvisioningSecretRef};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const BUNDLE: &[u8] =
@@ -134,46 +133,46 @@ fn file_config_rejects_unsupported_schema_without_creating_state() {
 }
 
 #[test]
-fn file_loader_binds_the_reference_and_rejects_invalid_replacements() {
+fn file_loader_rejects_invalid_replacements() {
     let fixture = Fixture::new();
     let path = fixture.root.join("keys/mission.bundle");
-    let mut loader = FileMissionLoader::new(path.clone());
+    let token = fixture.root.join("keys/api-token");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
-    let credentials = loader
-        .credentials(&fixture.root.join("keys/api-token"))
-        .unwrap();
-    assert!(
-        loader
-            .load(credentials.mission_load(), credentials.mission_reference())
-            .is_ok()
-    );
-    let wrong = ProvisioningSecretRef::from_opaque(b"other-file".to_vec()).unwrap();
-    assert!(
-        loader
-            .load(ProvisioningLoadId::new([2; 32]), &wrong)
-            .is_err()
-    );
+    assert!(load_credentials(&path, &token).is_ok());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     fixture.write("keys/mission.bundle", b"invalid-bundle");
-    assert!(
-        loader
-            .load(credentials.mission_load(), credentials.mission_reference())
-            .is_err()
-    );
+    assert!(load_credentials(&path, &token).is_err());
     fixture.write("keys/mission.bundle", BUNDLE);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        loader
-            .load(credentials.mission_load(), credentials.mission_reference())
-            .is_ok()
-    );
+    assert!(load_credentials(&path, &token).is_ok());
     fs::remove_file(&path).unwrap();
-    symlink(fixture.root.join("keys/api-token"), &path).unwrap();
-    assert!(
-        loader
-            .load(credentials.mission_load(), credentials.mission_reference())
-            .is_err()
+    symlink(&token, &path).unwrap();
+    assert!(load_credentials(&path, &token).is_err());
+}
+
+#[test]
+fn file_bootstrap_retains_raw_bundle_origin() {
+    let fixture = Fixture::new();
+    let (config, token) = load_and_validate_config_with_paths(
+        &fixture.root.join("agent.json"),
+        Paths::default(),
+        ConfigPathOverrides {
+            state: Some(fixture.root.join("node")),
+            identity_key_file: Some(fixture.root.join("keys/identity.key")),
+            client_token_file: Some(fixture.root.join("keys/api-token")),
+        },
+    )
+    .unwrap()
+    .into_parts();
+    let credentials = load_credentials(&fixture.root.join("keys/mission.bundle"), &token).unwrap();
+    let (_, mission) = credentials.into_parts();
+    let node = aster_node::NodeConfig::from_mission(config.state(), mission, config.node_options())
+        .unwrap();
+    assert_eq!(
+        node.provisioning_origin(),
+        aster_node::MissionProvisioningOrigin::UnprotectedReference
     );
+    assert!(!fixture.root.join("node").exists());
 }
 
 #[test]
@@ -219,7 +218,7 @@ fn shared_agent_starts_and_restarts_with_plain_files() {
     let fixture = Fixture::new();
     let identity = fs::read(fixture.root.join("keys/identity.key")).unwrap();
     for path in ["keys/api-token", "keys/mission.bundle"] {
-        fs::set_permissions(fixture.root.join(path), fs::Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(fixture.root.join(path), fs::Permissions::from_mode(0o440)).unwrap();
     }
     for _ in 0..2 {
         let mut child = AgentChild(
@@ -263,7 +262,7 @@ fn shared_agent_starts_and_restarts_with_plain_files() {
 
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[test]
-fn file_roster_loads_once_and_rejects_symlinks_or_oversized_files() {
+fn file_roster_rereads_and_rejects_symlinks_or_oversized_files() {
     use aster_agent::file_credentials::FileBtleRosterLoader;
     use aster_host::{
         DiscoveryCredentialArtifactProvider as _, MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES,
@@ -275,7 +274,7 @@ fn file_roster_loads_once_and_rejects_symlinks_or_oversized_files() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
     let mut loader = FileBtleRosterLoader::new(path.clone());
     assert!(loader.load_bounded_artifact().is_ok());
-    assert!(loader.load_bounded_artifact().is_err());
+    assert!(loader.load_bounded_artifact().is_ok());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     fixture.write("roster", &[0; MAX_DISCOVERY_CREDENTIAL_ARTIFACT_BYTES + 1]);
     assert!(

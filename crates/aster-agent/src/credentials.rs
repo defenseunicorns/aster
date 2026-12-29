@@ -1,10 +1,6 @@
 use std::{error::Error, fmt, io::Read as _, path::Path, sync::Arc};
 
-use aster_mesh::{ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef};
-use aster_node::{NodeBootstrapError, NodeConfig};
 use zeroize::Zeroizing;
-
-use crate::config::ValidatedRuntimeConfig;
 
 const MIN_CLIENT_TOKEN_BYTES: usize = 32;
 const MAX_CLIENT_TOKEN_BYTES: usize = 256;
@@ -18,8 +14,6 @@ pub enum CredentialReason {
     FinalSymlink,
     InvalidToken,
     NotRegular,
-    Ownership,
-    Permissions,
     TooLarge,
     UnsupportedPlatform,
 }
@@ -32,8 +26,6 @@ impl CredentialReason {
             Self::FinalSymlink => "credential file must not be a final symlink",
             Self::InvalidToken => "client token is invalid",
             Self::NotRegular => "credential file must be regular",
-            Self::Ownership => "credential file ownership is invalid",
-            Self::Permissions => "credential file permissions are invalid",
             Self::TooLarge => "credential file exceeds its bound",
             Self::UnsupportedPlatform => {
                 "secure credential file loading is unsupported on this platform"
@@ -131,7 +123,7 @@ impl ClientToken {
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, CredentialError> {
-        let mut bytes = read_bounded(path.as_ref(), MAX_CLIENT_TOKEN_FILE_BYTES, true)?;
+        let mut bytes = read_file_credential(path.as_ref(), MAX_CLIENT_TOKEN_FILE_BYTES)?;
         while matches!(bytes.last(), Some(b'\n' | b'\r')) {
             bytes.pop();
         }
@@ -150,67 +142,33 @@ impl ClientToken {
 
 pub struct StartupCredentials {
     token: ClientToken,
-    mission_ref: ProvisioningSecretRef,
-    mission_load: ProvisioningLoadId,
+    mission: aster_node::mission::UnprotectedReferenceMission,
 }
 
 impl StartupCredentials {
     pub fn new(
         token: ClientToken,
-        mission_ref: ProvisioningSecretRef,
-        mission_load: ProvisioningLoadId,
+        mission: aster_node::mission::UnprotectedReferenceMission,
     ) -> Self {
-        Self {
-            token,
-            mission_ref,
-            mission_load,
-        }
+        Self { token, mission }
     }
 
-    pub(crate) fn token(&self) -> &ClientToken {
-        &self.token
-    }
-
-    pub const fn mission_reference(&self) -> &ProvisioningSecretRef {
-        &self.mission_ref
-    }
-
-    pub const fn mission_load(&self) -> ProvisioningLoadId {
-        self.mission_load
+    pub fn into_parts(
+        self,
+    ) -> (
+        ClientToken,
+        aster_node::mission::UnprotectedReferenceMission,
+    ) {
+        (self.token, self.mission)
     }
 }
 
-pub fn open_node_config<L>(
-    config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
-) -> Result<NodeConfig, NodeBootstrapError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
-    NodeConfig::open_secret_ref(
-        config.state(),
-        &credentials.mission_ref,
-        credentials.mission_load,
-        config.node_options(),
-        loader,
-    )
-}
-
-/// Read an explicitly configured mission bundle or BTLE roster. The deployment
+/// Read a configured credential file. The deployment
 /// owns access control; the kernel decides whether this process may read it.
+#[cfg(unix)]
 pub(crate) fn read_file_credential(
     path: &Path,
     maximum: usize,
-) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
-    read_bounded(path, maximum, false)
-}
-
-#[cfg(unix)]
-fn read_bounded(
-    path: &Path,
-    maximum: usize,
-    owner_only: bool,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -232,9 +190,6 @@ fn read_bounded(
     );
     if !before.regular {
         return Err(CredentialError::new(CredentialReason::NotRegular));
-    }
-    if owner_only {
-        validate_owner_only_metadata(&before)?;
     }
     let declared = usize::try_from(before.size)
         .map_err(|_| CredentialError::new(CredentialReason::TooLarge))?;
@@ -262,48 +217,14 @@ fn read_bounded(
 }
 
 #[cfg(unix)]
-fn validate_owner_only_metadata(metadata: &CredentialFileMetadata) -> Result<(), CredentialError> {
-    if !metadata.regular {
-        return Err(CredentialError::new(CredentialReason::NotRegular));
-    }
-    let pod_group =
-        cfg!(feature = "pod-secret-mounts").then(|| rustix::process::getegid().as_raw());
-    validate_file_access(metadata, rustix::process::geteuid().as_raw(), pod_group)
-}
-
-#[cfg(unix)]
-fn validate_file_access(
-    metadata: &CredentialFileMetadata,
-    effective_uid: u32,
-    pod_group: Option<u32>,
-) -> Result<(), CredentialError> {
-    if metadata.owner == 0
-        && effective_uid != 0
-        && metadata.group != 0
-        && pod_group == Some(metadata.group)
-        && metadata.mode == 0o440
-    {
-        return Ok(());
-    }
-    if metadata.owner != effective_uid {
-        return Err(CredentialError::new(CredentialReason::Ownership));
-    }
-    if metadata.mode & !0o600 != 0 {
-        return Err(CredentialError::new(CredentialReason::Permissions));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
 fn metadata_is_stable(before: &CredentialFileMetadata, after: &CredentialFileMetadata) -> bool {
     before == after
 }
 
 #[cfg(not(unix))]
-fn read_bounded(
+pub(crate) fn read_file_credential(
     _path: &Path,
     _maximum: usize,
-    _owner_only: bool,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     Err(CredentialError::new(CredentialReason::UnsupportedPlatform))
 }
@@ -318,55 +239,10 @@ mod tests {
 
     use super::{ClientToken, CredentialReason, read_file_credential};
     #[cfg(unix)]
-    use super::{CredentialFileMetadata, metadata_is_stable, validate_owner_only_metadata};
+    use super::{CredentialFileMetadata, metadata_is_stable};
     const FILE_BOUND: usize = 1024;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
-
-    #[cfg(unix)]
-    #[test]
-    fn pod_secret_access_requires_root_owner_matching_group_and_read_only_mode() {
-        let metadata = CredentialFileMetadata {
-            regular: true,
-            owner: 0,
-            group: 10001,
-            mode: 0o440,
-            device: 1,
-            inode: 2,
-            links: 1,
-            size: 32,
-            modified_seconds: 0,
-            modified_nanoseconds: 0,
-            changed_seconds: 0,
-            changed_nanoseconds: 0,
-        };
-        assert!(super::validate_file_access(&metadata, 10001, Some(10001)).is_ok());
-        for group in [None, Some(0), Some(10002)] {
-            assert!(super::validate_file_access(&metadata, 10001, group).is_err());
-        }
-        for mode in [0o400, 0o444, 0o460, 0o640] {
-            assert!(
-                super::validate_file_access(
-                    &CredentialFileMetadata { mode, ..metadata },
-                    10001,
-                    Some(10001),
-                )
-                .is_err()
-            );
-        }
-        assert!(super::validate_file_access(&metadata, 0, Some(10001)).is_err());
-        assert!(
-            super::validate_file_access(
-                &CredentialFileMetadata {
-                    owner: 10002,
-                    ..metadata
-                },
-                10001,
-                Some(10001),
-            )
-            .is_err()
-        );
-    }
 
     #[cfg(unix)]
     #[test]
@@ -400,11 +276,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn file_credentials_use_os_access_while_tokens_require_owner_only_modes() {
+    fn file_credentials_and_tokens_use_os_access() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        // Explicit mission/roster files use OS access control. API tokens keep
-        // their independent owner-only mode restriction.
+        // The kernel controls file access for all delivered credentials.
         let file = OwnerOnlyFixture::plain_file();
         let token = OwnerOnlyFixture::valid_token();
 
@@ -412,12 +287,8 @@ mod tests {
             file.chmod(mode);
             assert!(read_file_credential(file.path(), FILE_BOUND).is_ok());
             token.chmod(mode);
-            let Err(error) = ClientToken::load(token.path()) else {
-                panic!("token mode {mode:o} must be rejected");
-            };
-            assert_eq!(
-                error.reason(),
-                CredentialReason::Permissions,
+            assert!(
+                ClientToken::load(token.path()).is_ok(),
                 "token mode {mode:o}"
             );
         }
@@ -428,7 +299,10 @@ mod tests {
             read_file_credential(file.path(), FILE_BOUND).is_ok(),
             fs::File::open(file.path()).is_ok()
         );
-        assert!(ClientToken::load(token.path()).is_err());
+        assert_eq!(
+            ClientToken::load(token.path()).is_ok(),
+            fs::File::open(token.path()).is_ok()
+        );
 
         file.chmod(0o400);
         token.chmod(0o400);
@@ -466,9 +340,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn metadata_policy_rejects_wrong_owner_and_detects_each_stable_field_change() {
-        // Break caught: omitting an ownership or before/after metadata field
-        // permits a credential to be swapped or altered during secure loading.
+    fn metadata_detects_each_stable_field_change() {
+        // Detect changes to the opened file during the bounded read.
         let before = CredentialFileMetadata {
             regular: true,
             owner: rustix::process::geteuid().as_raw(),
@@ -483,35 +356,6 @@ mod tests {
             changed_seconds: 5,
             changed_nanoseconds: 6,
         };
-        assert!(validate_owner_only_metadata(&before).is_ok());
-        assert_eq!(
-            validate_owner_only_metadata(&CredentialFileMetadata {
-                owner: before.owner.wrapping_add(1),
-                ..before
-            })
-            .expect_err("different effective owner must be rejected")
-            .reason(),
-            CredentialReason::Ownership
-        );
-        assert_eq!(
-            validate_owner_only_metadata(&CredentialFileMetadata {
-                regular: false,
-                ..before
-            })
-            .expect_err("non-regular metadata must be rejected")
-            .reason(),
-            CredentialReason::NotRegular
-        );
-        for mode in [0o700, 0o500, 0o100, 0o640] {
-            assert_eq!(
-                validate_owner_only_metadata(&CredentialFileMetadata { mode, ..before })
-                    .expect_err("mode outside the 0600 subset must be rejected")
-                    .reason(),
-                CredentialReason::Permissions,
-                "mode {mode:o}"
-            );
-        }
-
         let changes = [
             CredentialFileMetadata {
                 regular: false,

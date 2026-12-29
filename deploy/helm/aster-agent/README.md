@@ -17,7 +17,7 @@ Use one writer per claim. The agent needs write access to its keys for Zeroize.
 Keep the issuer root secret outside the pod.
 
 Set `image.reference` to a published image digest from the UDS image workflow.
-That workflow enables `pod-secret-mounts`. The Secret mount uses root ownership,
+The Secret mount uses root ownership,
 mode `0440`, and group `10001`. Do not put credential contents in values files.
 
 From the repository root:

@@ -2,7 +2,6 @@
 
 use std::{error::Error, fmt, time::Duration};
 
-use aster_mesh::ProvisioningSecretLoader;
 use aster_node::{
     AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventTransportKind,
     NodeBootstrapErrorKind, NodeConfig, StableCarrierId, TransportNeutralNodeConfig,
@@ -37,7 +36,7 @@ use aster_transport_startup::btle::LinuxBtleStartup;
 use crate::{
     blob_progress::{RunningBlobProgress, spawn_progress},
     config::{ConfigReason, ValidatedRuntimeConfig},
-    credentials::{CredentialReason, StartupCredentials, open_node_config},
+    credentials::{ClientToken, CredentialReason, StartupCredentials},
     event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
     lifecycle::{FailureReason, LifecycleState, ServiceStatus},
@@ -200,7 +199,7 @@ impl Error for AgentRuntimeError {}
 /// Runs the agent with a feature-gated replacement pre-Ready boundary.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>(
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
@@ -209,8 +208,7 @@ pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>
     replacement_release: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
@@ -227,7 +225,7 @@ where
 /// Runs the agent with a feature-gated replacement pre-server boundary.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<L, F>(
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
@@ -236,8 +234,7 @@ pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gat
     replacement_release: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
@@ -252,7 +249,7 @@ where
 }
 
 #[cfg(feature = "sdk-test-support")]
-async fn run_customer_agent_with_replacement_gate<L, F>(
+async fn run_customer_agent_with_replacement_gate<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
@@ -262,8 +259,7 @@ async fn run_customer_agent_with_replacement_gate<L, F>(
     boundary: ReplacementBoundary,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
@@ -288,14 +284,13 @@ where
     .await
 }
 
-pub async fn run_customer_agent_with_credentials<L, F>(
+pub async fn run_customer_agent_with_credentials<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
@@ -307,15 +302,14 @@ where
 }
 
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
-pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<L, S, P, F>(
+pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<S, P, F>(
     config: ValidatedRuntimeConfig,
     source: S,
     signals: mpsc::Receiver<AgentSignal>,
     mut provider_factory: F,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    S: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
     P: DiscoveryCredentialArtifactProvider + Send + 'static,
     F: FnMut() -> Result<P, AgentRuntimeError> + Send + 'static,
 {
@@ -348,15 +342,14 @@ where
 /// Runs the credential-ready customer agent and acknowledges handled hangups.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_hangup_observer<L, F>(
+pub async fn run_customer_agent_with_credentials_and_hangup_observer<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     hangup_handled: mpsc::UnboundedSender<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
@@ -373,15 +366,14 @@ where
 /// Runs the credential-ready agent and exposes feature-gated generation fault controls.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_runtime_observer<L, F>(
+pub async fn run_customer_agent_with_credentials_and_runtime_observer<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
@@ -401,15 +393,14 @@ where
     target_os = "linux"
 ))]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_btle_factory<L, S, F>(
+pub async fn run_customer_agent_with_credentials_and_btle_factory<S, F>(
     config: ValidatedRuntimeConfig,
     source: S,
     signals: mpsc::Receiver<AgentSignal>,
     factory: F,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    S: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
     F: FnMut(
             &TransportNeutralNodeConfig,
             crate::config::ValidatedBtlePolicy,
@@ -453,25 +444,18 @@ enum RunningTransition {
     Fatal { health_completed: bool },
 }
 
-async fn run_customer_agent_inner<L, F>(
+async fn run_customer_agent_inner<F>(
     config: ValidatedRuntimeConfig,
     mut credential_source: F,
     mut signals: mpsc::Receiver<AgentSignal>,
     mut controls: RuntimeControls,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
-    let (credentials, mut loader) = credential_source()?;
-    let (initial_runtime_config, initial_forwarding) = {
-        compose_runtime_config(
-            &config,
-            &credentials,
-            &mut loader,
-            &mut controls.generation_options,
-        )?
-    };
+    let (token, mission) = credential_source()?.into_parts();
+    let (initial_runtime_config, initial_forwarding) =
+        compose_runtime_config(&config, mission, &mut controls.generation_options)?;
     let health = BoundHealth::bind(config.health())
         .await
         .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
@@ -482,7 +466,7 @@ where
 
     let mut generation = match Box::pin(start_prepared_generation(
         &config,
-        &credentials,
+        &token,
         status.clone(),
         initial_runtime_config,
         initial_forwarding,
@@ -502,7 +486,7 @@ where
             return Err(error);
         }
     };
-    drop(credentials);
+    drop(token);
     controls.generation_observer.started(&generation.runtime);
     status
         .transition(LifecycleState::Ready)
@@ -560,36 +544,30 @@ where
                     if termination_is_pending(&mut signals) {
                         return stop_without_generation(status, health_stop, health_task).await;
                     }
-                    let (replacement_credentials, mut replacement_loader) =
-                        match credential_source() {
-                            Ok(generation_credentials) => generation_credentials,
-                            Err(_) => {
-                                if wait_for_reconstruction_retry(
-                                    &mut signals,
-                                    attempt,
-                                    reconstruction_jitter_seed(),
-                                )
-                                .await
-                                {
-                                    return stop_without_generation(
-                                        status,
-                                        health_stop,
-                                        health_task,
-                                    )
+                    let replacement_credentials = match credential_source() {
+                        Ok(generation_credentials) => generation_credentials,
+                        Err(_) => {
+                            if wait_for_reconstruction_retry(
+                                &mut signals,
+                                attempt,
+                                reconstruction_jitter_seed(),
+                            )
+                            .await
+                            {
+                                return stop_without_generation(status, health_stop, health_task)
                                     .await;
-                                }
-                                attempt = attempt.saturating_add(1);
-                                continue;
                             }
-                        };
+                            attempt = attempt.saturating_add(1);
+                            continue;
+                        }
+                    };
                     if termination_is_pending(&mut signals) {
                         return stop_without_generation(status, health_stop, health_task).await;
                     }
                     let cancellation = StartupCancellation::new();
                     let mut startup = Box::pin(start_generation(
                         &config,
-                        &replacement_credentials,
-                        &mut replacement_loader,
+                        replacement_credentials,
                         status.clone(),
                         &mut controls.generation_options,
                         Some(cancellation.clone()),
@@ -708,24 +686,20 @@ fn termination_is_pending(signals: &mut mpsc::Receiver<AgentSignal>) -> bool {
     }
 }
 
-async fn start_generation<L>(
+async fn start_generation(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
+    credentials: StartupCredentials,
     status: ServiceStatus,
     generation_options: &mut GenerationOptions,
     cancellation: Option<StartupCancellation>,
-) -> Result<GenerationStartup, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
-    let (runtime_config, forwarding) =
-        compose_runtime_config(config, credentials, loader, generation_options)?;
+) -> Result<GenerationStartup, AgentRuntimeError> {
+    let (token, mission) = credentials.into_parts();
+    let (runtime_config, forwarding) = compose_runtime_config(config, mission, generation_options)?;
     #[cfg(feature = "sdk-test-support")]
     let replacement_gate = generation_options.replacement_gate.as_mut();
     let outcome = Box::pin(start_prepared_generation(
         config,
-        credentials,
+        &token,
         status.clone(),
         runtime_config,
         forwarding,
@@ -766,7 +740,7 @@ fn commit_ready_publication(
 
 async fn start_prepared_generation(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
+    token: &ClientToken,
     status: ServiceStatus,
     runtime_config: AsterRuntimeConfig,
     forwarding: aster_node::SelectedForwardingConfig,
@@ -832,7 +806,7 @@ async fn start_prepared_generation(
     let server_task = commit_server_spawn(cancellation.as_ref(), move || {
         tokio::spawn(application.serve(
             service,
-            credentials.token().clone(),
+            token.clone(),
             status,
             *config.limits(),
             server_stop_receive,
@@ -900,15 +874,11 @@ async fn rollback_runtime(runtime: RunningAsterRuntime) -> Result<(), AgentRunti
         .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))
 }
 
-fn compose_runtime_config<L>(
+fn compose_runtime_config(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
+    mission: aster_node::mission::UnprotectedReferenceMission,
     _generation_options: &mut GenerationOptions,
-) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
+) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError> {
     let NodeConfig {
         state,
         bind,
@@ -918,7 +888,7 @@ where
         sync_interval,
         run_for,
         application,
-    } = open_node_config(config, credentials, loader)
+    } = NodeConfig::from_mission(config.state(), mission, config.node_options())
         .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
     let node = TransportNeutralNodeConfig {
         state: state.clone(),

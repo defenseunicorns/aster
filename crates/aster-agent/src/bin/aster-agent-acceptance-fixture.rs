@@ -15,10 +15,10 @@ use std::{
 
 use aster_agent::{
     config::{check_config, load_and_validate_config},
-    file_credentials::FileMissionLoader,
+    file_credentials::load_credentials,
     proto::aster::application::v1alpha1 as api,
     runtime::{
-        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent_with_credentials,
+        AgentExit, AgentSignal, run_customer_agent_with_credentials,
         wait_for_retained_runtime_cleanup,
     },
 };
@@ -118,13 +118,7 @@ fn run_agent_process(arguments: &[String]) -> ExitCode {
     let bundle = token_path.with_file_name("SECRET_PATH_CANARY-mission-bundle");
     let result = runtime.block_on(run_customer_agent_with_credentials(
         config.into_parts().0,
-        move || {
-            let loader = FileMissionLoader::new(bundle.clone());
-            let credentials = loader
-                .credentials(&token_path)
-                .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-            Ok((credentials, loader))
-        },
+        move || load_credentials(&bundle, &token_path),
         signals,
     ));
     wait_for_retained_runtime_cleanup();

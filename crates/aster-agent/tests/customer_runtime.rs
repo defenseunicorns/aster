@@ -18,7 +18,6 @@ use aster_agent::runtime::{
     run_customer_agent_with_credentials_and_btle_provider_factory,
 };
 use aster_agent::{
-    ClientToken,
     config::load_and_validate_config,
     credentials::{CredentialReason, StartupCredentials},
     lifecycle::FailureReason,
@@ -35,10 +34,6 @@ use aster_host::{
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
     DiscoveryCredentialError,
 };
-use aster_mesh::{
-    ProvisioningLoadId, ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningSecretStoreError, UnprotectedProvisioning,
-};
 use buffa::Message as _;
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
@@ -50,13 +45,11 @@ async fn startup_validates_credentials_before_binding_any_listener() {
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
     let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
-    let loader = RecordingLoader::default();
-    let observed_loader = loader.clone();
 
     assert_eq!(
         run_customer_agent_with_credentials(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, loader.clone())),
+            move || test_credentials(&token_path),
             receiver
         )
         .await,
@@ -64,7 +57,6 @@ async fn startup_validates_credentials_before_binding_any_listener() {
             CredentialReason::InvalidToken
         ))
     );
-    assert_eq!(observed_loader.calls(), 0);
     std::net::TcpListener::bind(fixture.application()).expect("application remains unbound");
     std::net::TcpListener::bind(fixture.health()).expect("health remains unbound");
 }
@@ -81,7 +73,7 @@ async fn enabled_btle_requires_a_roster_provider_before_startup() {
     assert_eq!(
         run_customer_agent_with_credentials(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
+            move || test_credentials(&token_path),
             receiver
         )
         .await,
@@ -115,7 +107,7 @@ async fn btle_runtime_uses_the_supplied_roster_provider() {
             runtime,
             move || {
                 let credentials = test_credentials(&token_path)?;
-                Ok((credentials, RecordingLoader::default()))
+                Ok(credentials)
             },
             receiver,
             move || {
@@ -142,7 +134,7 @@ impl DiscoveryCredentialArtifactProvider for UnavailableBtleRoster {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn protected_bootstrap_finishes_before_binding_any_listener() {
+async fn credential_loading_finishes_before_binding_any_listener() {
     let fixture = CustomerFixture::new();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
     let token_path = config.client_token_file().to_path_buf();
@@ -154,13 +146,13 @@ async fn protected_bootstrap_finishes_before_binding_any_listener() {
         run_customer_agent_with_credentials(
             config.into_parts().0,
             move || {
-                Ok((
-                    test_credentials(&token_path)?,
-                    BlockingLoader {
-                        entered: entered.clone(),
-                        release: released.take().expect("one bootstrap generation"),
-                    },
-                ))
+                entered.send(()).expect("announce credential load");
+                released
+                    .take()
+                    .expect("one bootstrap generation")
+                    .recv()
+                    .expect("release credential load");
+                test_credentials(&token_path)
             },
             receiver,
         )
@@ -192,8 +184,13 @@ async fn protected_bootstrap_finishes_before_binding_any_listener() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rejected_protected_bootstrap_leaves_no_listener_or_state_side_effect() {
+async fn invalid_bundle_leaves_no_listener_or_state_side_effect() {
     let fixture = CustomerFixture::new();
+    fs::write(
+        fixture.token.with_file_name("mission.bundle"),
+        b"invalid-bundle",
+    )
+    .unwrap();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
     let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
@@ -201,12 +198,12 @@ async fn rejected_protected_bootstrap_leaves_no_listener_or_state_side_effect() 
     assert_eq!(
         run_customer_agent_with_credentials(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, RejectingLoader)),
+            move || test_credentials(&token_path),
             receiver
         )
         .await,
         Err(AgentRuntimeError::Bootstrap(
-            aster_node::NodeBootstrapErrorKind::Rejected
+            aster_node::NodeBootstrapErrorKind::InvalidBundle
         ))
     );
     std::net::TcpListener::bind(fixture.application()).expect("application was never bound");
@@ -507,7 +504,7 @@ async fn application_bind_preflight_failure_leaves_all_listeners_available() {
     assert_eq!(
         run_customer_agent_with_credentials(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
+            move || test_credentials(&token_path),
             receiver
         )
         .await,
@@ -615,7 +612,7 @@ async fn termination_during_credential_construction_prevents_replacement_acquisi
                     release_receive.recv().expect("release credential read");
                 }
                 calls = calls.saturating_add(1);
-                Ok((test_credentials(&token_path)?, OneShotLoader::default()))
+                test_credentials(&token_path)
             },
             receiver,
             started,
@@ -661,7 +658,7 @@ async fn termination_during_completed_replacement_startup_propagates_unconfirmed
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_gate(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, OneShotLoader::default())),
+            move || test_credentials(&token_path),
             receiver,
             started,
             at_commit,
@@ -710,7 +707,7 @@ async fn termination_at_replacement_server_boundary_prevents_server_spawn() {
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_server_gate(
             config.into_parts().0,
-            move || Ok((test_credentials(&token_path)?, OneShotLoader::default())),
+            move || test_credentials(&token_path),
             receiver,
             started,
             at_server,
@@ -757,7 +754,7 @@ impl RunningFixture {
         let task = tokio::spawn(async move {
             run_customer_agent_with_credentials(
                 config.into_parts().0,
-                move || Ok((test_credentials(&token_path)?, RecordingLoader::default())),
+                move || test_credentials(&token_path),
                 receiver,
             )
             .await
@@ -779,7 +776,7 @@ impl RunningFixture {
                 runtime,
                 move || {
                     let credentials = test_credentials(&token_path)?;
-                    Ok((credentials, RecordingLoader::default()))
+                    Ok(credentials)
                 },
                 receiver,
                 handled,
@@ -822,7 +819,7 @@ async fn start_with_test_btle(fixture: &CustomerFixture) -> RunningFixture {
             runtime,
             move || {
                 let credentials = test_credentials(&token_path)?;
-                Ok((credentials, RecordingLoader::default()))
+                Ok(credentials)
             },
             receiver,
             test_btle_startup,
@@ -906,7 +903,7 @@ impl ObservedFixture {
                 config.into_parts().0,
                 move || {
                     observed_reads.fetch_add(1, Ordering::Relaxed);
-                    Ok((test_credentials(&token_path)?, OneShotLoader::default()))
+                    test_credentials(&token_path)
                 },
                 receiver,
                 started,
@@ -1024,6 +1021,11 @@ impl CustomerFixture {
             .expect("encode config"),
         )
         .expect("write config");
+        fs::write(
+            fixture.token.with_file_name("mission.bundle"),
+            include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle"),
+        )
+        .unwrap();
         fixture
     }
 
@@ -1111,95 +1113,10 @@ impl Drop for CustomerFixture {
 }
 
 fn test_credentials(token_path: &Path) -> Result<StartupCredentials, AgentRuntimeError> {
-    let token = ClientToken::load(token_path)
-        .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-    Ok(StartupCredentials::new(
-        token,
-        ProvisioningSecretRef::from_opaque(b"customer-generation".to_vec())
-            .expect("test reference"),
-        ProvisioningLoadId::new([0x11; 32]),
-    ))
-}
-
-#[derive(Clone, Default)]
-struct RecordingLoader {
-    calls: Arc<AtomicUsize>,
-}
-
-impl RecordingLoader {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::Relaxed)
-    }
-}
-
-#[derive(Default)]
-struct OneShotLoader {
-    consumed: bool,
-}
-
-impl ProvisioningSecretLoader for OneShotLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        if std::mem::replace(&mut self.consumed, true) {
-            return Err(ProvisioningSecretStoreError::OperationConflict);
-        }
-        test_load_receipt(operation, reference)
-    }
-}
-
-impl ProvisioningSecretLoader for RecordingLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        test_load_receipt(operation, reference)
-    }
-}
-
-struct BlockingLoader {
-    entered: tokio::sync::mpsc::UnboundedSender<()>,
-    release: std::sync::mpsc::Receiver<()>,
-}
-
-impl ProvisioningSecretLoader for BlockingLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        self.entered.send(()).expect("announce credential load");
-        self.release.recv().expect("release credential load");
-        test_load_receipt(operation, reference)
-    }
-}
-
-struct RejectingLoader;
-
-impl ProvisioningSecretLoader for RejectingLoader {
-    fn load(
-        &mut self,
-        _operation: ProvisioningLoadId,
-        _reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        Err(ProvisioningSecretStoreError::Rejected)
-    }
-}
-
-fn test_load_receipt(
-    operation: ProvisioningLoadId,
-    reference: &ProvisioningSecretRef,
-) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-    let bundle = include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle");
-    Ok(ProvisioningLoadReceipt::new(
-        operation,
-        reference.clone(),
-        UnprotectedProvisioning::new(bundle.to_vec()).expect("bounded public test provisioning"),
-    ))
+    aster_agent::file_credentials::load_credentials(
+        &token_path.with_file_name("mission.bundle"),
+        token_path,
+    )
 }
 
 fn unused_address() -> SocketAddr {

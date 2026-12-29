@@ -117,7 +117,6 @@ It includes Rust binary SBOMs, deployment files, and licenses. The SBOMs do not
 list Debian packages. The archives do not include build attestations.
 Debian package license files remain under `/usr/share/doc` in the images.
 
-Use `Dockerfile.agent-btle` for Linux BTLE. Kubernetes images add the
-`pod-secret-mounts` build feature. It accepts root-owned mode `0440` Secret files
-whose non-root group matches the process group. Mount Secret entries with
-`subPath` so the final path is a regular file.
+Use `Dockerfile.agent-btle` for Linux BTLE. The operating system controls access
+to credential files. Mount Kubernetes Secret entries with `subPath` so the final
+path is a regular file.

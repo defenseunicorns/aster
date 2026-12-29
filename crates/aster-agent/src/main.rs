@@ -4,7 +4,7 @@ use aster_agent::{
     BoundAgent, ClientToken,
     config::{ConfigPathOverrides, load_and_validate_config_with_paths},
     paths::Paths,
-    runtime::{AgentExit, AgentRuntimeError, AgentSignal, wait_for_retained_runtime_cleanup},
+    runtime::{AgentExit, AgentSignal, wait_for_retained_runtime_cleanup},
 };
 #[cfg(feature = "nearby-discovery")]
 use aster_node::MissionNearbyPeer;
@@ -138,24 +138,16 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             if roster.is_some() {
                 return Err("this build does not support BTLE".into());
             }
-            let source = move || -> Result<_, AgentRuntimeError> {
-                let loader = aster_agent::file_credentials::FileMissionLoader::new(bundle.clone());
-                let credentials = loader
-                    .credentials(&token)
-                    .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-                Ok((credentials, loader))
-            };
+            let source = move || aster_agent::file_credentials::load_credentials(&bundle, &token);
             if check {
-                use aster_mesh::ProvisioningSecretLoader as _;
-                let (credentials, mut loader) = source()?;
-                loader.load(credentials.mission_load(), credentials.mission_reference())?;
+                source()?;
                 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
                 if let Some(roster) = roster {
                     use aster_host::DiscoveryCredentialArtifactProvider as _;
                     aster_agent::file_credentials::FileBtleRosterLoader::new(roster)
                         .load_bounded_artifact()
                         .map_err(|_| {
-                            AgentRuntimeError::Credential(
+                            aster_agent::runtime::AgentRuntimeError::Credential(
                                 aster_agent::credentials::CredentialReason::FileAccess,
                             )
                         })?;
@@ -444,7 +436,7 @@ Run asteradm node init to create keys/identity.key and keys/api-token.
 Node data defaults to the node directory below the data root.
 
 The plaintext application listener is restricted to loopback and every RPC
-requires an owner-provisioned bearer token from an owner-only regular file.
+requires an owner-provisioned bearer token from a readable regular file.
 This makes the deployment unit suitable for a same-host process or Kubernetes
 sidecar, not a remotely exposed service. State and Record interests configure
 mesh carriage; their live application RPCs remain unavailable until

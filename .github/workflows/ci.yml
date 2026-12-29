@@ -367,7 +367,7 @@ jobs:
       - name: Test file credentials with server and BTLE features
         env:
           CARGO_NET_OFFLINE: "true"
-          ASTER_FILE_FEATURES: ${{ matrix.partition == 1 && 'server' || 'server,linux-btle,pod-secret-mounts' }}
+          ASTER_FILE_FEATURES: ${{ matrix.partition == 1 && 'server' || 'server,linux-btle' }}
         run: sh tools/with-test-resources.sh cargo test --locked --offline -p aster-agent --no-default-features --features "$ASTER_FILE_FEATURES" --test file_credentials
 
       - name: Run complete workspace doctests offline
