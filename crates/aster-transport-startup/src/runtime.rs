@@ -1,6 +1,5 @@
-use crate::cleanup::{
-    CleanupCapacityError, CleanupLease, CleanupLeaseError, CleanupQuarantine, process_quarantine,
-};
+use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+
 #[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_contact::TransientLocator;
 use aster_node::{
@@ -10,9 +9,10 @@ use aster_node::{
     TransportNeutralNodeConfig, begin_externally_supervised_transport_neutral_node_with_forwarding,
     begin_supervised_node_with_pending_iroh_event_peer,
 };
-use std::{error::Error, fmt, sync::Arc, time::Duration};
-use std::{future::Future, pin::Pin};
 
+use crate::cleanup::{
+    CleanupCapacityError, CleanupLease, CleanupLeaseError, CleanupQuarantine, process_quarantine,
+};
 #[cfg(test)]
 use crate::test_support::{CleanupGate, CleanupOutcome, TestResource};
 

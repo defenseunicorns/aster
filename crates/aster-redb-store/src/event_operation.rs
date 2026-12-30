@@ -1,3 +1,9 @@
+use redb::{
+    MultimapTableHandle, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+    TableHandle,
+};
+use sha2::{Digest, Sha256};
+
 use crate::{
     CustodyRetirementReason, EVENT_OPERATION_COUNT, EVENT_OPERATION_TOTAL_BYTES,
     EVENT_OPERATION_WITNESSES, EVENT_OPERATIONS, EVENT_TOMBSTONE_OPERATION_COUNT,
@@ -6,11 +12,6 @@ use crate::{
     decode_operation_record, event_operation_intent_digest, event_operation_intent_from_header,
     event_operation_witness_write, read_mission_binding,
 };
-use redb::{
-    MultimapTableHandle, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
-    TableHandle,
-};
-use sha2::{Digest, Sha256};
 
 pub(crate) const EVENT_OPERATION_LEDGER_V3: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.event-operation-ledger.v3");
@@ -1297,12 +1298,13 @@ pub(crate) fn inspect_event_operation_accounting_read(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
     use crate::{
         AggregateStoreUsage, BlobDepotLimits, CustodyRetirementReason, EventStoreStats,
         EventTransferId, Store, StoreLimits,
     };
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_ACCOUNTING_TEST_PATH: AtomicU64 = AtomicU64::new(0);
 

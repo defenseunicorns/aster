@@ -1,9 +1,10 @@
+use std::time::{Duration, Instant};
+
 use aster_ble::{
     AsterRosterBeaconV1, DiscoveryAdmission, DiscoveryCredential, DiscoveryGeneration,
     DiscoverySecret, LeasedDiscoveryCredentialSet, ObservationOutcome, ScanStartOutcome,
 };
 use aster_contact::TransientLocator;
-use std::time::{Duration, Instant};
 
 #[test]
 fn public_admission_api_preserves_the_platform_locator() {

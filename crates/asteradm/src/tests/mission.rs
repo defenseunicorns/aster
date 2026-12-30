@@ -1,6 +1,7 @@
+use clap::Parser;
+
 use super::*;
 use crate::cli::{Cli, Command};
-use clap::Parser;
 
 #[test]
 fn issue_output_defaults_to_label_and_preserves_explicit_paths() {

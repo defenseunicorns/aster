@@ -7,6 +7,21 @@
 //! selected runtime/store composition. It does not issue roots, expose signing
 //! keys, or claim persistent provider custody or physical erasure.
 
+use std::{
+    error::Error,
+    fmt,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use aster_mesh::{
+    NodeId, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
+    ProvisioningUnprotector, Scope, ScopeRekeyRecipient,
+};
+use aster_redb_store::StoreError;
+use tokio::sync::{mpsc, oneshot};
+
 use crate::{
     mission::UnprotectedReferenceMission,
     runtime::{
@@ -16,19 +31,6 @@ use crate::{
         publish_scope_rekey_control,
     },
 };
-use aster_mesh::{
-    NodeId, ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningUnprotector, Scope, ScopeRekeyRecipient,
-};
-use aster_redb_store::StoreError;
-use std::{
-    error::Error,
-    fmt,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-use tokio::sync::{mpsc, oneshot};
 
 /// Maximum accepted signed public-registry bytes for selected rekey requests.
 pub const MAX_SELECTED_REKEY_REGISTRY_BYTES: usize = 16 * 1024 * 1024;
@@ -662,13 +664,14 @@ impl SelectedControlAdmin {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::runtime::STORE_FILE;
     use aster_mesh::{
         ProvisioningAccess, ProvisioningLoadReceipt, ProvisioningProtectionError,
         ProvisioningSecretStoreError, ReferenceEnvelopeSealer, ReferenceProvisioner, Topic,
         UnprotectedProvisioning,
     };
+
+    use super::*;
+    use crate::runtime::STORE_FILE;
 
     #[test]
     fn emission_policy_restart_requirement_is_closed_as_state_unavailable() {

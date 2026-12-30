@@ -3,12 +3,13 @@
     reason = "semantic-v7 profile negotiation consumes these contracts in the runtime"
 )]
 
-use aster_mesh::{MAX_CUSTODY_WRAPPER_BYTES, Priority};
-use aster_redb_store::EventTransferId;
 use std::collections::BTreeSet;
 
-use crate::frame::EventDirection;
+use aster_mesh::{MAX_CUSTODY_WRAPPER_BYTES, Priority};
+use aster_redb_store::EventTransferId;
 use sha2::{Digest, Sha256};
+
+use crate::frame::EventDirection;
 
 pub(crate) const SEMANTIC_PROTOCOL_V7: u16 = 7;
 pub(crate) const SEMANTIC_PROTOCOL_V8: u16 = 8;

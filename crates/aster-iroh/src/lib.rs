@@ -8,6 +8,11 @@
 
 mod contact;
 
+#[cfg(feature = "nearby-discovery")]
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr},
+};
 use std::{
     collections::{BTreeSet, VecDeque},
     error::Error,
@@ -19,12 +24,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
-};
-
-#[cfg(feature = "nearby-discovery")]
-use std::{
-    collections::BTreeMap,
-    net::{IpAddr, Ipv4Addr},
 };
 
 use futures::StreamExt;
@@ -42,6 +41,7 @@ use iroh::{
     },
     tls::CaTlsConfig,
 };
+pub use iroh::{EndpointId, RelayUrl, SecretKey};
 #[cfg(feature = "nearby-discovery")]
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use sha2::{Digest, Sha256};
@@ -50,10 +50,10 @@ use swarm_discovery::{
     Discoverer as SwarmDiscoverer, DropGuard as SwarmDiscoveryGuard, IpClass as SwarmIpClass,
     Peer as SwarmPeer,
 };
-use tokio::task::{AbortHandle, Id as TaskId, JoinError, JoinSet};
-use tokio::time::{Instant, timeout, timeout_at};
-
-pub use iroh::{EndpointId, RelayUrl, SecretKey};
+use tokio::{
+    task::{AbortHandle, Id as TaskId, JoinError, JoinSet},
+    time::{Instant, timeout, timeout_at},
+};
 
 /// ALPN used by the bounded opaque carrier protocol.
 ///
@@ -4005,10 +4005,9 @@ pub mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[cfg(feature = "test-utils")]
     use super::test_utils::RelayFixture;
+    use super::*;
 
     fn loopback(endpoint: &Endpoint) -> SocketAddr {
         endpoint

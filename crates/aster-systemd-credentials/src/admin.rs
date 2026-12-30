@@ -13,7 +13,10 @@ pub use backup::{
 #[cfg(test)]
 pub(super) static TEST_PROCESS_SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-use crate::{PROVIDER_REFERENCE_ID_BYTES, encode_credential_envelope, provisioning_secret_ref};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+
 use aster_mesh::{
     ProvisioningBundle, ProvisioningDestroyId, ProvisioningDestroyReceipt, ProvisioningInstallId,
     ProvisioningInstallReceipt, ProvisioningLoadId, ProvisioningSecretDestroyer,
@@ -35,10 +38,9 @@ use ledger::{
 };
 use rustix::fd::OwnedFd;
 use sha2::{Digest as _, Sha256};
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
 use zeroize::Zeroizing;
+
+use crate::{PROVIDER_REFERENCE_ID_BYTES, encode_credential_envelope, provisioning_secret_ref};
 
 const PROVISIONING_ROOT: &str = "/etc/aster/provisioning";
 const LEDGER_ROOT: &str = "/var/lib/aster/provisioning-systemd";
@@ -997,21 +999,6 @@ pub fn fuzz_decode_admin_records(encoded: &[u8]) -> (bool, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        GenerationMatch, LedgerPhase, ReconcileAction, SystemdCredentialAdmin, reconcile_action,
-    };
-    use crate::admin::{
-        files::{FaultPoint, decode_manifest},
-        ledger::{
-            GenerationRecord, GenerationState, LifecycleIntent, LifecycleIntentKind, decode_ledger,
-            encode_ledger,
-        },
-    };
-    use crate::provisioning_secret_ref;
-    use aster_mesh::{
-        ProvisioningInstallDisposition, ProvisioningInstallId, ProvisioningLoadId,
-        ProvisioningSecretStoreError, UnprotectedProvisioning,
-    };
     use std::{
         fs,
         os::unix::fs::{PermissionsExt as _, symlink},
@@ -1020,6 +1007,25 @@ mod tests {
             MutexGuard,
             atomic::{AtomicU64, Ordering},
         },
+    };
+
+    use aster_mesh::{
+        ProvisioningInstallDisposition, ProvisioningInstallId, ProvisioningLoadId,
+        ProvisioningSecretStoreError, UnprotectedProvisioning,
+    };
+
+    use super::{
+        GenerationMatch, LedgerPhase, ReconcileAction, SystemdCredentialAdmin, reconcile_action,
+    };
+    use crate::{
+        admin::{
+            files::{FaultPoint, decode_manifest},
+            ledger::{
+                GenerationRecord, GenerationState, LifecycleIntent, LifecycleIntentKind,
+                decode_ledger, encode_ledger,
+            },
+        },
+        provisioning_secret_ref,
     };
 
     const INSTALL: ProvisioningInstallId = ProvisioningInstallId::new([0x11; 32]);

@@ -5,12 +5,13 @@
 
 use std::{env, error::Error, path::PathBuf};
 
-use aster_node::application::{
-    EventPollRequest, EventQuery, EventSubscriptionRequest, Priority, Scope, SelectedEventNode,
-    Topic,
+use aster_node::{
+    application::{
+        EventPollRequest, EventQuery, EventSubscriptionRequest, Priority, Scope, SelectedEventNode,
+        Topic,
+    },
+    publication_journal as numbered,
 };
-
-use aster_node::publication_journal as numbered;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {

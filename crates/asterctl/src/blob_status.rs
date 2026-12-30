@@ -1,5 +1,6 @@
-use crate::{api, auth::Token, client, remote_progress, validation};
 use std::{future::Future, net::SocketAddr, time::Duration};
+
+use crate::{api, auth::Token, client, remote_progress, validation};
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] blob status
                 --publication-id ID --topic TOPIC --scope SCOPE [OPTIONS]
@@ -308,8 +309,6 @@ fn phase_name(phase: api::BlobPublicationPhase) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::remote_progress::{self, Options as RemoteOptions, Outcome as RemoteOutcome};
     use std::{
         collections::VecDeque,
         sync::{
@@ -317,6 +316,9 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+
+    use super::*;
+    use crate::remote_progress::{self, Options as RemoteOptions, Outcome as RemoteOutcome};
 
     fn response(phase: api::BlobPublicationPhase) -> api::InspectBlobPublicationResponse {
         api::InspectBlobPublicationResponse {

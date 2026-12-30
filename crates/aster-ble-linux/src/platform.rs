@@ -1,14 +1,15 @@
 pub(crate) mod discovery;
 pub(crate) mod socket;
 
-use crate::{DriverError, DriverErrorKind};
-use bluer::{ErrorKind, InternalErrorKind};
 use std::io;
 
+use bluer::{ErrorKind, InternalErrorKind};
 pub use socket::{
     BluezSocketFactory, OpenFuture, OpenedContact, SocketFactory, open_contact,
     open_contact_with_factory,
 };
+
+use crate::{DriverError, DriverErrorKind};
 
 pub(crate) fn map_bluer_error(error: bluer::Error) -> DriverError {
     let kind = match error.kind {

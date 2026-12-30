@@ -15,13 +15,14 @@ mod remote_progress;
 mod subscribe;
 mod validation;
 
-use aster_agent::proto::aster::application::v1alpha1 as api;
 use std::{
     io::{self, IsTerminal, Write},
     net::SocketAddr,
     process::ExitCode,
     time::Duration,
 };
+
+use aster_agent::proto::aster::application::v1alpha1 as api;
 
 fn main() -> ExitCode {
     match run() {

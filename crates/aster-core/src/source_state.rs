@@ -4,13 +4,14 @@
 //! [`EnvelopeSealer`] surface to [`DataClass::State`] and carries the exact
 //! provider-authenticated [`EnvelopeHeader`] across a persistence boundary.
 
+use sha2::{Digest, Sha256};
+
 use crate::{
     crypto::ReferenceEnvelopeSealer,
     envelope::{EnvelopeError, EnvelopeHeader, EnvelopeSealer, SealRequest, SealedEnvelope},
     model::{DataClass, Dot, ItemId, NodeId, Priority, Scope, Topic, VersionVector},
     source_event::SourceRouteLineage,
 };
-use sha2::{Digest, Sha256};
 
 /// Authentication-profile ceiling inherited from the reference envelope
 /// provider. This is not an application admission limit: the selected State

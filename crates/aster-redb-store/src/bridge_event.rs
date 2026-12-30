@@ -5,9 +5,11 @@
 //! verification can enter the mutation methods below. Durable reload methods
 //! deliberately return candidates, never verification capabilities.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
 
 use aster_mesh::{
     NodeId, Priority, Scope, Topic, VerifiedSelectedBridgeAuthorization,
@@ -1845,14 +1847,16 @@ fn clear_active_routes_write(write: &redb::WriteTransaction) -> Result<(), Store
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
-    use aster_mesh::engine::EnvelopeHeader;
     use aster_mesh::{
         BridgeAuthorizationLink, CausalStamp, DataClass, Dot, ProvisioningAccess,
         ReferenceEnvelopeSealer, ReferenceProvisioner, SelectedBridgeAuthorizationPolicy,
         SelectedBridgeNarrowingPolicy, SelectedEventBridgeAdapter, VersionVector,
+        engine::EnvelopeHeader,
     };
 
     use super::*;

@@ -4,10 +4,14 @@
 //! byte-exact, bounded values which the cryptographic provider authenticates and which
 //! the durable engine may activate only after provider verification.
 
-use crate::model::{NodeId, Priority, Scope, Topic};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+
+use crate::model::{NodeId, Priority, Scope, Topic};
 
 pub(crate) const AUTHORIZATION_MAGIC: &[u8; 8] = b"ASTRBA01";
 pub(crate) const WRAPPER_MAGIC: &[u8; 8] = b"ASTRBW01";

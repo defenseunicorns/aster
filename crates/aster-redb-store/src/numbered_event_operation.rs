@@ -2493,8 +2493,9 @@ fn client_capacity_read(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
 
     static NEXT_CORRUPTION_PATH: AtomicU64 = AtomicU64::new(0);
     const CORRUPTION_MISSION: [u8; 32] = [0x71; 32];

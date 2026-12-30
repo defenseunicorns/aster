@@ -1,7 +1,15 @@
-use crate::{
-    ValidationReceipt, ValidatorConfig, ValidatorError, ValidatorErrorCategory,
-    validate_ring1_receipt,
+use std::{
+    future::Future,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    path::Path,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
 };
+
 use aster_ble_l2cap::BleL2capContact;
 use aster_contact::{ContactErrorKind, OrderedContact, TransientLocator};
 use aster_node::{
@@ -15,18 +23,12 @@ use aster_node::{
     publication_journal as numbered, start_transport_neutral_node,
 };
 use serde::Serialize;
-use std::{
-    future::Future,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::Path,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    thread,
-    time::Duration,
-};
 use tokio::sync::Notify;
+
+use crate::{
+    ValidationReceipt, ValidatorConfig, ValidatorError, ValidatorErrorCategory,
+    validate_ring1_receipt,
+};
 
 const MAXIMUM_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -832,22 +834,23 @@ fn ordered_contact_error_category(reason: ContactReason) -> ValidatorErrorCatego
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{ValidatorConfig, ValidatorError, ValidatorErrorCategory};
-    use aster_contact::ContactError;
-    use aster_iroh::{EndpointConfig, IrohEndpointStartupConfig};
-    use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
-    use aster_node::{application::EventQuery, mission::UnprotectedReferenceMission};
     use std::{
         io::Read,
         net::SocketAddr,
-        os::fd::OwnedFd,
-        os::unix::net::UnixStream,
+        os::{fd::OwnedFd, unix::net::UnixStream},
         path::PathBuf,
         sync::{Arc, Condvar, Mutex, atomic::AtomicUsize},
         time::Duration,
     };
+
+    use aster_contact::ContactError;
+    use aster_iroh::{EndpointConfig, IrohEndpointStartupConfig};
+    use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
+    use aster_node::{application::EventQuery, mission::UnprotectedReferenceMission};
     use tokio::io::AsyncReadExt as _;
+
+    use super::*;
+    use crate::{ValidatorConfig, ValidatorError, ValidatorErrorCategory};
 
     static NEXT_PATH: AtomicUsize = AtomicUsize::new(1);
 

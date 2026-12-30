@@ -4,13 +4,15 @@
 //! [`EnvelopeSealer`] surface to [`DataClass::Event`] and carries the exact
 //! provider-authenticated [`EnvelopeHeader`] across a persistence boundary.
 
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
 use crate::{
     crypto::ReferenceEnvelopeSealer,
     envelope::{EnvelopeError, EnvelopeHeader, EnvelopeSealer, SealRequest, SealedEnvelope},
     model::{DataClass, Dot, ItemId, NodeId, Priority, Scope, Topic, VersionVector},
 };
-use sha2::{Digest, Sha256};
-use std::fmt;
 
 /// Opaque identity of the exact provider route grant that authenticated source data.
 ///

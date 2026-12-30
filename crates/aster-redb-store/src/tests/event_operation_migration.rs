@@ -1,8 +1,9 @@
+use redb::TableHandle;
+
 use super::*;
 use crate::event_operation::{
     ACTIVE_OPERATION_BY_EVENT_V1, EVENT_OPERATION_LEDGER_V3, MIGRATION_TEST_FAULT,
 };
-use redb::TableHandle;
 
 const V3_COUNTERS: [&str; 5] = [
     "semantic_event_operation_v3_records_total",

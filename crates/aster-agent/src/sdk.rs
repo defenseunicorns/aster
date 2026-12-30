@@ -9,15 +9,17 @@
 //! creates or repairs a missing or corrupt journal. Ordinary `PublishEvent`
 //! and `PublishEvents` RPCs and their SDK helpers are removed.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use connectrpc::client::{ClientTransport, UnaryResponse};
-use redb::backends::FileBackend;
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+    backends::FileBackend,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1707,7 +1709,11 @@ fn _response_shape<T>(response: UnaryResponse<T>) -> UnaryResponse<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{
+        collections::VecDeque,
+        sync::{Arc, Mutex},
+    };
+
     use bytes::Bytes;
     #[cfg(feature = "server")]
     use connectrpc::client::ServiceTransport;
@@ -1715,8 +1721,8 @@ mod tests {
     use futures::{StreamExt as _, future::BoxFuture};
     use http::{Request, Response};
     use http_body_util::Full;
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
+
+    use super::*;
 
     #[derive(Clone)]
     struct ScriptedTransport(Arc<Mutex<VecDeque<Step>>>);

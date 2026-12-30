@@ -1,3 +1,20 @@
+use std::{
+    future::{Future, poll_fn},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+    },
+    time::Instant,
+};
+
+use aster_contact::OrderedContact;
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::{Duration, timeout},
+};
+
 use crate::{
     AsterRosterBeaconV1, AttemptKind, DiscoveryAdmission, DiscoveryCandidate, DiscoveryRecordError,
     DriverError, DriverErrorKind, FixedRole, ObservationOutcome, SupervisorError,
@@ -27,21 +44,6 @@ use crate::{
         },
     },
     policy::{CappedBackoff, LifecycleCancellation, LifecycleCancellationObserver, RetryJitter},
-};
-use aster_contact::OrderedContact;
-use std::{
-    future::{Future, poll_fn},
-    pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering as AtomicOrdering},
-    },
-    time::Instant,
-};
-use tokio::{
-    sync::{Mutex as AsyncMutex, mpsc, oneshot, watch},
-    task::JoinHandle,
-    time::{Duration, timeout},
 };
 
 const ADVERTISEMENT_ROTATION_INTERVAL: Duration = Duration::from_secs(25);
@@ -2861,6 +2863,21 @@ fn admit_platform_observation(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        future::{Future, pending},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU8, Ordering},
+        },
+        task::Wake,
+        time::{Duration, Instant},
+    };
+
+    use aster_contact::OrderedContact;
+    use bluer::{Address, AddressType};
+    use tokio::sync::{Notify, mpsc, oneshot};
+
     use super::*;
     use crate::{
         AutomaticRosteredSupervisorConfig, ContactLimits, ControllerAdmissionPolicy,
@@ -2878,19 +2895,6 @@ mod tests {
         policy::LifecycleCancellation,
         stream::SocketOpen,
     };
-    use aster_contact::OrderedContact;
-    use bluer::{Address, AddressType};
-    use std::{
-        collections::VecDeque,
-        future::{Future, pending},
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, AtomicU8, Ordering},
-        },
-        task::Wake,
-        time::{Duration, Instant},
-    };
-    use tokio::sync::{Notify, mpsc, oneshot};
 
     const TEST_WAIT: Duration = Duration::from_secs(1);
 

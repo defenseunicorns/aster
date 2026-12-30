@@ -58,6 +58,21 @@ mod numbered_event_operation;
 mod record_subscription;
 mod state_subscription;
 
+use std::{
+    error::Error,
+    fmt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use aster_mesh::{
+    CausalStamp, ContentVerifiedEventEnvelope, ContentVerifiedRecordEnvelope,
+    ContentVerifiedStateEnvelope, DataClass as SemanticDataClass, Dot, MAX_CAUSAL_CONTEXT_ENTRIES,
+    NodeId, Priority, RouteVerifiedEventEnvelope, Scope, ScopeRekeyPublicationCapability,
+    ScopeRekeyRecipient, Topic, VerifiedControlEnvelope, VerifiedControlKind,
+    VerifiedControlPrincipal, VerifiedCustodyClaims, VersionVector, engine::EnvelopeHeader,
+};
+use aster_profile::{InventorySnapshot, ItemId};
 pub use blob::*;
 pub use blob_receive_interests::*;
 pub use blob_subscription::*;
@@ -69,28 +84,12 @@ pub use event_operation::{
 };
 pub use numbered_event_operation::*;
 pub use record_subscription::*;
-pub use state_subscription::*;
-
-use std::error::Error;
-use std::fmt;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use aster_mesh::engine::EnvelopeHeader;
-use aster_mesh::{
-    CausalStamp, ContentVerifiedEventEnvelope, ContentVerifiedRecordEnvelope,
-    ContentVerifiedStateEnvelope, DataClass as SemanticDataClass, Dot, MAX_CAUSAL_CONTEXT_ENTRIES,
-    NodeId, Priority, RouteVerifiedEventEnvelope, Scope, ScopeRekeyPublicationCapability,
-    ScopeRekeyRecipient, Topic, VerifiedControlEnvelope, VerifiedControlKind,
-    VerifiedControlPrincipal, VerifiedCustodyClaims, VersionVector,
-};
-use aster_profile::{InventorySnapshot, ItemId};
-use redb::backends::FileBackend;
 use redb::{
     Database, Durability, MultimapTableHandle, ReadableDatabase, ReadableTable,
-    ReadableTableMetadata, TableDefinition, TableHandle,
+    ReadableTableMetadata, TableDefinition, TableHandle, backends::FileBackend,
 };
 use sha2::{Digest, Sha256};
+pub use state_subscription::*;
 
 const ITEMS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("aster.items.v1");
 // These identifiers are the already-persisted v1 schema. Keep their bytes stable even
@@ -24872,16 +24871,17 @@ mod tests {
     mod event_subscription_listing;
     #[cfg(unix)]
     mod read_only_backing;
-    use std::path::PathBuf;
-    use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{
+        path::PathBuf,
+        process::Command,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
-    use aster_mesh::engine::EnvelopeSealer;
     use aster_mesh::{
         ContentVerifiedEventEnvelope, ContentVerifiedRecordEnvelope, ContentVerifiedStateEnvelope,
         EventContentVerification, ProvisioningAccess, ProvisioningBundle,
         RecordContentVerification, ReferenceEnvelopeSealer, ReferenceProvisioner,
-        ScopeRekeyRecipient, StateContentVerification,
+        ScopeRekeyRecipient, StateContentVerification, engine::EnvelopeSealer,
     };
 
     use super::*;

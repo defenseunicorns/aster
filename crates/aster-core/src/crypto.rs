@@ -14,17 +14,7 @@
 
 mod reference;
 
-#[cfg(feature = "fuzzing")]
-pub use reference::fuzz_reference_v9_session_pair;
-pub use reference::{
-    ProvisioningAccess, ProvisioningBundle, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES,
-    ReferenceAuthenticatedSession, ReferenceEnvelopeSealer, ReferenceProvisioner,
-    ReferenceSessionAwaitingFinished, ReferenceSessionInitiator, ReferenceSessionResponder,
-    ReferenceSessionResponderPending, ScopeRekeyPlan, ScopeRekeyRecipient,
-};
-pub(crate) use reference::{
-    VerifiedBridgeAuthorization, VerifiedBridgeSourceRoute, VerifiedBridgeWrapper,
-};
+use std::{error::Error, fmt};
 
 use aes_gcm::{
     Aes256Gcm,
@@ -51,8 +41,18 @@ use p256::{
     elliptic_curve::{Generate as P256Generate, sec1::ToSec1Point},
 };
 use rand_core::TryCryptoRng;
+#[cfg(feature = "fuzzing")]
+pub use reference::fuzz_reference_v9_session_pair;
+pub use reference::{
+    ProvisioningAccess, ProvisioningBundle, REFERENCE_SESSION_FRAME_OVERHEAD_BYTES,
+    ReferenceAuthenticatedSession, ReferenceEnvelopeSealer, ReferenceProvisioner,
+    ReferenceSessionAwaitingFinished, ReferenceSessionInitiator, ReferenceSessionResponder,
+    ReferenceSessionResponderPending, ScopeRekeyPlan, ScopeRekeyRecipient,
+};
+pub(crate) use reference::{
+    VerifiedBridgeAuthorization, VerifiedBridgeSourceRoute, VerifiedBridgeWrapper,
+};
 use sha2::{Digest, Sha256};
-use std::{error::Error, fmt};
 use zeroize::Zeroize;
 
 /// Stable credential, envelope, and cryptographic-profile encoding version.
@@ -2097,9 +2097,11 @@ impl SecureChannel {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use core::convert::Infallible;
+
     use rand_core::TryRng;
+
+    use super::*;
 
     /// Deterministic test-only generator. It is never available in production builds.
     #[derive(Debug)]

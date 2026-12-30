@@ -1,6 +1,8 @@
-use crate::{api, journal, validation};
-use buffa::Message;
 use std::io::Read;
+
+use buffa::Message;
+
+use crate::{api, journal, validation};
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] publish
                 --topic TOPIC --scope SCOPE [PUBLISH-OPTIONS] [MSG]

@@ -7,16 +7,22 @@
 //! acknowledgement to durably mark progress before releasing result headroom.
 //! A persistence error poisons the owner until it is closed and reopened.
 
-use crate::application::{
-    EventClientId, EventId, EventOperationSequence, EventPublicationSession, EventPublishOptions,
-    EventPublishResult, EventQuery, EventRecoverySnapshot, NumberedEventPublishOutcome,
-    NumberedEventPublishRequest, Priority, Scope, SelectedEventHandle, SelectedEventNode, Topic,
-};
-use crate::journal_directory::JournalDirectory;
-use redb::backends::FileBackend;
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
-use serde::{Deserialize, Serialize};
 use std::{error::Error, path::Path};
+
+use redb::{
+    Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, backends::FileBackend,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    application::{
+        EventClientId, EventId, EventOperationSequence, EventPublicationSession,
+        EventPublishOptions, EventPublishResult, EventQuery, EventRecoverySnapshot,
+        NumberedEventPublishOutcome, NumberedEventPublishRequest, Priority, Scope,
+        SelectedEventHandle, SelectedEventNode, Topic,
+    },
+    journal_directory::JournalDirectory,
+};
 
 type Failure = Box<dyn Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -548,9 +554,10 @@ impl Journal {
 
 #[cfg(test)]
 mod tests {
+    use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
+
     use super::*;
     use crate::mission::UnprotectedReferenceMission;
-    use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
     struct Root(std::path::PathBuf);
     impl Root {
         fn new() -> Self {

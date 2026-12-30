@@ -73,6 +73,8 @@ mod stream_transport;
 pub mod stream_validation;
 
 pub use aster_contact::{CarrierPeerEvidence, StableCarrierId};
+use aster_mesh::NodeId;
+use aster_profile::ItemId;
 pub use aster_redb_store::{BlobDepotLimits, CustodyQuota, StoreLimits};
 pub use control_admin::{
     ControlAdminError, ControlAdminErrorKind, MAX_SELECTED_REKEY_RECIPIENTS,
@@ -81,14 +83,11 @@ pub use control_admin::{
 };
 pub use event_transport::{
     AuthorizedEventRoster, AuthorizedEventRosterError, AuthorizedEventRoute,
-    AutomaticEventTransportHandle, EventAdapterControl, EventAdapterRegistration,
+    AutomaticEventTransportHandle, ContactDisposition, ContactOutcome, ContactProvenance,
+    ContactReason, ContactScope, ContactStage, EventAdapterControl, EventAdapterRegistration,
     EventAdapterSnapshot, EventAdapterState, EventAttemptReceiver, EventCarrierConstraint,
     EventOutboundAttempt, EventPeerEligibility, EventTransportKind, MAX_EVENT_PEER_ELIGIBILITY,
     MAX_PENDING_EVENT_COHORTS, UnauthenticatedCarrierOpenFailure,
-};
-pub use event_transport::{
-    ContactDisposition, ContactOutcome, ContactProvenance, ContactReason, ContactScope,
-    ContactStage,
 };
 pub use identity::{IdentityError, NodeIdentity};
 pub use mission::{
@@ -124,9 +123,6 @@ pub use runtime::{
     begin_externally_supervised_transport_neutral_node_with_forwarding,
     begin_supervised_node_with_pending_iroh_event_peer,
 };
-
-use aster_mesh::NodeId;
-use aster_profile::ItemId;
 
 /// Parses a complete lowercase or uppercase hexadecimal item identifier.
 pub fn parse_item_id(value: &str) -> Result<ItemId, NodeError> {
@@ -230,13 +226,16 @@ pub fn fuzz_structured_v7_mechanics_frame(
     selector: u8,
     payload: &[u8],
 ) -> Option<Vec<u8>> {
-    use crate::event_pages::{
-        ChangePageEntry, ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventTurnPlanV1,
-        LegacyDifference, TransferProfileId, TransferProfileOfferV1, empty_set_commitment,
-        event_difference_set_commitment, schedule_digest,
-    };
-    use crate::frame::{EventDirection, Frame};
     use aster_redb_store::EventTransferId;
+
+    use crate::{
+        event_pages::{
+            ChangePageEntry, ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1,
+            EventTurnPlanV1, LegacyDifference, TransferProfileId, TransferProfileOfferV1,
+            empty_set_commitment, event_difference_set_commitment, schedule_digest,
+        },
+        frame::{EventDirection, Frame},
+    };
 
     let direction = if selector & 1 == 0 {
         EventDirection::ToSessionInitiator

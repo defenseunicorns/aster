@@ -1,16 +1,5 @@
 #![allow(unsafe_code)]
 
-use crate::{
-    PhaseSink, RunId, RunOutcome, RunRegistry, SessionEvent, ValidationReceipt, ValidatorConfig,
-    ValidatorError, ValidatorErrorCategory, ValidatorPhase,
-    session::{PreparationControl, prepare_local_event_cancellable},
-};
-use jni::{
-    Env, EnvUnowned, JValue, JavaVM, jni_sig, jni_str,
-    objects::{JCharArray, JClass, JObject, JString},
-    refs::Global,
-    sys::{jboolean, jint, jlong},
-};
 use std::{
     os::fd::{FromRawFd, OwnedFd},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -19,6 +8,19 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+};
+
+use jni::{
+    Env, EnvUnowned, JValue, JavaVM, jni_sig, jni_str,
+    objects::{JCharArray, JClass, JObject, JString},
+    refs::Global,
+    sys::{jboolean, jint, jlong},
+};
+
+use crate::{
+    PhaseSink, RunId, RunOutcome, RunRegistry, SessionEvent, ValidationReceipt, ValidatorConfig,
+    ValidatorError, ValidatorErrorCategory, ValidatorPhase,
+    session::{PreparationControl, prepare_local_event_cancellable},
 };
 
 const PREPARATION_THREAD_NAME: &str = "aster-event-prepare";
@@ -526,14 +528,15 @@ pub extern "system" fn Java_org_defenseunicorns_aster_btlering1_NativeValidator_
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use super::*;
     use crate::{
         RunId, RunOutcome, SessionEvent, ValidationReceipt, ValidatorError, ValidatorErrorCategory,
         ValidatorPhase,
-    };
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
     };
 
     #[test]

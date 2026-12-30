@@ -1,8 +1,10 @@
 //! Link-neutral fragmentation for very small MTUs.
 
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
 
 /// Bytes used by the compact fragment header.
 pub const HEADER_LEN: usize = 16;

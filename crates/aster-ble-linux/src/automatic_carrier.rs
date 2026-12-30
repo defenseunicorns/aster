@@ -1,9 +1,11 @@
-use crate::{BtleAvailability, DriverError, DriverErrorKind, OpenCancellation, OpenedContact};
+use std::sync::{Arc, Mutex};
+
 use aster_contact::{
     CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler, OrderedContact,
 };
-use std::sync::{Arc, Mutex};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+
+use crate::{BtleAvailability, DriverError, DriverErrorKind, OpenCancellation, OpenedContact};
 
 const CARRIER_CHANNEL_CAPACITY: usize = 1;
 
@@ -546,17 +548,19 @@ impl AutomaticBtleCarrierTestRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::AvailabilityReason;
-    use aster_contact::{
-        CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
-        ContactRequestHandler, OrderedContact, TransientLocator,
-    };
     use std::{
         future::Future,
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
+
+    use aster_contact::{
+        CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
+        ContactRequestHandler, OrderedContact, TransientLocator,
+    };
+
+    use super::*;
+    use crate::AvailabilityReason;
 
     const TEST_WAIT: Duration = Duration::from_secs(1);
 

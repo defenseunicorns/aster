@@ -133,8 +133,9 @@ pub(crate) struct PreparedIrohStartup {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use aster_iroh::{EndpointConfig, PinnedRelay};
+
+    use super::*;
 
     #[test]
     fn endpoint_and_forwarding_policy_must_match_before_bind() {

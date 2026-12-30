@@ -3,8 +3,9 @@
 //! Cryptographic key operations, persistence, transport, and runtime policy are
 //! deliberately outside this module.
 
-use sha2::{Digest, Sha256};
 use std::fmt;
+
+use sha2::{Digest, Sha256};
 
 pub(crate) const BATCH_FORMAT_VERSION: u16 = 1;
 pub(crate) const ENVELOPE_FORMAT_VERSION: u16 = 3;

@@ -1,8 +1,8 @@
-use crate::{api, progress::ProgressMode, validation};
-use std::{fs::File, io::Write as _, path::PathBuf};
-
 #[cfg(target_os = "linux")]
 use std::{ffi::OsString, path::Path};
+use std::{fs::File, io::Write as _, path::PathBuf};
+
+use crate::{api, progress::ProgressMode, validation};
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] blob read
                 --id ID --topic TOPIC --scope SCOPE --output PATH
@@ -398,9 +398,10 @@ impl Drop for OutputFile {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     #[cfg(target_os = "linux")]
     use std::fs::{self, OpenOptions};
+
+    use super::*;
 
     const TEST_PAGE_BYTES: usize = 4;
 

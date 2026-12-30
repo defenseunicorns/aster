@@ -1,8 +1,8 @@
 //! Generates disposable public test credentials for foreign-binding tests only.
 
+use std::{error::Error, path::PathBuf};
+
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
-use std::error::Error;
-use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let output = std::env::args_os()

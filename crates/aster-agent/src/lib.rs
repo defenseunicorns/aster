@@ -31,11 +31,10 @@ pub mod server;
 #[cfg(feature = "server")]
 mod wire_error;
 
-pub use credentials::ClientToken;
-pub use error::{PublicOperation, connect_application_error, public_error};
-
 #[cfg(feature = "server")]
 use aster_node::application::{SelectedBlobHandle, SelectedEventHandle};
+pub use credentials::ClientToken;
+pub use error::{PublicOperation, connect_application_error, public_error};
 
 /// Generated, repository-owned application protocol.
 ///
@@ -173,8 +172,9 @@ impl BoundAgent {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use buffa::Message as _;
+
+    use super::*;
 
     #[test]
     fn plaintext_listener_rejects_non_loopback_before_binding() {
@@ -253,7 +253,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn client_token_file_must_be_owner_only_and_not_a_symlink() {
-        use std::os::unix::{fs::PermissionsExt as _, fs::symlink};
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         let root = std::env::temp_dir().join(format!(
             "aster-agent-token-test-{}-{:?}",

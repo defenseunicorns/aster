@@ -1,4 +1,5 @@
-use crate::{ValidatorConfig, ValidatorError, ValidatorErrorCategory};
+use std::fmt::Write as _;
+
 use aster_mesh::{
     TransferProfileOfferV1, negotiate_transfer_profiles_for_semantic_version,
     transfer_profile_digest,
@@ -6,7 +7,8 @@ use aster_mesh::{
 use aster_node::{PeerReceipt, application::EventPublishResult};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
-use std::fmt::Write as _;
+
+use crate::{ValidatorConfig, ValidatorError, ValidatorErrorCategory};
 
 const SEMANTIC_V9: u16 = 9;
 const V9_PROFILES: [u16; 5] = [2, 1, 1, 5, 1];
@@ -167,17 +169,19 @@ fn format_digest(digest: [u8; 32]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{ValidatorConfig, ValidatorErrorCategory};
-    use aster_node::{
-        PeerReceipt,
-        application::{EventId, EventPublishResult, Priority},
-    };
     use std::{
         fs,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    use aster_node::{
+        PeerReceipt,
+        application::{EventId, EventPublishResult, Priority},
+    };
+
+    use super::*;
+    use crate::{ValidatorConfig, ValidatorErrorCategory};
 
     const V9_PROFILE_DIGEST: [u8; 32] = [
         0xac, 0xe5, 0xad, 0x78, 0xfa, 0x87, 0x20, 0x39, 0x40, 0x22, 0x1a, 0xbc, 0x2a, 0x90, 0x61,

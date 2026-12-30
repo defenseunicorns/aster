@@ -1,13 +1,15 @@
-use crate::provider_generation;
-use aster_mesh::{ProvisioningLoadId, ProvisioningSecretRef, ProvisioningSecretStoreError};
-use rustix::fd::OwnedFd;
 use std::{
     collections::BTreeSet,
     fs::File,
     io::{Read as _, Write as _},
     path::{Component, Path},
 };
+
+use aster_mesh::{ProvisioningLoadId, ProvisioningSecretRef, ProvisioningSecretStoreError};
+use rustix::fd::OwnedFd;
 use zeroize::Zeroizing;
+
+use crate::provider_generation;
 
 const MANIFEST_MAGIC: &[u8; 8] = b"ASTRSDM1";
 const MANIFEST_VERSION: u16 = 2;
@@ -804,14 +806,16 @@ pub(super) fn sync_directory(directory: &OwnedFd) -> Result<(), ProvisioningSecr
 
 #[cfg(test)]
 mod tests {
-    use super::{GenerationManifest, decode_manifest, encode_manifest, read_host_key_identity};
-    use crate::{PROVIDER_REFERENCE_ID_BYTES, provisioning_secret_ref};
-    use aster_mesh::{ProvisioningLoadId, ProvisioningSecretStoreError};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt as _, symlink},
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    use aster_mesh::{ProvisioningLoadId, ProvisioningSecretStoreError};
+
+    use super::{GenerationManifest, decode_manifest, encode_manifest, read_host_key_identity};
+    use crate::{PROVIDER_REFERENCE_ID_BYTES, provisioning_secret_ref};
 
     static NEXT_HOST_KEY_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

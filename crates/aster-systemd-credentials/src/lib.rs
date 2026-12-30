@@ -5,14 +5,6 @@
 #[cfg(target_os = "linux")]
 pub mod admin;
 
-use aster_mesh::{
-    MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningBundle, ProvisioningLoadId,
-    ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningSecretStoreError, UnprotectedProvisioning,
-};
-use std::{error::Error, fmt};
-use zeroize::Zeroizing;
-
 #[cfg(target_os = "linux")]
 use std::{
     env,
@@ -21,6 +13,14 @@ use std::{
     os::{fd::OwnedFd, unix::ffi::OsStrExt as _},
     path::{Component, Path},
 };
+use std::{error::Error, fmt};
+
+use aster_mesh::{
+    MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningBundle, ProvisioningLoadId,
+    ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
+    ProvisioningSecretStoreError, UnprotectedProvisioning,
+};
+use zeroize::Zeroizing;
 
 /// Stable identity of the selected D06 provider contract.
 pub const PROVIDER_CONTRACT: &str = "aster-systemd-credential-store/v2";
@@ -936,8 +936,9 @@ fn read_u64(bytes: &[u8]) -> Result<u64, ProvisioningSecretStoreError> {
 
 #[cfg(all(test, not(target_os = "linux")))]
 mod non_linux_tests {
-    use super::{PROVIDER_REFERENCE_ID_BYTES, SystemdCredentialLoader, provisioning_secret_ref};
     use aster_mesh::{ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretStoreError};
+
+    use super::{PROVIDER_REFERENCE_ID_BYTES, SystemdCredentialLoader, provisioning_secret_ref};
 
     #[test]
     fn platform_compat_systemd_loader_fails_closed() {
@@ -971,6 +972,7 @@ mod tests {
         ProvisioningLoadId, ProvisioningSecretLoader, ProvisioningSecretRef,
         ProvisioningSecretStoreError, UnprotectedProvisioning,
     };
+    use rustix::fs::StatVfsMountFlags;
     use zeroize::Zeroizing;
 
     use super::{
@@ -984,7 +986,6 @@ mod tests {
         provisioning_secret_ref, validate_credential_metadata,
         validate_systemd_acl_credential_metadata,
     };
-    use rustix::fs::StatVfsMountFlags;
 
     const GENERATION: u64 = 7;
     const OPERATION: ProvisioningLoadId = ProvisioningLoadId::new([0x2a; 32]);

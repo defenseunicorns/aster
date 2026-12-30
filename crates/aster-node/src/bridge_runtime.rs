@@ -6,10 +6,12 @@
 //! outgoing edges, re-verifies retained routes after restart, and exposes
 //! payload-redacting materialization and receive operations.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    sync::Arc,
+};
 
 use aster_mesh::{
     NodeId, Priority, ReferenceEnvelopeSealer, Scope, SelectedBridgeNarrowingPolicy,
@@ -25,8 +27,7 @@ use aster_redb_store::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use crate::mission::UnprotectedReferenceMission;
-use crate::runtime::open_replayed_verifier;
+use crate::{mission::UnprotectedReferenceMission, runtime::open_replayed_verifier};
 
 /// Maximum complete bridge-control records accepted by the static MVP.
 pub const MAX_SELECTED_EVENT_BRIDGE_AUTHORIZATIONS: usize = 64;
@@ -1618,8 +1619,7 @@ fn exact_digest(bytes: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 
     use aster_mesh::{
         BridgeAuthorizationLink, CausalStamp, DataClass, Dot, ProvisioningAccess,

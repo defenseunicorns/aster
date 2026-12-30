@@ -1,6 +1,6 @@
-use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},

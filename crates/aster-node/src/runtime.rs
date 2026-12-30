@@ -1,12 +1,12 @@
-#[cfg(test)]
-use crate::application::EventPublishRequest;
-
-#[cfg(test)]
-use aster_redb_store::{
-    BlobCarrierObjectId, BlobSourceStageOutcome, EventOnceOutcome, EventOperationKey,
-    EventOperationRequest, EventOperationResolution, ReservedEventOnceCommit,
+#[cfg(feature = "nearby-discovery")]
+use std::net::Ipv4Addr;
+#[cfg(unix)]
+use std::os::unix::{
+    ffi::{OsStrExt as _, OsStringExt as _},
+    fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
 };
-
+#[cfg(test)]
+use std::sync::OnceLock;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     error::Error,
@@ -26,16 +26,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-#[cfg(feature = "nearby-discovery")]
-use std::net::Ipv4Addr;
-#[cfg(unix)]
-use std::os::unix::{
-    ffi::{OsStrExt as _, OsStringExt as _},
-    fs::{DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
-};
-#[cfg(test)]
-use std::sync::OnceLock;
 
 use aster_contact::{CarrierPeerEvidence, ContactError, ContactErrorKind, OrderedContact};
 #[cfg(any(test, feature = "transport-startup-internal"))]
@@ -93,6 +83,11 @@ use aster_redb_store::{
     StoredBlob, StoredControl, StoredControlEffect, StoredEvent, StoredEventTransfer, StoredRecord,
     StoredState, TransferLease, ZeroizationArtifact, ZeroizationIntent, ZeroizationStore,
 };
+#[cfg(test)]
+use aster_redb_store::{
+    BlobCarrierObjectId, BlobSourceStageOutcome, EventOnceOutcome, EventOperationKey,
+    EventOperationRequest, EventOperationResolution, ReservedEventOnceCommit,
+};
 use sha2::{Digest as _, Sha256};
 #[cfg(unix)]
 use tokio::{
@@ -110,6 +105,9 @@ use tokio::{
 use zeroize::Zeroize as _;
 
 #[cfg(test)]
+use crate::application::EventPublishRequest;
+
+#[cfg(test)]
 #[path = "runtime/blob_progress_test.rs"]
 mod blob_progress_test;
 
@@ -120,6 +118,14 @@ pub(crate) mod blob_stream;
 #[cfg(test)]
 #[path = "runtime/convergence_test.rs"]
 mod convergence_test;
+
+#[cfg(test)]
+use aster_mesh::{ReferenceSessionInitiator, ReferenceSessionResponder, UnprotectedProvisioning};
+#[cfg(test)]
+use aster_redb_store::{
+    CUSTODY_EMERGENCY_BYTE_RESERVE, CUSTODY_EMERGENCY_ITEM_RESERVE,
+    DEFAULT_MAX_TOTAL_PAYLOAD_BYTES, MAX_CONTROL_BYTES, MAX_CONTROL_ITEMS,
+};
 
 #[cfg(test)]
 use crate::event_pages::empty_set_commitment;
@@ -180,13 +186,6 @@ use crate::{
         respond_over_contact_metered, respond_over_iroh_metered,
     },
     parse_node_id,
-};
-#[cfg(test)]
-use aster_mesh::{ReferenceSessionInitiator, ReferenceSessionResponder, UnprotectedProvisioning};
-#[cfg(test)]
-use aster_redb_store::{
-    CUSTODY_EMERGENCY_BYTE_RESERVE, CUSTODY_EMERGENCY_ITEM_RESERVE,
-    DEFAULT_MAX_TOTAL_PAYLOAD_BYTES, MAX_CONTROL_BYTES, MAX_CONTROL_ITEMS,
 };
 
 /// Operator-output policy for one selected-node runtime.
@@ -32871,16 +32870,17 @@ mod tests {
     mod operation_rate_test;
     use std::sync::{Barrier, mpsc as std_mpsc};
 
-    use super::*;
-    use crate::{
-        AuthorizedEventRoster, AuthorizedEventRoute, EventAdapterState, EventCarrierConstraint,
-        EventRouteAuthorizationError, EventTransportKind,
-    };
     use aster_ble_l2cap::BleL2capContact;
     use aster_contact::{
         CarrierPeerEvidence, ChannelBindingCapability, StableCarrierId, TransientLocator,
     };
     use tokio::io::duplex;
+
+    use super::*;
+    use crate::{
+        AuthorizedEventRoster, AuthorizedEventRoute, EventAdapterState, EventCarrierConstraint,
+        EventRouteAuthorizationError, EventTransportKind,
+    };
 
     fn test_ordered_event_contact_handle(
         sender: mpsc::Sender<OrderedEventContactCommand>,
@@ -33006,14 +33006,16 @@ mod tests {
             );
         }
     }
-    use crate::application::BlobSubscriptionRequest;
-    use crate::bridge_runtime::SelectedEventBridgeEdge;
-    use crate::mission::initiate_over_iroh;
     use aster_mesh::{
         BridgeAuthorizationLink, SelectedBridgeAuthorizationPolicy, SelectedBridgeNarrowingPolicy,
         SelectedEventBridgeAdapter,
     };
     use redb::{ReadableDatabase as _, ReadableTable as _};
+
+    use crate::{
+        application::BlobSubscriptionRequest, bridge_runtime::SelectedEventBridgeEdge,
+        mission::initiate_over_iroh,
+    };
 
     #[derive(Default)]
     struct CapturedNodeOutput {
@@ -48556,9 +48558,11 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn operation_audit_runtime_ready_progress_restart_and_cancel() {
-        use crate::application::{EventPublishRequest, EventQuery};
-        use aster_redb_store::EventOperationAuditState;
         use std::sync::mpsc as blocking;
+
+        use aster_redb_store::EventOperationAuditState;
+
+        use crate::application::{EventPublishRequest, EventQuery};
 
         let state = root("operation-audit-runtime");
         seed_operation_audit_rows(&state, false);
@@ -48706,8 +48710,9 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn operation_audit_runtime_failure_closes_only_event_publication() {
-        use crate::application::{ApplicationErrorKind, EventPublishRequest, EventQuery};
         use aster_redb_store::EventOperationAuditState;
+
+        use crate::application::{ApplicationErrorKind, EventPublishRequest, EventQuery};
         let state = root("operation-audit-failure");
         seed_operation_audit_rows(&state, true);
         let (selected, shutdown, actor) = start_operation_audit_actor(&state, |_| {}).await;
@@ -48890,8 +48895,9 @@ mod tests {
     #[tokio::test]
     #[cfg(unix)]
     async fn operation_audit_failed_active_expiry_preserves_reads_status_and_shutdown() {
-        use crate::application::{ApplicationErrorKind, EventQuery};
         use redb::ReadableTable;
+
+        use crate::application::{ApplicationErrorKind, EventQuery};
 
         let state = root("operation-audit-failed-active-expiry");
         fs::DirBuilder::new().mode(0o700).create(&state).unwrap();

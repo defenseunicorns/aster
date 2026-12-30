@@ -6525,9 +6525,8 @@ mod tests {
     use aster_mesh::CustodySample;
     use redb::{Database, ReadableDatabase};
 
-    use crate::{BlobSemanticId, BlobTransferId};
-
     use super::*;
+    use crate::{BlobSemanticId, BlobTransferId};
 
     static NEXT_RETIREMENT_AUDIT_DB: AtomicU64 = AtomicU64::new(1);
 

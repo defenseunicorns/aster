@@ -1,11 +1,12 @@
-use aster_agent::proto::aster::application::v1alpha1 as api;
-use buffa::Message;
 use std::{
     io::{Read, Write},
     net::TcpListener,
     process::Command,
     time::{Duration, Instant},
 };
+
+use aster_agent::proto::aster::application::v1alpha1 as api;
+use buffa::Message;
 
 #[test]
 fn mission_list_projects_authenticated_status() {

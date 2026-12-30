@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use sha2::{Digest as _, Sha256};
 use std::{
     fs,
     net::TcpListener,
@@ -9,6 +8,8 @@ use std::{
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use sha2::{Digest as _, Sha256};
 
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

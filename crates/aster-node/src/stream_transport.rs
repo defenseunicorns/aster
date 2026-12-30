@@ -1,6 +1,5 @@
 //! Internal selection and recovery for one active streaming transport.
 
-use aster_iroh::{BoundedReceiveStream, BoundedSendStream, Connection, SelectedPath};
 use std::{
     future::Future,
     ops::{Deref, DerefMut},
@@ -11,6 +10,8 @@ use std::{
     },
     time::Duration,
 };
+
+use aster_iroh::{BoundedReceiveStream, BoundedSendStream, Connection, SelectedPath};
 use tokio::{sync::Mutex, time::Instant};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -696,9 +697,11 @@ fn map_iroh_error(error: aster_iroh::CarrierError) -> StreamTransportError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
     use std::collections::BTreeSet;
+
+    use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
+
+    use super::*;
 
     fn candidate(priority: i16, health: CandidateHealth) -> TransportCandidate {
         TransportCandidate {

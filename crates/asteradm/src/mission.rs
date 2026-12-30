@@ -1,5 +1,3 @@
-use crate::{Error, cli::MissionCommand};
-use rustix::fs::{AtFlags, Mode, OFlags, open, openat, statat};
 use std::{
     fs::{DirBuilder, File},
     io::Write,
@@ -7,7 +5,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, statat};
 use zeroize::Zeroizing;
+
+use crate::{Error, cli::MissionCommand};
 
 mod issue;
 

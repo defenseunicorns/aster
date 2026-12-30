@@ -1,10 +1,11 @@
-use aster_mesh::{MAX_PROTECTED_PROVISIONING_BYTES, ProvisioningSecretStoreError};
 use std::{
     io::{Read as _, Write as _},
     path::PathBuf,
     process::{Command, Stdio},
     thread,
 };
+
+use aster_mesh::{MAX_PROTECTED_PROVISIONING_BYTES, ProvisioningSecretStoreError};
 use zeroize::Zeroizing;
 
 #[derive(Debug)]
@@ -86,15 +87,17 @@ impl SystemdCredsEncryptor {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::TEST_PROCESS_SPAWN_LOCK, SystemdCredsEncryptor};
-    use aster_mesh::ProvisioningSecretStoreError;
     use std::{
         fs,
         os::unix::fs::PermissionsExt as _,
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    use aster_mesh::ProvisioningSecretStoreError;
     use zeroize::Zeroizing;
+
+    use super::{super::TEST_PROCESS_SPAWN_LOCK, SystemdCredsEncryptor};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

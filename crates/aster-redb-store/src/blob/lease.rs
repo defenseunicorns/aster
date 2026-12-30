@@ -1,8 +1,9 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
-use super::BlobStoreError;
-use super::{BlobTransferId, BlobVariantId};
+use super::{BlobStoreError, BlobTransferId, BlobVariantId};
 use crate::StoreError;
 
 /// Process-local bounds for Blob operations which must exclude reclamation.

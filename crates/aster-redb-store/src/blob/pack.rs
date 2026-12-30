@@ -1,13 +1,5 @@
 //! Sequential encrypted stream pack with alternating durable checkpoints.
 
-use aster_mesh::{
-    BLOB_STREAM_SEGMENT_BYTES, BLOB_STREAM_SEGMENT_ENCODED_OVERHEAD_BYTES, BlobId,
-    BlobPublicationStreamId, BlobStreamCheckpoint, BlobStreamFrontier, BlobStreamOpen,
-    BlobStreamSegmentLeaves, BlobStreamSubtree, EncryptedBlobStreamSegment, MAX_BLOB_CHUNKS,
-    SELECTED_BLOB_CHUNK_SIZE, VerifiedBlobStreamFinalCommitment,
-};
-use sha2::digest::common::hazmat::{SerializableState, SerializedState};
-use sha2::{Digest, Sha256};
 use std::{
     error::Error,
     fmt::{self, Display, Formatter},
@@ -20,8 +12,21 @@ use std::{
     },
 };
 
-use super::depot::{OwnedDirectory, open_blob_pack_root};
-use super::{BlobStoreError, blob_error};
+use aster_mesh::{
+    BLOB_STREAM_SEGMENT_BYTES, BLOB_STREAM_SEGMENT_ENCODED_OVERHEAD_BYTES, BlobId,
+    BlobPublicationStreamId, BlobStreamCheckpoint, BlobStreamFrontier, BlobStreamOpen,
+    BlobStreamSegmentLeaves, BlobStreamSubtree, EncryptedBlobStreamSegment, MAX_BLOB_CHUNKS,
+    SELECTED_BLOB_CHUNK_SIZE, VerifiedBlobStreamFinalCommitment,
+};
+use sha2::{
+    Digest, Sha256,
+    digest::common::hazmat::{SerializableState, SerializedState},
+};
+
+use super::{
+    BlobStoreError, blob_error,
+    depot::{OwnedDirectory, open_blob_pack_root},
+};
 use crate::{Store, StoreError};
 
 const PACK_MAGIC: &[u8; 8] = b"ASTRPK02";
@@ -2852,14 +2857,16 @@ fn hex32(value: &[u8; 32]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use aster_mesh::{
         BLOB_STREAM_SEGMENT_BYTES, BlobMetadata, BlobStreamFinalCommitment,
         BlobStreamPlainPartition, BlobStreamSegmentSealer, Priority, ProvisioningAccess,
         ReferenceEnvelopeSealer, ReferenceProvisioner, Scope, Topic, VerifiedBlobStreamOpen,
         VersionVector,
     };
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
 
     static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 

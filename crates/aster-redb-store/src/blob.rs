@@ -22,16 +22,11 @@ pub(crate) mod pressure;
 pub mod stream;
 pub mod upload;
 
-pub use lifecycle::{
-    BlobLifecycleLimits, BlobMaintenanceBudget, BlobMaintenanceCandidate, BlobMaintenanceClass,
-    BlobMaintenanceProgress,
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
 };
-#[doc(hidden)]
-pub use pressure::BlobCapacityRecoveryResult;
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 
 use aster_mesh::{
     AuthenticatedBlobCustodySendContextV1, AuthenticatedBlobCustodySendContextV2,
@@ -44,16 +39,21 @@ use aster_mesh::{
     VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource, VerifiedBlobTransferPlan,
     local_blob_publication_stream_id,
 };
-use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
-
-use super::*;
-
 pub use depot::{AuthenticatedBlobReadDepot, BlobDepot, BlobDepotCompletion};
 pub use lease::{BlobLeaseLimitError, BlobLeaseLimits};
+pub use lifecycle::{
+    BlobLifecycleLimits, BlobMaintenanceBudget, BlobMaintenanceCandidate, BlobMaintenanceClass,
+    BlobMaintenanceProgress,
+};
+#[doc(hidden)]
+pub use pressure::BlobCapacityRecoveryResult;
+use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
 pub use stream::BlobStreamResume;
 pub use upload::{
     BlobUploadCheckpoint, BlobUploadRequest, BlobUploadReservation, ReceivedProfile5FinitePromotion,
 };
+
+use super::*;
 
 pub(crate) const BLOB_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("aster.semantic-blob-publications.v1");
@@ -20898,10 +20898,14 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{
+        io::Cursor,
+        path::{Path, PathBuf},
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
 
     use aster_mesh::{
         BlobContentVerification, BlobMetadata as CoreBlobMetadata, BlobStore as CoreBlobStore,

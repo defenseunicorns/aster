@@ -1,14 +1,18 @@
 //! PR #95 lifecycle ownership for canonical Profile-5 pack variants.
 
-use super::pack::{BlobPackCompletion, BlobPackError};
-use super::upload::BlobUploadCapacity;
-use super::{BlobStoreError, BlobVariantId, StoreError, blob_error, blob_variant_id};
+use std::sync::Arc;
+
 use aster_mesh::{
     BlobPhysicalLineage, BlobStreamFinalCommitment, BlobStreamOpen, SourceRouteLineage,
 };
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+
+use super::{
+    BlobStoreError, BlobVariantId, StoreError, blob_error, blob_variant_id,
+    pack::{BlobPackCompletion, BlobPackError},
+    upload::BlobUploadCapacity,
+};
 
 /// Lease-backed reader for one lifecycle-owned canonical Profile-5 pack.
 /// Dropping the session releases deletion exclusion.

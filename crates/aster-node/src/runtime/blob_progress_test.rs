@@ -1,12 +1,14 @@
 //! Test-only observation of committed Blob prefixes; never a transport policy.
-use super::{BlobCarrierObjectId, BlobTransferId, NodeId};
 use std::{
     collections::BTreeMap,
     future::Future,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
+
 use tokio::time::{Instant, sleep, sleep_until};
+
+use super::{BlobCarrierObjectId, BlobTransferId, NodeId};
 
 // Receiver, source publisher, publication counter, content identity.
 type Key = (NodeId, NodeId, u64, [u8; 32]);

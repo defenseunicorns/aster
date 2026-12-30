@@ -1,5 +1,4 @@
-use super::operations::*;
-use super::*;
+use super::{operations::*, *};
 
 fn bytes(b: &[u8]) -> AsterBytes {
     AsterBytes {

@@ -1,12 +1,13 @@
 #![cfg(target_os = "linux")]
 
+use std::time::{Duration, Instant};
+
 use aster_ble_linux::{
     AsterRosterBeaconV1, CanonicalLocator, DiscoveryAdmission, DiscoveryCredential,
     DiscoveryGeneration, DiscoverySecret, LeasedDiscoveryCredentialSet, ObservationOutcome,
     ScanStartOutcome,
 };
 use bluer::{Address, AddressType};
-use std::time::{Duration, Instant};
 
 #[test]
 fn linux_locator_flows_through_portable_admission() {

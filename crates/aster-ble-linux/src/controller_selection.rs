@@ -1,5 +1,6 @@
-use bluer::{Address, AddressType};
 use std::fmt;
+
+use bluer::{Address, AddressType};
 
 /// Maximum number of controller candidates retained from one BlueZ sweep.
 pub(crate) const MAX_CONTROLLER_CANDIDATES: usize = 8;

@@ -1,5 +1,6 @@
-use super::*;
 use std::os::unix::fs::PermissionsExt;
+
+use super::*;
 
 #[tokio::test]
 async fn live_zeroization_rejects_wrong_identity_without_changes() {

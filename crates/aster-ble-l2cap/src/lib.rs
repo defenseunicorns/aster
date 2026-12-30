@@ -2,10 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use aster_contact::{
-    CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
-    ContactRequestHandler, OrderedContact, TransientLocator,
-};
 use std::{
     io,
     sync::{
@@ -13,6 +9,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
+};
+
+use aster_contact::{
+    CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
+    ContactRequestHandler, OrderedContact, TransientLocator,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -440,13 +441,15 @@ impl OrderedContact for BleL2capContact {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{sync::Arc, time::Duration};
+
     use aster_contact::{
         CarrierPeerEvidence, ChannelBindingCapability, ContactErrorKind, OrderedContact,
         TransientLocator,
     };
-    use std::{sync::Arc, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+
+    use super::*;
 
     fn contact(
         stream: DuplexStream,

@@ -57,15 +57,15 @@ mod source_state;
 mod store;
 mod transfer_profile;
 
-pub use blob::ReferenceBlobReader;
 pub use blob::{
     BlobCarrierId, BlobChunkRecord, BlobError, BlobId, BlobManifest, BlobMetadata,
     BlobPhysicalLineage, BlobRangeReadStats, BlobReadStats, BlobReader, BlobRouteCommitment,
     BlobStore, BlobStoreConfig, BlobWriteProgress, BuiltBlobTransferObject, FinishedBlob,
     MAX_BLOB_CHUNK_SIZE, MAX_BLOB_CHUNKS, MAX_BLOB_MANIFEST_BYTES, MAX_BLOB_MEDIA_TYPE_BYTES,
     MAX_BLOB_SCHEMA_ID_BYTES, MAX_BLOB_TRANSFER_OBJECT_BYTES, MIN_BLOB_CHUNK_SIZE, PreparedBlob,
-    ReferenceBlobService, SELECTED_BLOB_CHUNK_SIZE, VerifiedBlobContentCompletion,
-    VerifiedBlobTransferObject, VerifiedBlobTransferPlan, prepare_blob,
+    ReferenceBlobReader, ReferenceBlobService, SELECTED_BLOB_CHUNK_SIZE,
+    VerifiedBlobContentCompletion, VerifiedBlobTransferObject, VerifiedBlobTransferPlan,
+    prepare_blob,
 };
 pub use blob_custody::{
     AuthenticatedBlobCustodyContactV1, AuthenticatedBlobCustodySendContextV1,

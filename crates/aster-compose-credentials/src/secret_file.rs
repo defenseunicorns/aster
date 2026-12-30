@@ -1,6 +1,5 @@
-use crate::{ComposeCredentialError, ComposeCredentialReason};
-use zeroize::Zeroizing;
-
+#[cfg(all(test, target_os = "linux"))]
+use std::os::unix::fs::PermissionsExt as _;
 #[cfg(target_os = "linux")]
 use std::{
     fs::File,
@@ -9,8 +8,9 @@ use std::{
     path::{Component, Path},
 };
 
-#[cfg(all(test, target_os = "linux"))]
-use std::os::unix::fs::PermissionsExt as _;
+use zeroize::Zeroizing;
+
+use crate::{ComposeCredentialError, ComposeCredentialReason};
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Eq, PartialEq)]

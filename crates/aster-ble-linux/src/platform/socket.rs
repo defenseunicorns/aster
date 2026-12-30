@@ -1,3 +1,14 @@
+use std::{fmt, future::Future, io, pin::Pin, sync::Arc, time::Duration};
+
+use aster_ble_l2cap::BleL2capContact;
+use aster_contact::TransientLocator;
+use bluer::{
+    Address, AddressType,
+    adv::Advertisement,
+    l2cap::{PSM_LE_DYN_START, PSM_LE_MAX, Socket, SocketAddr, Stream, StreamListener},
+};
+use tokio::time::{sleep, timeout};
+
 use super::{map_bluer_error, map_io_error};
 use crate::{
     BTLE_EVENT_MINIMUM_DIRECTIONAL_MTU_BYTES, CanonicalLocator, DriverError, DriverErrorKind,
@@ -8,15 +19,6 @@ use crate::{
     controller_probe::ControllerProbeError,
     stream::{MtuBoundedStream, MtuProbe, NegotiatedMtu, SocketOpen},
 };
-use aster_ble_l2cap::BleL2capContact;
-use aster_contact::TransientLocator;
-use bluer::{
-    Address, AddressType,
-    adv::Advertisement,
-    l2cap::{PSM_LE_DYN_START, PSM_LE_MAX, Socket, SocketAddr, Stream, StreamListener},
-};
-use std::{fmt, future::Future, io, pin::Pin, sync::Arc, time::Duration};
-use tokio::time::{sleep, timeout};
 
 const L2CAP_READINESS_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -600,14 +602,6 @@ fn classify_adapter_identity(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        ContactLimits, ControllerConfig, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
-        DriverConfig, FixedRole, LeasedDiscoveryCredentialSet, LinkConfig, OpenFuture,
-        RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, RosteredAdapterConfig,
-        RosteredDiscoveryConfig, RosteredSupervisorConfig, SocketFactory,
-        ValidatedRosteredSupervisorConfig,
-    };
     use std::{
         str::FromStr,
         sync::{
@@ -616,7 +610,17 @@ mod tests {
         },
         time::Instant,
     };
+
     use tokio::sync::Notify;
+
+    use super::*;
+    use crate::{
+        ContactLimits, ControllerConfig, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
+        DriverConfig, FixedRole, LeasedDiscoveryCredentialSet, LinkConfig, OpenFuture,
+        RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, RosteredAdapterConfig,
+        RosteredDiscoveryConfig, RosteredSupervisorConfig, SocketFactory,
+        ValidatedRosteredSupervisorConfig,
+    };
 
     fn automatic_controller(
         cancellation: &crate::LifecycleCancellation,

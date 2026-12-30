@@ -6,6 +6,17 @@
 //! and selected transport. It intentionally does not replace a public Blob API
 //! end-to-end test, which also measures publication and lifecycle work.
 
+use std::time::Instant as StdInstant;
+
+use aster_iroh::Connection;
+use aster_mesh::{
+    BLOB_STREAM_SEGMENT_BYTES, BlobStreamPlainPartition, BlobStreamSegmentOpener,
+    BlobStreamSegmentSealer, EncryptedBlobStreamSegment,
+};
+use sha2::{Digest, Sha256};
+use tokio::time::Instant;
+
+pub use crate::runtime::blob_stream::BlobNetworkReport;
 use crate::{
     stream_transfer::{
         MAX_STREAM_CHECKPOINT_BATCH_BYTES, PROFILE5_PACK_TRANSPORT_FRAME_BYTES, StreamAction,
@@ -15,16 +26,6 @@ use crate::{
     },
     stream_transport::{AttemptOpenRequest, IrohQuicV1Adapter, StreamTransportAdapter},
 };
-use aster_iroh::Connection;
-use aster_mesh::{
-    BLOB_STREAM_SEGMENT_BYTES, BlobStreamPlainPartition, BlobStreamSegmentOpener,
-    BlobStreamSegmentSealer, EncryptedBlobStreamSegment,
-};
-use sha2::{Digest, Sha256};
-use std::time::Instant as StdInstant;
-use tokio::time::Instant;
-
-pub use crate::runtime::blob_stream::BlobNetworkReport;
 
 const VALIDATION_AUTHENTICATED_OPEN: &[u8] = b"aster/device-validation/profile5-open/v1";
 
@@ -552,9 +553,11 @@ async fn receive_with_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
     use std::collections::BTreeSet;
+
+    use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
+
+    use super::*;
 
     #[test]
     fn validation_record_is_exact_native_profile5_record() {

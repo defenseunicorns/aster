@@ -1,8 +1,10 @@
 //! Public data model and validated identifiers.
 
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
 
 use sha2::{Digest, Sha256};
 

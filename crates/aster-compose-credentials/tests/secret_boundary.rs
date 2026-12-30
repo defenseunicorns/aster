@@ -1,13 +1,14 @@
 #![cfg(target_os = "linux")]
 
-use aster_compose_credentials::{
-    ComposeActivation, ComposeCredentialError, ComposeCredentialReason,
-};
 use std::{
     fs,
     os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+};
+
+use aster_compose_credentials::{
+    ComposeActivation, ComposeCredentialError, ComposeCredentialReason,
 };
 
 #[path = "../src/mountinfo.rs"]

@@ -5,10 +5,13 @@
 //! Losing that domain is sticky: finite-TTL work stays durable but cannot be
 //! forwarded until an application-specific recovery policy replaces the item.
 
+use core::{
+    cmp::Ordering,
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
+
 use crate::model::Priority;
-use core::cmp::Ordering;
-use core::error::Error;
-use core::fmt::{self, Display, Formatter};
 
 /// First semantic replication version which carries authenticated custody claims.
 pub const MIN_CUSTODY_SEMANTIC_VERSION: u16 = 3;

@@ -12,12 +12,13 @@ use aster_agent::{
 };
 #[cfg(feature = "nearby-discovery")]
 use aster_node::MissionNearbyPeer;
-use aster_node::application::{Scope, Topic};
-use aster_node::mission::UnprotectedReferenceMission;
 use aster_node::{
     MissionExpectedPeer, MutableSourceInterests, NodeApplication, NodeConfig,
-    SelectedForwardingConfig, SourceInterestSelector, ensure_state_accepts_normal_operation,
-    format_path_field, start_node_with_forwarding,
+    SelectedForwardingConfig, SourceInterestSelector,
+    application::{Scope, Topic},
+    ensure_state_accepts_normal_operation, format_path_field,
+    mission::UnprotectedReferenceMission,
+    start_node_with_forwarding,
 };
 use aster_systemd_credentials::SystemdCredentialLoader;
 

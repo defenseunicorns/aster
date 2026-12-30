@@ -1,6 +1,3 @@
-use super::Error;
-use ed25519_dalek::SigningKey;
-use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use std::{
     collections::BTreeMap,
     fs::{DirBuilder, File},
@@ -8,7 +5,12 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
+
+use ed25519_dalek::SigningKey;
+use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use zeroize::Zeroizing;
+
+use super::Error;
 
 const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)

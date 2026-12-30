@@ -1,4 +1,3 @@
-use super::empty_handle;
 use super::{
     AsterAckRequest, AsterBlobPublishOptions, AsterBlobReadRequest, AsterBlobWriterInfo,
     AsterBytes, AsterCompleteRecoveryRequest, AsterControlReceipt, AsterDeliveryStatus, AsterEntry,
@@ -21,9 +20,10 @@ use super::{
     StateDeliveryToken, StateId, StateItem, StatePollRequest, StatePublishRequest, StateQuery,
     StateSubscriptionId, StateSubscriptionRequest, StateVersionDisposition, Writer, Zeroizing,
     boolean, boundary, boundary_preserve_error, bounded, capacity, check_mut_pointer, client,
-    client_id, closed, emission, fixed, input_array, input_bytes, input_scope, input_string,
-    input_topic, new_handle, owned_buffer, priority, release_buffer, require_empty_buffer,
-    sequence, take_handle, versioned, versioned_mut, wait, with_node, write_output,
+    client_id, closed, emission, empty_handle, fixed, input_array, input_bytes, input_scope,
+    input_string, input_topic, new_handle, owned_buffer, priority, release_buffer,
+    require_empty_buffer, sequence, take_handle, versioned, versioned_mut, wait, with_node,
+    write_output,
 };
 
 fn mutable_receipt(

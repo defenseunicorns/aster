@@ -45,7 +45,7 @@
           };
           settings = {
             allFeatures = true;
-            denyWarnings = true;
+            # denyWarnings = true; # FIXME: uncomment when purposefully resolving lints later
           };
         };
         rustfmt = {

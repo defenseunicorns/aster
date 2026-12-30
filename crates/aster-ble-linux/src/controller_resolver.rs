@@ -1,3 +1,13 @@
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+
+use bluer::{Address, AddressType};
+use futures::{FutureExt, Stream, StreamExt, stream::SelectAll};
+use tokio::{
+    sync::watch,
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
+
 use crate::{
     BtleOperatorEvent, BtleOperatorOutput, ControllerAdmission, ControllerAdmissionPolicy,
     ControllerCandidate, ControllerFingerprint, ControllerProbeLimits, ControllerSnapshot,
@@ -12,14 +22,6 @@ use crate::{
     controller_probe::{BluezControllerProbeBackend, probe_controller},
     controller_selection::{MAX_CONTROLLER_CANDIDATES, normalize_controller_inventory},
     policy::{CappedBackoff, LifecycleCancellationObserver, RetryJitter},
-};
-use bluer::{Address, AddressType};
-use futures::{FutureExt, Stream, StreamExt, stream::SelectAll};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::{
-    sync::watch,
-    task::JoinHandle,
-    time::{Instant, timeout},
 };
 
 pub(crate) const INITIAL_RESOLVER_RETRY: Duration = Duration::from_millis(250);
@@ -1579,14 +1581,6 @@ fn spawn_linux_controller_resolver_with(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        BtleOperatorEvent, BtleOperatorOutput, ControllerAdmissionPolicy, ControllerCandidate,
-        ControllerFingerprint, ControllerProbeLimits, ControllerSnapshot, LifecycleCancellation,
-        ProbeDisposition, ProbeReason,
-        controller_selection::{ControllerSupportRow, ControllerUnsafeRule},
-    };
-    use bluer::{Address, AddressType};
     use std::{
         collections::{HashMap, VecDeque},
         str::FromStr,
@@ -1596,7 +1590,17 @@ mod tests {
         },
         time::Duration,
     };
+
+    use bluer::{Address, AddressType};
     use tokio::sync::{Notify, mpsc};
+
+    use super::*;
+    use crate::{
+        BtleOperatorEvent, BtleOperatorOutput, ControllerAdmissionPolicy, ControllerCandidate,
+        ControllerFingerprint, ControllerProbeLimits, ControllerSnapshot, LifecycleCancellation,
+        ProbeDisposition, ProbeReason,
+        controller_selection::{ControllerSupportRow, ControllerUnsafeRule},
+    };
 
     struct FakePlatform {
         sessions: Mutex<VecDeque<Result<Box<dyn ResolverSession>, ResolverFailure>>>,

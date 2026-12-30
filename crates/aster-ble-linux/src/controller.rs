@@ -1,16 +1,18 @@
-use crate::{
-    DriverError, FixedRole, OpenRequest, ValidatedLinkConfig,
-    policy::{CappedBackoff, LifecycleCancellation, RetryJitter},
-};
-use bluer::{AdapterEvent, AdapterProperty, Address, AddressType, SessionEvent};
-use futures::{Stream, StreamExt, stream};
 use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+use bluer::{AdapterEvent, AdapterProperty, Address, AddressType, SessionEvent};
+use futures::{Stream, StreamExt, stream};
 use tokio::sync::{mpsc, watch};
+
+use crate::{
+    DriverError, FixedRole, OpenRequest, ValidatedLinkConfig,
+    policy::{CappedBackoff, LifecycleCancellation, RetryJitter},
+};
 
 const INITIAL_SESSION_RETRY: Duration = Duration::from_millis(250);
 const MAXIMUM_SESSION_RETRY: Duration = Duration::from_secs(30);
@@ -837,16 +839,18 @@ fn unauthorized(kind: &bluer::ErrorKind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{LinkConfig, RING1_MAXIMUM_EXCHANGE_BYTES, policy::LifecycleCancellation};
-    use bluer::{Address, AddressType};
     use std::{
         collections::VecDeque,
         str::FromStr,
         sync::{Arc, Mutex},
         time::Duration,
     };
+
+    use bluer::{Address, AddressType};
     use tokio::sync::{Notify, mpsc, watch};
+
+    use super::*;
+    use crate::{LinkConfig, RING1_MAXIMUM_EXCHANGE_BYTES, policy::LifecycleCancellation};
 
     fn bluez_error(kind: bluer::ErrorKind) -> bluer::Error {
         bluer::Error {

@@ -1,10 +1,11 @@
 //! Canonical semantic-v9 Blob custody claims and linear record capabilities.
 
+use sha2::{Digest, Sha256};
+
 use crate::{
     BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId, BlobId,
     ContentVerifiedBlobEnvelope, CustodySample, Priority,
 };
-use sha2::{Digest, Sha256};
 
 pub const BLOB_CUSTODY_CLAIM_V2_BYTES: usize = 208;
 

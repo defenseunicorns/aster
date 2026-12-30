@@ -1,8 +1,3 @@
-use crate::{
-    blob::{BlobError, BlobId, BlobMetadata},
-    custody::CustodySample,
-    model::{Dot, MAX_CAUSAL_CONTEXT_ENTRIES, NodeId, Priority, Scope, Topic, VersionVector},
-};
 use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit, Payload, array::Array},
@@ -10,6 +5,12 @@ use aes_gcm::{
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::{
+    blob::{BlobError, BlobId, BlobMetadata},
+    custody::CustodySample,
+    model::{Dot, MAX_CAUSAL_CONTEXT_ENTRIES, NodeId, Priority, Scope, Topic, VersionVector},
+};
 
 pub const BLOB_STREAM_SEGMENT_BYTES: usize = 1024 * 1024;
 /// Maximum plaintext length of one independently segmented Blob stream (8 GiB).

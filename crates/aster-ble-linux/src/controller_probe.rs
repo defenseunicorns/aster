@@ -1,14 +1,16 @@
+use std::{future::Future, pin::Pin, time::Duration};
+
+use bluer::{
+    Address, AddressType,
+    l2cap::{Socket, SocketAddr, Stream, StreamListener},
+};
+use tokio::time::timeout;
+
 use crate::{
     ControllerAdmission, ControllerCandidate, ControllerSnapshot, LifecycleCancellation,
     ProbeDisposition, ProbeReason,
     platform::socket::{map_probe_bluer_error, map_probe_io_error, validate_dynamic_le_psm},
 };
-use bluer::{
-    Address, AddressType,
-    l2cap::{Socket, SocketAddr, Stream, StreamListener},
-};
-use std::{future::Future, pin::Pin, time::Duration};
-use tokio::time::timeout;
 
 /// Closed controller-probe failures produced at the BlueZ and kernel boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -340,6 +342,18 @@ async fn probe_operation<T>(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        str::FromStr,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use bluer::{Address, AddressType, l2cap::SocketAddr};
+    use tokio::sync::Notify;
+
     use super::{
         ControllerProbeBackend, ControllerProbeError, ControllerProbeFuture, ControllerProbeLimits,
         probe_controller,
@@ -349,16 +363,6 @@ mod tests {
         LifecycleCancellation, ProbeDisposition, ProbeReason,
         controller_selection::{ControllerUnsafeRule, normalize_controller_inventory},
     };
-    use bluer::{Address, AddressType, l2cap::SocketAddr};
-    use std::{
-        str::FromStr,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
-    };
-    use tokio::sync::Notify;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Operation {

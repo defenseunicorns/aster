@@ -1,11 +1,12 @@
 //! Disposable, independently generated selected-node conflict/control fixture.
+use std::{error::Error, path::Path};
+
 use aster_mesh::{
     Priority, ProvisioningAccess, RecordContentVerification, ReferenceEnvelopeSealer,
     ReferenceProvisioner, Scope, Topic,
 };
 use aster_node::mission::UnprotectedReferenceMission;
 use aster_redb_store::Store;
-use std::{error::Error, path::Path};
 
 pub fn prepare(root: &Path) -> Result<(), Box<dyn Error>> {
     let topic = Topic::new("position.current")?;

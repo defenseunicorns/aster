@@ -1,4 +1,3 @@
-use crate::ControllerFingerprint;
 use std::{
     future::Future,
     io::Read,
@@ -11,6 +10,8 @@ use std::{
     },
     time::Duration,
 };
+
+use crate::ControllerFingerprint;
 
 const MAX_FINGERPRINT_INPUT_BYTES: usize = 64;
 const MAX_SYSFS_LINK_BYTES: usize = 512;
@@ -510,12 +511,13 @@ fn terminate_command(child: &mut std::process::Child) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::{
         ControllerAdmissionPolicy, ControllerFingerprint, ControllerSupportRow,
         ControllerUnsafeRule, ProbeDisposition, ProbeReason, SupportTag,
     };
-    use std::path::PathBuf;
 
     struct BlockingFingerprintSource {
         calls: Arc<std::sync::atomic::AtomicUsize>,

@@ -1,17 +1,3 @@
-#[cfg(test)]
-use crate::progress::NoProgress;
-use crate::{
-    api,
-    auth::Token,
-    blob_publish, blob_read,
-    operation_key::Key,
-    progress::{ProgressEvent, ProgressSink, ProgressSnapshot},
-};
-use buffa::Message as _;
-use connectrpc::{
-    Protocol,
-    client::{ClientConfig, Http2Connection, HttpClient, SharedHttp2Connection},
-};
 use std::{
     cell::RefCell,
     fs::File,
@@ -22,6 +8,22 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
+};
+
+use buffa::Message as _;
+use connectrpc::{
+    Protocol,
+    client::{ClientConfig, Http2Connection, HttpClient, SharedHttp2Connection},
+};
+
+#[cfg(test)]
+use crate::progress::NoProgress;
+use crate::{
+    api,
+    auth::Token,
+    blob_publish, blob_read,
+    operation_key::Key,
+    progress::{ProgressEvent, ProgressSink, ProgressSnapshot},
 };
 
 #[derive(Clone)]

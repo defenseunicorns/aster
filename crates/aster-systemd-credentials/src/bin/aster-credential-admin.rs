@@ -1,5 +1,13 @@
 //! Root-operated administration command for the selected systemd provider.
 
+#[cfg(all(test, target_os = "linux"))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+#[cfg(target_os = "linux")]
+use std::{env, io::Read as _, process::ExitCode};
+
 #[cfg(target_os = "linux")]
 use aster_mesh::{
     MAX_PROVISIONING_SECRET_REF_BYTES, MAX_UNPROTECTED_PROVISIONING_BYTES,
@@ -17,15 +25,7 @@ use aster_systemd_credentials::{
     provisioning_secret_ref,
 };
 #[cfg(target_os = "linux")]
-use std::{env, io::Read as _, process::ExitCode};
-#[cfg(target_os = "linux")]
 use zeroize::{Zeroize as _, Zeroizing};
-
-#[cfg(all(test, target_os = "linux"))]
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 
 #[cfg(all(test, target_os = "linux"))]
 #[derive(Default)]
@@ -706,11 +706,15 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{
-        ArtifactDropObserver, Command, CommandOutcome, OpenMode, PreparedCommand,
-        SecretDropObserver, execute_with, read_protected_artifact,
-        read_protected_artifact_with_observer, read_secret, read_secret_with_observer,
+    use std::{
+        fs,
+        io::{self, Cursor, Read, Write},
+        os::unix::ffi::OsStringExt as _,
+        path::PathBuf,
+        process::Command as ProcessCommand,
+        sync::{Arc, atomic::Ordering},
     };
+
     use aster_mesh::{
         MAX_PROVISIONING_SECRET_REF_BYTES, MAX_UNPROTECTED_PROVISIONING_BYTES,
         ProvisioningDestroyDisposition, ProvisioningInstallDisposition,
@@ -720,15 +724,13 @@ mod tests {
         admin::{MAX_BACKUP_ARTIFACT_BYTES, RecoveryDisposition},
         provisioning_secret_ref,
     };
-    use std::os::unix::ffi::OsStringExt as _;
-    use std::{
-        fs,
-        io::{self, Cursor, Read, Write},
-        path::PathBuf,
-        process::Command as ProcessCommand,
-        sync::{Arc, atomic::Ordering},
-    };
     use zeroize::Zeroizing;
+
+    use super::{
+        ArtifactDropObserver, Command, CommandOutcome, OpenMode, PreparedCommand,
+        SecretDropObserver, execute_with, read_protected_artifact,
+        read_protected_artifact_with_observer, read_secret, read_secret_with_observer,
+    };
 
     const OPERATION: [u8; 32] = [0x11; 32];
     const LOAD_OPERATION: [u8; 32] = [0x22; 32];

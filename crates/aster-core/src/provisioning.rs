@@ -13,9 +13,8 @@
 //! only the trusted backend's contract assertion and never implies
 //! physical-media erasure.
 
-use std::error::Error;
-use std::fmt;
-use std::sync::Arc as Shared;
+use std::{error::Error, fmt, sync::Arc as Shared};
+
 use zeroize::Zeroize;
 
 const UNPROTECTED_PROVISIONING_MAGIC: &[u8; 8] = b"ASTRPB03";
@@ -855,7 +854,6 @@ pub(crate) fn validate_protected_artifact(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         collections::HashMap,
         sync::{
@@ -863,6 +861,8 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
     };
+
+    use super::*;
 
     struct OutputProtector(Option<Vec<u8>>);
 
