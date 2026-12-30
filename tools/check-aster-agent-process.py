@@ -1550,7 +1550,7 @@ def run_acceptance_with_token(
         command = [str(arguments.agent), "--config", str(config)]
         if config != arguments.config:
             # The client-recovery fixture must not inherit configured network peers.
-            command = ["env", f"XDG_CONFIG_HOME={config.parent / 'empty-config'}", *command]
+            command = ["/usr/bin/env", f"XDG_CONFIG_HOME={config.parent / 'empty-config'}", *command]
         agent = registry.spawn(command)
         try:
             wait_for_readiness(agent, contract.health, arguments.timeout_seconds)
