@@ -13,6 +13,20 @@ asteradm-node \- manage local node state
 .B asteradm node
 manages local node state.
 .SH COMMANDS
+.PP
+.BI "public-key [\-\-state " PATH "]"
+.RS 4
+Show the public transport key from identity.key.pub.
+Use this key with
+.BR "asterctl peer add" .
+.PP
+.BI \-\-state " PATH"
+selects the keys directory.
+The default is $XDG_DATA_HOME/aster/keys, or /var/lib/aster/keys with \-\-system.
+With
+.BR \-\-json ,
+return an object with a public_key field.
+.RE
 .TP 4
 .BI "init [\-\-state " PATH "] \fR[\fB\-\-force\fR]"
 Create the node keys and API token in the specified directory.

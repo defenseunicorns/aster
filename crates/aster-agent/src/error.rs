@@ -12,6 +12,11 @@ const PUBLIC_ERROR_DETAIL_TYPE: &str = "aster.application.v1alpha1.PublicErrorDe
 pub enum PublicOperation {
     Unspecified,
     GetStatus,
+    ListPeers,
+    AddPeer,
+    UpdatePeer,
+    RemovePeer,
+    ReloadPeers,
     GetEventClientStatus,
     PublishNumberedEvents,
     BeginEventPublicationSession,
@@ -41,6 +46,12 @@ impl PublicOperation {
             Self::Unspecified => "unspecified",
             Self::GetEventClientStatus => "get_event_client_status",
             Self::GetStatus => "get_status",
+            Self::ListPeers => "list_peers",
+            Self::AddPeer => "add_peer",
+            Self::UpdatePeer => "update_peer",
+            Self::RemovePeer => "remove_peer",
+            Self::ReloadPeers => "reload_peers",
+
             Self::PublishNumberedEvents => "publish_numbered_events",
             Self::BeginEventPublicationSession => "begin_event_publication_session",
             Self::CompleteEventPublicationRecovery => "complete_event_publication_recovery",
@@ -89,6 +100,10 @@ impl PublicOperation {
 impl api::PublicErrorReason {
     const fn public_message(self) -> &'static str {
         match self {
+            Self::PeerPersistenceFailed => "peer configuration could not be saved",
+            Self::PeerSavedNotApplied => {
+                "peer configuration saved but not applied; use peer reload or restart the agent"
+            }
             Self::MalformedInput => "request is malformed",
             Self::UnsupportedValue => "request contains an unsupported value",
             Self::OperationKeyConflict => "operation key conflicts with an existing request",
@@ -118,6 +133,8 @@ impl api::PublicErrorReason {
 pub(crate) fn is_public_error_message(message: &str) -> bool {
     use api::PublicErrorReason as R;
     [
+        R::PeerPersistenceFailed,
+        R::PeerSavedNotApplied,
         R::MalformedInput,
         R::UnsupportedValue,
         R::OperationKeyConflict,

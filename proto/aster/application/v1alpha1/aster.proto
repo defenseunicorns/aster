@@ -22,6 +22,8 @@ enum PublicErrorReason {
   PUBLIC_ERROR_REASON_RECOVERY_REQUIRED = 16;
   PUBLIC_ERROR_REASON_LEGACY_STATE_REQUIRES_FRESH_STORE = 17;
   PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED = 18;
+  PUBLIC_ERROR_REASON_PEER_PERSISTENCE_FAILED = 19;
+  PUBLIC_ERROR_REASON_PEER_SAVED_NOT_APPLIED = 20;
 }
 
 message PublicErrorDetail {
@@ -57,6 +59,11 @@ message SetBlobInterestsResponse {}
 // cryptographic material, carriers, reconciliation mechanics, sealed bytes,
 // provisioning secrets, and stopped-only State/Record operations.
 service AsterApplicationService {
+  rpc ListPeers(ListPeersRequest) returns (ListPeersResponse);
+  rpc AddPeer(AddPeerRequest) returns (AddPeerResponse);
+  rpc UpdatePeer(UpdatePeerRequest) returns (UpdatePeerResponse);
+  rpc RemovePeer(RemovePeerRequest) returns (RemovePeerResponse);
+  rpc ReloadPeers(ReloadPeersRequest) returns (ReloadPeersResponse);
   // GetBlobInterests reads the complete local receive policy.
   rpc GetBlobInterests(GetBlobInterestsRequest) returns (GetBlobInterestsResponse);
   // SetBlobInterests replaces the complete policy; empty disables receiving.
@@ -678,3 +685,32 @@ message BlobCapacityStatus {
   bool variants_exhausted = 10;
   bool chunks_exhausted = 11;
 }
+
+// Configured transport pins. Mission membership is authenticated separately.
+message PeerConfiguration {
+  string name = 1;
+  string public_key = 2;
+  string endpoint = 3;
+}
+message ListPeersRequest {}
+message ListPeersResponse {
+  repeated PeerConfiguration peers = 1;
+}
+message AddPeerRequest {
+  string name = 1;
+  string public_key = 2;
+  string endpoint = 3;
+}
+message AddPeerResponse {}
+message UpdatePeerRequest {
+  string name = 1;
+  optional string new_name = 2;
+  optional string endpoint = 3;
+}
+message UpdatePeerResponse {}
+message RemovePeerRequest {
+  string name = 1;
+}
+message RemovePeerResponse {}
+message ReloadPeersRequest {}
+message ReloadPeersResponse {}

@@ -1,11 +1,13 @@
 //! Customer runtime supervision for the protected selected Event and Blob service.
 
+#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+use aster_node::{AuthorizedEventRoute, EventCarrierConstraint, EventTransportKind};
+
 use std::{error::Error, fmt, path::PathBuf, time::Duration};
 
 use aster_mesh::ProvisioningSecretLoader;
 use aster_node::{
-    AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventTransportKind,
-    NodeBootstrapErrorKind, NodeConfig, StableCarrierId, TransportNeutralNodeConfig,
+    AuthorizedEventRoster, NodeBootstrapErrorKind, NodeConfig, TransportNeutralNodeConfig,
 };
 use aster_transport_startup::{
     AsterRuntimeConfig, AsterRuntimeShutdownError, AsterRuntimeStartupError, IrohStartup,
@@ -867,11 +869,19 @@ async fn start_prepared_generation(
     config: &ValidatedRuntimeConfig,
     credentials: &StartupCredentials,
     status: ServiceStatus,
-    runtime_config: AsterRuntimeConfig,
+    mut runtime_config: AsterRuntimeConfig,
     forwarding: aster_node::SelectedForwardingConfig,
     cancellation: Option<StartupCancellation>,
     #[cfg(feature = "sdk-test-support")] replacement_gate: Option<&mut ReplacementGate>,
 ) -> Result<GenerationStartup, AgentRuntimeError> {
+    let directory = crate::peers::PeerDirectory::load(config.peers_directory().to_path_buf())
+        .map_err(|_| AgentRuntimeError::Configuration(ConfigReason::InvalidPeer))?;
+    if let Some(iroh) = runtime_config.iroh.as_mut() {
+        iroh.forwarding = iroh
+            .forwarding
+            .clone()
+            .with_pinned_peers(directory.transport_peers());
+    }
     let application = BoundAgent::bind(config.application())
         .await
         .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
@@ -911,6 +921,10 @@ async fn start_prepared_generation(
         credentials.generation(),
         stream_stop_receive,
         progress_handle,
+        Some(crate::peers::PeerManager::new(
+            directory,
+            runtime.node().peer_configuration(),
+        )),
     ) {
         Ok(service) => service,
         Err(_) => {
@@ -1013,7 +1027,7 @@ where
         state,
         bind,
         mission,
-        peers,
+        peers: _,
         mutable_interests,
         sync_interval,
         run_for,
@@ -1028,38 +1042,16 @@ where
         run_for,
         application,
     };
-    let iroh_event_peer = config
-        .automatic_iroh_event_peer()
-        .or_else(|| peers.first().map(|peer| peer.mission));
-    let mut routes = Vec::with_capacity(usize::from(iroh_event_peer.is_some()) + 1);
-    let iroh = if let Some(event_peer) = iroh_event_peer {
-        let carrier = peers
-            .iter()
-            .find(|peer| peer.mission == event_peer)
-            .expect("selected Iroh Event peer is configured")
-            .carrier
-            .id;
-        routes.push(AuthorizedEventRoute {
-            peer: event_peer,
-            transport: EventTransportKind::IROH_QUIC_V1,
-            carrier: EventCarrierConstraint::Authenticated(StableCarrierId::new(
-                *carrier.as_bytes(),
-            )),
-            emission: config.emission_policy(),
-        });
-        Some(IrohStartup::new(
-            aster_iroh::IrohEndpointStartupConfig {
-                endpoint: aster_iroh::EndpointConfig::direct(bind),
-                pinned_relay: config.forwarding().controlled_relay().cloned(),
-                relay_only: config.forwarding().controlled_relay_only(),
-            },
-            peers,
-            config.forwarding(),
-            event_peer,
-        ))
-    } else {
-        None
-    };
+    #[allow(unused_mut)]
+    let mut routes = Vec::new();
+    let iroh = Some(IrohStartup::managed(
+        aster_iroh::IrohEndpointStartupConfig {
+            endpoint: aster_iroh::EndpointConfig::direct(bind),
+            pinned_relay: config.forwarding().controlled_relay().cloned(),
+            relay_only: config.forwarding().controlled_relay_only(),
+        },
+        config.forwarding().with_pinned_peers(Vec::new()),
+    ));
 
     #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
     let btle = compose_linux_btle(config, &node, &mut routes, _generation_options)?;

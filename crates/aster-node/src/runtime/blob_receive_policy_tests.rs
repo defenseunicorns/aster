@@ -502,6 +502,7 @@ async fn blob_receive_policy_bypasses_queued_subscription_and_contact_lease() {
             automatic_iroh_event_peer: None,
             automatic_iroh_event_registration: None,
             application_receiver,
+            peer_changes: None,
             blob_policy_receiver,
             application_admission,
             transport_admission: Arc::new(TransportAdmission::open()),

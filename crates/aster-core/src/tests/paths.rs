@@ -14,6 +14,10 @@ fn xdg_roots_and_system_layout() {
     );
     let paths = Paths::new(true);
     assert_eq!(
+        paths.peers_directory().unwrap(),
+        Path::new("/etc/aster/peers.d")
+    );
+    assert_eq!(
         paths.config_file().unwrap(),
         Path::new("/etc/aster/agent.json")
     );

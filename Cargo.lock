@@ -450,6 +450,9 @@ name = "asterctl"
 version = "0.1.0-alpha.1"
 dependencies = [
  "aster-agent",
+ "aster-core",
+ "aster-iroh",
+ "aster-node",
  "buffa",
  "bytes",
  "connectrpc",

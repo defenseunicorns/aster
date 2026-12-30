@@ -1067,14 +1067,17 @@ async fn assemble_reserved_runtime(
             .into_node_config(node)
             .map_err(AsterRuntimeStartupError::Iroh)?;
         let event_peer = prepared.event_peer;
-        let carrier = prepared
-            .node
-            .peers
-            .iter()
-            .find(|peer| peer.mission == event_peer)
-            .expect("validated exact Iroh Event peer")
-            .carrier
-            .id;
+        let binding = event_peer.map(|event_peer| {
+            let carrier = prepared
+                .node
+                .peers
+                .iter()
+                .find(|peer| peer.mission == event_peer)
+                .expect("validated exact Iroh Event peer")
+                .carrier
+                .id;
+            (event_peer, carrier)
+        });
         let expected_local_endpoint = prepared.secret.public();
         let pending = begin_supervised_node_with_pending_iroh_event_peer(
             prepared.node,
@@ -1098,7 +1101,7 @@ async fn assemble_reserved_runtime(
             .supply_pending_iroh_port(port)
             .await
             .map_err(AsterRuntimeStartupError::Node)?;
-        Some((event_peer, carrier))
+        binding
     } else {
         let pending = begin_externally_supervised_transport_neutral_node_with_forwarding(
             node,
@@ -1182,17 +1185,19 @@ fn validate_exact_event_routes(
         .iroh
         .as_ref()
         .map(|iroh| iroh.forwarding.emission_policy());
-    if let Some(iroh) = config.iroh.as_ref() {
+    if let Some(iroh) = config.iroh.as_ref()
+        && let Some(event_peer) = iroh.event_peer
+    {
         expected += 1;
         let carrier = iroh
             .peers
             .iter()
-            .find(|peer| peer.mission == iroh.event_peer)
+            .find(|peer| peer.mission == event_peer)
             .expect("validated exact Iroh Event peer")
             .carrier
             .id;
         if !actual.iter().any(|route| {
-            route.peer == iroh.event_peer
+            route.peer == event_peer
                 && route.transport == EventTransportKind::IROH_QUIC_V1
                 && route.carrier
                     == EventCarrierConstraint::Authenticated(StableCarrierId::new(

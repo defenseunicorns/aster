@@ -28,7 +28,6 @@ class ProcessBoundaries(unittest.TestCase):
                        check=True, capture_output=True, timeout=10)
         self.config_path = Path(self.root.name) / "agent.json"
         self.config = json.loads(self.config_path.read_text())
-        self.config["mesh"]["peers"] = []
         self.config["limits"] = {"max_in_flight_requests": 1, "shutdown_grace_ms": 2000}
         self.config_path.write_text(json.dumps(self.config))
         self.token_path = Path(self.config["credentials"]["client_token_file"])
@@ -36,6 +35,7 @@ class ProcessBoundaries(unittest.TestCase):
 
     def start(self):
         process = subprocess.Popen([self.binary, "--config", str(self.config_path)],
+                                   env={**os.environ, "XDG_CONFIG_HOME": str(Path(self.root.name) / "config")},
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         def cleanup():

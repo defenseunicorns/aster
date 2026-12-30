@@ -125,7 +125,6 @@ mod convergence_test;
 use crate::event_pages::empty_set_commitment;
 #[cfg(test)]
 use crate::mission::initiate_over_iroh_metered_for_semantic_version;
-#[cfg(feature = "nearby-discovery")]
 use crate::mission::{initiate_discovered_over_iroh_metered, respond_discovered_over_iroh_metered};
 use crate::{
     NodeIdentity,
@@ -728,6 +727,24 @@ fn inbound_peer_contact_active(
         .is_some_and(|(_, task)| !task.is_finished())
 }
 
+fn retire_inbound_peer(
+    peer: EndpointId,
+    contacts: &BTreeMap<EndpointId, (TaskId, AbortHandle)>,
+    tasks: &BTreeMap<TaskId, ContactTaskMetadata>,
+    retired: &mut BTreeSet<TaskId>,
+) -> Option<AbortHandle> {
+    // Finished tasks can await collection after a replacement takes their handle.
+    retired.extend(
+        tasks
+            .iter()
+            .filter_map(|(id, metadata)| (metadata.carrying_peer == peer).then_some(*id)),
+    );
+    contacts.get(&peer).map(|(_, task)| {
+        task.abort();
+        task.clone()
+    })
+}
+
 fn clear_inbound_peer_if_current(
     contacts: &mut BTreeMap<EndpointId, (TaskId, AbortHandle)>,
     peer: EndpointId,
@@ -982,7 +999,7 @@ enum PeerLocator {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ConfiguredPeer {
     carrier: EndpointId,
-    mission: NodeId,
+    mission: Option<NodeId>,
     locator: PeerLocator,
 }
 
@@ -1004,7 +1021,7 @@ impl ContactPeer {
 
     const fn expected_mission(self) -> Option<NodeId> {
         match self {
-            Self::Configured(peer) => Some(peer.mission),
+            Self::Configured(peer) => peer.mission,
             #[cfg(feature = "nearby-discovery")]
             Self::Discovered(_) => None,
         }
@@ -1052,7 +1069,7 @@ impl From<MissionExpectedPeer> for ConfiguredPeer {
     fn from(peer: MissionExpectedPeer) -> Self {
         Self {
             carrier: peer.carrier.id,
-            mission: peer.mission,
+            mission: Some(peer.mission),
             locator: PeerLocator::Direct(peer.carrier.address),
         }
     }
@@ -1063,7 +1080,7 @@ impl From<MissionNearbyPeer> for ConfiguredPeer {
     fn from(peer: MissionNearbyPeer) -> Self {
         Self {
             carrier: peer.carrier,
-            mission: peer.mission,
+            mission: Some(peer.mission),
             locator: PeerLocator::Nearby,
         }
     }
@@ -1616,6 +1633,7 @@ impl EventEmissionPolicy {
 /// [`run_node_with_forwarding`] to select non-default behavior.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedForwardingConfig {
+    pinned_peers: Option<Vec<ExpectedPeer>>,
     identity_file: Option<PathBuf>,
     emission_policy: EventEmissionPolicy,
     store_limits: StoreLimits,
@@ -1649,9 +1667,21 @@ struct NearbyDiscoveryRouting {
 }
 
 impl SelectedForwardingConfig {
+    /// Configures transport keys whose mission credentials are checked at contact time.
+    pub fn with_pinned_peers(mut self, peers: Vec<ExpectedPeer>) -> Self {
+        self.pinned_peers = Some(peers);
+        self
+    }
+
+    /// Returns configured transport keys and endpoints, separate from learned addresses.
+    pub fn pinned_peers(&self) -> Option<&[ExpectedPeer]> {
+        self.pinned_peers.as_deref()
+    }
+
     /// Creates a forwarding configuration with explicit aggregate store limits.
     pub const fn new(emission_policy: EventEmissionPolicy, store_limits: StoreLimits) -> Self {
         Self {
+            pinned_peers: None,
             identity_file: None,
             emission_policy,
             store_limits,
@@ -3735,6 +3765,7 @@ pub struct PendingNode {
 struct PendingNodeParts {
     #[cfg(test)]
     contact_activity: Arc<ContactActivityProbe>,
+    peer_configuration: PeerConfigurationHandle,
     selected_events: SelectedEventHandle,
     selected_state: SelectedStateHandle,
     selected_records: SelectedRecordHandle,
@@ -3883,6 +3914,7 @@ impl PendingNode {
             bound_sockets: ready.bound_sockets,
             #[cfg(test)]
             contact_activity: parts.contact_activity,
+            peer_configuration: parts.peer_configuration,
             selected_events: parts.selected_events,
             selected_state: parts.selected_state,
             selected_records: parts.selected_records,
@@ -3992,11 +4024,69 @@ impl AuthorizedEventAdapterPort {
 }
 
 /// Owned lifecycle for one running selected-stack node actor.
+#[derive(Clone)]
+pub struct PeerConfigurationHandle {
+    commands: mpsc::Sender<PeerConfigurationCommand>,
+}
+
+struct PeerConfigurationCommand {
+    peers: Vec<ExpectedPeer>,
+    validate_only: bool,
+    response: oneshot::Sender<Result<(), NodeError>>,
+}
+
+impl PeerConfigurationHandle {
+    /// Applies the complete configured transport-key set to a running node.
+    pub async fn replace(&self, peers: Vec<ExpectedPeer>) -> Result<(), NodeError> {
+        self.configure(peers, false).await
+    }
+
+    /// Checks a candidate peer set without changing the running node.
+    pub async fn validate(&self, peers: Vec<ExpectedPeer>) -> Result<(), NodeError> {
+        self.configure(peers, true).await
+    }
+
+    async fn configure(
+        &self,
+        peers: Vec<ExpectedPeer>,
+        validate_only: bool,
+    ) -> Result<(), NodeError> {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(PeerConfigurationCommand {
+                peers,
+                validate_only,
+                response,
+            })
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "peer configuration is unavailable",
+                )
+            })?;
+        result.await.map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "peer configuration outcome is unknown",
+            )
+        })?
+    }
+}
+
+impl RunningNode {
+    pub fn peer_configuration(&self) -> PeerConfigurationHandle {
+        self.peer_configuration.clone()
+    }
+}
+
+/// Owned lifecycle for one running selected-stack node actor.
 pub struct RunningNode {
     #[cfg(test)]
     bound_sockets: Vec<SocketAddr>,
     #[cfg(test)]
     contact_activity: Arc<ContactActivityProbe>,
+    peer_configuration: PeerConfigurationHandle,
     selected_events: SelectedEventHandle,
     selected_state: SelectedStateHandle,
     selected_records: SelectedRecordHandle,
@@ -5825,6 +5915,8 @@ struct SelectedEventStatusTracker {
     operation_rate: EventOperationAcceptRate,
     last_store_metrics: std::cell::Cell<Option<SelectedEventStoreMetrics>>,
     configured_peers: BTreeSet<NodeId>,
+    pinned_carriers: BTreeSet<EndpointId>,
+    pinned_missions: BTreeMap<EndpointId, NodeId>,
     authenticated: BTreeMap<NodeId, AuthenticatedContactObservation>,
     automatic_nearby: bool,
 }
@@ -6077,6 +6169,8 @@ impl SelectedEventStatusTracker {
     fn new(configured_peers: BTreeSet<NodeId>, automatic_nearby: bool) -> Self {
         Self {
             configured_peers,
+            pinned_carriers: BTreeSet::new(),
+            pinned_missions: BTreeMap::new(),
             operation_audit: EventOperationAuditStatus::default(),
             operation_rate: EventOperationAcceptRate::default(),
             last_store_metrics: std::cell::Cell::new(None),
@@ -6121,12 +6215,28 @@ impl SelectedEventStatusTracker {
         let peer = receipt.mission_peer.ok_or_else(|| {
             NodeError::Protocol("successful contact omitted its authenticated mission peer".into())
         })?;
-        if !self.configured_peers.contains(&peer) && !self.automatic_nearby {
+        let pinned = receipt
+            .peer
+            .is_some_and(|carrier| self.pinned_carriers.contains(&carrier));
+        if !self.configured_peers.contains(&peer) && !self.automatic_nearby && !pinned {
             return Err(NodeError::Protocol(
                 "successful contact identified an unconfigured mission peer".into(),
             ));
         }
-        if self.automatic_nearby {
+        if pinned {
+            let carrier = receipt.peer.expect("pinned carrier");
+            if let Some(previous) = self.pinned_missions.insert(carrier, peer)
+                && previous != peer
+                && !self
+                    .pinned_missions
+                    .values()
+                    .any(|value| *value == previous)
+            {
+                self.configured_peers.remove(&previous);
+                self.authenticated.remove(&previous);
+            }
+        }
+        if self.automatic_nearby || pinned {
             self.configured_peers.insert(peer);
         }
         let next_contacts = self.authenticated.get(&peer).map_or(Ok(1), |observation| {
@@ -15186,76 +15296,70 @@ fn validate_node_config(config: &NodeConfig) -> Result<BTreeMap<EndpointId, Node
     Ok(allowed)
 }
 
+type ConfiguredPeerMissions = BTreeMap<EndpointId, Option<NodeId>>;
+
 fn configured_runtime_peers(
     config: &NodeConfig,
-    _forwarding: &SelectedForwardingConfig,
-    direct: BTreeMap<EndpointId, NodeId>,
-) -> Result<(BTreeMap<EndpointId, NodeId>, Vec<ConfiguredPeer>), NodeError> {
+    forwarding: &SelectedForwardingConfig,
+) -> Result<(ConfiguredPeerMissions, Vec<ConfiguredPeer>), NodeError> {
+    let mut peers = config
+        .peers
+        .iter()
+        .copied()
+        .map(ConfiguredPeer::from)
+        .collect::<Vec<_>>();
+    if let Some(pinned) = &forwarding.pinned_peers {
+        peers.extend(pinned.iter().map(|peer| ConfiguredPeer {
+            carrier: peer.id,
+            mission: None,
+            locator: PeerLocator::Direct(peer.address),
+        }));
+    }
     #[cfg(feature = "nearby-discovery")]
-    if let Some(nearby) = &_forwarding.nearby_discovery {
+    if let Some(nearby) = &forwarding.nearby_discovery {
         if !config.peers.is_empty() {
             return Err(NodeError::Configuration(
                 "nearby discovery cannot be combined with direct peer routes".into(),
             ));
         }
-        if _forwarding.controlled_relay.is_some() {
+        if forwarding.controlled_relay.is_some() {
             return Err(NodeError::Configuration(
                 "nearby discovery cannot be combined with a controlled relay".into(),
             ));
         }
-        if _forwarding.emission_policy != EventEmissionPolicy::Normal {
+        if forwarding.emission_policy != EventEmissionPolicy::Normal {
             return Err(NodeError::Configuration(
                 "nearby discovery requires the Normal emission policy".into(),
             ));
         }
-        if nearby.automatic {
-            if !nearby.peers.is_empty() {
-                return Err(NodeError::Configuration(
-                    "automatic nearby discovery cannot contain a pre-provisioned peer roster"
-                        .into(),
-                ));
-            }
-            return Ok((BTreeMap::new(), Vec::new()));
-        }
-        let peers = nearby
-            .peers
-            .iter()
-            .copied()
-            .map(ConfiguredPeer::from)
-            .collect::<Vec<_>>();
-        let allowed = peers
-            .iter()
-            .map(|peer| (peer.carrier, peer.mission))
-            .collect::<BTreeMap<_, _>>();
-        if allowed.len() != peers.len() {
+        if nearby.automatic && !nearby.peers.is_empty() {
             return Err(NodeError::Configuration(
-                "nearby peer endpoint identities must be unique".into(),
+                "automatic nearby discovery cannot contain a pre-provisioned peer roster".into(),
             ));
         }
-        let missions = peers
-            .iter()
-            .map(|peer| peer.mission)
-            .collect::<BTreeSet<_>>();
-        if missions.len() != peers.len() {
-            return Err(NodeError::Configuration(
-                "nearby peer mission identities must be unique".into(),
-            ));
-        }
-        if missions.contains(&config.mission.identity()) {
-            return Err(NodeError::Configuration(
-                "a node cannot configure its own mission identity as a nearby peer".into(),
-            ));
-        }
-        return Ok((allowed, peers));
+        peers.extend(nearby.peers.iter().copied().map(ConfiguredPeer::from));
     }
-
-    let peers = config
-        .peers
+    let allowed = peers
         .iter()
-        .copied()
-        .map(ConfiguredPeer::from)
-        .collect();
-    Ok((direct, peers))
+        .map(|peer| (peer.carrier, peer.mission))
+        .collect::<BTreeMap<_, _>>();
+    if peers.len() > MAX_CONFIGURED_PEERS || allowed.len() != peers.len() {
+        return Err(NodeError::Configuration(
+            "peer public keys must be unique and fit the peer limit".into(),
+        ));
+    }
+    let missions = peers
+        .iter()
+        .filter_map(|peer| peer.mission)
+        .collect::<BTreeSet<_>>();
+    if missions.len() != peers.iter().filter(|peer| peer.mission.is_some()).count()
+        || missions.contains(&config.mission.identity())
+    {
+        return Err(NodeError::Configuration(
+            "configured mission peers must be unique and remote".into(),
+        ));
+    }
+    Ok((allowed, peers))
 }
 
 fn execute_selected_event_command(
@@ -16482,7 +16586,7 @@ pub fn begin_supervised_node_with_pending_iroh_event_peer(
     config: NodeConfig,
     forwarding: SelectedForwardingConfig,
     output_policy: NodeOperatorOutputPolicy,
-    peer: NodeId,
+    peer: impl Into<Option<NodeId>>,
     expected_local_endpoint: EndpointId,
 ) -> Result<PendingNode, NodeError> {
     let (prebind_ready, ready_for_port) = oneshot::channel();
@@ -16494,7 +16598,7 @@ pub fn begin_supervised_node_with_pending_iroh_event_peer(
         true,
         false,
         InitialTransportAdmission::SupervisedClosed,
-        Some(peer),
+        peer.into(),
         None,
         Some((deferred_port, expected_local_endpoint)),
         Some(prebind_ready),
@@ -16591,6 +16695,10 @@ fn spawn_node_with_shutdown_ownership(
                 false
             }
         });
+    let (peer_sender, peer_receiver) = mpsc::channel(1);
+    let peer_configuration = PeerConfigurationHandle {
+        commands: peer_sender,
+    };
     let (application_sender, application_receiver) = mpsc::channel(APPLICATION_COMMAND_CAPACITY);
     let (blob_policy_sender, blob_policy_receiver) = mpsc::channel(BLOB_WORKER_CAPACITY);
     let application_admission = Arc::new(AtomicBool::new(true));
@@ -16665,6 +16773,7 @@ fn spawn_node_with_shutdown_ownership(
         shutdown_receiver,
         ready_sender,
     );
+    channels.peer_changes = Some(peer_receiver);
     channels.blob_policy_receiver = blob_policy_receiver;
     #[cfg(unix)]
     let embedded_zeroization = if matches!(
@@ -16698,6 +16807,7 @@ fn spawn_node_with_shutdown_ownership(
         parts: Some(PendingNodeParts {
             #[cfg(test)]
             contact_activity,
+            peer_configuration,
             selected_events,
             selected_state,
             selected_records,
@@ -17081,6 +17191,7 @@ struct NodeActorChannels {
     automatic_iroh_event_peer: Option<NodeId>,
     automatic_iroh_event_registration: Option<mpsc::Receiver<EventAdapterRegistration>>,
     application_receiver: mpsc::Receiver<SelectedApplicationCommand>,
+    peer_changes: Option<mpsc::Receiver<PeerConfigurationCommand>>,
     blob_policy_receiver: mpsc::Receiver<BlobReceivePolicyCommand>,
     application_admission: Arc<AtomicBool>,
     transport_admission: Arc<TransportAdmission>,
@@ -17394,6 +17505,7 @@ impl NodeActorChannels {
     ) -> Self {
         Self {
             application_receiver,
+            peer_changes: None,
             blob_policy_receiver: mpsc::channel(1).1,
             handle_sigint: true,
             iroh_transport_enabled: true,
@@ -17499,6 +17611,7 @@ async fn run_node_actor_inner(
         automatic_iroh_event_peer,
         mut automatic_iroh_event_registration,
         mut application_receiver,
+        mut peer_changes,
         mut blob_policy_receiver,
         application_admission,
         transport_admission,
@@ -17530,7 +17643,7 @@ async fn run_node_actor_inner(
             })
         })
         .transpose()?;
-    let direct_peer_missions = validate_node_config(&config)?;
+    validate_node_config(&config)?;
     let state_root = pin_node_state_root(&config.state)?;
     #[cfg(test)]
     run_pinned_state_root_test_hook(&config.state, &state_root.path);
@@ -17548,14 +17661,13 @@ async fn run_node_actor_inner(
             ));
         }
     }
-    let (peer_missions, configured_peers) =
-        configured_runtime_peers(&config, &forwarding, direct_peer_missions)?;
+    let (mut peer_missions, mut configured_peers) = configured_runtime_peers(&config, &forwarding)?;
     let automatic_iroh_event_peer = automatic_iroh_event_peer
         .map(|mission_peer| {
             configured_peers
                 .iter()
                 .copied()
-                .find(|peer| peer.mission == mission_peer)
+                .find(|peer| peer.mission == Some(mission_peer))
                 .ok_or_else(|| {
                     NodeError::Configuration(
                         "automatic Iroh Event peer must name one configured exact peer".into(),
@@ -17563,7 +17675,7 @@ async fn run_node_actor_inner(
                 })
         })
         .transpose()?;
-    let allowed = peer_missions.keys().copied().collect::<BTreeSet<_>>();
+    let mut allowed = peer_missions.keys().copied().collect::<BTreeSet<_>>();
     #[cfg(feature = "nearby-discovery")]
     let automatic_nearby = forwarding.automatic_nearby_discovery();
     #[cfg(not(feature = "nearby-discovery"))]
@@ -17694,7 +17806,10 @@ async fn run_node_actor_inner(
         cache: event_route_cache,
         policy: startup_policy,
     } = open_startup_event_verifier_and_cache(&store, &config.mission)?;
-    let configured_cursor_peers = peer_missions.values().copied().collect::<Vec<_>>();
+    let configured_cursor_peers = peer_missions
+        .values()
+        .filter_map(|peer| *peer)
+        .collect::<Vec<_>>();
     store.reconcile_mutable_transfer_cursor_peers(&configured_cursor_peers)?;
     store.reconcile_event_page_attempt_cursor_peers(&configured_cursor_peers)?;
     store.reconcile_blob_carrier_fetch_cursor_peers(&configured_cursor_peers)?;
@@ -18315,9 +18430,17 @@ async fn run_node_actor_inner(
     tokio::pin!(stop);
     let mut receipt = NodeReceipt::default();
     let mut selected_event_status = SelectedEventStatusTracker::new(
-        configured_peers.iter().map(|peer| peer.mission).collect(),
+        configured_peers
+            .iter()
+            .filter_map(|peer| peer.mission)
+            .collect(),
         automatic_nearby,
     );
+    selected_event_status.pinned_carriers = configured_peers
+        .iter()
+        .filter(|peer| peer.mission.is_none())
+        .map(|peer| peer.carrier)
+        .collect();
     selected_event_status
         .last_store_metrics
         .set(Some(initial_status_metrics));
@@ -18363,13 +18486,17 @@ async fn run_node_actor_inner(
     let mut outbound_tasks = BTreeMap::<TaskId, ContactTaskMetadata>::new();
     let mut outbound_abort_handles = BTreeMap::<EndpointId, OutboundContactAbort>::new();
     let mut collision_aborted_outbound = BTreeSet::<TaskId>::new();
+    let mut retired_peer_tasks = BTreeSet::<TaskId>::new();
     let mut ordered_event_contacts: JoinSet<OrderedEventContactTaskOutput> = JoinSet::new();
     let mut pending_automatic_iroh_attempt = None::<EventOutboundAttempt>;
-    let automatic_iroh_event_sessions = automatic_iroh_event_peer.and_then(|_| {
+    let automatic_iroh_event_sessions = (automatic_iroh_event_peer.is_some()
+        || forwarding.pinned_peers.is_some())
+    .then(|| {
         automatic_event_transports
             .as_ref()
             .map(|automatic| automatic.ordered_contacts.clone())
-    });
+    })
+    .flatten();
     let mut ordered_event_contacts_open = owner_ready;
     let non_preferred_fallback_delay = non_preferred_contact_fallback_delay(config.sync_interval);
     let contact_election_started = Instant::now();
@@ -18396,10 +18523,10 @@ async fn run_node_actor_inner(
     // cancellation on accept-only nodes.
     let (accepted_sender, mut accepted_receiver) = mpsc::channel(1);
     #[cfg(feature = "nearby-discovery")]
-    let accept_enabled = endpoint.is_some() && (!allowed.is_empty() || automatic_nearby);
+    let mut accept_enabled = endpoint.is_some() && (!allowed.is_empty() || automatic_nearby);
     #[cfg(not(feature = "nearby-discovery"))]
-    let accept_enabled = endpoint.is_some() && !allowed.is_empty();
-    let start_accept_task = || {
+    let mut accept_enabled = endpoint.is_some() && !allowed.is_empty();
+    let start_accept_task = |allowed: &BTreeSet<EndpointId>| {
         let accepted_sender = accepted_sender.clone();
         let endpoint = endpoint
             .as_ref()
@@ -18421,9 +18548,11 @@ async fn run_node_actor_inner(
                 let accepted = acceptor.accept().await;
                 match accepted {
                     Ok(connection) => {
+                        let mut close = IrohConnectionCloseGuard(Some(connection.clone()));
                         if accepted_sender.send(Ok(connection)).await.is_err() {
                             break;
                         }
+                        close.disarm();
                     }
                     Err(CarrierError::Timeout(_)) => {}
                     Err(error @ CarrierError::EndpointClosed) => {
@@ -18442,7 +18571,7 @@ async fn run_node_actor_inner(
     let mut accept_task = if !owner_ready || !accept_enabled || !transport_admission.is_open() {
         None
     } else {
-        Some(start_accept_task())
+        Some(start_accept_task(&allowed))
     };
 
     #[cfg(all(test, unix))]
@@ -18632,6 +18761,68 @@ async fn run_node_actor_inner(
                 });
                 break;
             }
+            command = async {
+                match peer_changes.as_mut() {
+                    Some(changes) => changes.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(command) = command else { peer_changes = None; continue; };
+                if !iroh_transport_enabled || forwarding.pinned_peers.is_none() {
+                    let _ = command.response.send(Err(NodeError::Configuration("live peer configuration is not enabled".into())));
+                    continue;
+                }
+                let candidate = forwarding.clone().with_pinned_peers(command.peers);
+                let replacement = configured_runtime_peers(&config, &candidate);
+                let (next_missions, next_peers) = match replacement {
+                    Ok(replacement) if !replacement.0.contains_key(&local_id) => replacement,
+                    Ok(_) => {
+                        let _ = command.response.send(Err(NodeError::Configuration("a node cannot configure its own public key as a peer".into())));
+                        continue;
+                    }
+                    Err(error) => { let _ = command.response.send(Err(error)); continue; }
+                };
+                if command.validate_only || next_peers == configured_peers {
+                    let _ = command.response.send(Ok(()));
+                    continue;
+                }
+                let changed = configured_peers.iter().filter(|peer| !next_peers.contains(peer))
+                    .map(|peer| peer.carrier).collect::<BTreeSet<_>>();
+                if let Some(task) = accept_task.take() { task.abort(); let _ = task.await; }
+                while let Ok(accepted) = accepted_receiver.try_recv() { if let Ok(connection) = accepted { connection.close(); } }
+                let mut cancelled = Vec::new();
+                for carrier in &changed {
+                    if let Some(task) = retire_inbound_peer(*carrier, &inbound_abort_handles, &inbound_tasks, &mut retired_peer_tasks) {
+                        cancelled.push(task);
+                    }
+                    if let Some(contact) = outbound_abort_handles.get(carrier) {
+                        retired_peer_tasks.insert(contact.task);
+                        contact.abort.abort();
+                        cancelled.push(contact.abort.clone());
+                    }
+                    peer_contact_activity.remove(carrier);
+                    event_contact_wake.pending_peers.remove(carrier);
+                    event_contact_wake.policy_retry_peers.remove(carrier);
+                    if let Some(mission) = selected_event_status.pinned_missions.remove(carrier)
+                        && !next_missions.values().any(|value| *value == Some(mission))
+                        && !selected_event_status.pinned_missions.values().any(|value| *value == mission) {
+                        selected_event_status.configured_peers.remove(&mission);
+                        selected_event_status.authenticated.remove(&mission);
+                    }
+                }
+                // JoinSet retains completion accounting; wait for cancellation to close sessions
+                // before acknowledging the configuration change.
+                while cancelled.iter().any(|task| !task.is_finished()) { tokio::task::yield_now().await; }
+                configured_peers = next_peers;
+                peer_missions = next_missions;
+                allowed = peer_missions.keys().copied().collect();
+                selected_event_status.pinned_carriers = configured_peers.iter().filter(|peer| peer.mission.is_none()).map(|peer| peer.carrier).collect();
+                accept_enabled = endpoint.is_some() && (!allowed.is_empty() || automatic_nearby);
+                if accept_enabled && transport_admission.is_open() { accept_task = Some(start_accept_task(&allowed)); }
+                event_contact_wake.arm_normal_contact();
+                application_tick_pending = true;
+                let _ = command.response.send(Ok(()));
+            }
             _ = shutdown_receiver.recv() => break,
             _ = &mut stop => break,
             _ = transport_admission_changes.changed() => {
@@ -18640,7 +18831,7 @@ async fn run_node_actor_inner(
                 // actor is live. The atomic remains the admission authority.
                 if transport_admission.is_open() {
                     if accept_enabled && accept_task.is_none() {
-                        accept_task = Some(start_accept_task());
+                        accept_task = Some(start_accept_task(&allowed));
                     }
                     if let Some(automatic) = &automatic_event_transports {
                         automatic.retry_pending_capacity();
@@ -18716,7 +18907,7 @@ async fn run_node_actor_inner(
                         }
                         let Some(peer) = automatic_iroh_event_peer.filter(|peer| {
                             attempt.transport_kind() == EventTransportKind::IROH_QUIC_V1
-                                && attempt.peer() == peer.mission
+                                && Some(attempt.peer()) == peer.mission
                         }) else {
                             let _ = attempt.fail_unauthenticated_carrier_open(
                                 UnauthenticatedCarrierOpenFailure::Interrupted,
@@ -19382,11 +19573,7 @@ async fn run_node_actor_inner(
                 };
                 #[cfg(feature = "nearby-discovery")]
                 let contact_peers = if automatic_nearby {
-                    automatic_candidates
-                        .iter()
-                        .copied()
-                        .map(ContactPeer::Discovered)
-                        .collect::<Vec<_>>()
+                    configured_peers.iter().copied().map(ContactPeer::Configured).chain(automatic_candidates.iter().copied().filter(|peer| !allowed.contains(peer)).map(ContactPeer::Discovered)).collect::<Vec<_>>()
                 } else {
                     configured_peers
                         .iter()
@@ -19462,7 +19649,8 @@ async fn run_node_actor_inner(
                     let automatic_iroh_attempt = coordinated_iroh
                         .then(|| pending_automatic_iroh_attempt.take())
                         .flatten();
-                    let coordinated_iroh_event_sessions = coordinated_iroh.then(|| {
+                    let managed_iroh = forwarding.pinned_peers.is_some();
+                    let coordinated_iroh_event_sessions = (coordinated_iroh || managed_iroh).then(|| {
                             automatic_iroh_event_sessions
                                 .as_ref()
                                 .expect("automatic Iroh Event peer has shared admission")
@@ -19557,6 +19745,9 @@ async fn run_node_actor_inner(
                                         task_contact_activity,
                                     )
                                     .await
+                                }
+                                (None, Some(event_sessions)) if managed_iroh => {
+                                    sync_managed_iroh_with_forwarding(&endpoint, contact, event_sessions).await
                                 }
                                 (None, Some(event_sessions)) => {
                                     sync_coordinated_iroh_maintenance_with_forwarding(
@@ -19657,6 +19848,7 @@ async fn run_node_actor_inner(
                 match accepted {
                     Some(Ok(connection)) => {
                         let peer = connection.remote_id();
+                        if !automatic_nearby && !allowed.contains(&peer) { connection.close(); continue; }
                         if peer_contact_activity.contains_key(&peer)
                             || automatic_candidates.contains(&peer)
                         {
@@ -19700,9 +19892,8 @@ async fn run_node_actor_inner(
                                 }
                             }
                         }
-                        let automatic_iroh_session = automatic_iroh_event_peer
-                            .filter(|configured| configured.carrier == peer)
-                            .map(|_| {
+                        let automatic_iroh_session = (forwarding.pinned_peers.is_some() || automatic_iroh_event_peer.is_some_and(|configured| configured.carrier == peer))
+                            .then(|| {
                                 (
                                     automatic_iroh_event_sessions
                                         .as_ref()
@@ -19722,12 +19913,12 @@ async fn run_node_actor_inner(
                         let mutable_interests = config.mutable_interests.clone();
                         let expected_peer = peer_missions
                             .get(&peer)
-                            .copied()
+                            .copied().flatten()
                             .map(|mission| MissionPeerBinding::new(peer, mission));
                         #[cfg(feature = "nearby-discovery")]
-                        debug_assert!(automatic_nearby || expected_peer.is_some());
+                        debug_assert!(automatic_nearby || allowed.contains(&peer));
                         #[cfg(not(feature = "nearby-discovery"))]
-                        debug_assert!(expected_peer.is_some());
+                        debug_assert!(allowed.contains(&peer));
                         #[cfg(feature = "nearby-discovery")]
                         let automatic_admission = automatic_admission.clone();
                         #[cfg(all(test, unix))]
@@ -19856,6 +20047,13 @@ async fn run_node_actor_inner(
                 };
                 let terminal_metadata =
                     terminal_task.and_then(|task| inbound_tasks.remove(&task));
+                if terminal_task.is_some_and(|task| retired_peer_tasks.remove(&task)) {
+                    if let (Some(task), Some(metadata)) = (terminal_task, terminal_metadata.as_ref())
+                        && clear_inbound_peer_if_current(&mut inbound_abort_handles, metadata.carrying_peer, task) {
+                        inbound_peers.remove(&metadata.carrying_peer);
+                    }
+                    continue;
+                }
                 if let (Some(task), Some(metadata)) = (terminal_task, terminal_metadata.as_ref())
                     && clear_inbound_peer_if_current(
                         &mut inbound_abort_handles,
@@ -20039,6 +20237,13 @@ async fn run_node_actor_inner(
                 );
                 let terminal_metadata =
                     terminal_task.and_then(|task| outbound_tasks.remove(&task));
+                if terminal_task.is_some_and(|task| retired_peer_tasks.remove(&task)) {
+                    if let Some(metadata) = terminal_metadata {
+                        outbound_peers.remove(&metadata.carrying_peer);
+                        outbound_abort_handles.remove(&metadata.carrying_peer);
+                    }
+                    continue;
+                }
                 let event_contact_candidates = if automatic_nearby {
                     automatic_candidates.iter().copied().collect::<Vec<_>>()
                 } else {
@@ -20787,7 +20992,7 @@ async fn sync_automatic_iroh_with_forwarding(
     }
 }
 
-async fn sync_coordinated_iroh_maintenance_with_forwarding(
+async fn sync_managed_iroh_with_forwarding(
     endpoint: &IrohNodePort,
     contact: OutboundContact,
     event_sessions: OrderedEventContactHandle,
@@ -20795,18 +21000,16 @@ async fn sync_coordinated_iroh_maintenance_with_forwarding(
     prepare_outbound_iroh_contact(&contact)?;
     let connection = open_outbound_iroh_contact(endpoint, &contact).await?;
     let mut close_on_cancel = IrohConnectionCloseGuard(Some(connection.clone()));
-    let _session_permit = event_sessions.reserve_event_session().await.map_err(|_| {
-        NodeError::Protocol("shared Event contact admission closed during maintenance".into())
-    })?;
-    let result = COORDINATED_IROH_MAINTENANCE
+    let _permit = event_sessions
+        .reserve_event_session()
+        .await
+        .map_err(|_| NodeError::Protocol("shared Event contact admission closed".into()))?;
+    let result = COORDINATED_IROH_EVENT_V9
         .scope(
             (),
-            COORDINATED_IROH_EVENT_V9.scope(
-                (),
-                with_authenticated_contact_progress_deadline(sync_opened_iroh_session(
-                    connection, contact,
-                )),
-            ),
+            with_authenticated_contact_progress_deadline(sync_opened_iroh_session(
+                connection, contact,
+            )),
         )
         .await
         .map_err(|()| {
@@ -20816,6 +21019,19 @@ async fn sync_coordinated_iroh_maintenance_with_forwarding(
         close_on_cancel.disarm();
     }
     result
+}
+
+async fn sync_coordinated_iroh_maintenance_with_forwarding(
+    endpoint: &IrohNodePort,
+    contact: OutboundContact,
+    event_sessions: OrderedEventContactHandle,
+) -> Result<CompletedPeerContact, NodeError> {
+    COORDINATED_IROH_MAINTENANCE
+        .scope(
+            (),
+            sync_managed_iroh_with_forwarding(endpoint, contact, event_sessions),
+        )
+        .await
 }
 
 fn native_iroh_carrier_open_outcome(error: &NodeError) -> ContactOutcome {
@@ -27876,13 +28092,10 @@ async fn sync_authenticated_event_session(
                     )
                     .await?
                 }
-                #[cfg(feature = "nearby-discovery")]
                 None => {
                     initiate_discovered_over_iroh_metered(connection, credentials.fresh_bundle()?)
                         .await?
                 }
-                #[cfg(not(feature = "nearby-discovery"))]
-                None => unreachable!("discovered peers require the nearby-discovery feature"),
             };
             let binding = mission.peer();
             (mission.into_hybrid(), handshake, Some(binding))
@@ -30186,13 +30399,10 @@ async fn serve_selected_event_session(
                 Some(peer) => {
                     respond_over_iroh_metered(connection, credentials.fresh_bundle()?, peer).await?
                 }
-                #[cfg(feature = "nearby-discovery")]
                 None => {
                     respond_discovered_over_iroh_metered(connection, credentials.fresh_bundle()?)
                         .await?
                 }
-                #[cfg(not(feature = "nearby-discovery"))]
-                None => unreachable!("discovered peers require the nearby-discovery feature"),
             };
             let binding = mission.peer();
             (mission.into_hybrid(), handshake, Some(binding))
@@ -33578,6 +33788,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -33834,6 +34045,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -33941,6 +34153,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -37060,6 +37273,65 @@ mod tests {
         assert!(active.is_empty());
     }
 
+    #[tokio::test]
+    async fn removing_peer_retires_completed_contact_before_replacement_completion() {
+        let peer = wake_test_endpoint();
+        let other = wake_test_endpoint();
+        let mut inbound = JoinSet::new();
+        let completed = inbound.spawn(async {});
+        timeout(Duration::from_secs(1), async {
+            while !completed.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let replacement = inbound.spawn(std::future::pending::<()>());
+        let unrelated = inbound.spawn(std::future::pending::<()>());
+        let mut active = BTreeMap::from([
+            (peer, (replacement.id(), replacement.clone())),
+            (other, (unrelated.id(), unrelated.clone())),
+        ]);
+        let metadata = |carrying_peer| ContactTaskMetadata {
+            carrying_peer,
+            outbound_peer: None,
+            launched_forced: false,
+            event_inserted: Arc::new(AtomicBool::new(false)),
+        };
+        let mut tasks = BTreeMap::from([
+            (completed.id(), metadata(peer)),
+            (replacement.id(), metadata(peer)),
+            (unrelated.id(), metadata(other)),
+        ]);
+        let mut retired = BTreeSet::new();
+        retire_inbound_peer(peer, &active, &tasks, &mut retired).unwrap();
+        let (old_id, ()) = inbound.join_next_with_id().await.unwrap().unwrap();
+        assert_eq!(old_id, completed.id());
+        let old_metadata = tasks.remove(&old_id).unwrap();
+        assert!(
+            retired.remove(&old_id),
+            "old completion must skip receipt accounting after removal"
+        );
+        assert!(!clear_inbound_peer_if_current(
+            &mut active,
+            old_metadata.carrying_peer,
+            old_id
+        ));
+        assert!(retired.contains(&replacement.id()));
+        assert!(!retired.contains(&unrelated.id()));
+        assert!(!unrelated.is_finished());
+        let cancellation = inbound.join_next_with_id().await.unwrap().unwrap_err();
+        assert_eq!(cancellation.id(), replacement.id());
+        assert!(retired.remove(&cancellation.id()));
+        assert!(clear_inbound_peer_if_current(
+            &mut active,
+            peer,
+            cancellation.id()
+        ));
+        unrelated.abort();
+        inbound.join_next().await.unwrap().unwrap_err();
+    }
+
     #[test]
     fn event_contact_wake_forced_only_preserves_unlaunched_peers_and_drains_past_cap() {
         // Break caught: one global boolean is cleared after the first scheduler
@@ -37273,7 +37545,7 @@ mod tests {
         wake.restore_for_policy_change(
             ContactPeer::Configured(ConfiguredPeer {
                 carrier: peer,
-                mission: [0x91; 32],
+                mission: Some([0x91; 32]),
                 locator: PeerLocator::Direct(SocketAddr::from(([127, 0, 0, 1], 9))),
             }),
             true,
@@ -37596,6 +37868,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -37850,6 +38123,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -46451,6 +46725,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -46615,6 +46890,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -47232,6 +47508,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -47404,6 +47681,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -47578,6 +47856,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -49067,6 +49346,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver: receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -54010,6 +54290,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission,
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -54477,6 +54758,7 @@ mod tests {
                 automatic_iroh_event_peer: None,
                 automatic_iroh_event_registration: None,
                 application_receiver,
+                peer_changes: None,
                 blob_policy_receiver: mpsc::channel(1).1,
                 application_admission: application_admission.clone(),
                 transport_admission: Arc::new(TransportAdmission::open()),
@@ -65716,9 +65998,9 @@ mod tests {
     fn configured_nearby_peers(
         config: &NodeConfig,
         forwarding: &SelectedForwardingConfig,
-    ) -> Result<(BTreeMap<EndpointId, NodeId>, Vec<ConfiguredPeer>), NodeError> {
-        let direct = validate_node_config(config)?;
-        configured_runtime_peers(config, forwarding, direct)
+    ) -> Result<(ConfiguredPeerMissions, Vec<ConfiguredPeer>), NodeError> {
+        validate_node_config(config)?;
+        configured_runtime_peers(config, forwarding)
     }
 
     #[cfg(feature = "nearby-discovery")]
@@ -66047,7 +66329,10 @@ mod tests {
 
         assert_eq!(forwarding.nearby_discovery_window(), None);
         assert!(forwarding.nearby_discovery_ipv4_interfaces().is_empty());
-        assert_eq!(allowed, BTreeMap::from([(peer.carrier.id, peer.mission)]));
+        assert_eq!(
+            allowed,
+            BTreeMap::from([(peer.carrier.id, Some(peer.mission))])
+        );
         assert_eq!(configured, vec![ConfiguredPeer::from(peer)]);
         assert_eq!(
             configured[0].locator,
@@ -66069,11 +66354,7 @@ mod tests {
         let error =
             configured_nearby_peers(&config, &nearby_forwarding(vec![first, duplicate_carrier]))
                 .expect_err("duplicate nearby carrier must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("endpoint identities must be unique")
-        );
+        assert!(matches!(error, NodeError::Configuration(_)));
 
         let duplicate_mission = MissionNearbyPeer {
             carrier: second.carrier,
@@ -66082,11 +66363,7 @@ mod tests {
         let error =
             configured_nearby_peers(&config, &nearby_forwarding(vec![first, duplicate_mission]))
                 .expect_err("duplicate nearby mission must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("mission identities must be unique")
-        );
+        assert!(matches!(error, NodeError::Configuration(_)));
 
         let self_mission = MissionNearbyPeer {
             carrier: second.carrier,
@@ -66094,7 +66371,7 @@ mod tests {
         };
         let error = configured_nearby_peers(&config, &nearby_forwarding(vec![self_mission]))
             .expect_err("self mission identity must fail");
-        assert!(error.to_string().contains("own mission identity"));
+        assert!(matches!(error, NodeError::Configuration(_)));
     }
 
     #[cfg(feature = "nearby-discovery")]

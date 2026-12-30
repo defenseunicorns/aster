@@ -47,6 +47,7 @@ const PUBLISH_EVENTS_WINDOW: usize = 8;
 #[derive(Clone)]
 pub(crate) struct AsterConnectService {
     events: SelectedEventHandle,
+    peers: Option<crate::peers::PeerManager>,
     blobs: Option<BlobConnectService>,
     configured_emission_policy: EventEmissionPolicy,
     credential_generation: Option<CredentialGeneration>,
@@ -64,6 +65,7 @@ impl AsterConnectService {
         Self {
             events,
             blobs: None,
+            peers: None,
             configured_emission_policy,
             credential_generation,
             shutdown,
@@ -81,12 +83,33 @@ impl AsterConnectService {
         Ok(self)
     }
 
+    pub(crate) fn with_peers(mut self, peers: Option<crate::peers::PeerManager>) -> Self {
+        self.peers = peers;
+        self
+    }
+
+    fn peer_manager(
+        &self,
+        operation: PublicOperation,
+    ) -> Result<&crate::peers::PeerManager, ConnectError> {
+        self.peers.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                operation,
+                false,
+                None,
+            )
+        })
+    }
+
     /// Builds the protocol router without exposing node internals.
     pub(crate) fn router(self) -> connectrpc::Router {
         Arc::new(self).register(connectrpc::Router::new())
     }
 }
 
+#[allow(clippy::too_many_arguments)] // Keep service assembly explicit without a parallel config type.
 pub(crate) fn application_service_with_blobs_and_progress(
     events: SelectedEventHandle,
     blobs: SelectedBlobHandle,
@@ -95,6 +118,7 @@ pub(crate) fn application_service_with_blobs_and_progress(
     credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     progress: Option<BlobProgressHandle>,
+    peers: Option<crate::peers::PeerManager>,
 ) -> std::io::Result<connectrpc::ConnectRpcService<connectrpc::Router>> {
     Ok(configured_service(
         AsterConnectService::new(
@@ -104,6 +128,7 @@ pub(crate) fn application_service_with_blobs_and_progress(
             shutdown,
         )
         .with_blobs(blobs, &state_root, progress)?
+        .with_peers(peers)
         .router(),
     ))
 }
@@ -163,6 +188,11 @@ where
 /// rejects before this fallback handler can run.
 pub(crate) fn rejection_router() -> connectrpc::Router {
     connectrpc::Router::new()
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "ListPeers", rejection_handler::<api::ListPeersRequest, api::ListPeersResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "AddPeer", rejection_handler::<api::AddPeerRequest, api::AddPeerResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "UpdatePeer", rejection_handler::<api::UpdatePeerRequest, api::UpdatePeerResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "RemovePeer", rejection_handler::<api::RemovePeerRequest, api::RemovePeerResponse>())
+        .route_bidi_stream(APPLICATION_SERVICE_NAME, "ReloadPeers", rejection_handler::<api::ReloadPeersRequest, api::ReloadPeersResponse>())
         .route_bidi_stream(
             APPLICATION_SERVICE_NAME,
             "GetStatus",
@@ -283,6 +313,99 @@ pub(crate) fn rejection_router() -> connectrpc::Router {
 
 #[allow(refining_impl_trait)]
 impl api::AsterApplicationService for AsterConnectService {
+    async fn list_peers(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, api::ListPeersRequest>,
+    ) -> ServiceResult<api::ListPeersResponse> {
+        let peers = self.peer_manager(PublicOperation::ListPeers)?.list().await;
+        Ok(Response::new(api::ListPeersResponse {
+            peers,
+            ..Default::default()
+        }))
+    }
+    async fn add_peer(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::AddPeerRequest>,
+    ) -> ServiceResult<api::AddPeerResponse> {
+        let request = request.to_owned_message();
+        let endpoint = request.endpoint.parse().map_err(|_| {
+            public_error(
+                ErrorCode::InvalidArgument,
+                api::PublicErrorReason::MalformedInput,
+                PublicOperation::AddPeer,
+                false,
+                None,
+            )
+        })?;
+        self.peer_manager(PublicOperation::AddPeer)?
+            .apply(
+                crate::peers::Change::Add(crate::peers::Peer {
+                    name: request.name,
+                    public_key: request.public_key,
+                    endpoint,
+                }),
+                PublicOperation::AddPeer,
+            )
+            .await?;
+        Ok(Response::new(api::AddPeerResponse::default()))
+    }
+    async fn update_peer(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::UpdatePeerRequest>,
+    ) -> ServiceResult<api::UpdatePeerResponse> {
+        let request = request.to_owned_message();
+        let endpoint = request
+            .endpoint
+            .map(|value| value.parse())
+            .transpose()
+            .map_err(|_| {
+                public_error(
+                    ErrorCode::InvalidArgument,
+                    api::PublicErrorReason::MalformedInput,
+                    PublicOperation::UpdatePeer,
+                    false,
+                    None,
+                )
+            })?;
+        self.peer_manager(PublicOperation::UpdatePeer)?
+            .apply(
+                crate::peers::Change::Update {
+                    name: request.name,
+                    new_name: request.new_name,
+                    endpoint,
+                },
+                PublicOperation::UpdatePeer,
+            )
+            .await?;
+        Ok(Response::new(api::UpdatePeerResponse::default()))
+    }
+    async fn remove_peer(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, api::RemovePeerRequest>,
+    ) -> ServiceResult<api::RemovePeerResponse> {
+        self.peer_manager(PublicOperation::RemovePeer)?
+            .apply(
+                crate::peers::Change::Remove(request.to_owned_message().name),
+                PublicOperation::RemovePeer,
+            )
+            .await?;
+        Ok(Response::new(api::RemovePeerResponse::default()))
+    }
+    async fn reload_peers(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, api::ReloadPeersRequest>,
+    ) -> ServiceResult<api::ReloadPeersResponse> {
+        self.peer_manager(PublicOperation::ReloadPeers)?
+            .apply(crate::peers::Change::Reload, PublicOperation::ReloadPeers)
+            .await?;
+        Ok(Response::new(api::ReloadPeersResponse::default()))
+    }
+
     async fn get_status(
         &self,
         _ctx: RequestContext,

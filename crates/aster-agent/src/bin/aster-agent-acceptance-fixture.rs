@@ -279,8 +279,6 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
     if application == health {
         return Err(());
     }
-    let carrier = aster_iroh::SecretKey::from_bytes(&[41; 32]).public();
-    let peer = format!("{carrier}@127.0.0.1:9={}", "2a".repeat(32));
     let config = json!({
         "schema_version": 1,
         "state": {
@@ -292,8 +290,7 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
         "mesh": {
             "bind": "127.0.0.1:0",
             "sync_interval_ms": 500,
-            "emission_policy": "normal",
-            "peers": [peer]
+            "emission_policy": "normal"
         },
         "credentials": {
             "client_token_file": path_text(&token)?,

@@ -19,6 +19,8 @@ compatibility matrix format.
 
 ### Added
 
+- Add persistent peer management with `asterctl peer` and agent RPCs, replacing inline `mesh.peers` with `peers.d` files.
+- Add `asteradm node public-key` to show the node's public transport key.
 - Add user-specific default paths and `--system` for configuration, keys, missions, and client data.
 - Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics

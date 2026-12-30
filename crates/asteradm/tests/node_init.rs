@@ -64,6 +64,23 @@ fn assert_compatible_state(state: &Path) {
     aster_agent::ClientToken::load(state.join("api-token")).unwrap();
 }
 
+#[test]
+fn public_key_reads_generated_public_file_without_private_key_access() {
+    let fixture = Fixture::new();
+    let state = fixture.state();
+    success(&init(&state));
+    let public = fs::read(state.join("identity.key.pub")).unwrap();
+    fs::set_permissions(state.join("identity.key"), fs::Permissions::from_mode(0o0)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_asteradm"))
+        .args(["node", "public-key", "--state"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    success(&output);
+    assert_eq!(output.stdout, public);
+    assert_eq!(fs::read(state.join("identity.key.pub")).unwrap(), public);
+}
+
 // Runs init twice. The second run fails and leaves all three files unchanged.
 #[test]
 fn repeat_conflicts_without_changing_files() {

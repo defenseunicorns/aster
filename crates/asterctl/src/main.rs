@@ -8,6 +8,7 @@ mod client;
 mod journal;
 mod operation_key;
 mod output;
+mod peer;
 mod progress;
 mod publish;
 mod query;
@@ -47,6 +48,19 @@ fn run() -> Result<(), (u8, String)> {
             return write_output(
                 "Usage: asterctl [OPTIONS] unsubscribe SUBSCRIPTION_ID [--journal PATH] [--client-id CLIENT_ID]\n\nRemove an Event subscription using its Base64 32-byte ID.\nGlobal options: see asterctl --help.\n",
             );
+        }
+        args::Command::PeerHelp => return write_output(peer::HELP),
+        args::Command::Peer(options, action) => {
+            let rpc = RpcContext::new(options)?;
+            rpc.runtime
+                .block_on(peer::run(
+                    rpc.address,
+                    &rpc.token,
+                    rpc.timeout,
+                    action,
+                    rpc.json,
+                ))
+                .map_err(|e| (1, e))?
         }
         args::Command::Help => return write_output(args::HELP),
         args::Command::PublishHelp => return write_output(publish::HELP),

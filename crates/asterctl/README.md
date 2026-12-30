@@ -563,3 +563,8 @@ Rejections and read failures may include local troubleshooting hints.
 Mutation timeouts still report an unknown outcome: the agent may have committed
 the request. Retry `publish` or `subscribe` only with the same operation key and
 identical parameters and payload; retry `unsubscribe` with the same subscription ID.
+
+## Configured peers
+
+`asterctl peer` manages the agent's saved transport peers and applies changes
+without a restart. See [asterctl-peer(1)](man/asterctl-peer.1) for commands and recovery instructions.

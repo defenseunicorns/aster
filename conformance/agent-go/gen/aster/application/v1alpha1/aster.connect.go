@@ -32,6 +32,21 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// AsterApplicationServiceListPeersProcedure is the fully-qualified name of the
+	// AsterApplicationService's ListPeers RPC.
+	AsterApplicationServiceListPeersProcedure = "/aster.application.v1alpha1.AsterApplicationService/ListPeers"
+	// AsterApplicationServiceAddPeerProcedure is the fully-qualified name of the
+	// AsterApplicationService's AddPeer RPC.
+	AsterApplicationServiceAddPeerProcedure = "/aster.application.v1alpha1.AsterApplicationService/AddPeer"
+	// AsterApplicationServiceUpdatePeerProcedure is the fully-qualified name of the
+	// AsterApplicationService's UpdatePeer RPC.
+	AsterApplicationServiceUpdatePeerProcedure = "/aster.application.v1alpha1.AsterApplicationService/UpdatePeer"
+	// AsterApplicationServiceRemovePeerProcedure is the fully-qualified name of the
+	// AsterApplicationService's RemovePeer RPC.
+	AsterApplicationServiceRemovePeerProcedure = "/aster.application.v1alpha1.AsterApplicationService/RemovePeer"
+	// AsterApplicationServiceReloadPeersProcedure is the fully-qualified name of the
+	// AsterApplicationService's ReloadPeers RPC.
+	AsterApplicationServiceReloadPeersProcedure = "/aster.application.v1alpha1.AsterApplicationService/ReloadPeers"
 	// AsterApplicationServiceGetBlobInterestsProcedure is the fully-qualified name of the
 	// AsterApplicationService's GetBlobInterests RPC.
 	AsterApplicationServiceGetBlobInterestsProcedure = "/aster.application.v1alpha1.AsterApplicationService/GetBlobInterests"
@@ -100,6 +115,11 @@ const (
 // AsterApplicationServiceClient is a client for the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceClient interface {
+	ListPeers(context.Context, *connect.Request[ListPeersRequest]) (*connect.Response[ListPeersResponse], error)
+	AddPeer(context.Context, *connect.Request[AddPeerRequest]) (*connect.Response[AddPeerResponse], error)
+	UpdatePeer(context.Context, *connect.Request[UpdatePeerRequest]) (*connect.Response[UpdatePeerResponse], error)
+	RemovePeer(context.Context, *connect.Request[RemovePeerRequest]) (*connect.Response[RemovePeerResponse], error)
+	ReloadPeers(context.Context, *connect.Request[ReloadPeersRequest]) (*connect.Response[ReloadPeersResponse], error)
 	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
@@ -159,6 +179,36 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 	baseURL = strings.TrimRight(baseURL, "/")
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
 	return &asterApplicationServiceClient{
+		listPeers: connect.NewClient[ListPeersRequest, ListPeersResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceListPeersProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("ListPeers")),
+			connect.WithClientOptions(opts...),
+		),
+		addPeer: connect.NewClient[AddPeerRequest, AddPeerResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceAddPeerProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("AddPeer")),
+			connect.WithClientOptions(opts...),
+		),
+		updatePeer: connect.NewClient[UpdatePeerRequest, UpdatePeerResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceUpdatePeerProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("UpdatePeer")),
+			connect.WithClientOptions(opts...),
+		),
+		removePeer: connect.NewClient[RemovePeerRequest, RemovePeerResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceRemovePeerProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("RemovePeer")),
+			connect.WithClientOptions(opts...),
+		),
+		reloadPeers: connect.NewClient[ReloadPeersRequest, ReloadPeersResponse](
+			httpClient,
+			baseURL+AsterApplicationServiceReloadPeersProcedure,
+			connect.WithSchema(asterApplicationServiceMethods.ByName("ReloadPeers")),
+			connect.WithClientOptions(opts...),
+		),
 		getBlobInterests: connect.NewClient[GetBlobInterestsRequest, GetBlobInterestsResponse](
 			httpClient,
 			baseURL+AsterApplicationServiceGetBlobInterestsProcedure,
@@ -290,6 +340,11 @@ func NewAsterApplicationServiceClient(httpClient connect.HTTPClient, baseURL str
 
 // asterApplicationServiceClient implements AsterApplicationServiceClient.
 type asterApplicationServiceClient struct {
+	listPeers                         *connect.Client[ListPeersRequest, ListPeersResponse]
+	addPeer                           *connect.Client[AddPeerRequest, AddPeerResponse]
+	updatePeer                        *connect.Client[UpdatePeerRequest, UpdatePeerResponse]
+	removePeer                        *connect.Client[RemovePeerRequest, RemovePeerResponse]
+	reloadPeers                       *connect.Client[ReloadPeersRequest, ReloadPeersResponse]
 	getBlobInterests                  *connect.Client[GetBlobInterestsRequest, GetBlobInterestsResponse]
 	setBlobInterests                  *connect.Client[SetBlobInterestsRequest, SetBlobInterestsResponse]
 	getStatus                         *connect.Client[GetStatusRequest, GetStatusResponse]
@@ -311,6 +366,31 @@ type asterApplicationServiceClient struct {
 	queryEventGaps                    *connect.Client[QueryEventGapsRequest, QueryEventGapsResponse]
 	publishBlob                       *connect.Client[PublishBlobRequest, PublishBlobResponse]
 	readBlob                          *connect.Client[ReadBlobRequest, ReadBlobResponse]
+}
+
+// ListPeers calls aster.application.v1alpha1.AsterApplicationService.ListPeers.
+func (c *asterApplicationServiceClient) ListPeers(ctx context.Context, req *connect.Request[ListPeersRequest]) (*connect.Response[ListPeersResponse], error) {
+	return c.listPeers.CallUnary(ctx, req)
+}
+
+// AddPeer calls aster.application.v1alpha1.AsterApplicationService.AddPeer.
+func (c *asterApplicationServiceClient) AddPeer(ctx context.Context, req *connect.Request[AddPeerRequest]) (*connect.Response[AddPeerResponse], error) {
+	return c.addPeer.CallUnary(ctx, req)
+}
+
+// UpdatePeer calls aster.application.v1alpha1.AsterApplicationService.UpdatePeer.
+func (c *asterApplicationServiceClient) UpdatePeer(ctx context.Context, req *connect.Request[UpdatePeerRequest]) (*connect.Response[UpdatePeerResponse], error) {
+	return c.updatePeer.CallUnary(ctx, req)
+}
+
+// RemovePeer calls aster.application.v1alpha1.AsterApplicationService.RemovePeer.
+func (c *asterApplicationServiceClient) RemovePeer(ctx context.Context, req *connect.Request[RemovePeerRequest]) (*connect.Response[RemovePeerResponse], error) {
+	return c.removePeer.CallUnary(ctx, req)
+}
+
+// ReloadPeers calls aster.application.v1alpha1.AsterApplicationService.ReloadPeers.
+func (c *asterApplicationServiceClient) ReloadPeers(ctx context.Context, req *connect.Request[ReloadPeersRequest]) (*connect.Response[ReloadPeersResponse], error) {
+	return c.reloadPeers.CallUnary(ctx, req)
 }
 
 // GetBlobInterests calls aster.application.v1alpha1.AsterApplicationService.GetBlobInterests.
@@ -432,6 +512,11 @@ func (c *asterApplicationServiceClient) ReadBlob(ctx context.Context, req *conne
 // AsterApplicationServiceHandler is an implementation of the
 // aster.application.v1alpha1.AsterApplicationService service.
 type AsterApplicationServiceHandler interface {
+	ListPeers(context.Context, *connect.Request[ListPeersRequest]) (*connect.Response[ListPeersResponse], error)
+	AddPeer(context.Context, *connect.Request[AddPeerRequest]) (*connect.Response[AddPeerResponse], error)
+	UpdatePeer(context.Context, *connect.Request[UpdatePeerRequest]) (*connect.Response[UpdatePeerResponse], error)
+	RemovePeer(context.Context, *connect.Request[RemovePeerRequest]) (*connect.Response[RemovePeerResponse], error)
+	ReloadPeers(context.Context, *connect.Request[ReloadPeersRequest]) (*connect.Response[ReloadPeersResponse], error)
 	// GetBlobInterests reads the complete local receive policy.
 	GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error)
 	// SetBlobInterests replaces the complete policy; empty disables receiving.
@@ -486,6 +571,36 @@ type AsterApplicationServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	asterApplicationServiceMethods := File_aster_application_v1alpha1_aster_proto.Services().ByName("AsterApplicationService").Methods()
+	asterApplicationServiceListPeersHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceListPeersProcedure,
+		svc.ListPeers,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("ListPeers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServiceAddPeerHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceAddPeerProcedure,
+		svc.AddPeer,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("AddPeer")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServiceUpdatePeerHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceUpdatePeerProcedure,
+		svc.UpdatePeer,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("UpdatePeer")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServiceRemovePeerHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceRemovePeerProcedure,
+		svc.RemovePeer,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("RemovePeer")),
+		connect.WithHandlerOptions(opts...),
+	)
+	asterApplicationServiceReloadPeersHandler := connect.NewUnaryHandler(
+		AsterApplicationServiceReloadPeersProcedure,
+		svc.ReloadPeers,
+		connect.WithSchema(asterApplicationServiceMethods.ByName("ReloadPeers")),
+		connect.WithHandlerOptions(opts...),
+	)
 	asterApplicationServiceGetBlobInterestsHandler := connect.NewUnaryHandler(
 		AsterApplicationServiceGetBlobInterestsProcedure,
 		svc.GetBlobInterests,
@@ -614,6 +729,16 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 	)
 	return "/aster.application.v1alpha1.AsterApplicationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case AsterApplicationServiceListPeersProcedure:
+			asterApplicationServiceListPeersHandler.ServeHTTP(w, r)
+		case AsterApplicationServiceAddPeerProcedure:
+			asterApplicationServiceAddPeerHandler.ServeHTTP(w, r)
+		case AsterApplicationServiceUpdatePeerProcedure:
+			asterApplicationServiceUpdatePeerHandler.ServeHTTP(w, r)
+		case AsterApplicationServiceRemovePeerProcedure:
+			asterApplicationServiceRemovePeerHandler.ServeHTTP(w, r)
+		case AsterApplicationServiceReloadPeersProcedure:
+			asterApplicationServiceReloadPeersHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceGetBlobInterestsProcedure:
 			asterApplicationServiceGetBlobInterestsHandler.ServeHTTP(w, r)
 		case AsterApplicationServiceSetBlobInterestsProcedure:
@@ -664,6 +789,26 @@ func NewAsterApplicationServiceHandler(svc AsterApplicationServiceHandler, opts 
 
 // UnimplementedAsterApplicationServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAsterApplicationServiceHandler struct{}
+
+func (UnimplementedAsterApplicationServiceHandler) ListPeers(context.Context, *connect.Request[ListPeersRequest]) (*connect.Response[ListPeersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.ListPeers is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) AddPeer(context.Context, *connect.Request[AddPeerRequest]) (*connect.Response[AddPeerResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.AddPeer is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) UpdatePeer(context.Context, *connect.Request[UpdatePeerRequest]) (*connect.Response[UpdatePeerResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.UpdatePeer is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) RemovePeer(context.Context, *connect.Request[RemovePeerRequest]) (*connect.Response[RemovePeerResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.RemovePeer is not implemented"))
+}
+
+func (UnimplementedAsterApplicationServiceHandler) ReloadPeers(context.Context, *connect.Request[ReloadPeersRequest]) (*connect.Response[ReloadPeersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.ReloadPeers is not implemented"))
+}
 
 func (UnimplementedAsterApplicationServiceHandler) GetBlobInterests(context.Context, *connect.Request[GetBlobInterestsRequest]) (*connect.Response[GetBlobInterestsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("aster.application.v1alpha1.AsterApplicationService.GetBlobInterests is not implemented"))

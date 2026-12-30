@@ -1,0 +1,49 @@
+.\" Copyright 2026 Defense Unicorns, Inc.
+.\" SPDX-License-Identifier: Apache-2.0
+.\" Clean Room — Privileged
+.TH ASTERCTL-PEER 1 "2026-12-29" "Aster" "User Commands"
+.SH NAME
+asterctl-peer \- manage configured transport peers
+.SH SYNOPSIS
+.B asterctl
+.RI [ OPTIONS ]
+.B peer
+.I COMMAND
+.SH COMMANDS
+.TP
+.B list
+List configured names, public keys, and endpoints. With --json, print a JSON array.
+.TP
+.BI "add " "NAME " "--public-key " "KEY " "--endpoint " IP:PORT
+Add a peer. Names and transport public keys must be unique.
+Use brackets around IPv6 addresses.
+.TP
+.BI "update " "NAME " "[--name NEW] [--endpoint IP:PORT]"
+Change the alias, endpoint, or both. The public key is immutable.
+To replace a key, remove the entry and add a new one.
+.TP
+.BI "remove " NAME
+Remove the saved configuration, close peer sessions, and stop configured retries.
+This does not revoke mission membership.
+.TP
+.B reload
+Read and validate the complete peer directory. Invalid input preserves the
+previous active set.
+.SH FILES
+The agent reads one JSON object per *.json file from
+$XDG_CONFIG_HOME/aster/peers.d, or $HOME/.config/aster/peers.d.
+An agent started with --system uses /etc/aster/peers.d.
+Each object contains only name, public_key, and endpoint.
+The alias is independent of the filename; updates retain the loaded path.
+Manual edits require reload. A missing directory is empty and is created on add.
+.SH ERRORS
+Read-only directories reject writes. A saved-but-not-applied error means the
+file changed but live application failed; reload or restart the agent.
+After an RPC timeout, inspect peer list before retrying a mutation.
+.SH AUTHENTICATION
+Obtain the transport public key with asteradm node public-key.
+The mission handshake authenticates membership separately on each contact.
+These commands do not replace mission credentials or pin a mission identity.
+.SH SEE ALSO
+.BR asterctl (1),
+.BR asteradm-node (1)

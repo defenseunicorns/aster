@@ -40,15 +40,29 @@ fn customer_binary_fails_closed_without_systemd_credentials_directory() {
 
 #[test]
 fn customer_binary_accepts_shared_iroh_btle_peer_configuration() {
-    // Break caught: treating one mission peer on two transports as two peers
-    // would reject an otherwise valid packaged configuration.
+    // Keep an Iroh peer configured alongside BTLE. Iroh mission membership is
+    // authenticated at connection time, not stored in peers.d.
     let fixture = BinaryFixture::new();
     let carrier = aster_iroh::SecretKey::from_bytes(&[11; 32]).public();
-    let iroh_peer = format!("{carrier}@127.0.0.1:9001={}", "aa".repeat(32));
+    let peers_path = fixture.root.join("aster/peers.d");
+    fs::create_dir_all(&peers_path).expect("create peer directory");
+    let iroh_peer = aster_agent::peers::Peer {
+        name: "shared-peer".to_owned(),
+        public_key: carrier.to_string(),
+        endpoint: "127.0.0.1:9001".parse().expect("peer endpoint"),
+    };
+    fs::write(
+        peers_path.join("shared-peer.json"),
+        serde_json::to_vec(&iroh_peer).expect("encode peer"),
+    )
+    .expect("write Iroh peer");
+    let directory = aster_agent::peers::PeerDirectory::load(peers_path)
+        .expect("load Iroh peer alongside BTLE configuration");
+    assert_eq!(directory.list(), vec![iroh_peer]);
+    assert_eq!(directory.transport_peers()[0].id, carrier);
     let mut config: serde_json::Value =
         serde_json::from_slice(&fs::read(&fixture.config).expect("read systemd config"))
             .expect("parse systemd config");
-    config["mesh"]["peers"] = serde_json::json!([iroh_peer]);
     config["btle"] = serde_json::json!({
         "enabled": true,
         "peer": "aa".repeat(32),
@@ -59,8 +73,14 @@ fn customer_binary_accepts_shared_iroh_btle_peer_configuration() {
         "credential": "aster-btle-roster"
     });
     fs::write(&fixture.config, config.to_string()).expect("write overlapping roster");
+    let validated = load_and_validate_config(&fixture.config).expect("validate both transports");
+    assert_eq!(
+        validated.btle_policy().expect("BTLE peer").peer(),
+        [0xaa; 32]
+    );
 
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
+        .env("XDG_CONFIG_HOME", &fixture.root)
         .arg("--check-config")
         .arg(&fixture.config)
         .output()
@@ -168,7 +188,7 @@ impl BinaryFixture {
         fs::write(
             &config,
             format!(
-                r#"{{"schema_version":1,"state":{{"directory":"{}"}},"application":{{"listen":"127.0.0.1:41831"}},"health":{{"listen":"127.0.0.1:41832"}},"mesh":{{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]}},"credentials":{{"client_token_file":"{}","mission_secret_ref_file":"{}","mission_load_id":"{}"}},"storage":{{"max_items":10000,"max_payload_bytes":67108864,"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#,
+                r#"{{"schema_version":1,"state":{{"directory":"{}"}},"application":{{"listen":"127.0.0.1:41831"}},"health":{{"listen":"127.0.0.1:41832"}},"mesh":{{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal"}},"credentials":{{"client_token_file":"{}","mission_secret_ref_file":"{}","mission_load_id":"{}"}},"storage":{{"max_items":10000,"max_payload_bytes":67108864,"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#,
                 state.display(),
                 token.display(),
                 reference.display(),
@@ -185,7 +205,7 @@ impl BinaryFixture {
 
     fn compose_config(&self) -> String {
         format!(
-            r#"{{"schema_version":2,"state":{{"directory":"{}"}},"application":{{"listen":"127.0.0.1:41831"}},"health":{{"listen":"127.0.0.1:41832"}},"mesh":{{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]}},"credentials":{{"client_token_file":"/run/secrets/aster-client-token","mission_activation_file":"/run/secrets/aster-mission-activation"}},"storage":{{"max_items":10000,"max_payload_bytes":67108864,"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#,
+            r#"{{"schema_version":2,"state":{{"directory":"{}"}},"application":{{"listen":"127.0.0.1:41831"}},"health":{{"listen":"127.0.0.1:41832"}},"mesh":{{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal"}},"credentials":{{"client_token_file":"/run/secrets/aster-client-token","mission_activation_file":"/run/secrets/aster-mission-activation"}},"storage":{{"max_items":10000,"max_payload_bytes":67108864,"operations":{{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}}}}"#,
             self.state.display(),
         )
     }

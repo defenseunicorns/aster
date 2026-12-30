@@ -22,6 +22,7 @@ pub mod error;
 mod event_service;
 pub mod health;
 pub mod lifecycle;
+pub mod peers;
 #[cfg(feature = "server")]
 pub mod runtime;
 #[cfg(feature = "client")]
@@ -129,6 +130,7 @@ impl BoundAgent {
                 None,
                 shutdown.clone(),
                 Some(progress.handle()),
+                None,
             )?;
             let result = self.serve_service(service, token, shutdown).await;
             progress.shutdown().await;
