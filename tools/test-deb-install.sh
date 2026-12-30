@@ -416,11 +416,9 @@ config = json.loads(path.read_text())
 config["credentials"]["mission_load_id"] = sys.argv[2]
 path.write_text(json.dumps(config, indent=2) + "\n")
 PYTEST
-runuser -u aster -- /usr/bin/aster-agent --check-config "$config_stage"
 sync -f "$config_stage"
 mv -T "$config_stage" /etc/aster/agent.json
 sync -f /etc/aster
-runuser -u aster -- /usr/bin/aster-agent --check-config /etc/aster/agent.json
 systemctl start aster-agent.service
 wait_ready() {
     python3 - <<'PY'

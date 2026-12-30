@@ -73,9 +73,9 @@ contain generation files or secret fixtures.
 ## Render and operate
 
 Copy `agent.example.json` to a deployment-owned absolute path and set
-`ASTER_AGENT_CONFIG_FILE` to it. Record its SHA-256 and set the exact reviewed
-value as `ASTER_AGENT_CONFIG_SHA256`; preflight and the agent both fail closed
-if the mounted bytes differ. Also set `ASTER_UID`, `ASTER_GID`, `ASTER_STATE_DIR`,
+`ASTER_AGENT_CONFIG_FILE` to it. Set `ASTER_AGENT_CONFIG_SHA256` to the SHA-256
+of the reviewed configuration. If the mounted bytes differ, the agent stops at startup.
+Also set `ASTER_UID`, `ASTER_GID`, `ASTER_STATE_DIR`,
 `ASTER_TRANSFER_DIR`, `ASTER_AGENT_IMAGE_DIGEST`, `ASTER_ADMIN_IMAGE_DIGEST`,
 `ASTER_CREDENTIAL_GENERATION_DIR`, `ASTER_CREDENTIAL_GENERATION`,
 `ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, `ASTER_TOKEN_INPUT`, and a
@@ -110,7 +110,7 @@ commands, use the [operator runbook](../../docs/operator-guide.md#3-docker-compo
 
 Credential rotation always uses `up -d --force-recreate`. `docker compose
 restart` is not a supported rotation operation because it does not apply a new
-Compose configuration. Preflight has no network and no state mount. Verification
+Compose configuration. Verification
 shares only the agent network namespace, receives the generation-bound client
 token and selected non-secret manifest, and has no state-directory access.
 

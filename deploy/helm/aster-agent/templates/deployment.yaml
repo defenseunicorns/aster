@@ -32,12 +32,6 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      initContainers:
-        - name: preflight
-          {{- include "aster-agent.container" . | nindent 10 }}
-          args: ["--check-config", "/etc/aster/agent.json"]
-          volumeMounts:
-            {{- include "aster-agent.inputMounts" . | nindent 12 }}
       containers:
         - name: agent
           {{- include "aster-agent.container" . | nindent 10 }}

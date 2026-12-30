@@ -33,17 +33,10 @@ use aster_compose_credentials::{
     ComposeActivation, ComposeClientToken, ComposeCredentialError, ComposeProvisioningLoader,
     read_client_token_file, validate_policy_for_activation,
 };
-#[cfg(feature = "compose-btle")]
-use aster_host::DiscoveryCredentialArtifactProvider as _;
 use sha2::{Digest as _, Sha256};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 const MAX_CONFIG_BYTES: usize = 256 * 1024;
-
-enum Invocation {
-    CheckConfig(PathBuf),
-    Run(PathBuf),
-}
 
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -59,8 +52,7 @@ fn main() -> ExitCode {
     let result = runtime.block_on(run());
     wait_for_retained_runtime_cleanup();
     match result {
-        Ok(Some(exit)) => ExitCode::from(exit_code(exit)),
-        Ok(None) => ExitCode::SUCCESS,
+        Ok(exit) => ExitCode::from(exit_code(exit)),
         Err(error) => {
             eprintln!("ERROR {error}");
             ExitCode::FAILURE
@@ -68,49 +60,41 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<Option<AgentExit>, BoxError> {
+async fn run() -> Result<AgentExit, BoxError> {
     std::hint::black_box(aster_compose_credentials::PROVIDER_CONTRACT);
-    match parse_invocation(env::args().skip(1))? {
-        Invocation::CheckConfig(path) => {
-            let config = load_digest_bound_config(&path)?;
-            let (credentials, mut loader) = load_compose_credentials()?;
-            loader.load_with_reason(credentials.mission_load(), credentials.mission_reference())?;
-            check_btle_roster_source(&config)?;
-            Ok(None)
-        }
-        #[cfg(all(feature = "compose-btle", not(target_os = "linux")))]
-        Invocation::Run(path) => {
-            load_digest_bound_config(&path)?;
-            Err("BTLE Compose requires Linux".into())
-        }
-        #[cfg(any(not(feature = "compose-btle"), target_os = "linux"))]
-        Invocation::Run(path) => {
-            let config = load_digest_bound_config(&path)?;
-            let signals = translated_signals()?;
-            #[cfg(not(feature = "compose-btle"))]
-            let exit = run_customer_agent_with_credentials(
-                config.into_runtime(),
-                || {
-                    load_compose_credentials()
-                        .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))
-                },
-                signals,
-                TokenReloadPolicy::Disabled,
-            )
-            .await?;
-            #[cfg(all(feature = "compose-btle", target_os = "linux"))]
-            let exit = run_customer_agent_with_credentials_and_btle_provider_factory(
-                config.into_runtime(),
-                || {
-                    load_compose_credentials()
-                        .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))
-                },
-                signals,
-                || Ok(ComposeBtleRosterCredentialLoader::new()),
-            )
-            .await?;
-            Ok(Some(exit))
-        }
+    let path = parse_invocation(env::args().skip(1))?;
+    #[cfg(all(feature = "compose-btle", not(target_os = "linux")))]
+    {
+        load_digest_bound_config(&path)?;
+        Err("BTLE Compose requires Linux".into())
+    }
+    #[cfg(any(not(feature = "compose-btle"), target_os = "linux"))]
+    {
+        let config = load_digest_bound_config(&path)?;
+        let signals = translated_signals()?;
+        #[cfg(not(feature = "compose-btle"))]
+        let exit = run_customer_agent_with_credentials(
+            config.into_runtime(),
+            || {
+                load_compose_credentials()
+                    .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))
+            },
+            signals,
+            TokenReloadPolicy::Disabled,
+        )
+        .await?;
+        #[cfg(all(feature = "compose-btle", target_os = "linux"))]
+        let exit = run_customer_agent_with_credentials_and_btle_provider_factory(
+            config.into_runtime(),
+            || {
+                load_compose_credentials()
+                    .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))
+            },
+            signals,
+            || Ok(ComposeBtleRosterCredentialLoader::new()),
+        )
+        .await?;
+        Ok(exit)
     }
 }
 
@@ -128,19 +112,6 @@ fn load_digest_bound_config(path: &Path) -> Result<ValidatedComposeAgentConfig, 
     #[cfg(feature = "compose-btle")]
     let config = validate_compose_btle_config_bytes(&bytes)?;
     Ok(config)
-}
-
-#[cfg(not(feature = "compose-btle"))]
-fn check_btle_roster_source(_config: &ValidatedComposeAgentConfig) -> Result<(), BoxError> {
-    Ok(())
-}
-
-#[cfg(feature = "compose-btle")]
-fn check_btle_roster_source(_config: &ValidatedComposeAgentConfig) -> Result<(), BoxError> {
-    ComposeBtleRosterCredentialLoader::new()
-        .load_bounded_artifact()
-        .map(|_| ())
-        .map_err(|_| "BTLE roster is unavailable".into())
 }
 
 fn read_bounded_config(path: &Path) -> Result<Vec<u8>, BoxError> {
@@ -204,14 +175,11 @@ fn digest_nibble(byte: u8) -> Result<u8, BoxError> {
     }
 }
 
-fn parse_invocation(arguments: impl Iterator<Item = String>) -> Result<Invocation, BoxError> {
+fn parse_invocation(arguments: impl Iterator<Item = String>) -> Result<PathBuf, BoxError> {
     let arguments = arguments.collect::<Vec<_>>();
     match arguments.as_slice() {
-        [flag, path] if flag == "--check-config" => {
-            Ok(Invocation::CheckConfig(PathBuf::from(path)))
-        }
-        [flag, path] if flag == "--config" => Ok(Invocation::Run(PathBuf::from(path))),
-        _ => Err("expected exactly --config PATH or --check-config PATH".into()),
+        [flag, path] if flag == "--config" => Ok(PathBuf::from(path)),
+        _ => Err("expected exactly --config PATH".into()),
     }
 }
 
