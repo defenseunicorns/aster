@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use aster_ble_linux::{FixedRole, LinuxBtleCarrierContact as _, LinuxBtleCarrierContactOperation};
 use aster_contact::{
     CarrierPeerEvidence, ChannelBindingCapability, ContactError, ContactErrorKind, ContactFuture,
     ContactPreflight, ContactRequestHandler, OrderedContact, StableCarrierId, TransientLocator,
@@ -25,7 +26,6 @@ use crate::btle::{
     LinuxBtleCoordinator, LinuxBtleNodeContact, LinuxBtleStartupError,
     attach_linux_btle_event_route, commit_linux_btle_transport_admission,
 };
-use aster_ble_linux::{FixedRole, LinuxBtleCarrierContact as _, LinuxBtleCarrierContactOperation};
 
 fn test_state(label: &str) -> PathBuf {
     static NEXT_STATE: AtomicU64 = AtomicU64::new(1);

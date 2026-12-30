@@ -20,8 +20,10 @@ use aster_agent::{
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
 #[cfg(target_os = "linux")]
 use aster_node::application::MAX_SELECTED_BLOB_STREAM_BYTES;
-use aster_node::mission::UnprotectedReferenceMission;
-use aster_node::{MutableSourceInterests, NodeApplication, NodeConfig, start_node};
+use aster_node::{
+    MutableSourceInterests, NodeApplication, NodeConfig, mission::UnprotectedReferenceMission,
+    start_node,
+};
 use buffa::{Message as _, MessageName as _};
 use connectrpc::{
     ConnectError, ErrorCode, Protocol,

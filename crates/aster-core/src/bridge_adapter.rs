@@ -6,21 +6,26 @@
 //! wrapper, and source bytes remain opaque; callers may persist those bytes and
 //! must ask this adapter to authenticate them again before promotion.
 
-use crate::bridge::{
-    self, AuthorizationEnvelope, BridgeAuthorization, BridgeHop, BridgeNarrowing, BridgeRoute,
-    EnabledAuthorization,
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
 };
-use crate::crypto::{
-    BridgeCryptoProvider, BridgeEdgeEnrollment, BridgeEdgeEnrollmentClaims,
-    ReferenceEnvelopeSealer, VerifiedBridgeAuthorization as ProviderVerifiedAuthorization,
-    VerifiedBridgeSourceRoute as ProviderVerifiedSource,
-    VerifiedBridgeWrapper as ProviderVerifiedWrapper,
+
+use crate::{
+    bridge::{
+        self, AuthorizationEnvelope, BridgeAuthorization, BridgeHop, BridgeNarrowing, BridgeRoute,
+        EnabledAuthorization,
+    },
+    crypto::{
+        BridgeCryptoProvider, BridgeEdgeEnrollment, BridgeEdgeEnrollmentClaims,
+        ReferenceEnvelopeSealer, VerifiedBridgeAuthorization as ProviderVerifiedAuthorization,
+        VerifiedBridgeSourceRoute as ProviderVerifiedSource,
+        VerifiedBridgeWrapper as ProviderVerifiedWrapper,
+    },
+    envelope::EnvelopeSealer,
+    model::{DataClass, ItemId, NodeId, Priority, Scope, Topic},
 };
-use crate::envelope::EnvelopeSealer;
-use crate::model::{DataClass, ItemId, NodeId, Priority, Scope, Topic};
-use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt;
 
 type ProviderVerifiedEnrollment =
     <ReferenceEnvelopeSealer as BridgeCryptoProvider>::VerifiedEdgeEnrollment;
@@ -1026,9 +1031,11 @@ fn verify_event_route_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{ProvisioningAccess, ReferenceProvisioner};
-    use crate::envelope::EnvelopeHeader;
-    use crate::model::{CausalStamp, Dot, VersionVector};
+    use crate::{
+        crypto::{ProvisioningAccess, ReferenceProvisioner},
+        envelope::EnvelopeHeader,
+        model::{CausalStamp, Dot, VersionVector},
+    };
 
     fn scope(value: &str) -> Scope {
         Scope::new(value).unwrap_or_else(|error| panic!("scope failed: {error}"))

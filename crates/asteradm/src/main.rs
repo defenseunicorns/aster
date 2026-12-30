@@ -1,5 +1,6 @@
-use clap::Parser;
 use std::process::ExitCode;
+
+use clap::Parser;
 
 mod cli;
 mod mission;

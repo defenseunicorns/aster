@@ -1,6 +1,3 @@
-use crate::Error;
-use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
-use rustix::fs::{Mode, OFlags, open, openat};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -8,7 +5,12 @@ use std::{
     path::Path,
     process::Stdio,
 };
+
+use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
+use rustix::fs::{Mode, OFlags, open, openat};
 use zeroize::Zeroizing;
+
+use crate::Error;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Grant {

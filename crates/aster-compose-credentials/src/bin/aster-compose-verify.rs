@@ -9,8 +9,10 @@ use std::{
     time::Duration,
 };
 
-use aster_agent::config::{validate_compose_btle_config_bytes, validate_compose_config_bytes};
-use aster_agent::proto::aster::application::v1alpha1 as api;
+use aster_agent::{
+    config::{validate_compose_btle_config_bytes, validate_compose_config_bytes},
+    proto::aster::application::v1alpha1 as api,
+};
 use aster_compose_credentials::{ComposeClientToken, ComposeCredentialGeneration};
 use connectrpc::client::{ClientConfig, HttpClient};
 use serde::Deserialize;

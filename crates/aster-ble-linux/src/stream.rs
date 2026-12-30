@@ -1,5 +1,3 @@
-use crate::{BoxedStream, DriverError, configuration};
-use bluer::l2cap::Stream;
 use std::{
     io,
     pin::Pin,
@@ -9,7 +7,11 @@ use std::{
     },
     task::{Context, Poll},
 };
+
+use bluer::l2cap::Stream;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::{BoxedStream, DriverError, configuration};
 
 /// Sanitized negotiated LE L2CAP MTUs observed on one connected socket.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -219,8 +221,9 @@ impl AsyncWrite for MtuTrackingStream {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::sync::Mutex;
+
+    use super::*;
 
     struct RecordingWriteStream {
         writes: Arc<Mutex<Vec<usize>>>,

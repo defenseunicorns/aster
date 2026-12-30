@@ -1,5 +1,7 @@
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use aster_mesh::{BlobId, Priority, Scope, Topic};
 use redb::{
@@ -6696,8 +6698,10 @@ pub(crate) fn remove_drained_variant_write(
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::{
+        cmp::Ordering,
+        sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
+    };
 
     use aster_mesh::{BlobId, Priority, Scope, Topic};
     use redb::{ReadableDatabase, ReadableTable};
@@ -6719,8 +6723,10 @@ mod tests {
         finish_reanchor_turn_write, plan_reanchor_turn_write, pressure_ready_write,
         synchronize_reanchor_state_write,
     };
-    use crate::StoreError;
-    use crate::blob::{BlobSemanticId, BlobTransferId, BlobVariantId};
+    use crate::{
+        StoreError,
+        blob::{BlobSemanticId, BlobTransferId, BlobVariantId},
+    };
 
     static NEXT_PRESSURE_DATABASE: AtomicU64 = AtomicU64::new(1);
 

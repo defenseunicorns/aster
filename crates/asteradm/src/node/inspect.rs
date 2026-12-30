@@ -1,7 +1,9 @@
-use crate::Error;
+use std::path::Path;
+
 use aster_redb_store::{Store, StoreZeroizationState};
 use serde_json::json;
-use std::path::Path;
+
+use crate::Error;
 
 pub(super) fn run(state: &Path, json_output: bool) -> Result<String, Error> {
     let path = state.join("mesh.redb");

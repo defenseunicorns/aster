@@ -17,11 +17,10 @@ use aster_mesh::{
     ProvisioningSecretRef, ProvisioningSecretStoreError, ProvisioningUnprotector,
     ReferenceProvisioner, Scope, Topic, UnprotectedProvisioning,
 };
-use aster_node::mission::UnprotectedReferenceMission;
 use aster_node::{
     MissionExpectedPeer, MissionProvisioningOrigin, MutableSourceInterests, NodeApplication,
     NodeBootstrapError, NodeBootstrapErrorKind, NodeConfig, NodeConfigOptions, NodeError,
-    SourceInterestSelector, start_node,
+    SourceInterestSelector, mission::UnprotectedReferenceMission, start_node,
 };
 use aster_profile::ItemId;
 use aster_redb_store::{Store, ZeroizationIntent};

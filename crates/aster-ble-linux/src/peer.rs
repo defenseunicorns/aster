@@ -1,7 +1,9 @@
-use crate::{ValidatedLinkConfig, policy::LifecycleCancellation};
-use bluer::ErrorKind;
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
+
+use bluer::ErrorKind;
 use tokio::time::timeout;
+
+use crate::{ValidatedLinkConfig, policy::LifecycleCancellation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PeerAclState {
@@ -136,15 +138,17 @@ fn classify_bluer_error(error: bluer::Error) -> PeerAclProbeError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{LinkConfig, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES};
-    use bluer::{Address, AddressType, ErrorKind, InternalErrorKind};
     use std::{
         future::pending,
         str::FromStr,
         sync::{Arc, Mutex},
         time::Duration,
     };
+
+    use bluer::{Address, AddressType, ErrorKind, InternalErrorKind};
+
+    use super::*;
+    use crate::{LinkConfig, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES};
 
     fn address(value: &str) -> Address {
         Address::from_str(value).expect("test Bluetooth address")

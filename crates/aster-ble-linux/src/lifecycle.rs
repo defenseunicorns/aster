@@ -1,3 +1,8 @@
+use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+
+use aster_contact::OrderedContact;
+use tokio::{sync::watch, task::JoinHandle, time::sleep};
+
 use crate::{
     BluezSocketFactory, BtleAvailability, DriverError, DriverErrorKind, FixedRole,
     OpenCancellation, ValidatedConfig, ValidatedSupervisorConfig,
@@ -10,9 +15,6 @@ use crate::{
     peer::{BluezPeerAclObserver, PeerAclObserver},
     policy::{CappedBackoff, LifecycleCancellation},
 };
-use aster_contact::OrderedContact;
-use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::{sync::watch, task::JoinHandle, time::sleep};
 
 const INITIAL_PEER_RETRY: Duration = Duration::from_millis(250);
 const MAXIMUM_PEER_RETRY: Duration = Duration::from_secs(30);
@@ -441,20 +443,6 @@ async fn wait_for_delay(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        AvailabilityReason, BtleAvailability, DriverError, DriverErrorKind, FixedRole, LinkConfig,
-        OpenCancellation, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, ValidatedConfig,
-        ValidatedLinkConfig, ValidatedSupervisorConfig,
-        controller::{AvailabilityMonitor, MonitorFuture},
-        peer::{PeerAclFuture, PeerAclObservation, PeerAclObserver, PeerAclState},
-        policy::LifecycleCancellation,
-    };
-    use aster_contact::{
-        CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler,
-        OrderedContact, TransientLocator,
-    };
-    use bluer::{Address, AddressType};
     use std::{
         collections::VecDeque,
         future::pending,
@@ -465,7 +453,23 @@ mod tests {
         },
         time::Duration,
     };
+
+    use aster_contact::{
+        CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler,
+        OrderedContact, TransientLocator,
+    };
+    use bluer::{Address, AddressType};
     use tokio::sync::{Notify, mpsc, watch};
+
+    use super::*;
+    use crate::{
+        AvailabilityReason, BtleAvailability, DriverError, DriverErrorKind, FixedRole, LinkConfig,
+        OpenCancellation, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES, ValidatedConfig,
+        ValidatedLinkConfig, ValidatedSupervisorConfig,
+        controller::{AvailabilityMonitor, MonitorFuture},
+        peer::{PeerAclFuture, PeerAclObservation, PeerAclObserver, PeerAclState},
+        policy::LifecycleCancellation,
+    };
 
     fn address(value: &str) -> Address {
         Address::from_str(value).expect("test Bluetooth address")

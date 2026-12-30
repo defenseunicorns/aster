@@ -1,10 +1,11 @@
-use aster_redb_store::{EventClientId, EventClientLimits, Store, ZeroizationIntent};
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+use aster_redb_store::{EventClientId, EventClientLimits, Store, ZeroizationIntent};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);

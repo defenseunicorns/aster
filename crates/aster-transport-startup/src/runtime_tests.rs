@@ -9,7 +9,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use tokio::time::timeout;
 
 #[cfg(feature = "nearby-discovery")]
 use aster_node::MissionNearbyPeer;
@@ -25,11 +24,13 @@ use aster_node::{
     begin_supervised_node_with_pending_iroh_event_peer,
     mission::UnprotectedReferenceMission,
 };
+use tokio::time::timeout;
 
-use crate::{AsterRuntimeConfig, IrohStartup, start_aster_runtime};
 use crate::{
+    AsterRuntimeConfig, IrohStartup,
     cleanup::CleanupQuarantine,
     runtime::StartingAsterRuntime,
+    start_aster_runtime,
     test_support::{CleanupGate, ExecutorFaults},
 };
 

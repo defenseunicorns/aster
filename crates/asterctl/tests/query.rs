@@ -1,5 +1,3 @@
-use buffa::Message;
-use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
@@ -7,6 +5,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use buffa::Message;
+use serde_json::{Value, json};
 
 mod proto {
     connectrpc::include_generated!();

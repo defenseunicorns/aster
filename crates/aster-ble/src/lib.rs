@@ -11,8 +11,20 @@
 mod discovery;
 mod discovery_record;
 
-use aster_mesh::link::{Link, LinkCharacteristics, ReceivedFrame};
-use aster_mesh::model::NodeId;
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use aster_mesh::{
+    link::{Link, LinkCharacteristics, ReceivedFrame},
+    model::NodeId,
+};
 pub use discovery::{
     AttemptKind, DiscoveryAdmission, DiscoveryCandidate, InboundAdmission, ObservationOutcome,
     ObservationRejection, ScanSchedule, ScanStartOutcome, ScanState, ScanStopReason,
@@ -23,11 +35,6 @@ pub use discovery_record::{
     DiscoveryCredential, DiscoveryCredentialError, DiscoveryGeneration, DiscoveryRecordError,
     DiscoverySecret, LeasedDiscoveryCredentialSet,
 };
-use std::collections::BTreeMap;
-use std::io;
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 const MAX_NEGOTIATED_PEERS: usize = 256;
 
@@ -232,12 +239,18 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::VecDeque,
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use aster_mesh::{
+        fragment::{Fragment, Reassembler, fragment},
+        link::Link,
+    };
+
     use super::{BleLink, BlePacket, BleRadio};
-    use aster_mesh::fragment::{Fragment, Reassembler, fragment};
-    use aster_mesh::link::Link;
-    use std::collections::VecDeque;
-    use std::io;
-    use std::sync::{Arc, Mutex};
 
     type BusPacket = ([u8; 32], Option<[u8; 32]>, Vec<u8>);
     type TestBus = Arc<Mutex<VecDeque<BusPacket>>>;

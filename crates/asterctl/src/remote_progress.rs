@@ -1,5 +1,6 @@
-use crate::{api, auth::Token, client};
 use std::{future::Future, net::SocketAddr, time::Duration};
+
+use crate::{api, auth::Token, client};
 
 const DEFAULT_INTERVAL_SECONDS: u32 = 1;
 

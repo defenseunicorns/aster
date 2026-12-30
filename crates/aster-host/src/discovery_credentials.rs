@@ -1,4 +1,3 @@
-use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
     fmt,
@@ -8,9 +7,10 @@ use std::{
     path::Path,
     time::Instant,
 };
-use zeroize::Zeroizing;
 
 use aster_crypto::btle_discovery_hmac_sha256;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 const ARTIFACT_MAGIC: &[u8; 8] = b"ASTRBD02";
 const ONE_ENTRY_BYTES: usize = 109;
@@ -1730,7 +1730,6 @@ pub fn fuzz_parse_discovery_credential_artifact(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         cell::Cell,
         fs::{self, OpenOptions},
@@ -1738,6 +1737,8 @@ mod tests {
         rc::Rc,
         time::{Duration, Instant},
     };
+
+    use super::*;
 
     const SCOPE: [u8; 32] = [0x42; 32];
     const OLD_SECRET: [u8; 32] = [0x11; 32];

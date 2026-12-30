@@ -1,5 +1,14 @@
 //! Real selected-stack Blob benchmark; production defaults, synthetic identities.
 
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    net::{SocketAddr, UdpSocket},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
 use aster_iroh::{EndpointId, ExpectedPeer};
 use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
 use aster_node::{
@@ -14,14 +23,6 @@ use aster_node::{
 };
 use aster_redb_store::Store;
 use sha2::{Digest, Sha256};
-use std::{
-    error::Error,
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
-    net::{SocketAddr, UdpSocket},
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
 use tokio::time::{sleep, timeout};
 use zeroize::Zeroizing;
 type E = Box<dyn Error + Send + Sync>;

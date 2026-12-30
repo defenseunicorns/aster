@@ -1,4 +1,5 @@
 use std::{fmt, fs::OpenOptions, io::Read, path::Path};
+
 use zeroize::Zeroizing;
 
 #[derive(PartialEq)]
@@ -64,12 +65,13 @@ impl Token {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         io::Write,
         path::PathBuf,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    use super::*;
 
     const TOKEN: &str = "asterctl-test-token-00000000000000";
 

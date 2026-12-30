@@ -7,11 +7,9 @@ use aster_node::{
         Topic,
     },
     mission::UnprotectedReferenceMission,
-    start_node,
+    publication_journal as numbered, start_node,
 };
 use redb::Database;
-
-use aster_node::publication_journal as numbered;
 
 #[path = "support/event_inbox.rs"]
 mod event_inbox;

@@ -1,5 +1,6 @@
-use aster_agent::sdk::{NumberedEventSdkError, PublicationJournal};
 use std::path::PathBuf;
+
+use aster_agent::sdk::{NumberedEventSdkError, PublicationJournal};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Preparation {
@@ -150,8 +151,7 @@ fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 fn wait_for_lock(file: &std::fs::File, name: &str) -> std::io::Result<()> {
-    use std::fs::TryLockError;
-    use std::io::Write;
+    use std::{fs::TryLockError, io::Write};
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(()),

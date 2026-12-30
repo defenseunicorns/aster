@@ -1,4 +1,3 @@
-use buffa::Message;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
@@ -7,6 +6,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+use buffa::Message;
 
 mod support;
 

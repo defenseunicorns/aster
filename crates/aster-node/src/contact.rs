@@ -1,10 +1,11 @@
 //! Owned selected-contact handle with explicit Iroh-only capabilities.
 
+use std::{fmt, sync::Arc};
+
 use aster_contact::{
     CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
     ContactRequestHandler, OrderedContact,
 };
-use std::{fmt, sync::Arc};
 
 /// One owned adapter-neutral contact selected for a runtime session.
 #[derive(Clone)]
@@ -140,11 +141,13 @@ impl OrderedContact for SelectedContact {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::Duration;
+
     use aster_ble_l2cap::BleL2capContact;
     use aster_contact::{ContactErrorKind, TransientLocator};
-    use std::time::Duration;
     use tokio::io::duplex;
+
+    use super::*;
 
     #[test]
     fn neutral_contact_has_no_implicit_iroh_fallback() {

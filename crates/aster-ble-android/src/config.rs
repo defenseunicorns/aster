@@ -1,10 +1,11 @@
-use aster_mesh::MAX_UNPROTECTED_PROVISIONING_BYTES;
-use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
     fmt, fs,
     path::{Path, PathBuf},
 };
+
+use aster_mesh::MAX_UNPROTECTED_PROVISIONING_BYTES;
+use serde::{Deserialize, Serialize};
 
 const MAX_CONFIG_JSON_BYTES: usize = 16 * 1024;
 const MAX_CONFIG_STRING_BYTES: usize = 4 * 1024;
@@ -280,12 +281,13 @@ fn is_bluetooth_address(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         fs::{self, File},
         path::PathBuf,
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    use super::*;
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
 

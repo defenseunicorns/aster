@@ -1,5 +1,23 @@
 //! Profile-5 Blob network DAG composition.
 
+use std::{future::Future, sync::Arc};
+
+use aster_iroh::Connection;
+use aster_mesh::{
+    AuthenticatedBlobCustodyContactV2, BlobCustodyClaimV2, BlobCustodyTransferId,
+    BlobStreamFinalCommitment, ReferenceEnvelopeSealer, VerifiedBlobCustodyClaimV2,
+    VerifiedBlobStreamOpen, VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource,
+};
+use aster_redb_store::{
+    BlobOperationKey, BlobOperationOwner, BlobSourceProjection, BlobSourceRetention,
+    BlobStoreError, BlobTransferId, BlobUploadCheckpoint, BlobVariantId, ControlPolicySnapshot,
+    Store, StoreError, StoredBlob,
+    pack::{BlobPackReader, BlobPackWriter, PinnedBlobPackRoot},
+};
+use sha2::{Digest, Sha256};
+use tokio::{sync::mpsc, time::Instant};
+use zeroize::Zeroize;
+
 #[cfg(test)]
 use crate::mission::MissionSession;
 use crate::{
@@ -26,23 +44,6 @@ use crate::{
         StreamTransportAdapter, StreamTransportRegistry, TransferRequirements,
     },
 };
-use aster_iroh::Connection;
-use aster_mesh::{
-    AuthenticatedBlobCustodyContactV2, BlobCustodyClaimV2, BlobCustodyTransferId,
-    BlobStreamFinalCommitment, ReferenceEnvelopeSealer, VerifiedBlobCustodyClaimV2,
-    VerifiedBlobStreamOpen, VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource,
-};
-use aster_redb_store::pack::{BlobPackReader, BlobPackWriter, PinnedBlobPackRoot};
-use aster_redb_store::{
-    BlobOperationKey, BlobOperationOwner, BlobSourceProjection, BlobSourceRetention,
-    BlobStoreError, BlobTransferId, BlobUploadCheckpoint, BlobVariantId, ControlPolicySnapshot,
-    Store, StoreError, StoredBlob,
-};
-use sha2::{Digest, Sha256};
-use std::{future::Future, sync::Arc};
-use tokio::sync::mpsc;
-use tokio::time::Instant;
-use zeroize::Zeroize;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -132,14 +133,16 @@ impl Drop for SenderDataCancellation {
 }
 
 #[cfg(any(test, feature = "device-validation"))]
-use crate::stream_transfer::{PROFILE5_ATTEMPT_TIMEOUT, profile5_attempt_bounds};
+use std::path::Path;
+
 #[cfg(any(test, feature = "device-validation"))]
 use aster_mesh::{BlobStreamOpen, BlobStreamSegmentOpener};
 #[cfg(any(test, feature = "device-validation"))]
 use aster_redb_store::BlobStreamResume;
 use aster_redb_store::pack::BlobPackCheckpoint;
+
 #[cfg(any(test, feature = "device-validation"))]
-use std::path::Path;
+use crate::stream_transfer::{PROFILE5_ATTEMPT_TIMEOUT, profile5_attempt_bounds};
 
 /// Capability-bearing native Profile-5 send input. Construction requires the
 /// lifecycle-visible source projection plus the Store's completion-gated pack
@@ -3440,14 +3443,14 @@ async fn receive_completed_pack_inner(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
-    use crate::mission::{MissionPeerBinding, MissionSessionInitiator, MissionSessionResponder};
-    use crate::stream_transport::{
-        AdapterFuture, CandidateHealth, StreamAttempt, StreamReceiveAttempt,
-        StreamTransportAdapter, StreamTransportCapabilities, StreamTransportError,
-        StreamTransportId,
+    use std::{
+        collections::BTreeSet,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
     };
-    use crate::{application::blob_stream::publish_blob_stream, stream_pipeline::PipelineLimits};
+
     use aster_iroh::{CarrierSecurityProfile, Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
     use aster_mesh::{
         BLOB_STREAM_SEGMENT_BYTES, BlobMetadata, BlobPublicationStreamId, BlobStreamOpen,
@@ -3455,11 +3458,16 @@ pub(crate) mod tests {
         ProvisioningBundle, ReferenceEnvelopeSealer, ReferenceProvisioner, Scope, Topic,
         VersionVector,
     };
-    use std::{
-        collections::BTreeSet,
-        sync::{
-            Arc,
-            atomic::{AtomicU64, Ordering},
+
+    use super::*;
+    use crate::{
+        application::blob_stream::publish_blob_stream,
+        mission::{MissionPeerBinding, MissionSessionInitiator, MissionSessionResponder},
+        stream_pipeline::PipelineLimits,
+        stream_transport::{
+            AdapterFuture, CandidateHealth, StreamAttempt, StreamReceiveAttempt,
+            StreamTransportAdapter, StreamTransportCapabilities, StreamTransportError,
+            StreamTransportId,
         },
     };
 

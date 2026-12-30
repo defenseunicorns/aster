@@ -1,17 +1,8 @@
-use crate::ComposeCredentialGeneration;
-use std::{error::Error, fmt, path::Path};
-
-#[cfg(target_os = "linux")]
-use crate::{
-    ComposeCredentialReason, PROVIDER_CONTRACT, encode_activation, encode_client_token,
-    encode_provisioning_envelope, provisioning_secret_ref,
+#[cfg(all(test, target_os = "linux"))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
-#[cfg(target_os = "linux")]
-use aster_mesh::{MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningLoadId, UnprotectedProvisioning};
-#[cfg(target_os = "linux")]
-use serde::Serialize;
-#[cfg(target_os = "linux")]
-use sha2::{Digest as _, Sha256};
 #[cfg(target_os = "linux")]
 use std::{
     collections::BTreeMap,
@@ -20,13 +11,22 @@ use std::{
     path::Component,
     time::{SystemTime, UNIX_EPOCH},
 };
+use std::{error::Error, fmt, path::Path};
+
+#[cfg(target_os = "linux")]
+use aster_mesh::{MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningLoadId, UnprotectedProvisioning};
+#[cfg(target_os = "linux")]
+use serde::Serialize;
+#[cfg(target_os = "linux")]
+use sha2::{Digest as _, Sha256};
 #[cfg(target_os = "linux")]
 use zeroize::{Zeroize as _, Zeroizing};
 
-#[cfg(all(test, target_os = "linux"))]
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use crate::ComposeCredentialGeneration;
+#[cfg(target_os = "linux")]
+use crate::{
+    ComposeCredentialReason, PROVIDER_CONTRACT, encode_activation, encode_client_token,
+    encode_provisioning_envelope, provisioning_secret_ref,
 };
 
 #[cfg(target_os = "linux")]
@@ -791,8 +791,9 @@ const fn error(reason: GenerationCreateReason) -> GenerationCreateError {
 
 #[cfg(all(test, not(target_os = "linux")))]
 mod non_linux_tests {
-    use super::{GenerationCreateReason, create_generation};
     use std::{io::Cursor, path::Path};
+
+    use super::{GenerationCreateReason, create_generation};
 
     #[test]
     fn platform_compat_generation_creation_fails_closed_before_input_access() {
@@ -811,11 +812,6 @@ mod non_linux_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{
-        Boundary, CreationParameters, GenerationCreateReason, SecretDropObserver,
-        create_generation_with, open_directory, read_bundle_with_observer, validate_directory,
-        validate_file,
-    };
     use std::{
         fs,
         io::{self, Cursor, Read},
@@ -825,6 +821,12 @@ mod tests {
             Arc,
             atomic::{AtomicU64, Ordering},
         },
+    };
+
+    use super::{
+        Boundary, CreationParameters, GenerationCreateReason, SecretDropObserver,
+        create_generation_with, open_directory, read_bundle_with_observer, validate_directory,
+        validate_file,
     };
 
     const BUNDLE: &[u8] =

@@ -1,10 +1,3 @@
-use super::map_bluer_error;
-use crate::{
-    ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, CanonicalLocator, DriverError,
-    DriverErrorKind, ValidatedControllerConfig, config::ControllerOperationBinding,
-};
-use bluer::{Address, AddressType, Uuid, adv};
-use futures::{Stream, StreamExt, stream, stream::SelectAll};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt,
@@ -12,7 +5,16 @@ use std::{
     pin::Pin,
     time::Duration,
 };
+
+use bluer::{Address, AddressType, Uuid, adv};
+use futures::{Stream, StreamExt, stream, stream::SelectAll};
 use tokio::sync::{mpsc, oneshot, watch};
+
+use super::map_bluer_error;
+use crate::{
+    ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, CanonicalLocator, DriverError,
+    DriverErrorKind, ValidatedControllerConfig, config::ControllerOperationBinding,
+};
 
 pub(crate) const DISCOVERY_OBSERVATION_QUEUE_CAPACITY: usize = 64;
 const DISCOVERY_DEVICE_WATCHER_CAPACITY: usize = 64;
@@ -1160,14 +1162,6 @@ pub(crate) trait DiscoveryPlatform: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{
-        ContactLimits, ControllerConfig, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
-        LeasedDiscoveryCredentialSet, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES,
-        RosteredAdapterConfig, RosteredDiscoveryConfig, RosteredSupervisorConfig,
-        ValidatedRosteredSupervisorConfig,
-    };
-    use bluer::{Address, AddressType};
     use std::{
         collections::VecDeque,
         future::pending,
@@ -1177,7 +1171,17 @@ mod tests {
         },
         time::{Duration, Instant},
     };
+
+    use bluer::{Address, AddressType};
     use tokio::sync::{Notify, mpsc};
+
+    use super::*;
+    use crate::{
+        ContactLimits, ControllerConfig, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
+        LeasedDiscoveryCredentialSet, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES,
+        RosteredAdapterConfig, RosteredDiscoveryConfig, RosteredSupervisorConfig,
+        ValidatedRosteredSupervisorConfig,
+    };
 
     fn config() -> ValidatedRosteredSupervisorConfig {
         let credentials = LeasedDiscoveryCredentialSet::new(

@@ -20,9 +20,7 @@
 //! SHA-256 here is a collision-resistant inventory commitment, not a content
 //! encryption primitive.  It is supplied by the reviewed `sha2` crate.
 
-use std::array;
-use std::collections::BTreeSet;
-use std::fmt;
+use std::{array, collections::BTreeSet, fmt};
 
 use sha2::{Digest, Sha256};
 

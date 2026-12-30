@@ -33,7 +33,6 @@ use aster_mesh::{
     VerifiedBlobStreamPublication, VerifiedBlobStreamPublicationSource,
     local_blob_publication_stream_id,
 };
-use aster_redb_store::pack::BlobPackWriter;
 #[cfg(test)]
 use aster_redb_store::{BlobCapacityGcTarget, BlobMaintenanceBudget};
 use aster_redb_store::{
@@ -46,7 +45,7 @@ use aster_redb_store::{
     BlobUploadCheckpoint, BlobUploadRequest, BlobUploadReservation, ControlPolicySnapshot,
     ControlTransferId, MAX_BLOB_OPERATION_KEY_BYTES, MAX_BLOB_POLL_DELIVERIES,
     MAX_BLOB_SUBSCRIPTION_SCAN, MAX_NETWORK_BLOB_BYTES, MAX_NETWORK_BLOB_CHUNKS, Store, StoreError,
-    StoreLimits, StoredBlob,
+    StoreLimits, StoredBlob, pack::BlobPackWriter,
 };
 pub use aster_redb_store::{
     BlobDepotLimits, BlobGcFailureCategory, BlobGcRetryState, BlobGcStatus, BlobReceiveInterest,
@@ -56,15 +55,15 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::blob_stream::{
-    BlobPublishProgress, BlobPublishStreamRequest, BlobPublishStreamSession,
-    LocalBlobPublishStream, OpenedBlobPublishStream, SelectedBlobPublishStream,
-    blob_pack_application_error, blob_stream_map_pool, blob_stream_pipeline_error,
-    sink_mapped_stream_partitions, take_zeroizing_bytes,
-};
 use super::{
     ApplicationError, ApplicationErrorKind, SelectedApplicationCommand, actor_unavailable,
     application_error,
+    blob_stream::{
+        BlobPublishProgress, BlobPublishStreamRequest, BlobPublishStreamSession,
+        LocalBlobPublishStream, OpenedBlobPublishStream, SelectedBlobPublishStream,
+        blob_pack_application_error, blob_stream_map_pool, blob_stream_pipeline_error,
+        sink_mapped_stream_partitions, take_zeroizing_bytes,
+    },
 };
 use crate::{
     NodeError,
@@ -5964,15 +5963,14 @@ fn blob_core_error(operation: &'static str, error: BlobError) -> ApplicationErro
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(unix)]
+    use std::time::Duration;
     use std::{
         fs,
         io::{Cursor, SeekFrom},
         path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
     };
-
-    #[cfg(unix)]
-    use std::time::Duration;
 
     use aster_mesh::{
         ProvisioningAccess, ReferenceEnvelopeSealer, ReferenceProvisioner, ScopeRekeyRecipient,

@@ -1,5 +1,6 @@
-use aster_compose_credentials::create_generation;
 use std::{env, path::PathBuf, process::ExitCode};
+
+use aster_compose_credentials::create_generation;
 
 #[derive(Debug)]
 struct CreateCommand {

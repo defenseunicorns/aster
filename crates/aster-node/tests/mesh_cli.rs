@@ -2981,14 +2981,17 @@ fn interrupted_terminal_marker_resumes_without_losing_data_rows() {
 #[cfg(unix)]
 #[test]
 fn public_binary_relay_secrecy_and_consumer_ack_survive_reopen() {
+    use std::net::UdpSocket;
+
     use aster_mesh::EventContentVerification;
-    use aster_node::application::{EventQuery, SelectedEventNode};
-    use aster_node::publication_journal::{Intent, Journal};
+    use aster_node::{
+        application::{EventQuery, SelectedEventNode},
+        publication_journal::{Intent, Journal},
+    };
     use aster_redb_store::{
         EventSubscriptionKey, EventSubscriptionMode, EventSubscriptionSpec, StoredEventTransfer,
     };
     use sha2::{Digest, Sha256};
-    use std::net::UdpSocket;
 
     let _process_test = serialize_process_test();
     let root = fresh_root("compact-relay-secrecy-ack");

@@ -102,7 +102,7 @@ struct CredentialFileMetadata {
 #[cfg(unix)]
 impl CredentialFileMetadata {
     fn from_metadata(metadata: &std::fs::Metadata) -> Self {
-        use std::os::unix::{fs::MetadataExt as _, fs::PermissionsExt as _};
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
         Self {
             regular: metadata.file_type().is_file(),
@@ -376,10 +376,11 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
+    use aster_mesh::{MAX_PROVISIONING_SECRET_REF_BYTES, ProvisioningSecretRef};
+
     use super::{ClientToken, CredentialReason, ReloadableClientToken, load_mission_reference};
     #[cfg(unix)]
     use super::{CredentialFileMetadata, metadata_is_stable, validate_owner_only_metadata};
-    use aster_mesh::{MAX_PROVISIONING_SECRET_REF_BYTES, ProvisioningSecretRef};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

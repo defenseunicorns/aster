@@ -10,8 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use aster_contact::OrderedContact;
-use aster_contact::StableCarrierId;
+use aster_contact::{OrderedContact, StableCarrierId};
 use aster_mesh::NodeId;
 use tokio::sync::{mpsc, watch};
 
@@ -1812,13 +1811,17 @@ fn transition(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::{
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
+        time::{Duration, UNIX_EPOCH},
+    };
+
     use aster_contact::{
         CarrierPeerEvidence, ContactFuture, ContactPreflight, ContactRequestHandler,
         StableCarrierId, TransientLocator,
     };
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
 
     const MISSION: [u8; 32] = [0x11; 32];
     const PEER: [u8; 32] = [0x22; 32];

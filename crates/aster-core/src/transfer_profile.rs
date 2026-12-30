@@ -1,7 +1,9 @@
 //! Canonical transfer-profile offers and their authenticated negotiation result.
 
-use core::error::Error;
-use core::fmt::{self, Display, Formatter};
+use core::{
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};

@@ -1,7 +1,9 @@
-use crate::{api, blob_read};
+use std::io::{self, Write};
+
 use serde::{Serialize, ser::SerializeMap};
 use serde_json::Value;
-use std::io::{self, Write};
+
+use crate::{api, blob_read};
 
 mod text;
 
@@ -662,9 +664,10 @@ fn status_fields(s: &api::GetStatusResponse) -> Fields {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use buffa::Enumeration as _;
     use serde_json::{Value, json};
+
+    use super::*;
 
     fn fixture() -> Value {
         json!({

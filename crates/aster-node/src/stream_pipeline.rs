@@ -11,6 +11,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use zeroize::Zeroize;
 
@@ -1354,7 +1355,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{
         collections::HashSet,
         sync::{
@@ -1362,6 +1362,8 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
+
+    use super::*;
 
     #[derive(Debug)]
     struct TestAdapterError;

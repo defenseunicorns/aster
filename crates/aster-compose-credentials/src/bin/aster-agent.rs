@@ -289,13 +289,15 @@ fn translated_signals() -> Result<tokio::sync::mpsc::Receiver<AgentSignal>, BoxE
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::cell::RefCell;
+
     use aster_compose_credentials::{
         ComposeCredentialError, ComposeCredentialGeneration, ComposeCredentialReason,
         encode_activation, provisioning_secret_ref,
     };
     use aster_mesh::ProvisioningLoadId;
-    use std::cell::RefCell;
+
+    use super::*;
 
     fn activation() -> ComposeActivation {
         let generation = ComposeCredentialGeneration::new([0x41; 32]);

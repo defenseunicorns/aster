@@ -1,4 +1,5 @@
-use crate::{api, operation_key, progress::ProgressMode, remote_progress, validation};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom},
@@ -8,8 +9,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt as _;
+use crate::{api, operation_key, progress::ProgressMode, remote_progress, validation};
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] blob publish
                 --file PATH --topic TOPIC --scope SCOPE
@@ -493,8 +493,9 @@ mod tests {
 
     #[tokio::test]
     async fn blob_publish_streams_offset_bearing_canonical_bounded_chunks() {
-        use connectrpc::client::Stream as _;
         use std::{fs, future::poll_fn};
+
+        use connectrpc::client::Stream as _;
 
         let path =
             std::env::temp_dir().join(format!("asterctl-blob-frames-{}", std::process::id()));
@@ -530,8 +531,9 @@ mod tests {
 
     #[tokio::test]
     async fn publish_retry_uses_agent_resume_offset() {
-        use connectrpc::client::Stream as _;
         use std::{fs, future::poll_fn};
+
+        use connectrpc::client::Stream as _;
 
         let path =
             std::env::temp_dir().join(format!("asterctl-blob-resume-{}", std::process::id()));
@@ -558,8 +560,9 @@ mod tests {
 
     #[tokio::test]
     async fn blob_publish_detects_source_size_changes_after_preflight() {
-        use connectrpc::client::Stream as _;
         use std::{fs, future::poll_fn};
+
+        use connectrpc::client::Stream as _;
 
         let path = std::env::temp_dir().join(format!(
             "asterctl-blob-size-mutation-{}",

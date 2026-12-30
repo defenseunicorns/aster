@@ -6,11 +6,14 @@ use aster_redb_store::{
     BlobTransferId, ControlTransferId, EventTransferId, RecordTransferId, StateTransferId,
 };
 
-use crate::NodeError;
-use crate::event_pages::{
-    ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventTurnPlanV1, TransferProfileOfferV1,
+use crate::{
+    NodeError,
+    event_pages::{
+        ChangePageV7, ChangeTurnFinishedV1, ChangeTurnHeaderV1, EventTurnPlanV1,
+        TransferProfileOfferV1,
+    },
+    stream_transfer::{STREAM_TAGS, StreamFrame},
 };
-use crate::stream_transfer::{STREAM_TAGS, StreamFrame};
 
 const MAGIC: &[u8; 4] = b"ASM\x01";
 pub(crate) const MECHANICS_FRAME_PREFIX_BYTES: usize = MAGIC.len() + 1;

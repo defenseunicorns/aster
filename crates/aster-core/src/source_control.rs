@@ -6,12 +6,13 @@
 //! provider-mutation capability used only after a store commits a contiguous
 //! control-chain prefix.
 
+use sha2::{Digest, Sha256};
+
 use crate::{
     crypto::{ReferenceEnvelopeSealer, ScopeRekeyPlan, ScopeRekeyRecipient},
     envelope::{ControlPrincipal, EnvelopeError, EnvelopeId, EnvelopeSealer, VerifiedControl},
     model::{NodeId, Scope},
 };
-use sha2::{Digest, Sha256};
 
 /// Existing authenticated control-envelope kinds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

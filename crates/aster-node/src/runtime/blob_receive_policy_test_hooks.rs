@@ -1,6 +1,7 @@
 //! Pause a test-owned sender after the receiver has admitted its transfer.
-use super::*;
 use std::sync::OnceLock;
+
+use super::*;
 
 #[derive(Default)]
 pub(super) struct Gate {

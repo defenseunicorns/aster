@@ -1,10 +1,12 @@
-use crate::provider_generation;
+use std::collections::HashSet;
+
 use aster_mesh::{
     ProvisioningDestroyId, ProvisioningInstallId, ProvisioningLoadId, ProvisioningSecretRef,
     ProvisioningSecretStoreError,
 };
-use std::collections::HashSet;
 use zeroize::Zeroizing;
+
+use crate::provider_generation;
 
 const LEDGER_MAGIC: &[u8; 8] = b"ASTRSDL1";
 const LEDGER_VERSION: u16 = 2;
@@ -589,6 +591,11 @@ fn validate_reference_generation(
 
 #[cfg(test)]
 mod tests {
+    use aster_mesh::{
+        ProvisioningDestroyId, ProvisioningInstallId, ProvisioningLoadId,
+        ProvisioningSecretStoreError,
+    };
+
     use super::{
         BackupBinding, DestroyBinding, DestroyBindingOutcome, GENERATION_FIXED_BYTES,
         GenerationRecord, GenerationState, LEDGER_HEADER_BYTES, LifecycleIntent,
@@ -596,10 +603,6 @@ mod tests {
         encode_ledger,
     };
     use crate::{PROVIDER_REFERENCE_ID_BYTES, provisioning_secret_ref};
-    use aster_mesh::{
-        ProvisioningDestroyId, ProvisioningInstallId, ProvisioningLoadId,
-        ProvisioningSecretStoreError,
-    };
 
     const INSTALL: ProvisioningInstallId = ProvisioningInstallId::new([0x11; 32]);
     const LOAD: ProvisioningLoadId = ProvisioningLoadId::new([0x22; 32]);

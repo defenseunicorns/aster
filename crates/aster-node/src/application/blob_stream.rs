@@ -1,17 +1,5 @@
 //! Single-pass local Blob adapters composed over the shared bounded pipeline.
 
-use crate::stream_pipeline::{
-    FixedPartitionMapPool, MappedPartition, PipelineError, PipelineLimits, PipelineReport,
-    StreamJobId, StreamPartition, run_ordered_pipeline,
-};
-use aster_mesh::{
-    BLOB_STREAM_SEGMENT_BYTES, BlobStreamOpen, BlobStreamPlainPartition, BlobStreamSegmentLeaves,
-    BlobStreamSegmentSealer, EncryptedBlobStreamSegment, VerifiedBlobStreamOpen,
-};
-use aster_redb_store::{
-    BlobUploadCheckpoint, BlobUploadReservation,
-    pack::{BlobPackError, BlobPackWriter},
-};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -20,15 +8,28 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+
+use aster_mesh::{
+    BLOB_STREAM_SEGMENT_BYTES, BlobStreamOpen, BlobStreamPlainPartition, BlobStreamSegmentLeaves,
+    BlobStreamSegmentSealer, EncryptedBlobStreamSegment, VerifiedBlobStreamOpen,
+};
+use aster_redb_store::{
+    BlobUploadCheckpoint, BlobUploadReservation,
+    pack::{BlobPackError, BlobPackWriter},
+};
 use tokio::sync::{Notify, mpsc, oneshot};
 use zeroize::Zeroizing;
 
-use super::blob::{
-    BlobPublishFinalization, BlobPublishOptions, BlobPublishRequest, BlobPublishResult,
-    BlobStreamPublicationId, SelectedBlobCommand,
-};
 use super::{
     ApplicationError, ApplicationErrorKind, SelectedApplicationCommand, actor_unavailable,
+    blob::{
+        BlobPublishFinalization, BlobPublishOptions, BlobPublishRequest, BlobPublishResult,
+        BlobStreamPublicationId, SelectedBlobCommand,
+    },
+};
+use crate::stream_pipeline::{
+    FixedPartitionMapPool, MappedPartition, PipelineError, PipelineLimits, PipelineReport,
+    StreamJobId, StreamPartition, run_ordered_pipeline,
 };
 
 const BLOB_STREAM_CHECKPOINT_SEGMENTS: u64 = 64;
@@ -433,11 +434,13 @@ pub async fn publish_blob_stream<R: Read>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use aster_mesh::{
         BlobMetadata, BlobPublicationStreamId, Priority, Scope, Topic, VersionVector,
     };
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
 
     static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 

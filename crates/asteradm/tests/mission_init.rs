@@ -1,8 +1,8 @@
 #![cfg(target_os = "linux")]
 
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+
 use aster_mesh::ReferenceProvisioner;
-use std::os::unix::fs::PermissionsExt;
-use std::{fs, path::PathBuf, process::Command};
 use zeroize::Zeroizing;
 
 struct Temp(PathBuf);

@@ -7,8 +7,12 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
+use aster_ble_linux::SupervisorError;
 use tokio::time::timeout;
 
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
+use crate::{btle::LinuxBtleStartupError, runtime::linux_btle_cleanup_retirement};
 use crate::{
     cleanup::CleanupQuarantine,
     runtime::{
@@ -17,11 +21,6 @@ use crate::{
     },
     test_support::{CleanupGate, CleanupOutcome, ExecutorFaults, ResourceProbe},
 };
-
-#[cfg(all(feature = "linux-btle", target_os = "linux"))]
-use crate::{btle::LinuxBtleStartupError, runtime::linux_btle_cleanup_retirement};
-#[cfg(all(feature = "linux-btle", target_os = "linux"))]
-use aster_ble_linux::SupervisorError;
 
 #[tokio::test]
 async fn resource_retirement_keeps_owner_when_wait_is_cancelled() {

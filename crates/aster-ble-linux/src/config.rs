@@ -1,14 +1,16 @@
-use crate::{
-    ControllerAdmissionPolicy, ControllerProbeLimits, DriverError, LeasedDiscoveryCredentialSet,
-    configuration, policy::LifecycleCancellationObserver,
-};
+use std::{cmp::Ordering, fmt, sync::Arc, time::Duration};
+
 use aster_contact::TransientLocator;
 use aster_mesh::NodeId;
 use bluer::{
     Address, AddressType,
     l2cap::{PSM_LE_DYN_START, PSM_LE_MAX, SocketAddr},
 };
-use std::{cmp::Ordering, fmt, sync::Arc, time::Duration};
+
+use crate::{
+    ControllerAdmissionPolicy, ControllerProbeLimits, DriverError, LeasedDiscoveryCredentialSet,
+    configuration, policy::LifecycleCancellationObserver,
+};
 
 /// Largest protected carrier frame admitted by the Ring-1 evaluation profile.
 pub const RING1_MAXIMUM_FRAME_BYTES: usize = 2 * 1024 * 1024;
@@ -998,15 +1000,17 @@ pub enum OpenRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        str::FromStr,
+        time::{Duration, Instant},
+    };
+
+    use bluer::{Address, AddressType};
+
     use super::*;
     use crate::{
         ControllerAdmissionPolicy, ControllerProbeLimits, DiscoveryCredential, DiscoveryGeneration,
         DiscoverySecret, DriverErrorKind, LeasedDiscoveryCredentialSet,
-    };
-    use bluer::{Address, AddressType};
-    use std::{
-        str::FromStr,
-        time::{Duration, Instant},
     };
 
     fn address(value: &str) -> Address {

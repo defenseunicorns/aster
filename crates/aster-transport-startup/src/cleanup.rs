@@ -12,7 +12,6 @@ use tokio::sync::{
 };
 
 use crate::runtime::{Retirement, RuntimePayload};
-
 #[cfg(test)]
 use crate::test_support::ExecutorFaults;
 

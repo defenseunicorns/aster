@@ -1,5 +1,6 @@
-use aster_agent::sdk::PublicationJournal;
 use std::{fs, path::PathBuf, process::Command};
+
+use aster_agent::sdk::PublicationJournal;
 
 struct Fixture(PathBuf, std::net::TcpListener);
 impl Fixture {
@@ -83,10 +84,13 @@ fn missing_default_token_fails_before_network_io() {
 
 #[test]
 fn default_identity_publishes_and_reconstructs_lost_state() {
+    use std::{
+        io::{Read, Write},
+        time::{Duration, Instant},
+    };
+
     use aster_agent::proto::aster::application::v1alpha1 as api;
     use buffa::Message;
-    use std::io::{Read, Write};
-    use std::time::{Duration, Instant};
     let f = Fixture::new();
     let keys = f.0.join("data/aster/keys");
     fs::create_dir_all(&keys).unwrap();
@@ -538,11 +542,13 @@ fn simultaneous_initialization_uses_one_identity_without_replacing_journal() {
 #[cfg(unix)]
 #[test]
 fn lock_wait_reports_progress_then_continues_or_cancels() {
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::{fs::OpenOptionsExt, process::ExitStatusExt};
-    use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::{fs::OpenOptionsExt, process::ExitStatusExt},
+        process::Stdio,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
     for identity_lock in [false, true] {
         for cancel in [false, true] {

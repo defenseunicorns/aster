@@ -1,9 +1,13 @@
 //! Canonical semantic-v8 Blob custody claims and verified claim capability.
 
-use crate::{BlobId, ContentVerifiedBlobEnvelope, CustodySample, Priority};
-use core::error::Error;
-use core::fmt::{self, Display, Formatter};
+use core::{
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
+
 use sha2::{Digest, Sha256};
+
+use crate::{BlobId, ContentVerifiedBlobEnvelope, CustodySample, Priority};
 
 /// Exact byte length of one canonical semantic-v8 Blob custody claim.
 pub const BLOB_CUSTODY_CLAIM_V1_BYTES: usize = 208;

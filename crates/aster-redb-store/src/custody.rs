@@ -6,8 +6,10 @@
 //! only an authenticated cumulative age plus elapsed ticks from one continuous
 //! local clock domain.  Losing that continuity is sticky for the affected row.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
-use std::fmt;
+use std::{
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
+    fmt,
+};
 
 use aster_mesh::{CustodySample, NodeId, Priority, Scope, Topic, retry_delay_ms};
 use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle};
@@ -10646,8 +10648,9 @@ pub(crate) fn retired_event_receipt_read(
 
 #[cfg(test)]
 mod lower_bound_index_tests {
-    use super::*;
     use redb::Database;
+
+    use super::*;
 
     const CLOCK_A: [u8; 16] = [0xa1; 16];
     const CLOCK_B: [u8; 16] = [0xb2; 16];

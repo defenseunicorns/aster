@@ -1,9 +1,10 @@
+use std::{error::Error, fmt};
+
 use aster_mesh::{
     MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningBundle, ProvisioningLoadId,
     ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
     ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
-use std::{error::Error, fmt};
 use zeroize::Zeroizing;
 
 /// Stable identity of the Docker Compose credential provider contract.

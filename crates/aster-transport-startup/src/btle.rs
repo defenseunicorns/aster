@@ -494,8 +494,9 @@ fn retry_delay(peer: [u8; 32], failures: u32) -> Duration {
 
 #[cfg(test)]
 mod attempt_schedule_tests {
-    use super::*;
     use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
 
     const PEER: [u8; 32] = [0x22; 32];
 
@@ -1162,12 +1163,18 @@ async fn wait_for_cancellation(mut cancellation: watch::Receiver<bool>) {
 
 #[cfg(test)]
 mod shutdown_tests {
-    use super::*;
-    use aster_ble_linux::test_support::controlled_linux_supervisor;
-    use aster_ble_linux::{AvailabilityReason, BtleCurrentStatus, BtleSupport};
     use std::sync::{Arc, Mutex};
-    use tokio::sync::oneshot;
-    use tokio::time::{Duration, timeout};
+
+    use aster_ble_linux::{
+        AvailabilityReason, BtleCurrentStatus, BtleSupport,
+        test_support::controlled_linux_supervisor,
+    };
+    use tokio::{
+        sync::oneshot,
+        time::{Duration, timeout},
+    };
+
+    use super::*;
 
     #[tokio::test]
     async fn aggregate_shutdown_fences_supervisor_before_joining_coordinator() {
@@ -1336,8 +1343,9 @@ mod shutdown_tests {
 
 #[cfg(test)]
 mod operator_status_tests {
-    use super::*;
     use aster_ble_linux::{AvailabilityReason, BtleCurrentStatus, BtleSupport};
+
+    use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn operator_status_is_deduplicated_and_coalesced_with_a_rate_limit() {
@@ -1384,13 +1392,15 @@ mod operator_status_tests {
 
 #[cfg(test)]
 mod custody_tests {
-    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use aster_contact::{
         CarrierPeerEvidence, ContactError, ContactErrorKind, ContactFuture, ContactPreflight,
         ContactRequestHandler, TransientLocator,
     };
-    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::Notify;
+
+    use super::*;
 
     #[test]
     fn unconfirmed_cleanup_is_not_hidden_by_an_earlier_error() {

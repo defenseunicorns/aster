@@ -23,8 +23,9 @@ impl JournalDirectory {
     pub fn open(path: &Path, create_parents: bool) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
             use std::path::Component;
+
+            use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
             if path.file_name().is_none() {
                 return Err(io::Error::other("journal filename missing"));
             }
@@ -75,8 +76,9 @@ impl JournalDirectory {
     pub fn file(&self, path: &Path, create: bool) -> io::Result<File> {
         #[cfg(unix)]
         {
-            use rustix::fs::{Mode, OFlags, openat};
             use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+            use rustix::fs::{Mode, OFlags, openat};
             let name = path
                 .file_name()
                 .ok_or_else(|| io::Error::other("journal filename missing"))?;
@@ -118,8 +120,9 @@ impl JournalDirectory {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::*;
     use std::os::unix::fs::{MetadataExt, symlink};
+
+    use super::*;
 
     #[test]
     fn creation_uses_retained_parent_after_path_replacement() {

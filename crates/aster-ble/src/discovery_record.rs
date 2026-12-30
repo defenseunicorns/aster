@@ -1,8 +1,8 @@
 use std::{fmt, num::NonZeroU32, time::Instant};
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
 
 use aster_crypto::btle_discovery_hmac_sha256;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 /// Canonical private UUID bytes for the rostered LE L2CAP carrier.
 pub const ASTER_ROSTER_SERVICE_UUID: [u8; 16] = [
@@ -338,8 +338,9 @@ fn proof_tag(secret: &DiscoverySecret, header: &[u8]) -> [u8; PROOF_BYTES] {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::{Duration, Instant};
+
+    use super::*;
 
     const SECRET_BYTES: [u8; 32] = [
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,

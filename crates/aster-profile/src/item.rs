@@ -1,7 +1,4 @@
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt;
-use std::time::Duration;
+use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 
 /// Maximum UTF-8 byte length accepted by the initial implementation for a topic.
 ///

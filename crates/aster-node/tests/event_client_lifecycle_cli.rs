@@ -1,5 +1,6 @@
-use aster_redb_store::{EventClientId, EventPublicationSession, Store};
 use std::process::Command;
+
+use aster_redb_store::{EventClientId, EventPublicationSession, Store};
 
 fn random_claim_nonce() -> [u8; 32] {
     let mut nonce = [0; 32];

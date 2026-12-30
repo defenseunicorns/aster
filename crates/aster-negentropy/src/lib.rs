@@ -8,8 +8,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::error::Error;
-use std::fmt;
+use std::{error::Error, fmt};
 
 use aster_profile::{InventorySnapshot, ItemId};
 use negentropy::{Id, Negentropy, NegentropyStorageVector};

@@ -1,8 +1,5 @@
 #![cfg(target_os = "linux")]
 
-use aster_compose_credentials::{ComposeActivation, ComposeClientToken};
-use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +11,10 @@ use std::{
     thread,
     time::Duration,
 };
+
+use aster_compose_credentials::{ComposeActivation, ComposeClientToken};
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 const TOKEN_CANARY: &[u8] = b"compose-admin-token-canary-7f61b8\n";
 const BUNDLE: &[u8] =

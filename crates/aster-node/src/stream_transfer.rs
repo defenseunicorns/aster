@@ -2,6 +2,7 @@ use std::{
     fmt::{self, Display, Formatter},
     time::Duration,
 };
+
 use zeroize::Zeroize;
 
 const MAGIC: &[u8; 4] = b"ASM\x01";
@@ -1685,8 +1686,9 @@ pub(crate) fn fuzz_decode(input: &[u8]) {
 
 #[cfg(test)]
 mod stream_frame_codec {
-    use super::*;
     use sha2::{Digest, Sha256};
+
+    use super::*;
 
     #[test]
     fn profile5_checkpoint_policy_and_native_record_bounds_are_independent() {

@@ -1,7 +1,8 @@
+use serde::Deserialize;
+
 use crate::{
     ComposeActivation, ComposeCredentialError, ComposeCredentialGeneration, ComposeCredentialReason,
 };
-use serde::Deserialize;
 
 const MAX_POLICY_BYTES: usize = 4096;
 const POLICY_SCHEMA: &str = "aster-compose-credential-policy/v1";

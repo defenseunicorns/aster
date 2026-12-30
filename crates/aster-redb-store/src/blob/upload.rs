@@ -1,20 +1,7 @@
 //! Durable provisional application-Blob upload authority.
 
-use super::pack::{
-    BlobPackCheckpoint, BlobPackCompletion, BlobPackError, BlobPackIdentity, BlobPackReader,
-    PinnedBlobPackRoot, remove_upload_pack,
-};
-use super::{
-    BLOB_OPERATIONS, BLOB_PUBLICATIONS, BlobOperationOwner, BlobReservation, BlobReservationInputs,
-    BlobStoreError, BlobTransferId, PUBLISHER_HIGH_WATER, Store, blob_error,
-    blob_operation_owner_key, decode_blob_metadata, decode_blob_operation_record,
-    synchronize_blob_policy_generation_write,
-};
-use crate::{
-    CONTROL_SCOPE_EPOCHS, ControlPolicySnapshot, Priority, Scope, StoreError, Topic,
-    control_principal_revoked_write, decode_scope_epoch_index, enforce_live_write,
-    require_control_policy_write,
-};
+use std::sync::Arc;
+
 use aster_mesh::{
     BlobManifest, BlobMetadata, BlobPublicationStreamId, BlobStreamFinalCommitment,
     BlobStreamLineage, BlobStreamOpen, NodeId, VerifiedBlobCustodyClaimV2,
@@ -23,7 +10,22 @@ use aster_mesh::{
 };
 use redb::{Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+
+use super::{
+    BLOB_OPERATIONS, BLOB_PUBLICATIONS, BlobOperationOwner, BlobReservation, BlobReservationInputs,
+    BlobStoreError, BlobTransferId, PUBLISHER_HIGH_WATER, Store, blob_error,
+    blob_operation_owner_key, decode_blob_metadata, decode_blob_operation_record,
+    pack::{
+        BlobPackCheckpoint, BlobPackCompletion, BlobPackError, BlobPackIdentity, BlobPackReader,
+        PinnedBlobPackRoot, remove_upload_pack,
+    },
+    synchronize_blob_policy_generation_write,
+};
+use crate::{
+    CONTROL_SCOPE_EPOCHS, ControlPolicySnapshot, Priority, Scope, StoreError, Topic,
+    control_principal_revoked_write, decode_scope_epoch_index, enforce_live_write,
+    require_control_policy_write,
+};
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3253,9 +3255,12 @@ impl Store {
         )>,
         StoreError,
     > {
-        use super::lifecycle::{self, BlobMaintenanceProgress};
-        use super::{MaintenanceCharge, MaintenanceRowIdentity};
         use std::ops::Bound::{Excluded, Unbounded};
+
+        use super::{
+            MaintenanceCharge, MaintenanceRowIdentity,
+            lifecycle::{self, BlobMaintenanceProgress},
+        };
         if write.open_table(super::BLOB_UPLOADS)?.is_empty()? {
             return Ok(None);
         }
@@ -3664,13 +3669,13 @@ pub(super) fn upload_pack_store_error(error: BlobPackError) -> StoreError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::blob::pack::{BlobPackError, BlobPackReader, BlobPackWriter, PinnedBlobPackRoot};
-    use crate::{
-        BlobDeliveryAck, BlobDepotLimits, BlobOperationKey, BlobOperationOwner,
-        BlobOperationRequest, BlobPublicationIntent, BlobSubscriptionKey,
-        BlobSubscriptionPollSelection, BlobSubscriptionSpec, Store, StoreLimits, StoredBlob,
+    use std::{
+        fs::{self, OpenOptions},
+        io::{Cursor, Read, Seek, SeekFrom, Write},
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicU64, Ordering},
     };
+
     use aster_mesh::{
         BLOB_STREAM_SEGMENT_ENCODED_OVERHEAD_BYTES, BlobContentVerification, BlobMetadata,
         BlobStreamFrontier, BlobStreamOpen, BlobStreamPlainPartition, BlobStreamPublication,
@@ -3680,10 +3685,14 @@ mod tests {
         VerifiedBlobStreamFinalCommitment, VerifiedBlobStreamPublication, VersionVector,
         prepare_blob,
     };
-    use std::fs::{self, OpenOptions};
-    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+    use crate::{
+        BlobDeliveryAck, BlobDepotLimits, BlobOperationKey, BlobOperationOwner,
+        BlobOperationRequest, BlobPublicationIntent, BlobSubscriptionKey,
+        BlobSubscriptionPollSelection, BlobSubscriptionSpec, Store, StoreLimits, StoredBlob,
+        blob::pack::{BlobPackError, BlobPackReader, BlobPackWriter, PinnedBlobPackRoot},
+    };
 
     type UploadPackTreeSnapshot = Option<Vec<(String, Option<Vec<u8>>)>>;
 

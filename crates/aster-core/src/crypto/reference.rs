@@ -5,54 +5,12 @@
 //! algorithm selection, or primitive operations. The RustCrypto implementation remains a
 //! portable conformance aid and is not a FIPS 140-3 validated module.
 
-#[cfg(feature = "fuzzing")]
-use super::SessionKeys;
-use super::{
-    AeadCiphertext, BatchCryptoProvider, BridgeCryptoProvider, BridgeEdgeEnrollment,
-    BridgeEdgeEnrollmentClaims, ClientFinish, ClientHello, CryptoError, CryptoProvider,
-    HybridSignature, HybridVerifyingKey, InitiatorHandshake, InitiatorHandshakeAwaitingFinished,
-    MlKemDecapsulationKey, MlKemEncapsulationKey, MlKemKey, MlKemKeyExport, P256SecretKey,
-    P256SigningKey, ResponderHandshake, ResponderHandshakePrepared, RustCryptoProvider,
-    RustCryptoSigningKey, SealedBatchItem, SealedSourceBatch, Secret32, SecureChannel,
-    SequencedCiphertext, ServerFinished, ServerHello, ZeroizeKey, client_hello_hash,
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::Path,
 };
-use crate::batch;
-use crate::blob::{
-    BlobId, BlobPhysicalLineage, BlobRouteCommitment, BlobStore, BlobStoreConfig,
-    ReferenceBlobService,
-};
-use crate::blob_custody::BlobCustodyDirectionV1;
-use crate::blob_custody_v2::{
-    ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
-    AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2,
-};
-use crate::bridge::{
-    self, AuthorizationEnvelope, BridgeAuthorization, BridgeOuterKind, BridgeRoute,
-};
-use crate::custody::{
-    CustodyClaims, CustodyExpectation, MAX_CUSTODY_WRAPPER_BYTES, MIN_CUSTODY_SEMANTIC_VERSION,
-    VerifiedCustodyClaims, decode_claims, encode_claims,
-};
-use crate::engine::{
-    EnvelopeError, EnvelopeHeader, EnvelopeSealer, SealRequest, SealedEnvelope, VerifiedControl,
-    VerifiedEnvelope,
-};
-use crate::model::{
-    CausalStamp, DataClass, Dot, MAX_CAUSAL_CONTEXT_ENTRIES, NodeId, Priority, Scope, Topic,
-    VersionVector,
-};
-#[cfg(test)]
-use crate::provisioning::{MAX_PROTECTED_PROVISIONING_BYTES, ProvisioningProtectionError};
-use crate::provisioning::{
-    MAX_UNPROTECTED_PROVISIONING_BYTES, ProtectedProvisioningError, ProvisioningProtector,
-    ProvisioningUnprotector, UnprotectedProvisioning, protect_provisioning_artifact,
-    unprotect_provisioning_artifact,
-};
-use crate::store::{ControlPrincipal, Revocation, ScopeEpoch};
-use crate::transfer_profile::{
-    NegotiatedTransferProfiles, TransferLaneId, TransferProfileId, TransferProfileOfferV1,
-    negotiate_transfer_profiles_for_semantic_version, transfer_profile_digest,
-};
+
 use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut, KeyInit, array::Array},
@@ -70,11 +28,57 @@ use p256::{
     elliptic_curve::sec1::ToSec1Point,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::path::Path;
 use uuid::Uuid;
 use zeroize::Zeroize;
+
+#[cfg(feature = "fuzzing")]
+use super::SessionKeys;
+use super::{
+    AeadCiphertext, BatchCryptoProvider, BridgeCryptoProvider, BridgeEdgeEnrollment,
+    BridgeEdgeEnrollmentClaims, ClientFinish, ClientHello, CryptoError, CryptoProvider,
+    HybridSignature, HybridVerifyingKey, InitiatorHandshake, InitiatorHandshakeAwaitingFinished,
+    MlKemDecapsulationKey, MlKemEncapsulationKey, MlKemKey, MlKemKeyExport, P256SecretKey,
+    P256SigningKey, ResponderHandshake, ResponderHandshakePrepared, RustCryptoProvider,
+    RustCryptoSigningKey, SealedBatchItem, SealedSourceBatch, Secret32, SecureChannel,
+    SequencedCiphertext, ServerFinished, ServerHello, ZeroizeKey, client_hello_hash,
+};
+#[cfg(test)]
+use crate::provisioning::{MAX_PROTECTED_PROVISIONING_BYTES, ProvisioningProtectionError};
+use crate::{
+    batch,
+    blob::{
+        BlobId, BlobPhysicalLineage, BlobRouteCommitment, BlobStore, BlobStoreConfig,
+        ReferenceBlobService,
+    },
+    blob_custody::BlobCustodyDirectionV1,
+    blob_custody_v2::{
+        ApplicationRecordContext, AuthenticatedBlobCustodyContactV2,
+        AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2,
+    },
+    bridge::{self, AuthorizationEnvelope, BridgeAuthorization, BridgeOuterKind, BridgeRoute},
+    custody::{
+        CustodyClaims, CustodyExpectation, MAX_CUSTODY_WRAPPER_BYTES, MIN_CUSTODY_SEMANTIC_VERSION,
+        VerifiedCustodyClaims, decode_claims, encode_claims,
+    },
+    engine::{
+        EnvelopeError, EnvelopeHeader, EnvelopeSealer, SealRequest, SealedEnvelope,
+        VerifiedControl, VerifiedEnvelope,
+    },
+    model::{
+        CausalStamp, DataClass, Dot, MAX_CAUSAL_CONTEXT_ENTRIES, NodeId, Priority, Scope, Topic,
+        VersionVector,
+    },
+    provisioning::{
+        MAX_UNPROTECTED_PROVISIONING_BYTES, ProtectedProvisioningError, ProvisioningProtector,
+        ProvisioningUnprotector, UnprotectedProvisioning, protect_provisioning_artifact,
+        unprotect_provisioning_artifact,
+    },
+    store::{ControlPrincipal, Revocation, ScopeEpoch},
+    transfer_profile::{
+        NegotiatedTransferProfiles, TransferLaneId, TransferProfileId, TransferProfileOfferV1,
+        negotiate_transfer_profiles_for_semantic_version, transfer_profile_digest,
+    },
+};
 
 const BUNDLE_MAGIC: &[u8; 8] = b"ASTRPB03";
 const BUNDLE_VERSION: u16 = 3;

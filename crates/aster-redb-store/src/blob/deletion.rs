@@ -6,8 +6,10 @@ use redb::{
 };
 
 use super::{BlobStoreError, BlobVariantId, MAX_SELECTED_BLOB_CHUNKS, MaintenanceCharge};
-use crate::StoreError;
-use crate::custody::{LowerBoundAgeCheckpoint, LowerBoundContinuity, project_lower_bound_age};
+use crate::{
+    StoreError,
+    custody::{LowerBoundAgeCheckpoint, LowerBoundContinuity, project_lower_bound_age},
+};
 
 pub(crate) const BLOB_DELETION_METADATA: TableDefinition<&str, u64> =
     TableDefinition::new("aster.blob-deletion-metadata.v1");
@@ -4451,8 +4453,10 @@ pub(crate) fn project_blob_deletion_age_read(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
     use aster_mesh::{BlobId, CustodySample};
     use redb::{Database, ReadableDatabase, ReadableTableMetadata, TableHandle};

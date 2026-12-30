@@ -1,5 +1,6 @@
-use super::*;
 use aster_redb_store::{EventOperationLimits, EventOperationStats};
+
+use super::*;
 
 #[test]
 fn numbered_capacity_reports_conservative_emergency_byte_headroom() {

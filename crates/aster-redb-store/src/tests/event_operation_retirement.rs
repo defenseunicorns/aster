@@ -1,6 +1,7 @@
+use redb::TableHandle;
+
 use super::*;
 use crate::event_operation::*;
-use redb::TableHandle;
 
 const SAMPLE: aster_mesh::CustodySample = aster_mesh::CustodySample {
     clock_id: [0xa5; 16],

@@ -5,18 +5,21 @@ use std::{
     time::Duration,
 };
 
-use aster_node::EventEmissionPolicy;
-use aster_node::application::{
-    AuthenticatedPeerStatus, BlobCapacityStatus, CommittedEventContent,
-    ContactSyncStatus as NodeContactSyncStatus, EventAcknowledgement, EventClientContext,
-    EventClientDisposition, EventClientId, EventDelivery as NodeEventDelivery,
-    EventGap as NodeEventGap, EventGapQuery, EventId, EventItem, EventOperationAbandonment,
-    EventOperationAuditState, EventOperationCapacityWarning, EventOperationLedgerMode,
-    EventOperationSequence, EventPollRequest, EventPublicationSession, EventPublishOptions,
-    EventQuery, EventResultAcknowledgement, EventSubscriptionId, EventSubscriptionRequest,
-    EventSyncStatus as NodeEventSyncStatus, EventUnsubscribe, NumberedEventPublishRequest,
-    NumberedEventResult, PeerAuthorization as NodePeerAuthorization, Priority as NodePriority,
-    Scope, SelectedBlobHandle, SelectedEventHandle, SelectedEventStatus, Topic,
+use api::AsterApplicationServiceExt as _;
+use aster_node::{
+    EventEmissionPolicy,
+    application::{
+        AuthenticatedPeerStatus, BlobCapacityStatus, CommittedEventContent,
+        ContactSyncStatus as NodeContactSyncStatus, EventAcknowledgement, EventClientContext,
+        EventClientDisposition, EventClientId, EventDelivery as NodeEventDelivery,
+        EventGap as NodeEventGap, EventGapQuery, EventId, EventItem, EventOperationAbandonment,
+        EventOperationAuditState, EventOperationCapacityWarning, EventOperationLedgerMode,
+        EventOperationSequence, EventPollRequest, EventPublicationSession, EventPublishOptions,
+        EventQuery, EventResultAcknowledgement, EventSubscriptionId, EventSubscriptionRequest,
+        EventSyncStatus as NodeEventSyncStatus, EventUnsubscribe, NumberedEventPublishRequest,
+        NumberedEventResult, PeerAuthorization as NodePeerAuthorization, Priority as NodePriority,
+        Scope, SelectedBlobHandle, SelectedEventHandle, SelectedEventStatus, Topic,
+    },
 };
 use aster_redb_store::{CustodyRetirementReason, MAX_EVENT_PENDING_DELIVERIES};
 use connectrpc::{
@@ -34,8 +37,6 @@ use crate::{
         public_error_detail,
     },
 };
-
-use api::AsterApplicationServiceExt as _;
 
 const APPLICATION_SERVICE_NAME: &str = api::ASTER_APPLICATION_SERVICE_SERVICE_NAME;
 const PROFILE_EVENT_OPERATION_WARNING: u64 = 512;
@@ -1478,6 +1479,11 @@ mod tests {
         time::Duration,
     };
 
+    #[cfg(all(feature = "client", feature = "server"))]
+    use aster_node::mission::UnprotectedReferenceMission;
+    #[cfg(all(feature = "client", feature = "server"))]
+    use aster_node::{MutableSourceInterests, NodeApplication, NodeConfig, start_node};
+    use aster_redb_store::{AggregateStoreUsage, StoreLimits};
     use buffa::Message as _;
     use connectrpc::{ConnectError, ErrorCode};
     #[cfg(all(feature = "client", feature = "server"))]
@@ -1485,12 +1491,6 @@ mod tests {
         Protocol,
         client::{ClientConfig, Http2Connection, HttpClient},
     };
-
-    #[cfg(all(feature = "client", feature = "server"))]
-    use aster_node::mission::UnprotectedReferenceMission;
-    #[cfg(all(feature = "client", feature = "server"))]
-    use aster_node::{MutableSourceInterests, NodeApplication, NodeConfig, start_node};
-    use aster_redb_store::{AggregateStoreUsage, StoreLimits};
 
     use super::*;
     #[cfg(all(feature = "client", feature = "server"))]

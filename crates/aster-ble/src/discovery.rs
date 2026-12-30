@@ -1,10 +1,12 @@
-use crate::{
-    AsterRosterBeaconV1, DiscoveryGeneration, DiscoveryRecordError, LeasedDiscoveryCredentialSet,
-};
-use aster_contact::TransientLocator;
 use std::{
     fmt,
     time::{Duration, Instant},
+};
+
+use aster_contact::TransientLocator;
+
+use crate::{
+    AsterRosterBeaconV1, DiscoveryGeneration, DiscoveryRecordError, LeasedDiscoveryCredentialSet,
 };
 
 const MAX_CALLBACKS_PER_WINDOW: u16 = 256;
@@ -897,12 +899,13 @@ fn expired(now: Instant, inserted_at: Instant, ttl: Duration) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use crate::{
         AsterRosterBeaconV1, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
         LeasedDiscoveryCredentialSet,
     };
-    use std::time::{Duration, Instant};
 
     const SECRET: [u8; 32] = [0x42; 32];
 

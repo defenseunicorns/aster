@@ -24,6 +24,8 @@ use aster_mesh::{
     ProvisioningUnprotector, ReferenceEnvelopeSealer,
 };
 pub use aster_mesh::{NodeId, Priority, Scope, Topic};
+#[cfg(test)]
+use aster_redb_store::EventOperationKey;
 use aster_redb_store::{
     AggregateStoreUsage, BlobStoreError, ControlPolicySnapshot, ControlTransferId,
     CustodyAgeStatus, CustodyObjectKey, CustodyQuota, CustodySenderStatus, CustodyStoreError,
@@ -44,6 +46,11 @@ pub use aster_redb_store::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+use crate::runtime::{
+    SelectedEventPublish, publish_selected_event_group_once, publish_selected_event_once,
+    publish_selected_event_once_observed,
+};
 use crate::{
     NodeError,
     mission::UnprotectedReferenceMission,
@@ -59,14 +66,6 @@ use crate::{
         verify_content_stored_claim, verify_stored_claim,
     },
 };
-
-#[cfg(test)]
-use crate::runtime::{
-    SelectedEventPublish, publish_selected_event_group_once, publish_selected_event_once,
-    publish_selected_event_once_observed,
-};
-#[cfg(test)]
-use aster_redb_store::EventOperationKey;
 
 mod blob;
 #[cfg(all(test, unix))]
@@ -3241,11 +3240,12 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use super::*;
     use aster_mesh::{
         ProvisioningAccess, ProvisioningLoadReceipt, ProvisioningProtectionError,
         ProvisioningSecretStoreError, ReferenceProvisioner, UnprotectedProvisioning,
     };
+
+    use super::*;
 
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
 

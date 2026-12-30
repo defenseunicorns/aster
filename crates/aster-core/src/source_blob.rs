@@ -5,6 +5,10 @@
 //! commitment, while only a provider with the exact topic content grant can
 //! mint a capability that authorizes manifest installation and plaintext reads.
 
+use std::io;
+
+use sha2::{Digest, Sha256};
+
 use crate::{
     blob::{
         AuthenticatedBlobRoute, BlobError, BlobId, BlobManifest, BlobPhysicalLineage,
@@ -25,8 +29,6 @@ use crate::{
     model::{DataClass, Dot, EnvelopeId, ItemId, NodeId, Priority, Scope, Topic, VersionVector},
     source_event::SourceRouteLineage,
 };
-use sha2::{Digest, Sha256};
-use std::io;
 
 /// Unforgeable module-private witness for provider-authenticated stream capabilities.
 pub(crate) struct BlobStreamProviderSeal(pub(crate) ());
@@ -1184,13 +1186,14 @@ fn invalid_selected_blob_manifest() -> EnvelopeError {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
     use super::*;
     use crate::{
         BlobChunkRecord, BlobMetadata, BlobStore, CausalStamp, SELECTED_BLOB_CHUNK_SIZE,
         crypto::{ProvisioningAccess, ReferenceProvisioner, ScopeRekeyRecipient},
         prepare_blob,
     };
-    use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     #[derive(Default)]
     struct TestBlobStore {
@@ -2217,9 +2220,11 @@ mod tests {
     fn blob_custody_claim_preserves_authenticated_source_fields() {
         // Retained claim encoding binds the authenticated source and age fields.
         // Contact authority construction belonged to the retired network profile.
-        use crate::CustodySample;
-        use crate::blob_custody::{
-            BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId,
+        use crate::{
+            CustodySample,
+            blob_custody::{
+                BlobCustodyClaimV1, BlobCustodyDirectionV1, BlobCustodyError, BlobCustodyTransferId,
+            },
         };
 
         let Services {

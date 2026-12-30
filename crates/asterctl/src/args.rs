@@ -1,15 +1,13 @@
-use crate::auth::Token;
-use crate::blob_publish::Publication as BlobPublication;
-use crate::blob_read::Read as BlobRead;
-use crate::blob_status::Status as BlobStatus;
-use crate::publish::Publication;
-use crate::query::Query;
-use crate::subscribe::Subscription;
 use std::{
     ffi::OsString,
     net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     time::Duration,
+};
+
+use crate::{
+    auth::Token, blob_publish::Publication as BlobPublication, blob_read::Read as BlobRead,
+    blob_status::Status as BlobStatus, publish::Publication, query::Query, subscribe::Subscription,
 };
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] [COMMAND [ARGS...]]

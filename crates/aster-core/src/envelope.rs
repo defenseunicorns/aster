@@ -1,9 +1,14 @@
 //! Store-independent authenticated-envelope boundary shared by core compositions.
 
-use crate::blob::BlobRouteCommitment;
-use crate::model::{CausalStamp, DataClass, ItemId, NodeId, Priority, Scope, Topic};
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
+use std::{
+    error::Error,
+    fmt::{self, Display, Formatter},
+};
+
+use crate::{
+    blob::BlobRouteCommitment,
+    model::{CausalStamp, DataClass, ItemId, NodeId, Priority, Scope, Topic},
+};
 
 /// Stable transfer identifier, distinct from the semantic item identifier.
 pub type EnvelopeId = [u8; 32];

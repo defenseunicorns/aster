@@ -117,13 +117,15 @@ impl OrderedContact for Connection {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use aster_contact::{CarrierPeerEvidence, ChannelBindingCapability, ContactErrorKind};
+
     use super::*;
     use crate::{
         EndpointConfig, ExpectedPeer, IrohEndpointOwner, IrohEndpointStartupConfig, IrohNodePort,
         SecretKey, bind_owned,
     };
-    use aster_contact::{CarrierPeerEvidence, ChannelBindingCapability, ContactErrorKind};
-    use std::collections::BTreeSet;
 
     struct OwnedTestEndpoint {
         owner: IrohEndpointOwner,

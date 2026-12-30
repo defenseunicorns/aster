@@ -8,24 +8,28 @@
 //! Construction from a content grant is crate-private. Applications receive writers/readers from
 //! the high-level node integration and never see key material or algorithm controls.
 
-use crate::model::{EnvelopeId, NodeId, ObjectId, Scope, Topic};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt::{self, Display, Formatter},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
 use aes_gcm::{
     Aes256Gcm,
     aead::{AeadInOut, KeyInit, array::Array},
 };
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::model::{EnvelopeId, NodeId, ObjectId, Scope, Topic};
 
 /// Smallest interoperable chunk size.
 pub const MIN_BLOB_CHUNK_SIZE: u32 = 4 * 1024;
@@ -4786,10 +4790,13 @@ fn finalize_sha256(hasher: Sha256) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs::{File, OpenOptions},
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
     use super::*;
-    use std::fs::{File, OpenOptions};
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 

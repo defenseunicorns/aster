@@ -10,22 +10,6 @@
 //! [`MissionSession`] exposes protected application frames after the fourth
 //! flight and the peer-admission check.
 
-use aster_contact::{
-    CarrierPeerEvidence, ChannelBindingCapability, ContactError, ContactErrorKind, OrderedContact,
-    StableCarrierId,
-};
-use aster_iroh::{CarrierError, Connection, EndpointId, SecretKey};
-use aster_mesh::{
-    AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2, BlobCustodyDirectionV1,
-    CustodyClaims, CustodyExpectation, MAX_PROTECTED_PROVISIONING_BYTES,
-    MAX_UNPROTECTED_PROVISIONING_BYTES, NodeId, ProvisioningBundle, ProvisioningLoadId,
-    ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningSecretStoreError, ProvisioningUnprotector, ReferenceAuthenticatedSession,
-    ReferenceEnvelopeSealer, ReferenceSessionAwaitingFinished, ReferenceSessionInitiator,
-    ReferenceSessionResponder, ReferenceSessionResponderPending, UnprotectedProvisioning,
-    VerifiedCustodyClaims, engine::EnvelopeError, load_provisioning_secret,
-    unprotect_provisioning_artifact,
-};
 use std::{
     error::Error,
     fmt,
@@ -41,6 +25,23 @@ use std::{
     fs::OpenOptions,
     io::{Seek, SeekFrom, Write},
     os::unix::{ffi::OsStringExt as _, fs::MetadataExt as _},
+};
+
+use aster_contact::{
+    CarrierPeerEvidence, ChannelBindingCapability, ContactError, ContactErrorKind, OrderedContact,
+    StableCarrierId,
+};
+use aster_iroh::{CarrierError, Connection, EndpointId, SecretKey};
+use aster_mesh::{
+    AuthenticatedBlobCustodySendContextV2, BlobCustodyClaimV2, BlobCustodyDirectionV1,
+    CustodyClaims, CustodyExpectation, MAX_PROTECTED_PROVISIONING_BYTES,
+    MAX_UNPROTECTED_PROVISIONING_BYTES, NodeId, ProvisioningBundle, ProvisioningLoadId,
+    ProvisioningProtectionError, ProvisioningSecretLoader, ProvisioningSecretRef,
+    ProvisioningSecretStoreError, ProvisioningUnprotector, ReferenceAuthenticatedSession,
+    ReferenceEnvelopeSealer, ReferenceSessionAwaitingFinished, ReferenceSessionInitiator,
+    ReferenceSessionResponder, ReferenceSessionResponderPending, UnprotectedProvisioning,
+    VerifiedCustodyClaims, engine::EnvelopeError, load_provisioning_secret,
+    unprotect_provisioning_artifact,
 };
 use zeroize::Zeroize as _;
 
@@ -2747,12 +2748,13 @@ impl fmt::Debug for MissionSession {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::event_pages::{
-        ChangePageCustody, ChangePageEntry, ChangePageV7, LaneId, TransferProfileId,
-        schedule_digest, transfer_profile_digest,
+    use std::{
+        collections::BTreeSet,
+        net::SocketAddr,
+        sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
+        time::Duration,
     };
-    use crate::frame::{EventDirection, Frame};
+
     use aster_ble_l2cap::BleL2capContact;
     use aster_contact::{ContactFuture, ContactRequestHandler, TransientLocator};
     use aster_iroh::{Endpoint, EndpointConfig, ExpectedPeer, SecretKey};
@@ -2762,9 +2764,16 @@ mod tests {
         Scope, Topic,
     };
     use aster_redb_store::EventTransferId;
-    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-    use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
     use tokio::io::duplex;
+
+    use super::*;
+    use crate::{
+        event_pages::{
+            ChangePageCustody, ChangePageEntry, ChangePageV7, LaneId, TransferProfileId,
+            schedule_digest, transfer_profile_digest,
+        },
+        frame::{EventDirection, Frame},
+    };
 
     struct IssuedNode {
         bundle: Vec<u8>,
@@ -4514,8 +4523,7 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            use std::os::unix::fs::symlink;
+            use std::os::unix::fs::{PermissionsExt as _, symlink};
             let symlink_path = root.join("symlink.bundle");
             symlink(&persisted, &symlink_path).expect("create bundle symlink");
             assert!(matches!(

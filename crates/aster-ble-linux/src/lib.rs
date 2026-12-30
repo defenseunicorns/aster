@@ -75,11 +75,13 @@ pub use stream::{NegotiatedMtu, SocketOpen};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use crate::automatic_carrier::{
-        AutomaticBtleCarrierTestDriver, AutomaticBtleCarrierTestRequest,
-        automatic_carrier_test_channel,
+    pub use crate::{
+        automatic_carrier::{
+            AutomaticBtleCarrierTestDriver, AutomaticBtleCarrierTestRequest,
+            automatic_carrier_test_channel,
+        },
+        rostered_lifecycle::{LinuxSupervisorTestTerminal, controlled_linux_supervisor},
     };
-    pub use crate::rostered_lifecycle::{LinuxSupervisorTestTerminal, controlled_linux_supervisor};
 }
 
 use std::{
@@ -90,6 +92,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::Notify,

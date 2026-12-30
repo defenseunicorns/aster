@@ -5,20 +5,6 @@
 //! publication. Journals retain one full intent per slot. V2 observations replace
 //! the old arbitrary-key ledger experiment without relabeling its v1 receipts.
 
-use aster_node::publication_journal as numbered;
-use aster_node::{
-    MutableSourceInterests, NodeApplication, NodeConfig, NodeOperatorOutputPolicy, RunningNode,
-    SelectedForwardingConfig,
-    application::{
-        ApplicationError, ApplicationErrorKind, CommittedEventContent, NumberedEventPublishOutcome,
-        Priority, Scope, SelectedEventHandle, Topic,
-    },
-    mission::UnprotectedReferenceMission,
-    start_node_with_forwarding_and_output_policy,
-};
-use aster_redb_store::{EventOperationLimits, Store};
-use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     env,
@@ -30,6 +16,20 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+use aster_node::{
+    MutableSourceInterests, NodeApplication, NodeConfig, NodeOperatorOutputPolicy, RunningNode,
+    SelectedForwardingConfig,
+    application::{
+        ApplicationError, ApplicationErrorKind, CommittedEventContent, NumberedEventPublishOutcome,
+        Priority, Scope, SelectedEventHandle, Topic,
+    },
+    mission::UnprotectedReferenceMission,
+    publication_journal as numbered, start_node_with_forwarding_and_output_policy,
+};
+use aster_redb_store::{EventOperationLimits, Store};
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 use tokio::time::{sleep, timeout};
 type Failure = Box<dyn Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Failure>;

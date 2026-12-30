@@ -222,8 +222,9 @@ fn count(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{cell::Cell, rc::Rc, time::Duration};
+
+    use super::*;
 
     #[derive(Clone)]
     struct FakeClock(Rc<Cell<Duration>>);

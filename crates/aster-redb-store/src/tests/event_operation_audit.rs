@@ -1,5 +1,7 @@
-use super::event_operation_publication::{open, publish};
-use super::*;
+use super::{
+    event_operation_publication::{open, publish},
+    *,
+};
 use crate::event_operation::*;
 
 fn retired_rows(store: &Store, count: u64) {

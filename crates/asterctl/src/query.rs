@@ -1,5 +1,6 @@
-use crate::{api, auth::Token, client, output, validation};
 use std::{io, net::SocketAddr, time::Duration};
+
+use crate::{api, auth::Token, client, output, validation};
 
 pub const HELP: &str = "Usage: asterctl [OPTIONS] query [QUERY-OPTIONS]
 

@@ -1,8 +1,11 @@
 //! Pluggable transport contract.
 
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
 use crate::model::NodeId;
-use std::io;
-use std::time::{Duration, Instant};
 
 /// Link properties available to scheduling policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

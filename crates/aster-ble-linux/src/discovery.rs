@@ -1,12 +1,13 @@
-use crate::{DiscoveryGeneration, LeasedDiscoveryCredentialSet};
-use aster_contact::TransientLocator;
-use bluer::{Address, AddressType};
 use std::{fmt, time::Instant};
 
 pub use aster_ble::{
     AttemptKind, ObservationOutcome, ObservationRejection, ScanSchedule, ScanStartOutcome,
     ScanState, ScanStopReason, ScanWindowCounters,
 };
+use aster_contact::TransientLocator;
+use bluer::{Address, AddressType};
+
+use crate::{DiscoveryGeneration, LeasedDiscoveryCredentialSet};
 
 /// Exact transient Linux Bluetooth address and LE address type.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -287,8 +288,9 @@ impl Default for DiscoveryAdmission {
 
 #[cfg(test)]
 mod tests {
-    use super::{CanonicalLocator, CanonicalLocatorError};
     use bluer::{Address, AddressType};
+
+    use super::{CanonicalLocator, CanonicalLocatorError};
 
     #[test]
     fn canonical_locator_accepts_exact_le_types_and_rejects_bredr() {

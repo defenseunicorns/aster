@@ -895,8 +895,6 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use super::*;
-    use crate::api;
     #[cfg(unix)]
     use aster_mesh::{ProvisioningAccess, ReferenceProvisioner};
     use aster_node::application::{
@@ -910,6 +908,9 @@ mod tests {
     };
     use buffa::Message as _;
     use connectrpc::ErrorCode;
+
+    use super::*;
+    use crate::api;
 
     #[cfg(unix)]
     static NEXT_STAGING_TEST: AtomicU64 = AtomicU64::new(0);

@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
 use tokio::sync::watch;
 
 #[derive(Clone, Debug)]
@@ -141,8 +142,9 @@ impl RetryJitter {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::Duration;
+
+    use super::*;
 
     #[test]
     fn capped_backoff_never_overflows() {

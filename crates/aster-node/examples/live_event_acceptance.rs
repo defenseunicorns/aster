@@ -6,8 +6,6 @@
 //! stdout so an independent checker can bind the forced receiver termination to
 //! a poll whose durable attempt was already returned and flushed.
 
-use aster_node::publication_journal as numbered;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -36,7 +34,7 @@ use aster_node::{
     },
     format_node_id,
     mission::UnprotectedReferenceMission,
-    start_node, start_node_with_forwarding,
+    publication_journal as numbered, start_node, start_node_with_forwarding,
 };
 use sha2::{Digest as _, Sha256};
 use tokio::{

@@ -1,19 +1,24 @@
-use super::files::{
-    ACTIVE_DIRECTORY, CIPHERTEXT_FILE, FaultInjector, FaultPoint, GenerationContent,
-    GenerationManifest, LedgerWrite, MANIFEST_FILE, PREVIOUS_DIRECTORY, REFERENCE_FILE,
-    STAGED_DIRECTORY, TOMBSTONE_FILE, child_directory_exists, decode_manifest,
-    directory_has_exact_entries, encode_manifest, generation_identity_matches, generation_matches,
-    open_child_directory, promote_staged_generation, publish_pending_ledger, read_optional_file,
-    remove_optional_file, sync_directory, write_ledger_atomically, write_new_file,
-};
-use super::ledger::{
-    GenerationRecord, GenerationState, LifecycleIntent, LifecycleIntentKind, ProviderLedger,
-    decode_ledger, encode_ledger,
-};
+use std::collections::BTreeSet;
+
 use aster_mesh::ProvisioningSecretStoreError;
 use rustix::fd::OwnedFd;
-use std::collections::BTreeSet;
 use zeroize::Zeroizing;
+
+use super::{
+    files::{
+        ACTIVE_DIRECTORY, CIPHERTEXT_FILE, FaultInjector, FaultPoint, GenerationContent,
+        GenerationManifest, LedgerWrite, MANIFEST_FILE, PREVIOUS_DIRECTORY, REFERENCE_FILE,
+        STAGED_DIRECTORY, TOMBSTONE_FILE, child_directory_exists, decode_manifest,
+        directory_has_exact_entries, encode_manifest, generation_identity_matches,
+        generation_matches, open_child_directory, promote_staged_generation,
+        publish_pending_ledger, read_optional_file, remove_optional_file, sync_directory,
+        write_ledger_atomically, write_new_file,
+    },
+    ledger::{
+        GenerationRecord, GenerationState, LifecycleIntent, LifecycleIntentKind, ProviderLedger,
+        decode_ledger, encode_ledger,
+    },
+};
 
 const CLEANUP_DIRECTORY: &str = "cleanup";
 
@@ -1096,43 +1101,43 @@ pub(super) fn lifecycle_step(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CLEANUP_DIRECTORY, CleanupSlotIdentity, GenerationSlots, LifecycleStep, SlotIdentity,
-        commit_lifecycle_intent, completed_from_intent, lifecycle_step, reconcile_lifecycle,
-        select_lifecycle_ledger,
-    };
-    use super::{
-        exchange_staged_with_active, exchange_staged_with_previous, write_staged_tombstone,
-    };
-    use crate::admin::{
-        SystemdCredentialAdmin,
-        files::{
-            ACTIVE_DIRECTORY, FaultInjector, FaultPoint, GenerationContent, GenerationManifest,
-            PREVIOUS_DIRECTORY, REFERENCE_FILE, STAGED_DIRECTORY, TOMBSTONE_FILE,
-            generation_matches, open_secure_root,
-        },
-        ledger::{
-            BackupBinding, DestroyBinding, DestroyBindingOutcome, GenerationRecord,
-            GenerationState, LifecycleIntent, LifecycleIntentKind, MAX_LEDGER_BYTES,
-            ProviderLedger, RecoveryBinding, decode_ledger, encode_ledger,
-        },
-    };
-    use crate::{
-        PROVIDER_REFERENCE_ID_BYTES, SystemdCredentialLoader, provider_generation,
-        provisioning_secret_ref,
-    };
-    use aster_mesh::{
-        ProvisioningAccess, ProvisioningDestroyId, ProvisioningInstallDisposition,
-        ProvisioningInstallId, ProvisioningLoadId, ProvisioningSecretLoader,
-        ProvisioningSecretStoreError, ReferenceProvisioner, Scope, Topic, UnprotectedProvisioning,
-    };
     use std::{
         fs,
         os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         sync::atomic::{AtomicU64, Ordering},
     };
+
+    use aster_mesh::{
+        ProvisioningAccess, ProvisioningDestroyId, ProvisioningInstallDisposition,
+        ProvisioningInstallId, ProvisioningLoadId, ProvisioningSecretLoader,
+        ProvisioningSecretStoreError, ReferenceProvisioner, Scope, Topic, UnprotectedProvisioning,
+    };
     use zeroize::Zeroizing;
+
+    use super::{
+        CLEANUP_DIRECTORY, CleanupSlotIdentity, GenerationSlots, LifecycleStep, SlotIdentity,
+        commit_lifecycle_intent, completed_from_intent, exchange_staged_with_active,
+        exchange_staged_with_previous, lifecycle_step, reconcile_lifecycle,
+        select_lifecycle_ledger, write_staged_tombstone,
+    };
+    use crate::{
+        PROVIDER_REFERENCE_ID_BYTES, SystemdCredentialLoader,
+        admin::{
+            SystemdCredentialAdmin,
+            files::{
+                ACTIVE_DIRECTORY, FaultInjector, FaultPoint, GenerationContent, GenerationManifest,
+                PREVIOUS_DIRECTORY, REFERENCE_FILE, STAGED_DIRECTORY, TOMBSTONE_FILE,
+                generation_matches, open_secure_root,
+            },
+            ledger::{
+                BackupBinding, DestroyBinding, DestroyBindingOutcome, GenerationRecord,
+                GenerationState, LifecycleIntent, LifecycleIntentKind, MAX_LEDGER_BYTES,
+                ProviderLedger, RecoveryBinding, decode_ledger, encode_ledger,
+            },
+        },
+        provider_generation, provisioning_secret_ref,
+    };
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 

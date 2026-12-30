@@ -11,10 +11,8 @@ use aster_node::{
     StoreLimits,
     application::{EventPublishOptions, Priority, Scope, Topic},
     mission::UnprotectedReferenceMission,
-    start_node_with_forwarding,
+    publication_journal as numbered, start_node_with_forwarding,
 };
-
-use aster_node::publication_journal as numbered;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {

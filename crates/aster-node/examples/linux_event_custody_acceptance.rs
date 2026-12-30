@@ -10,8 +10,6 @@
 //! Runtime `READY`/`CONTACT`/`STOP` records and narrowly scoped
 //! `LINUX_CUSTODY_CHILD` coordination records remain visible as they occur.
 
-use aster_node::publication_journal as numbered;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -39,7 +37,7 @@ use aster_node::{
     },
     format_node_id,
     mission::UnprotectedReferenceMission,
-    start_node_with_forwarding,
+    publication_journal as numbered, start_node_with_forwarding,
 };
 use aster_redb_store::{
     CustodyObjectClass, CustodyPressureDemand, CustodyUsage, EventSubscriptionKey,
