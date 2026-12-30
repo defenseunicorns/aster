@@ -130,9 +130,16 @@ impl PeerDirectory {
         }
         Ok(())
     }
-    pub fn add(&mut self, peer: Peer) -> io::Result<()> {
+    fn prepare_add(&self, peer: Peer) -> io::Result<Peer> {
         let peer = peer.validate()?;
         self.check_unique(&peer)?;
+        Ok(peer)
+    }
+    pub fn add(&mut self, peer: Peer) -> io::Result<()> {
+        let peer = self.prepare_add(peer)?;
+        self.save_add(peer)
+    }
+    fn save_add(&mut self, peer: Peer) -> io::Result<()> {
         fs::create_dir_all(&self.path)?;
         let mut path = self.path.join(format!("{}.json", peer.public_key));
         let mut suffix = 0_u64;
@@ -191,10 +198,6 @@ impl PeerDirectory {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "peer does not exist"))?;
         fs::remove_file(path)?;
         self.entries.remove(name);
-        Ok(())
-    }
-    pub fn reload(&mut self) -> io::Result<()> {
-        *self = Self::load(self.path.clone())?;
         Ok(())
     }
 }
@@ -258,6 +261,14 @@ mod tests {
         }
     }
 
+    fn peer(name: &str) -> super::Peer {
+        super::Peer {
+            name: name.into(),
+            public_key: aster_iroh::SecretKey::generate().public().to_string(),
+            endpoint: "127.0.0.1:2424".parse().unwrap(),
+        }
+    }
+
     #[test]
     fn add_persists_and_reopens_from_a_missing_directory() {
         let root = Directory::new();
@@ -265,12 +276,8 @@ mod tests {
         let mut directory = super::PeerDirectory::load(path.clone()).unwrap();
         assert!(directory.list().is_empty());
         assert!(!path.exists());
-        let key = aster_iroh::SecretKey::generate().public().to_string();
-        let peer = super::Peer {
-            name: "field node".into(),
-            public_key: key.clone(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("field node");
+        let key = peer.public_key.clone();
         directory.add(peer.clone()).unwrap();
         assert_eq!(directory.list(), vec![peer.clone()]);
         assert_eq!(
@@ -286,11 +293,7 @@ mod tests {
     #[test]
     fn add_uses_an_unused_filename_and_retains_it_for_update_and_remove() {
         let root = Directory::new();
-        let peer = super::Peer {
-            name: "new".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("new");
         let occupied = root.0.join(format!("{}.json", peer.public_key));
         let other = super::Peer {
             name: "existing".into(),
@@ -318,11 +321,7 @@ mod tests {
     fn update_and_remove_preserve_an_arbitrary_loaded_filename() {
         let root = Directory::new();
         let path = root.0.join("vendor inventory.json");
-        let mut peer = super::Peer {
-            name: "old alias".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let mut peer = peer("old alias");
         fs::write(&path, serde_json::to_vec(&peer).unwrap()).unwrap();
         let mut directory = super::PeerDirectory::load(root.0.clone()).unwrap();
         let endpoint = "[::1]:3535".parse().unwrap();
@@ -349,13 +348,13 @@ mod tests {
     }
 
     #[test]
-    fn reload_rejects_fifo_without_a_writer_and_preserves_active_peers() {
+    fn load_rejects_fifo_without_a_writer() {
         const CHILD: &str = "ASTER_PEER_FIFO_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "peers::tests::reload_rejects_fifo_without_a_writer_and_preserves_active_peers",
+                    "peers::tests::load_rejects_fifo_without_a_writer",
                     "--nocapture",
                 ])
                 .env(CHILD, "1")
@@ -378,11 +377,7 @@ mod tests {
         }
         let root = Directory::new();
         let mut directory = super::PeerDirectory::load(root.0.clone()).unwrap();
-        let peer = super::Peer {
-            name: "retained".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("retained");
         directory.add(peer.clone()).unwrap();
         let fifo = root.0.join("blocked.json");
         rustix::fs::mknodat(
@@ -393,54 +388,60 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(directory.reload().is_err());
-        assert_eq!(directory.list(), vec![peer]);
         assert!(super::PeerDirectory::load(root.0.clone()).is_err());
     }
 
     #[test]
-    fn reload_bounds_peer_files_and_preserves_active_peers() {
+    fn load_bounds_peer_files() {
         let root = Directory::new();
-        let peer = super::Peer {
-            name: "bounded".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("bounded");
         let file = root.0.join("bounded.json");
         let mut bytes = serde_json::to_vec(&peer).unwrap();
         bytes.resize(16 * 1024, b' ');
         fs::write(&file, &bytes).unwrap();
-        let mut directory = super::PeerDirectory::load(root.0.clone()).unwrap();
+        let directory = super::PeerDirectory::load(root.0.clone()).unwrap();
         assert_eq!(directory.list(), vec![peer.clone()]);
         bytes.push(b' ');
         fs::write(&file, bytes).unwrap();
-        assert!(directory.reload().is_err());
-        assert_eq!(directory.list(), vec![peer.clone()]);
+        assert!(super::PeerDirectory::load(root.0.clone()).is_err());
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
-        assert!(directory.reload().is_err());
-        assert_eq!(directory.list(), vec![peer]);
+        assert!(super::PeerDirectory::load(root.0.clone()).is_err());
     }
 
-    #[test]
-    fn reload_validates_the_complete_set_before_replacing_active_peers() {
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn reload_validates_the_complete_set_before_replacing_active_peers() {
         let root = Directory::new();
         let mut directory = super::PeerDirectory::load(root.0.clone()).unwrap();
-        let peer = super::Peer {
-            name: "first".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("first");
         directory.add(peer.clone()).unwrap();
         let first = root.0.join(format!("{}.json", peer.public_key));
         let second = root.0.join("second.json");
+        let node = aster_node::start_node_with_forwarding(
+            node_config(&root),
+            aster_node::SelectedForwardingConfig::default()
+                .with_pinned_peers(directory.transport_peers()),
+        )
+        .await
+        .unwrap();
+        let manager = super::PeerManager::new(directory, node.peer_configuration());
+        let expected = manager.list().await;
         let mut changed = peer.clone();
         changed.name = "edited".into();
         changed.endpoint = "127.0.0.1:3535".parse().unwrap();
         fs::write(&first, serde_json::to_vec(&changed).unwrap()).unwrap();
         fs::write(&second, b"{").unwrap();
-        assert!(directory.reload().is_err());
-        assert_eq!(directory.list(), vec![peer.clone()]);
+        assert!(
+            manager
+                .apply(
+                    super::Change::Reload,
+                    crate::error::PublicOperation::ReloadPeers
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(manager.list().await, expected);
         for duplicate in [
             changed.clone(),
             super::Peer {
@@ -453,25 +454,37 @@ mod tests {
             },
         ] {
             fs::write(&second, serde_json::to_vec(&duplicate).unwrap()).unwrap();
-            assert!(directory.reload().is_err());
-            assert_eq!(directory.list(), vec![peer.clone()]);
+            assert!(
+                manager
+                    .apply(
+                        super::Change::Reload,
+                        crate::error::PublicOperation::ReloadPeers
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(manager.list().await, expected);
         }
         fs::remove_file(second).unwrap();
-        directory.reload().unwrap();
-        assert_eq!(directory.list(), vec![changed]);
+        manager
+            .apply(
+                super::Change::Reload,
+                crate::error::PublicOperation::ReloadPeers,
+            )
+            .await
+            .unwrap();
+        let mut expected = expected;
+        expected[0].name = changed.name;
+        expected[0].endpoint = changed.endpoint.to_string();
+        assert_eq!(manager.list().await, expected);
+        node.shutdown().await.unwrap();
     }
 
     #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn adding_self_rejects_before_saving_and_reload_preserves_peers() {
+    fn node_config(root: &Directory) -> aster_node::NodeConfig {
         use aster_mesh::{ProvisioningAccess, ReferenceProvisioner, Scope, Topic};
-        use aster_node::{
-            NodeApplication, NodeConfig, NodeIdentity, SelectedForwardingConfig,
-            start_node_with_forwarding,
-        };
-        let root = Directory::new();
+        use aster_node::{NodeApplication, NodeConfig};
         let state = root.0.join("node");
-        let id = NodeIdentity::load_or_create(&state).unwrap().id();
         let mut authority = ReferenceProvisioner::from_seed([23; 32]).unwrap();
         let access = ProvisioningAccess::member(
             Scope::new("peer-test").unwrap(),
@@ -483,7 +496,7 @@ mod tests {
             authority.issue_node(&[access]).unwrap().to_bytes().unwrap(),
         )
         .unwrap();
-        let config = NodeConfig {
+        NodeConfig {
             state,
             bind: "127.0.0.1:0".parse().unwrap(),
             mission,
@@ -492,7 +505,16 @@ mod tests {
             sync_interval: std::time::Duration::from_secs(60),
             run_for: None,
             application: NodeApplication::Relay,
-        };
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn adding_self_rejects_before_saving_and_reload_preserves_peers() {
+        use aster_node::{NodeIdentity, SelectedForwardingConfig, start_node_with_forwarding};
+        let root = Directory::new();
+        let config = node_config(&root);
+        let id = NodeIdentity::load_or_create(&config.state).unwrap().id();
         let startup = start_node_with_forwarding(
             config.clone(),
             SelectedForwardingConfig::default().with_pinned_peers(vec![aster_iroh::ExpectedPeer {
@@ -535,7 +557,7 @@ mod tests {
             !path.exists(),
             "rejected self key must not create saved configuration"
         );
-        let expected = manager
+        manager
             .apply(
                 super::Change::Add(super::Peer {
                     name: "retained".into(),
@@ -546,6 +568,7 @@ mod tests {
             )
             .await
             .unwrap();
+        let expected = manager.list().await;
         fs::write(path.join("self.json"), serde_json::to_vec(&peer).unwrap()).unwrap();
         assert!(
             manager
@@ -556,16 +579,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(
-            manager
-                .apply(
-                    super::Change::List,
-                    crate::error::PublicOperation::ListPeers
-                )
-                .await
-                .unwrap(),
-            expected
-        );
+        assert_eq!(manager.list().await, expected);
         node.shutdown().await.unwrap();
         let result = manager
             .apply(
@@ -587,11 +601,7 @@ mod tests {
         let root = Directory::new();
         let path = root.0.join("peers.d");
         let mut directory = super::PeerDirectory::load(path.clone()).unwrap();
-        let peer = super::Peer {
-            name: "first".into(),
-            public_key: aster_iroh::SecretKey::generate().public().to_string(),
-            endpoint: "127.0.0.1:2424".parse().unwrap(),
-        };
+        let peer = peer("first");
         directory.add(peer.clone()).unwrap();
         for duplicate in [
             peer.clone(),
@@ -651,7 +661,6 @@ mod service {
         runtime: aster_node::PeerConfigurationHandle,
     }
     pub(crate) enum Change {
-        List,
         Add(Peer),
         Update {
             name: String,
@@ -668,17 +677,31 @@ mod service {
                 runtime,
             }
         }
+        pub(crate) async fn list(&self) -> Vec<api::PeerConfiguration> {
+            self.directory
+                .lock()
+                .await
+                .list()
+                .into_iter()
+                .map(|peer| api::PeerConfiguration {
+                    name: peer.name,
+                    public_key: peer.public_key,
+                    endpoint: peer.endpoint.to_string(),
+                    ..Default::default()
+                })
+                .collect()
+        }
         pub(crate) async fn apply(
             &self,
             change: Change,
             operation: PublicOperation,
-        ) -> Result<Vec<api::PeerConfiguration>, ConnectError> {
+        ) -> Result<(), ConnectError> {
+            let failure = move |code, reason| public_error(code, reason, operation, false, None);
             // Once accepted, finish persistence and runtime application even if the RPC is cancelled.
             let manager = self.clone();
             let mut directory = manager.directory.clone().lock_owned().await;
             tokio::spawn(async move {
                 match change {
-                    Change::List => {}
                     Change::Reload => {
                         let candidate = PeerDirectory::load(directory.path.clone())
                             .map_err(|e| persistence_error(e, operation))?;
@@ -687,12 +710,9 @@ mod service {
                             .replace(candidate.transport_peers())
                             .await
                             .map_err(|_| {
-                                public_error(
+                                failure(
                                     ErrorCode::Unavailable,
                                     api::PublicErrorReason::StateUnavailable,
-                                    operation,
-                                    false,
-                                    None,
                                 )
                             })?;
                         *directory = candidate;
@@ -700,11 +720,8 @@ mod service {
                     change => {
                         match change {
                             Change::Add(peer) => {
-                                let peer = peer
-                                    .validate()
-                                    .map_err(|e| persistence_error(e, operation))?;
-                                directory
-                                    .check_unique(&peer)
+                                let peer = directory
+                                    .prepare_add(peer)
                                     .map_err(|e| persistence_error(e, operation))?;
                                 let mut candidate = directory.transport_peers();
                                 candidate.push(aster_iroh::ExpectedPeer {
@@ -722,9 +739,9 @@ mod service {
                                             api::PublicErrorReason::StateUnavailable,
                                         ),
                                     };
-                                    public_error(code, reason, operation, false, None)
+                                    failure(code, reason)
                                 })?;
-                                directory.add(peer)
+                                directory.save_add(peer)
                             }
                             Change::Update {
                                 name,
@@ -740,35 +757,20 @@ mod service {
                             .replace(directory.transport_peers())
                             .await
                             .map_err(|_| {
-                                public_error(
+                                failure(
                                     ErrorCode::Unavailable,
                                     api::PublicErrorReason::PeerSavedNotApplied,
-                                    operation,
-                                    false,
-                                    None,
                                 )
                             })?;
                     }
                 }
-                Ok(directory
-                    .list()
-                    .into_iter()
-                    .map(|peer| api::PeerConfiguration {
-                        name: peer.name,
-                        public_key: peer.public_key,
-                        endpoint: peer.endpoint.to_string(),
-                        ..Default::default()
-                    })
-                    .collect())
+                Ok(())
             })
             .await
             .map_err(|_| {
-                public_error(
+                failure(
                     ErrorCode::Internal,
                     api::PublicErrorReason::StateUnavailable,
-                    operation,
-                    false,
-                    None,
                 )
             })?
         }

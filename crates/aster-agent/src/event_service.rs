@@ -88,24 +88,19 @@ impl AsterConnectService {
         self
     }
 
-    async fn change_peers(
+    fn peer_manager(
         &self,
-        change: crate::peers::Change,
         operation: PublicOperation,
-    ) -> Result<Vec<api::PeerConfiguration>, ConnectError> {
-        self.peers
-            .as_ref()
-            .ok_or_else(|| {
-                public_error(
-                    ErrorCode::FailedPrecondition,
-                    api::PublicErrorReason::FailedPrecondition,
-                    operation,
-                    false,
-                    None,
-                )
-            })?
-            .apply(change, operation)
-            .await
+    ) -> Result<&crate::peers::PeerManager, ConnectError> {
+        self.peers.as_ref().ok_or_else(|| {
+            public_error(
+                ErrorCode::FailedPrecondition,
+                api::PublicErrorReason::FailedPrecondition,
+                operation,
+                false,
+                None,
+            )
+        })
     }
 
     /// Builds the protocol router without exposing node internals.
@@ -323,9 +318,7 @@ impl api::AsterApplicationService for AsterConnectService {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, api::ListPeersRequest>,
     ) -> ServiceResult<api::ListPeersResponse> {
-        let peers = self
-            .change_peers(crate::peers::Change::List, PublicOperation::ListPeers)
-            .await?;
+        let peers = self.peer_manager(PublicOperation::ListPeers)?.list().await;
         Ok(Response::new(api::ListPeersResponse {
             peers,
             ..Default::default()
@@ -346,15 +339,16 @@ impl api::AsterApplicationService for AsterConnectService {
                 None,
             )
         })?;
-        self.change_peers(
-            crate::peers::Change::Add(crate::peers::Peer {
-                name: request.name,
-                public_key: request.public_key,
-                endpoint,
-            }),
-            PublicOperation::AddPeer,
-        )
-        .await?;
+        self.peer_manager(PublicOperation::AddPeer)?
+            .apply(
+                crate::peers::Change::Add(crate::peers::Peer {
+                    name: request.name,
+                    public_key: request.public_key,
+                    endpoint,
+                }),
+                PublicOperation::AddPeer,
+            )
+            .await?;
         Ok(Response::new(api::AddPeerResponse::default()))
     }
     async fn update_peer(
@@ -376,15 +370,16 @@ impl api::AsterApplicationService for AsterConnectService {
                     None,
                 )
             })?;
-        self.change_peers(
-            crate::peers::Change::Update {
-                name: request.name,
-                new_name: request.new_name,
-                endpoint,
-            },
-            PublicOperation::UpdatePeer,
-        )
-        .await?;
+        self.peer_manager(PublicOperation::UpdatePeer)?
+            .apply(
+                crate::peers::Change::Update {
+                    name: request.name,
+                    new_name: request.new_name,
+                    endpoint,
+                },
+                PublicOperation::UpdatePeer,
+            )
+            .await?;
         Ok(Response::new(api::UpdatePeerResponse::default()))
     }
     async fn remove_peer(
@@ -392,11 +387,12 @@ impl api::AsterApplicationService for AsterConnectService {
         _ctx: RequestContext,
         request: ServiceRequest<'_, api::RemovePeerRequest>,
     ) -> ServiceResult<api::RemovePeerResponse> {
-        self.change_peers(
-            crate::peers::Change::Remove(request.to_owned_message().name),
-            PublicOperation::RemovePeer,
-        )
-        .await?;
+        self.peer_manager(PublicOperation::RemovePeer)?
+            .apply(
+                crate::peers::Change::Remove(request.to_owned_message().name),
+                PublicOperation::RemovePeer,
+            )
+            .await?;
         Ok(Response::new(api::RemovePeerResponse::default()))
     }
     async fn reload_peers(
@@ -404,7 +400,8 @@ impl api::AsterApplicationService for AsterConnectService {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, api::ReloadPeersRequest>,
     ) -> ServiceResult<api::ReloadPeersResponse> {
-        self.change_peers(crate::peers::Change::Reload, PublicOperation::ReloadPeers)
+        self.peer_manager(PublicOperation::ReloadPeers)?
+            .apply(crate::peers::Change::Reload, PublicOperation::ReloadPeers)
             .await?;
         Ok(Response::new(api::ReloadPeersResponse::default()))
     }

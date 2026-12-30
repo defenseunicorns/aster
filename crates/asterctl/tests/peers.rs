@@ -252,6 +252,7 @@ async fn exercise(root: &Path) {
     )
     .await
     .unwrap();
+    let b_peers = b.peer_configuration();
     let b_server = BoundAgent::bind(tcp()).await.unwrap();
     let b_address = b_server.local_addr().unwrap();
     let (b_stop, b_receiver) = tokio::sync::watch::channel(false);
@@ -260,6 +261,9 @@ async fn exercise(root: &Path) {
         ClientToken::load(root.join("token")).unwrap(),
         b_receiver,
     ));
+    let a_mission = UnprotectedReferenceMission::from_bytes(a_bundle.clone())
+        .unwrap()
+        .identity();
     let loader = Loader(a_bundle);
     let (signal, task) = start(&config_path, loader.clone());
     ready(root, address).await;
@@ -359,23 +363,16 @@ async fn exercise(root: &Path) {
     assert!(!rejected.status.success());
     assert_eq!(fs::read(&arbitrary).unwrap(), before);
     assert_eq!(list(root, address)[0]["name"], "renamed");
-    assert!(
-        !cli(
-            root,
-            address,
-            &[
-                "peer",
-                "add",
-                "duplicate",
-                "--public-key",
-                &b_key.to_string(),
-                "--endpoint",
-                &b_bind.to_string()
-            ]
-        )
-        .status
-        .success()
-    );
+    let duplicate = [
+        "peer",
+        "add",
+        "duplicate",
+        "--public-key",
+        &b_key.to_string(),
+        "--endpoint",
+        &b_bind.to_string(),
+    ];
+    assert!(!cli(root, address, &duplicate).status.success());
     fs::write(peers.join("invalid.json"), b"{").unwrap();
     assert!(!cli(root, address, &["peer", "reload"]).status.success());
     assert_eq!(list(root, address)[0]["name"], "renamed");
@@ -385,6 +382,23 @@ async fn exercise(root: &Path) {
     ready(root, address).await;
     assert_eq!(list(root, address)[0]["public_key"], b_key.to_string());
     assert_eq!(list(root, address)[0]["endpoint"], b_bind.to_string());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if b.selected_events()
+                .status()
+                .await
+                .unwrap()
+                .peers
+                .iter()
+                .any(|peer| peer.peer == a_mission)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("configured key did not authenticate after restart");
     success(root, address, &["peer", "remove", "renamed"]);
     assert!(!arbitrary.exists());
     assert_eq!(list(root, address), serde_json::json!([]));
@@ -428,6 +442,8 @@ async fn exercise(root: &Path) {
     assert_eq!(list(root, address), serde_json::json!([]));
     success(root, address, &["peer", "reload"]);
     received(&b, 2).await;
+    b_peers.replace(Vec::new()).await.unwrap();
+    assert!(b.selected_events().status().await.unwrap().peers.is_empty());
     stop(signal, task).await;
     b_stop.send(true).unwrap();
     b_task.await.unwrap().unwrap();

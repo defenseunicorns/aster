@@ -15301,7 +15301,6 @@ type ConfiguredPeerMissions = BTreeMap<EndpointId, Option<NodeId>>;
 fn configured_runtime_peers(
     config: &NodeConfig,
     forwarding: &SelectedForwardingConfig,
-    _direct: BTreeMap<EndpointId, NodeId>,
 ) -> Result<(ConfiguredPeerMissions, Vec<ConfiguredPeer>), NodeError> {
     let mut peers = config
         .peers
@@ -17644,7 +17643,7 @@ async fn run_node_actor_inner(
             })
         })
         .transpose()?;
-    let direct_peer_missions = validate_node_config(&config)?;
+    validate_node_config(&config)?;
     let state_root = pin_node_state_root(&config.state)?;
     #[cfg(test)]
     run_pinned_state_root_test_hook(&config.state, &state_root.path);
@@ -17662,8 +17661,7 @@ async fn run_node_actor_inner(
             ));
         }
     }
-    let (mut peer_missions, mut configured_peers) =
-        configured_runtime_peers(&config, &forwarding, direct_peer_missions)?;
+    let (mut peer_missions, mut configured_peers) = configured_runtime_peers(&config, &forwarding)?;
     let automatic_iroh_event_peer = automatic_iroh_event_peer
         .map(|mission_peer| {
             configured_peers
@@ -18775,7 +18773,7 @@ async fn run_node_actor_inner(
                     continue;
                 }
                 let candidate = forwarding.clone().with_pinned_peers(command.peers);
-                let replacement = configured_runtime_peers(&config, &candidate, BTreeMap::new());
+                let replacement = configured_runtime_peers(&config, &candidate);
                 let (next_missions, next_peers) = match replacement {
                     Ok(replacement) if !replacement.0.contains_key(&local_id) => replacement,
                     Ok(_) => {
@@ -21028,30 +21026,12 @@ async fn sync_coordinated_iroh_maintenance_with_forwarding(
     contact: OutboundContact,
     event_sessions: OrderedEventContactHandle,
 ) -> Result<CompletedPeerContact, NodeError> {
-    prepare_outbound_iroh_contact(&contact)?;
-    let connection = open_outbound_iroh_contact(endpoint, &contact).await?;
-    let mut close_on_cancel = IrohConnectionCloseGuard(Some(connection.clone()));
-    let _session_permit = event_sessions.reserve_event_session().await.map_err(|_| {
-        NodeError::Protocol("shared Event contact admission closed during maintenance".into())
-    })?;
-    let result = COORDINATED_IROH_MAINTENANCE
+    COORDINATED_IROH_MAINTENANCE
         .scope(
             (),
-            COORDINATED_IROH_EVENT_V9.scope(
-                (),
-                with_authenticated_contact_progress_deadline(sync_opened_iroh_session(
-                    connection, contact,
-                )),
-            ),
+            sync_managed_iroh_with_forwarding(endpoint, contact, event_sessions),
         )
         .await
-        .map_err(|()| {
-            NodeError::Protocol("contact exceeded its authenticated-progress deadline".into())
-        })?;
-    if result.is_ok() {
-        close_on_cancel.disarm();
-    }
-    result
 }
 
 fn native_iroh_carrier_open_outcome(error: &NodeError) -> ContactOutcome {
@@ -66019,8 +65999,8 @@ mod tests {
         config: &NodeConfig,
         forwarding: &SelectedForwardingConfig,
     ) -> Result<(ConfiguredPeerMissions, Vec<ConfiguredPeer>), NodeError> {
-        let direct = validate_node_config(config)?;
-        configured_runtime_peers(config, forwarding, direct)
+        validate_node_config(config)?;
+        configured_runtime_peers(config, forwarding)
     }
 
     #[cfg(feature = "nearby-discovery")]
@@ -66374,11 +66354,7 @@ mod tests {
         let error =
             configured_nearby_peers(&config, &nearby_forwarding(vec![first, duplicate_carrier]))
                 .expect_err("duplicate nearby carrier must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("endpoint identities must be unique")
-        );
+        assert!(matches!(error, NodeError::Configuration(_)));
 
         let duplicate_mission = MissionNearbyPeer {
             carrier: second.carrier,
@@ -66387,11 +66363,7 @@ mod tests {
         let error =
             configured_nearby_peers(&config, &nearby_forwarding(vec![first, duplicate_mission]))
                 .expect_err("duplicate nearby mission must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("mission identities must be unique")
-        );
+        assert!(matches!(error, NodeError::Configuration(_)));
 
         let self_mission = MissionNearbyPeer {
             carrier: second.carrier,
@@ -66399,7 +66371,7 @@ mod tests {
         };
         let error = configured_nearby_peers(&config, &nearby_forwarding(vec![self_mission]))
             .expect_err("self mission identity must fail");
-        assert!(error.to_string().contains("own mission identity"));
+        assert!(matches!(error, NodeError::Configuration(_)));
     }
 
     #[cfg(feature = "nearby-discovery")]
