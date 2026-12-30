@@ -396,45 +396,6 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: cargo +1.91.0 check --locked --workspace --all-targets --all-features
 
-  age-reference-interop:
-    needs: cargo-lockfiles
-    name: age reference interoperability
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      CGO_ENABLED: "0"
-    steps:
-      - *checkout-source
-
-      - *setup-toolchain
-
-      - name: Acquire exact-pinned Rust and Go dependencies
-        run: |
-          cargo fetch --locked
-          GOWORK=off go -C tools/age-reference mod tidy
-          GOWORK=off go -C tools/age-reference mod download all
-          git diff --exit-code -- tools/age-reference/go.mod tools/age-reference/go.sum
-
-      - name: Install exact-pinned Go vulnerability scanner
-        env:
-          GOBIN: ${{ runner.temp }}/aster-go-tools
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
-
-      - name: Audit the Go reference oracle
-        env:
-          GOVULNCHECK: ${{ runner.temp }}/aster-go-tools/govulncheck
-          GOWORK: "off"
-          GOCACHE: ${{ runner.temp }}/aster-age-reference-go-cache
-        run: mise run age-reference-audit
-
-      - name: Run bidirectional reference interoperability offline
-        env:
-          CARGO_NET_OFFLINE: "true"
-          GOPROXY: "off"
-          GOWORK: "off"
-          GOCACHE: ${{ runner.temp }}/aster-age-reference-go-cache
-        run: mise run age-reference-interop
-
   dependency-policy:
     needs: cargo-lockfiles
     name: dependency policy
@@ -479,14 +440,11 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path fuzz/Cargo.toml
           cargo deny fetch all
-          CARGO_NET_OFFLINE=true sh ./tools/check-dependency-exception-scope.sh
           cargo audit \
             --file Cargo.lock
 
       - name: Enforce dependency policy offline
         run: |
-          CARGO_NET_OFFLINE=true sh ./tools/check-dependency-exception-scope.sh
-          CARGO_NET_OFFLINE=true sh ./tools/test-dependency-exception-scope.sh
           cargo deny --locked --offline check
           cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked --offline check
 

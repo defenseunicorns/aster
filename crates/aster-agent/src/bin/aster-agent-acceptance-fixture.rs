@@ -259,6 +259,8 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
     let state = root.join("SECRET_PATH_CANARY-state");
     fs::create_dir(&state).map_err(|_| ())?;
     protect_directory(&state)?;
+    let identity_file = root.join("keys/identity.key");
+    drop(aster_node::NodeIdentity::load_or_create_file(&identity_file).map_err(|_| ())?);
 
     let token = root.join("SECRET_PATH_CANARY-client-token");
     write_owner_only(&token, &[INITIAL_TOKEN, b"\n"].concat())?;
@@ -281,7 +283,10 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
     let peer = format!("{carrier}@127.0.0.1:9={}", "2a".repeat(32));
     let config = json!({
         "schema_version": 1,
-        "state": {"directory": path_text(&state)?},
+        "state": {
+            "directory": path_text(&state)?,
+            "identity_key_file": path_text(&identity_file)?
+        },
         "application": {"listen": application.to_string()},
         "health": {"listen": health.to_string()},
         "mesh": {

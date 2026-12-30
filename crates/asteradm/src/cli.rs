@@ -7,6 +7,9 @@ pub(crate) struct Cli {
     /// Show the result as JSON.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Use /var/lib/aster for default data paths.
+    #[arg(long, global = true)]
+    pub system: bool,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -31,7 +34,10 @@ pub(crate) enum Command {
 pub(crate) enum MissionCommand {
     /// Create a fresh node bundle from the local mission authority.
     Issue {
-        /// Encrypted root secret file. Defaults to $XDG_DATA_HOME/aster/authority/root-secret.cred.
+        /// Mission name (one path component).
+        #[arg(value_name = "MISSION_NAME", value_parser = parse_mission_name)]
+        mission_name: String,
+        /// Encrypted root secret file. Defaults to $XDG_DATA_HOME/aster/missions/MISSION_NAME/root-secret.cred.
         #[arg(long, value_name = "PATH")]
         root_secret: Option<PathBuf>,
         /// Node label shown in the result.
@@ -51,7 +57,10 @@ pub(crate) enum MissionCommand {
     },
     /// Create an encrypted mission root secret.
     Init {
-        /// Authority directory. Defaults to $XDG_DATA_HOME/aster/authority.
+        /// Mission name (one path component).
+        #[arg(value_name = "MISSION_NAME", value_parser = parse_mission_name)]
+        mission_name: String,
+        /// Authority directory. Defaults to $XDG_DATA_HOME/aster/missions/MISSION_NAME.
         #[arg(long, value_name = "PATH")]
         authority: Option<PathBuf>,
     },
@@ -72,12 +81,17 @@ pub(crate) enum NodeCommand {
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
-    /// Node directory. The parent directory must exist.
+    /// Directory for keys and the API token. Defaults to $XDG_DATA_HOME/aster/keys.
     #[arg(long, value_name = "PATH")]
-    pub state: PathBuf,
+    pub state: Option<PathBuf>,
     /// Replace existing node files. This changes the node key and API token.
     #[arg(long)]
     pub force: bool,
+}
+
+fn parse_mission_name(value: &str) -> Result<String, String> {
+    aster_mesh::paths::validate_mission_name(value)?;
+    Ok(value.to_owned())
 }
 
 fn parse_node_label(value: &str) -> Result<String, String> {
@@ -95,56 +109,18 @@ fn parse_node_label(value: &str) -> Result<String, String> {
 }
 
 const INIT_HELP: &str = "Example:
-  asteradm node init --state ./node-1
+  asteradm node init
 
 Files:
   identity.key      Private node key
   identity.key.pub  Public node key
   api-token         API access token
 
-Create the node keys and API token in the specified directory.
+--state DIR overrides only the directory for these three files.
+Set state.identity_key_file and credentials.client_token_file in agent.json
+to use overridden paths. Node data uses state.directory.
 Use --force to replace existing key and token files.";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn issue_node_labels_follow_ascii_name_rules() {
-        let check = |label: &str, valid: bool| {
-            for output in [None, Some("custom.bundle")] {
-                let mut args = vec!["asteradm", "mission", "issue", "--grant", "relay:team:1"];
-                let node = format!("--node={label}");
-                args.push(&node);
-                if let Some(path) = output {
-                    args.extend(["--out", path]);
-                }
-                assert_eq!(
-                    Cli::try_parse_from(args).is_ok(),
-                    valid,
-                    "label {label:?}, output {output:?}"
-                );
-            }
-        };
-        for label in ["a", "Z", "0", "node-1.example", "A..--", &"a".repeat(1024)] {
-            check(label, true);
-        }
-        for label in [
-            "",
-            ".",
-            "..",
-            ".node",
-            "-node",
-            "node_name",
-            "node name",
-            "node/name",
-            "node\\name",
-            "nödé",
-            "９node",
-            "node\n",
-            "node:",
-        ] {
-            check(label, false);
-        }
-    }
-}
+#[path = "tests/cli.rs"]
+mod tests;

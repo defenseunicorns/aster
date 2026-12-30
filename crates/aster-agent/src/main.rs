@@ -2,51 +2,74 @@ use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration
 
 use aster_agent::{
     BoundAgent, ClientToken,
-    config::{check_config, load_and_validate_config},
+    config::{ConfigPathOverrides, load_and_validate_config_with_paths},
     credentials::CredentialReason,
+    paths::Paths,
     runtime::{
         AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent,
         wait_for_retained_runtime_cleanup,
     },
 };
+#[cfg(feature = "nearby-discovery")]
+use aster_node::MissionNearbyPeer;
 use aster_node::application::{Scope, Topic};
 use aster_node::mission::UnprotectedReferenceMission;
 use aster_node::{
     MissionExpectedPeer, MutableSourceInterests, NodeApplication, NodeConfig,
-    SourceInterestSelector, ensure_state_accepts_normal_operation, format_path_field, start_node,
+    SelectedForwardingConfig, SourceInterestSelector, ensure_state_accepts_normal_operation,
+    format_path_field, start_node_with_forwarding,
 };
-#[cfg(feature = "nearby-discovery")]
-use aster_node::{MissionNearbyPeer, SelectedForwardingConfig, start_node_with_forwarding};
 use aster_systemd_credentials::SystemdCredentialLoader;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 enum Invocation {
-    CheckConfig(PathBuf),
-    CustomerConfig(PathBuf),
-    LegacyDevelopment(Arguments),
+    CheckConfig(PathBuf, Paths, ConfigPathOverrides),
+    CustomerConfig(PathBuf, Paths, ConfigPathOverrides),
+    LegacyDevelopment(Arguments, Paths),
 }
 
 impl Invocation {
     fn parse(mut arguments: Arguments) -> Result<Self, BoxError> {
+        let paths = Paths::new(arguments.switch("--system")?);
+        if arguments
+            .values
+            .iter()
+            .any(|value| matches!(value.as_str(), "--help" | "-h"))
+        {
+            return Ok(Self::LegacyDevelopment(arguments, paths));
+        }
         let config = arguments.optional("--config")?;
         let check_config = arguments.optional("--check-config")?;
-        match (config, check_config) {
-            (Some(_), Some(_)) => Err("--config cannot be combined with --check-config".into()),
-            (Some(path), None) => {
-                if !arguments.values.is_empty() {
-                    return Err("--config cannot be combined with legacy flags".into());
-                }
-                Ok(Self::CustomerConfig(PathBuf::from(path)))
-            }
-            (None, Some(path)) => {
-                if !arguments.values.is_empty() {
-                    return Err("--check-config cannot be combined with legacy flags".into());
-                }
-                Ok(Self::CheckConfig(PathBuf::from(path)))
-            }
-            (None, None) => Ok(Self::LegacyDevelopment(arguments)),
+        if config.is_some() && check_config.is_some() {
+            return Err("--config cannot be combined with --check-config".into());
         }
+        if config.is_none()
+            && check_config.is_none()
+            && arguments
+                .values
+                .iter()
+                .any(|value| value == "--mission-bundle-unprotected-reference")
+        {
+            return Ok(Self::LegacyDevelopment(arguments, paths));
+        }
+        let overrides = ConfigPathOverrides {
+            state: arguments.optional("--state")?.map(PathBuf::from),
+            identity_key_file: arguments
+                .optional("--identity-key-file")?
+                .map(PathBuf::from),
+            client_token_file: arguments
+                .optional("--client-token-file")?
+                .map(PathBuf::from),
+        };
+        arguments.finish()?;
+        if let Some(path) = check_config {
+            return Ok(Self::CheckConfig(path.into(), paths, overrides));
+        }
+        let path = config
+            .map(PathBuf::from)
+            .map_or_else(|| paths.config_file(), Ok)?;
+        Ok(Self::CustomerConfig(path, paths, overrides))
     }
 }
 
@@ -75,12 +98,12 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<Option<AgentExit>, BoxError> {
     match Invocation::parse(Arguments::new(env::args().skip(1)))? {
-        Invocation::CheckConfig(path) => {
-            check_config(&path)?;
+        Invocation::CheckConfig(path, paths, overrides) => {
+            load_and_validate_config_with_paths(&path, paths, overrides)?;
             Ok(None)
         }
-        Invocation::CustomerConfig(path) => {
-            let config = load_and_validate_config(&path)?;
+        Invocation::CustomerConfig(path, paths, overrides) => {
+            let config = load_and_validate_config_with_paths(&path, paths, overrides)?;
             let signals = translated_signals()?;
             Ok(Some(
                 run_customer_agent(
@@ -95,12 +118,12 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
                 .await?,
             ))
         }
-        Invocation::LegacyDevelopment(mut arguments) => {
+        Invocation::LegacyDevelopment(mut arguments, paths) => {
             if arguments.take_flag("--help") || arguments.take_flag("-h") {
                 print_help();
                 return Ok(None);
             }
-            run_legacy(arguments).await?;
+            run_legacy(arguments, paths).await?;
             Ok(None)
         }
     }
@@ -114,15 +137,25 @@ fn agent_exit_code(exit: AgentExit) -> u8 {
     }
 }
 
-async fn run_legacy(mut arguments: Arguments) -> Result<(), BoxError> {
-    let state = arguments.required_path("--state")?;
+async fn run_legacy(mut arguments: Arguments, paths: Paths) -> Result<(), BoxError> {
+    let state = arguments
+        .optional("--state")?
+        .map(PathBuf::from)
+        .map_or_else(|| paths.node_directory(), Ok)?;
+    let identity_file = arguments
+        .optional("--identity-key-file")?
+        .map(PathBuf::from)
+        .map_or_else(|| paths.identity_file(), Ok)?;
     let mesh_bind: SocketAddr = arguments.required("--mesh-bind")?.parse()?;
     let listen: SocketAddr = arguments
         .optional("--listen")?
         .unwrap_or_else(|| "127.0.0.1:8181".to_owned())
         .parse()?;
     let mission_bundle = arguments.required_path("--mission-bundle-unprotected-reference")?;
-    let client_token_file = arguments.required_path("--client-token-file")?;
+    let client_token_file = arguments
+        .optional("--client-token-file")?
+        .map(PathBuf::from)
+        .map_or_else(|| paths.token_file(), Ok)?;
     let peers = arguments
         .repeated("--peer")?
         .into_iter()
@@ -150,7 +183,7 @@ async fn run_legacy(mut arguments: Arguments) -> Result<(), BoxError> {
     arguments.finish()?;
 
     #[cfg(feature = "nearby-discovery")]
-    let (forwarding, nearby_enabled) = apply_nearby_cli(
+    let (forwarding, _) = apply_nearby_cli(
         SelectedForwardingConfig::default(),
         peers.len(),
         nearby_peers,
@@ -173,14 +206,10 @@ async fn run_legacy(mut arguments: Arguments) -> Result<(), BoxError> {
         run_for: None,
         application: NodeApplication::Relay,
     };
-    #[cfg(feature = "nearby-discovery")]
-    let node = if nearby_enabled {
-        start_node_with_forwarding(config, forwarding).await?
-    } else {
-        start_node(config).await?
-    };
     #[cfg(not(feature = "nearby-discovery"))]
-    let node = start_node(config).await?;
+    let forwarding = SelectedForwardingConfig::default();
+    let forwarding = forwarding.with_identity_file(identity_file);
+    let node = start_node_with_forwarding(config, forwarding).await?;
     let pinned_state = node.state_root().to_path_buf();
     let events = node.selected_events();
     let blobs = node.selected_blobs();
@@ -322,9 +351,11 @@ fn apply_nearby_cli(
 const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
-  aster-agent --state DIR --mesh-bind IP:PORT \
+  aster-agent [--system] [--config FILE]
+  aster-agent [--system] --check-config FILE
+  aster-agent [--system] --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
-    --client-token-file FILE \
+    [--state DIR] [--identity-key-file FILE] [--client-token-file FILE] \
     [--listen 127.0.0.1:8181] \
     [--peer CARRIER_ID@IP:PORT=MISSION_NODE_ID_HEX64 ...] \
     [--nearby-peer CARRIER_ID=MISSION_NODE_ID_HEX64 ...] \
@@ -332,6 +363,15 @@ Usage:
     [--state-interest TOPIC@SCOPE ...] \
     [--record-interest TOPIC@SCOPE ...] \
     [--sync-ms N]
+
+Default configuration: $XDG_CONFIG_HOME/aster/agent.json ($HOME/.config fallback).
+Default data: $XDG_DATA_HOME/aster ($HOME/.local/share fallback).
+Unset, empty, or relative XDG roots use the fallback.
+--system selects /etc/aster/agent.json and /var/lib/aster.
+--config FILE selects a configuration.
+--state DIR, --identity-key-file FILE, and --client-token-file FILE override its paths.
+Run asteradm node init to create keys/identity.key and keys/api-token.
+Node data defaults to the node directory below the data root.
 
 The plaintext application listener is restricted to loopback and every RPC
 requires an owner-provisioned bearer token from an owner-only regular file.
@@ -400,7 +440,6 @@ impl Arguments {
         Ok(output)
     }
 
-    #[cfg(feature = "nearby-discovery")]
     fn switch(&mut self, flag: &str) -> Result<bool, BoxError> {
         let matches = self.values.iter().filter(|value| *value == flag).count();
         if matches > 1 {
@@ -423,116 +462,5 @@ impl Arguments {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn state_and_record_name_diagnostics_remain_unchanged() {
-        let state_error = parse_source_interest("invalid topic@mission/alpha", "State")
-            .expect_err("invalid State topic must fail");
-        assert_eq!(
-            state_error.to_string(),
-            "name contains a non-canonical character"
-        );
-
-        let record_error = parse_source_interest("audit@mission//alpha", "Record")
-            .expect_err("invalid Record scope must fail");
-        assert_eq!(
-            record_error.to_string(),
-            "scope must contain canonical non-empty path segments"
-        );
-    }
-
-    #[test]
-    fn customer_configuration_modes_are_exclusive_with_legacy_flags() {
-        let check = Invocation::parse(Arguments::new(
-            ["--check-config", "/etc/aster-agent.json"]
-                .into_iter()
-                .map(str::to_owned),
-        ))
-        .expect("check-config invocation");
-        assert!(matches!(check, Invocation::CheckConfig(_)));
-
-        let result = Invocation::parse(Arguments::new(
-            [
-                "--config",
-                "/etc/aster-agent.json",
-                "--state",
-                "/var/lib/aster",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        ));
-        let error = match result {
-            Ok(_) => panic!("legacy flags must not mix with customer config"),
-            Err(error) => error,
-        };
-        assert_eq!(
-            error.to_string(),
-            "--config cannot be combined with legacy flags"
-        );
-    }
-
-    #[test]
-    fn forced_customer_shutdown_has_a_distinct_non_success_exit_code() {
-        assert_eq!(agent_exit_code(aster_agent::runtime::AgentExit::Clean), 0);
-        assert_eq!(
-            agent_exit_code(aster_agent::runtime::AgentExit::Failed(
-                aster_agent::lifecycle::FailureReason::Runtime,
-            )),
-            1
-        );
-        assert_eq!(agent_exit_code(aster_agent::runtime::AgentExit::Forced), 2);
-    }
-
-    #[cfg(feature = "nearby-discovery")]
-    #[test]
-    fn discover_lan_switch_and_conflicts_fail_closed() {
-        let mut arguments = Arguments::new(["--discover-lan"].into_iter().map(str::to_owned));
-        assert!(arguments.switch("--discover-lan").expect("single switch"));
-        arguments.finish().expect("all arguments consumed");
-
-        let mut duplicate = Arguments::new(
-            ["--discover-lan", "--discover-lan"]
-                .into_iter()
-                .map(str::to_owned),
-        );
-        assert!(duplicate.switch("--discover-lan").is_err());
-        assert!(validate_discover_lan_conflicts(true, 1, 0).is_err());
-        assert!(validate_discover_lan_conflicts(true, 0, 1).is_err());
-        validate_discover_lan_conflicts(true, 0, 0).expect("identity-free discovery");
-    }
-
-    #[cfg(feature = "nearby-discovery")]
-    #[test]
-    fn discover_lan_uses_default_window_and_runtime_bounds() {
-        let (defaulted, enabled) = apply_nearby_cli(
-            SelectedForwardingConfig::default(),
-            0,
-            Vec::new(),
-            true,
-            None,
-        )
-        .expect("default automatic discovery");
-        assert!(enabled);
-        assert!(defaulted.automatic_nearby_discovery());
-        assert_eq!(
-            defaulted.nearby_discovery_window(),
-            Some(Duration::from_secs(10))
-        );
-
-        for seconds in [0, 31] {
-            assert!(
-                apply_nearby_cli(
-                    SelectedForwardingConfig::default(),
-                    0,
-                    Vec::new(),
-                    true,
-                    Some(seconds),
-                )
-                .is_err(),
-                "accepted invalid automatic discovery window {seconds}"
-            );
-        }
-    }
-}
+#[path = "tests/main.rs"]
+mod tests;

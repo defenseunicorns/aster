@@ -21,7 +21,6 @@ DISTRIBUTION_ROOTS = (
     ROOT / "bindings" / "c",
     ROOT / "bindings" / "go",
     ROOT / "bindings" / "python",
-    ROOT / "tools" / "age-reference",
 )
 
 

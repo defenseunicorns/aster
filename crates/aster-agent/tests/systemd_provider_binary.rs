@@ -117,7 +117,7 @@ fn systemd_binary_has_no_runtime_provider_selector() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-        "ERROR --config cannot be combined with legacy flags\n"
+        "ERROR unexpected arguments: --provider compose\n"
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))

@@ -29,23 +29,35 @@ pub struct NodeIdentity {
 impl NodeIdentity {
     /// Loads an existing identity without creating either state or key material.
     pub fn load_existing(state: impl AsRef<Path>) -> Result<Self, IdentityError> {
-        let path = state.as_ref().join(KEY_FILE);
+        Self::load_existing_file(state.as_ref().join(KEY_FILE))
+    }
+
+    /// Loads the exact configured identity file without creating key material.
+    pub fn load_existing_file(path: impl AsRef<Path>) -> Result<Self, IdentityError> {
+        let path = path.as_ref().to_path_buf();
         let (secret, artifact) = load_secret(&path)?;
         Ok(Self::new(secret, artifact, path))
     }
 
     /// Loads an exact 32-byte secret or creates one with owner-only access.
     pub fn load_or_create(state: impl AsRef<Path>) -> Result<Self, IdentityError> {
+        Self::load_or_create_file(state.as_ref().join(KEY_FILE))
+    }
+
+    /// Loads or creates an identity at the exact supplied file path.
+    pub fn load_or_create_file(path: impl AsRef<Path>) -> Result<Self, IdentityError> {
         #[cfg(not(unix))]
         {
-            let _ = state;
+            let _ = path;
             Err(SoftwareErasureError::PlatformUnavailable.into())
         }
         #[cfg(unix)]
         {
-            let state = state.as_ref();
+            let path = std::path::absolute(path.as_ref())?;
+            let state = path
+                .parent()
+                .ok_or_else(|| io::Error::other("identity file has no parent"))?;
             fs::create_dir_all(state)?;
-            let path = state.join(KEY_FILE);
             match load_secret(&path) {
                 Ok((secret, artifact)) => Ok(Self::new(secret, artifact, path)),
                 Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
