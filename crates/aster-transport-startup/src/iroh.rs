@@ -84,8 +84,11 @@ impl IrohStartup {
         self,
         node: TransportNeutralNodeConfig,
     ) -> Result<PreparedIrohStartup, IrohStartupError> {
-        let identity =
-            NodeIdentity::load_or_create(&node.state).map_err(|_| IrohStartupError::Identity)?;
+        let identity = match self.forwarding.identity_file() {
+            Some(path) => NodeIdentity::load_existing_file(path),
+            None => NodeIdentity::load_or_create(&node.state),
+        }
+        .map_err(|_| IrohStartupError::Identity)?;
         let secret = identity.secret().map_err(|_| IrohStartupError::Identity)?;
         Ok(PreparedIrohStartup {
             secret,

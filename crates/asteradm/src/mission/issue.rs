@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
 };
 use zeroize::Zeroizing;
 
@@ -67,9 +67,6 @@ pub(super) fn issue(
     control_authority: bool,
     out: &Path,
 ) -> Result<String, Error> {
-    if !rustix::process::geteuid().is_root() {
-        return Err("mission issue requires root".into());
-    }
     if node.is_empty() || grants.is_empty() {
         return Err("a node label and at least one grant are required".into());
     }
@@ -139,11 +136,11 @@ fn read(directory: &File, name: &Path) -> Result<Vec<u8>, Error> {
 }
 
 fn decrypt(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let mut child = Command::new("systemd-creds")
+    let mut child = super::credential_command()
         .args(["--name=root-secret.cred", "decrypt", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::inherit())
         .spawn()?;
     let mut input = child.stdin.take().ok_or("cannot open credential input")?;
     let (written, output) = std::thread::scope(|scope| {
@@ -154,12 +151,7 @@ fn decrypt(bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let output = output?;
     let stdout = Zeroizing::new(output.stdout);
     if !output.status.success() {
-        return Err(format!(
-            "systemd-creds decrypt failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        )
-        .into());
+        return Err(format!("systemd-creds decrypt failed ({})", output.status).into());
     }
     written.map_err(|_| "credential input writer failed")??;
     if stdout.is_empty() {

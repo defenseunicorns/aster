@@ -400,9 +400,9 @@ impl ValidatedComposeAgentConfig {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAgentConfig<C> {
+struct RawAgentConfig<C, S = RawState> {
     schema_version: u32,
-    state: RawState,
+    state: S,
     application: RawListener,
     health: RawListener,
     mesh: RawMesh,
@@ -456,6 +456,13 @@ const fn default_btle_policy_enabled() -> bool {
 #[serde(deny_unknown_fields)]
 struct RawState {
     directory: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSystemdState {
+    directory: Option<PathBuf>,
+    identity_key_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -530,7 +537,7 @@ enum RawRelayRoutePolicy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSystemdCredentials {
-    client_token_file: PathBuf,
+    client_token_file: Option<PathBuf>,
     mission_secret_ref_file: PathBuf,
     mission_load_id: String,
 }
@@ -585,11 +592,31 @@ struct RawLimits {
     shutdown_grace_ms: Option<u64>,
 }
 
+/// Explicit command-line path overrides, applied before validation.
+#[derive(Default, Debug)]
+pub struct ConfigPathOverrides {
+    pub state: Option<PathBuf>,
+    pub identity_key_file: Option<PathBuf>,
+    pub client_token_file: Option<PathBuf>,
+}
+
 pub fn load_and_validate_config(path: &Path) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
+    load_and_validate_config_with_paths(
+        path,
+        crate::paths::Paths::default(),
+        ConfigPathOverrides::default(),
+    )
+}
+
+pub fn load_and_validate_config_with_paths(
+    path: &Path,
+    paths: crate::paths::Paths,
+    overrides: ConfigPathOverrides,
+) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
     let bytes = std::fs::read(path).map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
-    let raw: RawAgentConfig<RawSystemdCredentials> =
+    let raw: RawAgentConfig<RawSystemdCredentials, Option<RawSystemdState>> =
         serde_json::from_slice(&bytes).map_err(classify_json_error)?;
-    validate_systemd(raw)
+    validate_systemd(raw, paths, overrides)
 }
 
 pub fn load_and_validate_compose_config(
@@ -643,20 +670,53 @@ fn classify_json_error(error: serde_json::Error) -> ConfigError {
 }
 
 fn validate_systemd(
-    raw: RawAgentConfig<RawSystemdCredentials>,
+    raw: RawAgentConfig<RawSystemdCredentials, Option<RawSystemdState>>,
+    paths: crate::paths::Paths,
+    overrides: ConfigPathOverrides,
 ) -> Result<ValidatedSystemdAgentConfig, ConfigError> {
     if raw.schema_version != SYSTEMD_SCHEMA_VERSION {
         return Err(ConfigError::new(ConfigReason::UnsupportedSchemaVersion));
     }
-    require_absolute(&raw.credentials.client_token_file)?;
+    let state = raw.state.as_ref();
+    let directory = overrides
+        .state
+        .or_else(|| state.and_then(|state| state.directory.clone()))
+        .map_or_else(|| paths.node_directory(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    let identity_file = overrides
+        .identity_key_file
+        .or_else(|| state.and_then(|state| state.identity_key_file.clone()))
+        .map_or_else(|| paths.identity_file(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    let client_token_file = overrides
+        .client_token_file
+        .or(raw.credentials.client_token_file.clone())
+        .map_or_else(|| paths.token_file(), Ok)
+        .map_err(|_| ConfigError::new(ConfigReason::FileAccess))?;
+    require_absolute(&identity_file)?;
+    require_absolute(&client_token_file)?;
     require_absolute(&raw.credentials.mission_secret_ref_file)?;
     let credentials = CredentialPaths {
-        client_token_file: raw.credentials.client_token_file.clone(),
+        client_token_file,
         mission_secret_ref_file: raw.credentials.mission_secret_ref_file.clone(),
         mission_load_id: parse_mission_load_id(&raw.credentials.mission_load_id)?,
     };
+    let raw = RawAgentConfig {
+        state: RawState { directory },
+        schema_version: raw.schema_version,
+        application: raw.application,
+        health: raw.health,
+        mesh: raw.mesh,
+        credentials: raw.credentials,
+        storage: raw.storage,
+        limits: raw.limits,
+        btle: raw.btle,
+        blob_progress: raw.blob_progress,
+    };
+    let mut runtime = validate_runtime(raw)?;
+    runtime.forwarding = runtime.forwarding.with_identity_file(identity_file);
     Ok(ValidatedSystemdAgentConfig {
-        runtime: validate_runtime(raw)?,
+        runtime,
         credentials,
     })
 }
@@ -2088,3 +2148,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/config_paths.rs"]
+mod path_tests;

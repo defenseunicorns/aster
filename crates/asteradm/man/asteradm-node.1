@@ -14,14 +14,16 @@ asteradm-node \- manage local node state
 manages local node state.
 .SH COMMANDS
 .TP 4
-.BI "init \-\-state " PATH " \fR[\fB\-\-force\fR]"
+.BI "init [\-\-state " PATH "] \fR[\fB\-\-force\fR]"
 Create the node keys and API token in the specified directory.
 Use
 .B \-\-force
 to replace existing key and token files.
 .IP
 .BI \-\-state " PATH"
-specifies the node directory to create or use. Its parent directory must exist.
+specifies the directory for keys and the API token. Missing directories are created.
+The default is $XDG_DATA_HOME/aster/keys, or /var/lib/aster/keys with \-\-system.
+For custom paths, set state.identity_key_file and credentials.client_token_file in agent.json.
 .IP
 .B \-\-force
 replaces the private key, public key and API token.
@@ -50,9 +52,10 @@ Path to the node directory.
 See
 .BR asteradm (1)
 for the shared
-.B \-\-help
+.BR \-\-help ,
+.BR \-\-json ,
 and
-.B \-\-json
+.B \-\-system
 options.
 .SH SEE ALSO
 .BR asteradm (1)
