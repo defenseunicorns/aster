@@ -137,14 +137,13 @@ target/debug/asterctl --token-file /owner-only/receiver/client.token \
 Stop the agent cleanly before starting `aster-btle-event` against the same
 state. Prepare the publisher through its Event API or the
 [Android quickstart's peerless procedure](btle-android-ring1.md#publish-the-linux-event-before-contact).
-Set a new logical key for each trial Event. With `asterctl publish`, use
-`--logical-key TRIAL_KEY`. Keep the same receiver subscription and journal for
-later trials. Use the loopback agent to prepare and query the durable state.
+Publish each trial Event with `--logical-key TRIAL_KEY`. Keep the receiver
+subscription and journal for later trials.
 
 ## Run fixed mode
 
-Start with controllers detached or powered off to test startup without BTLE.
-On each host substitute its local and peer values:
+Start with controllers detached or powered off to prove node readiness without
+BTLE. On each host substitute its local and peer values:
 
 ```console
 target/debug/aster-btle-event \
@@ -209,38 +208,27 @@ after shutdown.
 
 ### Check recovery
 
-Use a separate trial with a fresh Event for each action. Start the controller
-under test with power on. Keep the peer controller off until you complete the
-action. This prevents delivery before recovery. With the evaluators running,
-power off and restore the same controller or restart BlueZ on the host under
-test. Before the action, verify that the test host has started BTLE. In fixed
-mode, wait for its opening or listening record. In rostered mode, use the
-host's Bluetooth status to confirm that the selected adapter reports
-`Discovering: yes` while the evaluator is running. Stop other discovery
-clients before this check.
+Keep the peer controller off until the recovery action is complete. Use a
+fresh Event for each trial. Before the action, check for the fixed-mode opening
+or listening record, or `Discovering: yes` in rostered mode with other scanners
+stopped.
 
-Keep each evaluator running if it survives the action. If an evaluator exits
-with a terminal error, record the failure. After the controller and BlueZ are
-available, start only the failed evaluator again. Record whether recovery
-required a replacement process. Power on the peer controller. In fixed mode,
-wait for the contact result on both hosts. In rostered mode, allow three
-minutes with the 60-second cadence shown above, then shut down both evaluators.
-Verify the fresh Event with the receiver query.
+Power-cycle the selected controller or restart BlueZ. If the evaluator exits
+with a terminal error, record it and start that evaluator again after the radio
+and BlueZ return. Power on the peer controller and verify the fresh Event with
+the receiver query. In fixed mode, wait for `BTLE_CARRIER status=contact-complete`
+on both hosts. In rostered mode, allow three minutes at the 60-second cadence
+before you stop the evaluators and query the result.
 
 ## Clean shutdown and restart
 
-Send SIGINT or SIGTERM. Require exit status `0` on each host. Check `$?`
-immediately after the evaluator returns to its shell. Aster confirms each
-required BlueZ cleanup request before it exits successfully. If the evaluator
-reports `Linux BTLE platform cleanup could not be confirmed`, record a failed
-stop. Inspect RF state separately when the test requires it.
+Send SIGINT or SIGTERM. Check `$?` when each evaluator returns and require
+exit status `0`. Record `Linux BTLE platform cleanup could not be confirmed`
+as a failed stop. Inspect RF state when the test requires it.
 
-For clean restart, leave controllers powered and make no peer, trust, pairing,
-advertisement, or controller change. While the evaluators are stopped, prepare a
-fresh Event for the existing receiver subscription. Close the preparation agents
-and start fresh evaluator processes with the same mode and configuration. In
-fixed mode, require `BTLE_CARRIER status=contact-complete` on both hosts. Verify
-the fresh Event after shutdown in both modes.
+For clean restart, leave the controllers powered. Prepare a fresh Event, stop
+the preparation agents, and restart the evaluators with the same configuration.
+Verify the fresh Event after shutdown.
 
 If the open times out with `Bluetooth: Unable to allocate ident: -28`, the
 kernel is affected by CVE-2026-72333. Do not add peer disconnect, controller

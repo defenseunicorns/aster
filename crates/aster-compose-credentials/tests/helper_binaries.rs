@@ -308,21 +308,17 @@ fn apparmor_allows_bluez_advertisement_release() {
         workspace_root().join("docker/compose-agent/aster-compose-btle.apparmor"),
     )
     .expect("read BTLE AppArmor policy");
-    let release_rule = concat!(
-        "  dbus receive\n",
-        "       bus=system\n",
-        "       path=/org/bluez/bluer/advertising/**\n",
-        "       interface=org.bluez.LEAdvertisement1\n",
-        "       member=Release\n",
-        "       peer=(name=\":[0-9]*.[0-9]*\", label=unconfined),",
-    );
-
-    assert!(policy.contains(release_rule));
+    let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(policy.contains(concat!(
+        "dbus receive bus=system path=/org/bluez/bluer/advertising/** ",
+        "interface=org.bluez.LEAdvertisement1 member=Release ",
+        "peer=(name=\":[0-9]*.[0-9]*\", label=unconfined),",
+    )));
     assert!(!policy.contains("peer=(label=unconfined),"));
     assert!(!policy.contains("peer=(name=org.bluez"));
     assert!(!policy.contains("member={GetAll,Set}"));
     assert!(!policy.contains(
-        "path=/org/bluez/bluer/advertising/**\n       interface=org.freedesktop.DBus.ObjectManager"
+        "path=/org/bluez/bluer/advertising/** interface=org.freedesktop.DBus.ObjectManager"
     ));
     assert!(policy.contains("member={RegisterAdvertisement,UnregisterAdvertisement}"));
     assert!(policy.contains("member={SetDiscoveryFilter,StartDiscovery,StopDiscovery}"));

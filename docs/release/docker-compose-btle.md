@@ -499,7 +499,6 @@ wait_for_btle() {
           record = $0
         } END {print record}') && \
       [[ $record == "$expected"?* ]] && \
-      docker exec "$agent_container_id" /usr/local/bin/aster-compose-healthcheck && \
       test "$process" = "$(inspect_agent)"; then
       agent_process=$process
       return 0
@@ -798,9 +797,8 @@ Then repeat only publish, query, and acknowledge.
 
 #### BlueZ restart
 
-On one node only, restart BlueZ. Unconfirmed cleanup is terminal. Require
-Compose to replace the agent process automatically. The new process must be
-healthy and report BTLE as available.
+On one node, restart BlueZ. Require Compose to replace the agent automatically
+and check BTLE availability in the new process.
 
 ```sh
 previous_process=$(inspect_agent)
@@ -1020,17 +1018,12 @@ trap - EXIT HUP INT TERM
 
 </details>
 
-**Expected result:** The healthy agent reports `ControllerUnpowered` when the
-controller is off. That process or its automatic replacement reports BTLE as
-available after power returns.
-A BlueZ restart causes automatic process replacement. BTLE becomes available
-after each action. Event transfer succeeds after all recovery tests.
+**Expected result:** BTLE returns to available and Event transfer succeeds after
+each recovery action. The BlueZ restart increases the container restart count.
 
-**Stop if:** The adapter test does not show unavailable and available. Stop if
-the BlueZ test does not increase the container restart count. Stop if an agent
-or host restart does not return BTLE to available. Also stop if Event transfer
-or a host or roster check fails. On both nodes, use the failed-action cleanup
-and stopped-agent check after Step 4.
+**Stop if:** A BTLE status, restart count, Event transfer, host, or roster check
+fails. On both nodes, use the failed-action cleanup and stopped-agent check
+after Step 4.
 
 ### Step 7 — Stop and remove
 

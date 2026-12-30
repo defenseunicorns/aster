@@ -834,10 +834,9 @@ remote delivery in this profile can only use the admitted BTLE adapter.
 
 ### 4. Prove controller and service recovery
 
-On one node, capture a cursor, set the sole controller `Powered=false`, and
-require the service to remain ready while a fresh status record becomes
-unavailable. Then capture another cursor, power it on, and require availability
-again without republishing:
+On one node, power off the controller and check for `ControllerUnpowered`.
+Restore power and check for BTLE availability. If cleanup is uncertain, verify
+that systemd replaces the agent. Keep the same Event for the recovery check.
 
 ```console
 cursor=$(capture_cursor)
@@ -858,12 +857,6 @@ if test "$agent_process" != "$previous_process"; then
   require_automatic_restart "$previous_process"
 fi
 ```
-
-If cleanup succeeds, the same service invocation remains active. If cleanup
-cannot be confirmed, systemd replaces the failed process. With the controller
-still powered off, require readiness and `ControllerUnpowered` from one active
-invocation. When power returns, require readiness and BTLE availability from
-that invocation or its automatic replacement.
 
 On one node, restart BlueZ and require systemd to replace the agent process.
 The new invocation must become ready and report BTLE as available:
