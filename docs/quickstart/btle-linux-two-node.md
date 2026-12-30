@@ -484,8 +484,8 @@ sudo -u aster /usr/bin/aster-agent --check-config /etc/aster/agent.json
 ## Install bounded observation helpers
 
 Run the following Bash definitions in one privileged maintenance shell on each
-node. Every status assertion is restricted to records after a fresh journal
-cursor and to the current systemd invocation.
+node. The helper checks the latest BTLE record after the cursor and local
+readiness while the same systemd invocation and main PID remain active.
 
 ```bash
 set -euo pipefail
@@ -494,55 +494,44 @@ capture_cursor() {
   journalctl --lines=0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p'
 }
 
-wait_ready() {
-  for _ in $(seq 1 30); do
-    if curl --fail --silent --noproxy '*' --max-time 2 --output /dev/null \
-      http://127.0.0.1:8182/readyz; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
-
-remember_invocation() {
-  invocation=$(systemctl show --property=InvocationID --value aster-agent.service)
-  restart_count=$(systemctl show --property=NRestarts --value aster-agent.service)
-  test -n "$invocation" && test -n "$restart_count"
-}
-
-assert_same_invocation() {
-  test "$invocation" = \
-    "$(systemctl show --property=InvocationID --value aster-agent.service)"
-  test "$restart_count" = \
-    "$(systemctl show --property=NRestarts --value aster-agent.service)"
+current_agent() {
+  systemctl show --property=ActiveState,InvocationID,MainPID,NRestarts \
+    aster-agent.service | awk -F= '
+      { value[$1] = $2 }
+      END {
+        if (value["ActiveState"] != "active" || value["MainPID"] !~ /^[1-9][0-9]*$/ ||
+            value["InvocationID"] !~ /[1-9a-f]/ || value["NRestarts"] !~ /^[0-9]+$/)
+          exit 1
+        print value["InvocationID"], value["NRestarts"], value["MainPID"]
+      }'
 }
 
 wait_btle_status() {
-  local cursor=$1 invocation=$2 availability=$3 reason=$4 record
-  for _ in $(seq 1 30); do
-    record=$(journalctl --unit=aster-agent.service --boot --output=cat \
-      --after-cursor="$cursor" _SYSTEMD_INVOCATION_ID="$invocation" \
-      --no-pager | grep -F '"operation":"btle_status"' | tail -1 || true)
-    if BTLE_RECORD="$record" python3 - "$availability" "$reason" <<'PY'
-import json
-import os
-import sys
-
-try:
-    record = json.loads(os.environ["BTLE_RECORD"])
-except (KeyError, json.JSONDecodeError):
-    raise SystemExit(1)
-if record.get("availability") != sys.argv[1] or record.get("reason") != sys.argv[2]:
-    raise SystemExit(1)
-PY
-    then
+  local cursor=$1 expected=$2 previous_invocation=${3:-} process invocation record
+  for _ in $(seq 1 60); do
+    if process=$(current_agent) && invocation=${process%% *} && \
+      test "$invocation" != "$previous_invocation" && \
+      record=$(journalctl --unit=aster-agent.service --boot --output=cat \
+        --after-cursor="$cursor" _SYSTEMD_INVOCATION_ID="$invocation" \
+        --no-pager | awk '/^BTLE status=/ {record = $0} END {print record}') && \
+      [[ $record == "$expected"?* ]] && \
+      curl --fail --silent --noproxy '*' --max-time 2 --output /dev/null \
+        http://127.0.0.1:8182/readyz && \
+      test "$process" = "$(current_agent)"; then
+      agent_process=$process
       printf '%s\n' "$record"
       return 0
     fi
     sleep 1
   done
   return 1
+}
+
+require_automatic_restart() {
+  local old_invocation old_restarts invocation restarts
+  read -r old_invocation old_restarts _ <<<"$1"
+  read -r invocation restarts _ <<<"$agent_process"
+  test "$invocation" != "$old_invocation" && test "$restarts" -gt "$old_restarts"
 }
 ```
 
@@ -699,13 +688,10 @@ sudo bluetoothctl power off
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: no$'
 cursor=$(capture_cursor)
 sudo systemctl start aster-agent.service
-remember_invocation
-wait_ready
-wait_btle_status "$cursor" "$invocation" unavailable controller_unpowered
-assert_same_invocation
+wait_btle_status "$cursor" 'BTLE status=unavailable reason=ControllerUnpowered support='
 ```
 
-Readiness proves local service availability, not BTLE availability.
+The readiness check proves that the local service is usable with BTLE unavailable.
 
 ### 2. Prepare durable application state before radio contact
 
@@ -795,11 +781,12 @@ Immediately before powering each controller on, capture a new cursor. Require
 the fresh current-invocation record:
 
 ```console
+previous_process=$agent_process
 cursor=$(capture_cursor)
 sudo bluetoothctl power on
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: yes$'
-wait_btle_status "$cursor" "$invocation" available available
-assert_same_invocation
+wait_btle_status "$cursor" 'BTLE status=available support='
+test "$agent_process" = "$previous_process"
 ```
 
 On the receiver, wait for and acknowledge the Event:
@@ -847,24 +834,39 @@ remote delivery in this profile can only use the admitted BTLE adapter.
 
 ### 4. Prove controller and service recovery
 
-On one node, capture a cursor, set the sole controller `Powered=false`, and
-require the service to remain ready while a fresh status record becomes
-unavailable. Then capture another cursor, power it on, and require availability
-again without republishing:
+On one node, power off the controller and check for `ControllerUnpowered`.
+Restore power and check for BTLE availability. If cleanup is uncertain, verify
+that systemd replaces the agent. Keep the same Event for the recovery check.
 
 ```console
 cursor=$(capture_cursor)
+previous_process=$(current_agent)
 sudo bluetoothctl power off
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: no$'
-wait_ready
-wait_btle_status "$cursor" "$invocation" unavailable controller_unpowered
-assert_same_invocation
+wait_btle_status "$cursor" 'BTLE status=unavailable reason=ControllerUnpowered support='
+if test "$agent_process" != "$previous_process"; then
+  require_automatic_restart "$previous_process"
+fi
 
 cursor=$(capture_cursor)
+previous_process=$agent_process
 sudo bluetoothctl power on
 bluetoothctl show | grep -Eq '^[[:space:]]*Powered: yes$'
-wait_btle_status "$cursor" "$invocation" available available
-assert_same_invocation
+wait_btle_status "$cursor" 'BTLE status=available support='
+if test "$agent_process" != "$previous_process"; then
+  require_automatic_restart "$previous_process"
+fi
+```
+
+On one node, restart BlueZ and require systemd to replace the agent process.
+The new invocation must become ready and report BTLE as available:
+
+```console
+cursor=$(capture_cursor)
+previous_process=$(current_agent)
+sudo systemctl restart bluetooth.service
+wait_btle_status "$cursor" 'BTLE status=available support=' "${previous_process%% *}"
+require_automatic_restart "$previous_process"
 ```
 
 On each node, capture a cursor, restart the service, obtain its new invocation
@@ -872,11 +874,9 @@ ID, and require bounded readiness and availability:
 
 ```console
 cursor=$(capture_cursor)
+previous_process=$(current_agent)
 sudo systemctl restart aster-agent.service
-remember_invocation
-wait_ready
-wait_btle_status "$cursor" "$invocation" available available
-assert_same_invocation
+wait_btle_status "$cursor" 'BTLE status=available support=' "${previous_process%% *}"
 ```
 
 On the receiver, query again with the exact query check above and require the

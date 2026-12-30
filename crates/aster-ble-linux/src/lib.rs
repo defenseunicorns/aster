@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 mod automatic_carrier;
+mod bluez;
 mod carrier_contact;
 mod config;
 mod controller;
@@ -118,6 +119,13 @@ pub struct DriverError {
     kind: DriverErrorKind,
     detail: &'static str,
     reselection_authority: bool,
+    platform_failure: Option<PlatformFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PlatformFailure {
+    CleanupUnconfirmed,
+    SignalOverflow,
 }
 
 impl DriverError {
@@ -127,6 +135,7 @@ impl DriverError {
             kind,
             detail,
             reselection_authority: false,
+            platform_failure: None,
         }
     }
 
@@ -135,6 +144,25 @@ impl DriverError {
             kind: DriverErrorKind::Unavailable,
             detail,
             reselection_authority: true,
+            platform_failure: None,
+        }
+    }
+
+    pub(crate) const fn platform_cleanup_unconfirmed(detail: &'static str) -> Self {
+        Self {
+            kind: DriverErrorKind::Transport,
+            detail,
+            reselection_authority: false,
+            platform_failure: Some(PlatformFailure::CleanupUnconfirmed),
+        }
+    }
+
+    pub(crate) const fn platform_signal_overflow() -> Self {
+        Self {
+            kind: DriverErrorKind::Transport,
+            detail: "BlueZ signal capacity was exceeded",
+            reselection_authority: false,
+            platform_failure: Some(PlatformFailure::SignalOverflow),
         }
     }
 
@@ -152,6 +180,18 @@ impl DriverError {
     /// authorizes Event to reselect another adapter.
     pub const fn authorizes_reselection(&self) -> bool {
         self.reselection_authority
+    }
+
+    /// Whether the platform can still own a resource after this failure.
+    pub(crate) const fn cleanup_unconfirmed(&self) -> bool {
+        matches!(
+            self.platform_failure,
+            Some(PlatformFailure::CleanupUnconfirmed)
+        )
+    }
+
+    pub(crate) const fn signal_overflowed(&self) -> bool {
+        matches!(self.platform_failure, Some(PlatformFailure::SignalOverflow))
     }
 }
 
@@ -198,6 +238,10 @@ impl OpenCancellation {
         if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
             self.inner.notify.notify_waiters();
         }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::Acquire)
     }
 
     pub(crate) async fn cancelled(&self) {

@@ -1,23 +1,23 @@
-use super::map_bluer_error;
 use crate::{
     ASTER_ROSTER_BEACON_V1_BYTES, ASTER_ROSTER_SERVICE_UUID, CanonicalLocator, DriverError,
-    DriverErrorKind, ValidatedControllerConfig, config::ControllerOperationBinding,
+    DriverErrorKind, ValidatedControllerConfig,
+    bluez::{
+        AdvertisementSpec, AdvertisementTermination, AdvertisementTerminationFuture,
+        BluezAdvertisement, BluezClient, BluezDiscovery, BluezError, DeviceSnapshot,
+        DiscoverySignal, DiscoveryTermination, RosterData,
+    },
 };
-use bluer::{Address, AddressType, Uuid, adv};
-use futures::{Stream, StreamExt, stream, stream::SelectAll};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    fmt,
-    future::Future,
-    pin::Pin,
-    time::Duration,
+use bluer::Address;
+#[cfg(test)]
+use bluer::AddressType;
+use std::{collections::VecDeque, fmt, future::Future, pin::Pin, time::Duration};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::timeout,
 };
-use tokio::sync::{mpsc, oneshot, watch};
 
 pub(crate) const DISCOVERY_OBSERVATION_QUEUE_CAPACITY: usize = 64;
-const DISCOVERY_DEVICE_WATCHER_CAPACITY: usize = 64;
-const DISCOVERY_INITIAL_DEVICE_INSPECTION_CAPACITY: usize = 256;
-const BACKEND_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
+const SCAN_DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 pub(crate) type PlatformFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, DriverError>> + Send + 'a>>;
@@ -29,6 +29,8 @@ pub(crate) type ScanTerminationFuture<'a> =
 pub(crate) enum ScanTermination {
     Requested,
     CapacityExceeded,
+    SignalOverflow,
+    DaemonStopped,
     Unexpected,
 }
 
@@ -46,6 +48,7 @@ pub(crate) struct DiscoveryObservation {
 }
 
 impl DiscoveryObservation {
+    #[cfg(test)]
     pub(crate) fn new(
         address: Address,
         address_type: AddressType,
@@ -79,6 +82,7 @@ impl fmt::Debug for DiscoveryObservation {
 }
 
 /// Closed translation failure before an observation enters the bounded queue.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DiscoveryObservationError {
     NonLeLocator,
@@ -101,6 +105,7 @@ impl RosterAdvertisement {
         Self { record }
     }
 
+    #[cfg(test)]
     pub(crate) const fn service_uuid(&self) -> [u8; 16] {
         ASTER_ROSTER_SERVICE_UUID
     }
@@ -108,57 +113,6 @@ impl RosterAdvertisement {
     pub(crate) const fn record(&self) -> &[u8; ASTER_ROSTER_BEACON_V1_BYTES] {
         &self.record
     }
-}
-
-fn bluez_advertisement(roster: RosterAdvertisement) -> adv::Advertisement {
-    let service_uuid = Uuid::from_bytes(roster.service_uuid());
-    let service_uuids = [service_uuid].into_iter().collect();
-    let service_data = [(service_uuid, roster.record().to_vec())]
-        .into_iter()
-        .collect();
-    adv::Advertisement {
-        advertisement_type: adv::Type::Peripheral,
-        service_uuids,
-        service_data,
-        discoverable: Some(false),
-        secondary_channel: Some(adv::SecondaryChannel::OneM),
-        min_interval: Some(std::time::Duration::from_millis(250)),
-        max_interval: Some(std::time::Duration::from_millis(250)),
-        timeout: Some(std::time::Duration::from_secs(30)),
-        ..adv::Advertisement::default()
-    }
-}
-
-fn map_advertisement_registration_error(error: bluer::Error) -> DriverError {
-    if matches!(
-        &error.kind,
-        bluer::ErrorKind::InvalidArguments | bluer::ErrorKind::InvalidLength
-    ) {
-        DriverError::new(
-            DriverErrorKind::Unavailable,
-            "BlueZ advertisement registration rejected",
-        )
-    } else {
-        map_bluer_error(error)
-    }
-}
-
-fn bluez_discovery_filter() -> bluer::DiscoveryFilter {
-    let mut filter = bluer::DiscoveryFilter::default();
-    filter
-        .uuids
-        .insert(Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID));
-    filter.transport = bluer::DiscoveryTransport::Le;
-    filter.duplicate_data = true;
-    filter
-}
-
-fn observation_from_service_data(
-    locator: CanonicalLocator,
-    service_data: &HashMap<Uuid, Vec<u8>>,
-) -> Option<DiscoveryObservation> {
-    let record = service_data.get(&Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID))?;
-    DiscoveryObservation::new(locator.address(), locator.address_type(), record).ok()
 }
 
 pub(crate) trait OwnedAdvertisement: Send {
@@ -173,32 +127,89 @@ pub(crate) trait OwnedScan: Send {
 
 trait AdvertisementBackend: Send + 'static {
     fn release(&mut self) -> PlatformFuture<'_, ()>;
-    fn terminated(&self) -> TerminationFuture<'static>;
+    fn terminated(&self) -> AdvertisementTerminationFuture;
 }
 
 struct BluezAdvertisementBackend {
-    handle: Option<adv::AdvertisementHandle>,
-    owner_loss: watch::Receiver<bool>,
+    advertisement: BluezAdvertisement,
+    forced_loss: Option<watch::Receiver<bool>>,
 }
 
 impl BluezAdvertisementBackend {
-    const fn new(handle: adv::AdvertisementHandle, owner_loss: watch::Receiver<bool>) -> Self {
+    const fn new(
+        advertisement: BluezAdvertisement,
+        forced_loss: Option<watch::Receiver<bool>>,
+    ) -> Self {
         Self {
-            handle: Some(handle),
-            owner_loss,
+            advertisement,
+            forced_loss,
         }
     }
 }
 
 impl AdvertisementBackend for BluezAdvertisementBackend {
     fn release(&mut self) -> PlatformFuture<'_, ()> {
-        self.handle.take();
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            let force = async {
+                if let Some(forced_loss) = self.forced_loss.clone() {
+                    wait_for_owner_loss(forced_loss).await
+                } else {
+                    std::future::pending().await
+                }
+            };
+            tokio::select! {
+                biased;
+                result = self.advertisement.unregister() => result.map_err(map_advertisement_error),
+                () = force => Err(owner_lost()),
+            }
+        })
     }
 
-    fn terminated(&self) -> TerminationFuture<'static> {
-        wait_for_owner_loss(self.owner_loss.clone())
+    fn terminated(&self) -> AdvertisementTerminationFuture {
+        let termination = self.advertisement.termination();
+        let Some(forced_loss) = self.forced_loss.clone() else {
+            return termination;
+        };
+        let forced_termination = wait_for_owner_loss(forced_loss);
+        Box::pin(async move {
+            tokio::select! {
+                reason = termination => reason,
+                () = forced_termination => AdvertisementTermination::OwnerLost,
+            }
+        })
     }
+}
+
+fn map_advertisement_error(error: BluezError) -> DriverError {
+    if error == BluezError::CleanupUnconfirmed {
+        return DriverError::platform_cleanup_unconfirmed(
+            "BlueZ advertisement operation cleanup was not confirmed",
+        );
+    }
+    let kind = match error {
+        BluezError::Unavailable
+        | BluezError::Absent
+        | BluezError::Unauthorized
+        | BluezError::Rejected
+        | BluezError::Unsupported
+        | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
+        BluezError::InvalidData => DriverErrorKind::Transport,
+        BluezError::CleanupUnconfirmed => unreachable!("handled above"),
+    };
+    DriverError::new(kind, "BlueZ advertisement operation failed")
+}
+
+pub(crate) async fn start_fixed_advertisement(
+    client: BluezClient,
+    adapter_name: &str,
+) -> Result<Box<dyn OwnedAdvertisement>, DriverError> {
+    let advertisement =
+        BluezAdvertisement::register(client, adapter_name, AdvertisementSpec::Fixed)
+            .await
+            .map_err(map_advertisement_error)?;
+    Ok(Box::new(spawn_advertisement_owner(
+        BluezAdvertisementBackend::new(advertisement, None),
+    )))
 }
 
 enum AdvertisementCommand {
@@ -207,13 +218,20 @@ enum AdvertisementCommand {
 
 struct AdvertisementOwner {
     commands: mpsc::Sender<AdvertisementCommand>,
-    ceased: watch::Receiver<bool>,
-    task: tokio::task::JoinHandle<()>,
+    ceased: watch::Receiver<Option<AdvertisementCeased>>,
 }
 
-impl Drop for AdvertisementOwner {
-    fn drop(&mut self) {
-        self.task.abort();
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdvertisementCeased {
+    Requested,
+    Removed,
+    Unexpected,
+}
+
+fn completed_advertisement_release(ceased: Option<AdvertisementCeased>) -> Result<(), DriverError> {
+    match ceased {
+        Some(AdvertisementCeased::Requested | AdvertisementCeased::Removed) => Ok(()),
+        Some(AdvertisementCeased::Unexpected) | None => Err(owner_lost()),
     }
 }
 
@@ -222,8 +240,9 @@ impl OwnedAdvertisement for AdvertisementOwner {
         let commands = self.commands.clone();
         let ceased = self.ceased.clone();
         Box::pin(async move {
-            if *ceased.borrow() {
-                return Ok(());
+            let outcome = *ceased.borrow();
+            if outcome.is_some() {
+                return completed_advertisement_release(outcome);
             }
             let (reply, result) = oneshot::channel();
             if commands
@@ -231,16 +250,11 @@ impl OwnedAdvertisement for AdvertisementOwner {
                 .await
                 .is_err()
             {
-                return if *ceased.borrow() {
-                    Ok(())
-                } else {
-                    Err(owner_lost())
-                };
+                return completed_advertisement_release(*ceased.borrow());
             }
             match result.await {
                 Ok(result) => result,
-                Err(_) if *ceased.borrow() => Ok(()),
-                Err(_) => Err(owner_lost()),
+                Err(_) => completed_advertisement_release(*ceased.borrow()),
             }
         })
     }
@@ -249,7 +263,7 @@ impl OwnedAdvertisement for AdvertisementOwner {
         let mut ceased = self.ceased.clone();
         Box::pin(async move {
             loop {
-                if *ceased.borrow_and_update() || ceased.changed().await.is_err() {
+                if ceased.borrow_and_update().is_some() || ceased.changed().await.is_err() {
                     return;
                 }
             }
@@ -262,63 +276,52 @@ where
     B: AdvertisementBackend,
 {
     let (commands, receiver) = mpsc::channel(1);
-    let (ceased, ceased_receiver) = watch::channel(false);
-    let task = tokio::spawn(run_advertisement_owner(backend, receiver, ceased));
+    let (ceased, ceased_receiver) = watch::channel(None);
+    tokio::spawn(run_advertisement_owner(backend, receiver, ceased));
     AdvertisementOwner {
         commands,
         ceased: ceased_receiver,
-        task,
     }
 }
 
 async fn run_advertisement_owner<B>(
     mut backend: B,
     mut commands: mpsc::Receiver<AdvertisementCommand>,
-    ceased: watch::Sender<bool>,
+    ceased: watch::Sender<Option<AdvertisementCeased>>,
 ) where
     B: AdvertisementBackend,
 {
     let mut terminated = backend.terminated();
-    loop {
-        enum OwnerEvent {
-            Command(Option<AdvertisementCommand>),
-            Terminated,
-        }
-        let event = tokio::select! {
-            command = commands.recv() => OwnerEvent::Command(command),
-            () = terminated.as_mut() => OwnerEvent::Terminated,
-        };
-        match event {
-            OwnerEvent::Command(Some(AdvertisementCommand::Release(reply))) => {
-                let mut release = backend.release();
-                tokio::select! {
-                    result = release.as_mut() => match result {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(()));
-                            break;
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                        }
-                    },
-                    () = terminated.as_mut() => {
-                        let _ = reply.send(Ok(()));
-                        break;
-                    }
-                }
-            }
-            OwnerEvent::Command(None) => {
-                let mut release = backend.release();
-                tokio::select! {
-                    _ = release.as_mut() => {},
-                    () = terminated.as_mut() => {},
-                }
-                break;
-            }
-            OwnerEvent::Terminated => break,
-        }
+    enum OwnerEvent {
+        Command(Option<AdvertisementCommand>),
+        Terminated(AdvertisementTermination),
     }
-    ceased.send_replace(true);
+    let event = tokio::select! {
+        biased;
+        reason = terminated.as_mut() => OwnerEvent::Terminated(reason),
+        command = commands.recv() => OwnerEvent::Command(command),
+    };
+    let outcome = match event {
+        OwnerEvent::Command(command) => {
+            // Only the request reply can acknowledge this cleanup. A change to
+            // the well-known name does not cancel a request to the unique owner.
+            let result = backend.release().await;
+            let outcome = if result.is_ok() {
+                AdvertisementCeased::Requested
+            } else {
+                AdvertisementCeased::Unexpected
+            };
+            if let Some(AdvertisementCommand::Release(reply)) = command {
+                let _ = reply.send(result);
+            }
+            outcome
+        }
+        OwnerEvent::Terminated(AdvertisementTermination::Released) => AdvertisementCeased::Removed,
+        OwnerEvent::Terminated(AdvertisementTermination::OwnerLost) => {
+            AdvertisementCeased::Unexpected
+        }
+    };
+    ceased.send_replace(Some(outcome));
 }
 
 fn owner_lost() -> DriverError {
@@ -330,18 +333,31 @@ fn owner_lost() -> DriverError {
 
 enum ScanBackendEvent {
     Observation(DiscoveryObservation),
-    CapacityExceeded,
     NeedsDrain,
+    DaemonStopped,
     Terminated,
 }
 
 type ScanEventFuture<'a> = Pin<Box<dyn Future<Output = ScanBackendEvent> + Send + 'a>>;
+type ScanInitializationFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(), ScanInitializationError>> + Send + 'a>>;
+
+enum ScanInitializationError {
+    CapacityExceeded,
+    Failed(DriverError),
+}
 
 trait ScanBackend: Send + 'static {
+    fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn stop(&mut self) -> PlatformFuture<'_, ()>;
     fn terminated(&self) -> TerminationFuture<'static>;
     fn next_event(&mut self) -> ScanEventFuture<'_>;
-    fn force_owner_loss(&self) {}
+    fn signal_overflowed(&self) -> bool {
+        false
+    }
 }
 
 enum ScanCommand {
@@ -351,12 +367,15 @@ enum ScanCommand {
 struct ScanOwner {
     commands: mpsc::Sender<ScanCommand>,
     termination: watch::Receiver<Option<ScanTermination>>,
-    task: tokio::task::JoinHandle<()>,
 }
 
-impl Drop for ScanOwner {
-    fn drop(&mut self) {
-        self.task.abort();
+fn completed_scan_stop(reason: Option<ScanTermination>) -> Result<(), DriverError> {
+    match reason {
+        Some(ScanTermination::Requested | ScanTermination::DaemonStopped) => Ok(()),
+        Some(ScanTermination::SignalOverflow) => Err(DriverError::platform_signal_overflow()),
+        Some(ScanTermination::CapacityExceeded | ScanTermination::Unexpected) | None => {
+            Err(scan_owner_lost())
+        }
     }
 }
 
@@ -365,21 +384,17 @@ impl OwnedScan for ScanOwner {
         let commands = self.commands.clone();
         let termination = self.termination.clone();
         Box::pin(async move {
-            if termination.borrow().is_some() {
-                return Ok(());
+            let reason = *termination.borrow();
+            if reason.is_some() {
+                return completed_scan_stop(reason);
             }
             let (reply, result) = oneshot::channel();
             if commands.send(ScanCommand::Stop(reply)).await.is_err() {
-                return if termination.borrow().is_some() {
-                    Ok(())
-                } else {
-                    Err(scan_owner_lost())
-                };
+                return completed_scan_stop(*termination.borrow());
             }
             match result.await {
                 Ok(result) => result,
-                Err(_) if termination.borrow().is_some() => Ok(()),
-                Err(_) => Err(scan_owner_lost()),
+                Err(_) => completed_scan_stop(*termination.borrow()),
             }
         })
     }
@@ -406,14 +421,21 @@ where
     let (commands, receiver) = mpsc::channel(1);
     let (observations, observation_receiver) = mpsc::channel(DISCOVERY_OBSERVATION_QUEUE_CAPACITY);
     let (termination, termination_receiver) = watch::channel(None);
-    let task = tokio::spawn(run_scan_owner(backend, receiver, observations, termination));
-    StartedScan::new(
+    let (readiness, readiness_receiver) = oneshot::channel();
+    tokio::spawn(run_scan_owner(
+        backend,
+        receiver,
+        observations,
+        termination,
+        readiness,
+    ));
+    StartedScan::awaiting_readiness(
         Box::new(ScanOwner {
             commands,
             termination: termination_receiver,
-            task,
         }),
         observation_receiver,
+        readiness_receiver,
     )
 }
 
@@ -422,10 +444,110 @@ async fn run_scan_owner<B>(
     mut commands: mpsc::Receiver<ScanCommand>,
     observations: mpsc::Sender<DiscoveryObservation>,
     termination: watch::Sender<Option<ScanTermination>>,
+    readiness: oneshot::Sender<Result<(), DriverError>>,
 ) where
     B: ScanBackend,
 {
+    let mut readiness = Some(readiness);
     let mut terminated = backend.terminated();
+    enum Initialization {
+        Ready(Result<(), ScanInitializationError>),
+        Command(Option<ScanCommand>),
+        Terminated,
+    }
+    let initialization = {
+        let mut initialize = backend.initialize();
+        tokio::select! {
+            result = initialize.as_mut() => Initialization::Ready(result),
+            command = commands.recv() => Initialization::Command(command),
+            () = terminated.as_mut() => Initialization::Terminated,
+        }
+    };
+    let initialization = match initialization {
+        Initialization::Ready(_) if backend.signal_overflowed() => Initialization::Ready(Err(
+            ScanInitializationError::Failed(DriverError::platform_signal_overflow()),
+        )),
+        result => result,
+    };
+    match initialization {
+        Initialization::Ready(Ok(())) => {
+            send_scan_readiness(&mut readiness, Ok(()));
+        }
+        Initialization::Ready(Err(error)) => {
+            let (error, confirmed_reason) = match error {
+                ScanInitializationError::CapacityExceeded => (
+                    DriverError::new(
+                        DriverErrorKind::Unavailable,
+                        "initial BlueZ device capacity was exceeded",
+                    ),
+                    ScanTermination::CapacityExceeded,
+                ),
+                ScanInitializationError::Failed(error) => (error, ScanTermination::Unexpected),
+            };
+            let cleanup = drain_scan_backend(&mut backend, || {
+                send_scan_readiness(
+                    &mut readiness,
+                    Err(DriverError::platform_cleanup_unconfirmed(
+                        "initial BlueZ scan cleanup exceeded its deadline",
+                    )),
+                );
+                termination.send_replace(Some(ScanTermination::Unexpected));
+            })
+            .await;
+            let reason = scan_stop_reason(&cleanup, confirmed_reason);
+            let result = match cleanup {
+                Ok(()) => Err(error),
+                Err(error) if error.signal_overflowed() => Err(error),
+                Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+                    "initial BlueZ scan cleanup was not confirmed",
+                )),
+            };
+            send_scan_readiness(&mut readiness, result);
+            termination.send_replace(Some(reason));
+            return;
+        }
+        Initialization::Command(command) => {
+            let cleanup = drain_scan_backend(&mut backend, || {
+                send_scan_readiness(
+                    &mut readiness,
+                    Err(DriverError::platform_cleanup_unconfirmed(
+                        "cancelled BlueZ scan cleanup exceeded its deadline",
+                    )),
+                );
+                termination.send_replace(Some(ScanTermination::Unexpected));
+            })
+            .await;
+            let reason = scan_stop_reason(&cleanup, ScanTermination::Requested);
+            send_scan_readiness(
+                &mut readiness,
+                match &cleanup {
+                    Ok(()) => Err(DriverError::new(
+                        DriverErrorKind::Cancelled,
+                        "BlueZ scan start was cancelled",
+                    )),
+                    Err(error) if error.signal_overflowed() => Err(error.clone()),
+                    Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+                        "cancelled BlueZ scan cleanup was not confirmed",
+                    )),
+                },
+            );
+            if let Some(ScanCommand::Stop(reply)) = command {
+                let _ = reply.send(cleanup);
+            }
+            termination.send_replace(Some(reason));
+            return;
+        }
+        Initialization::Terminated => {
+            send_scan_readiness(
+                &mut readiness,
+                Err(DriverError::platform_cleanup_unconfirmed(
+                    "BlueZ scan ended during initial snapshot",
+                )),
+            );
+            termination.send_replace(Some(ScanTermination::Unexpected));
+            return;
+        }
+    }
     let reason = loop {
         enum OwnerEvent {
             Command(Option<ScanCommand>),
@@ -439,47 +561,50 @@ async fn run_scan_owner<B>(
         };
         match event {
             OwnerEvent::Command(Some(ScanCommand::Stop(reply))) => {
-                let mut stop = backend.stop();
-                tokio::select! {
-                    result = stop.as_mut() => match result {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(()));
-                            break ScanTermination::Requested;
-                        }
-                        Err(error) => {
-                            let _ = reply.send(Err(error));
-                        }
-                    },
-                    () = terminated.as_mut() => {
-                        let _ = reply.send(Ok(()));
-                        break ScanTermination::Requested;
-                    }
-                }
+                let result = stop_scan_backend(&mut backend, &mut terminated).await;
+                let reason = scan_stop_reason(&result, ScanTermination::Requested);
+                let _ = reply.send(result);
+                break reason;
             }
             OwnerEvent::Command(None) => {
-                drain_scan_backend(&mut backend).await;
-                break ScanTermination::Requested;
+                let result = drain_scan_backend(&mut backend, || {
+                    termination.send_replace(Some(ScanTermination::Unexpected));
+                })
+                .await;
+                break scan_stop_reason(&result, ScanTermination::Requested);
             }
             OwnerEvent::Backend(ScanBackendEvent::Observation(observation)) => {
                 match observations.try_send(observation) {
                     Ok(()) => {}
                     Err(mpsc::error::TrySendError::Full(_)) => {
-                        drain_scan_backend(&mut backend).await;
-                        break ScanTermination::CapacityExceeded;
+                        let result = drain_scan_backend(&mut backend, || {
+                            termination.send_replace(Some(ScanTermination::Unexpected));
+                        })
+                        .await;
+                        break scan_stop_reason(&result, ScanTermination::CapacityExceeded);
                     }
                     Err(mpsc::error::TrySendError::Closed(_)) => {
-                        drain_scan_backend(&mut backend).await;
-                        break ScanTermination::Requested;
+                        let result = drain_scan_backend(&mut backend, || {
+                            termination.send_replace(Some(ScanTermination::Unexpected));
+                        })
+                        .await;
+                        break scan_stop_reason(&result, ScanTermination::Requested);
                     }
                 }
             }
-            OwnerEvent::Backend(ScanBackendEvent::CapacityExceeded) => {
-                drain_scan_backend(&mut backend).await;
-                break ScanTermination::CapacityExceeded;
-            }
             OwnerEvent::Backend(ScanBackendEvent::NeedsDrain) => {
-                drain_scan_backend(&mut backend).await;
-                break ScanTermination::Unexpected;
+                let result = drain_scan_backend(&mut backend, || {
+                    termination.send_replace(Some(ScanTermination::Unexpected));
+                })
+                .await;
+                break scan_stop_reason(&result, ScanTermination::Unexpected);
+            }
+            OwnerEvent::Backend(ScanBackendEvent::DaemonStopped) => {
+                let result = drain_scan_backend(&mut backend, || {
+                    termination.send_replace(Some(ScanTermination::Unexpected));
+                })
+                .await;
+                break scan_stop_reason(&result, ScanTermination::DaemonStopped);
             }
             OwnerEvent::Backend(ScanBackendEvent::Terminated) => {
                 break ScanTermination::Unexpected;
@@ -490,21 +615,55 @@ async fn run_scan_owner<B>(
     termination.send_replace(Some(reason));
 }
 
-async fn drain_scan_backend(backend: &mut dyn ScanBackend) {
-    let timed_out = {
-        let mut terminated = backend.terminated();
+fn send_scan_readiness(
+    readiness: &mut Option<oneshot::Sender<Result<(), DriverError>>>,
+    result: Result<(), DriverError>,
+) {
+    if let Some(readiness) = readiness.take() {
+        let _ = readiness.send(result);
+    }
+}
+
+fn scan_stop_reason(result: &Result<(), DriverError>, clean: ScanTermination) -> ScanTermination {
+    match result {
+        Ok(()) => clean,
+        Err(error) if error.signal_overflowed() => ScanTermination::SignalOverflow,
+        Err(_) => ScanTermination::Unexpected,
+    }
+}
+
+async fn stop_scan_backend(
+    backend: &mut dyn ScanBackend,
+    terminated: &mut TerminationFuture<'static>,
+) -> Result<(), DriverError> {
+    {
         let mut stop = backend.stop();
-        tokio::time::timeout(BACKEND_DRAIN_DEADLINE, async {
-            tokio::select! {
-                _ = stop.as_mut() => {},
-                () = terminated.as_mut() => {},
-            }
-        })
-        .await
-        .is_err()
-    };
-    if timed_out {
-        backend.force_owner_loss();
+        tokio::select! {
+            biased;
+            result = stop.as_mut() => result?,
+            () = terminated.as_mut() => return Err(scan_owner_lost()),
+        }
+    }
+    if backend.signal_overflowed() {
+        return Err(DriverError::platform_signal_overflow());
+    }
+    Ok(())
+}
+
+async fn drain_scan_backend(
+    backend: &mut dyn ScanBackend,
+    on_deadline: impl FnOnce(),
+) -> Result<(), DriverError> {
+    let mut terminated = backend.terminated();
+    let completion = stop_scan_backend(backend, &mut terminated);
+    tokio::pin!(completion);
+    match timeout(SCAN_DRAIN_DEADLINE, &mut completion).await {
+        Ok(result) => result,
+        Err(_) => {
+            on_deadline();
+            let _ = completion.await;
+            Err(scan_owner_lost())
+        }
     }
 }
 
@@ -515,507 +674,137 @@ fn scan_owner_lost() -> DriverError {
     )
 }
 
-type AdapterEventStream = Pin<Box<dyn Stream<Item = bluer::AdapterEvent> + Send>>;
-type DeviceEventStream = Pin<Box<dyn Stream<Item = WatchedDeviceEvent> + Send>>;
-
-async fn final_discovery_io<Adapter, T, Verify, VerifyFuture, Operation, OperationFuture>(
-    controller: &ControllerOperationBinding,
-    verify: Verify,
-    operation: Operation,
-) -> Result<T, DriverError>
-where
-    Verify: FnOnce() -> VerifyFuture,
-    VerifyFuture: Future<Output = Result<Adapter, DriverError>>,
-    Operation: FnOnce(Adapter) -> OperationFuture,
-    OperationFuture: Future<Output = Result<T, DriverError>>,
-{
-    controller.ensure_current()?;
-    let adapter = verify().await?;
-    controller.ensure_current()?;
-    operation(adapter).await
+struct BluezScanBackend {
+    discovery: BluezDiscovery,
+    initial_devices: Option<VecDeque<Address>>,
+    forced_loss: watch::Receiver<bool>,
 }
 
-enum WatchedDeviceEvent {
-    Property(u64, CanonicalLocator, bluer::DeviceEvent),
-    Ended(u64, Address),
-}
-
-#[derive(Clone, Copy)]
-struct WatchedDevice {
-    generation: u64,
-    locator: CanonicalLocator,
-}
-
-enum AddDeviceError {
-    Capacity,
-    Platform(DriverError),
-}
-
-enum DeviceSnapshotError {
-    Disappeared,
-    Driver,
-}
-
-type DeviceSnapshotFuture =
-    Pin<Box<dyn Future<Output = Result<Option<DiscoveryObservation>, DeviceSnapshotError>> + Send>>;
-
-fn take_watch_generation(next: &mut u64) -> Option<u64> {
-    let generation = *next;
-    *next = next.checked_add(1)?;
-    Some(generation)
-}
-
-trait DeviceWatchBackend: Clone + Send + 'static {
-    fn subscribe(
-        &self,
-        address: Address,
-        generation: u64,
-    ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>>;
-    fn snapshot(&self, locator: CanonicalLocator) -> DeviceSnapshotFuture;
-}
-
-#[derive(Clone)]
-struct BluezDeviceWatchBackend {
-    guard: BluezControllerGuard,
-}
-
-impl DeviceWatchBackend for BluezDeviceWatchBackend {
-    fn subscribe(
-        &self,
-        address: Address,
-        generation: u64,
-    ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
-        Box::pin(subscribe_device(&self.guard, address, generation))
-    }
-
-    fn snapshot(&self, locator: CanonicalLocator) -> DeviceSnapshotFuture {
-        let guard = self.guard.clone();
-        Box::pin(async move { read_device_snapshot(&guard, locator).await })
-    }
-}
-
-struct BluezScanBackend<D = BluezDeviceWatchBackend> {
-    devices: D,
-    raw_adapter_events: Option<AdapterEventStream>,
-    discovery_owner_events: Option<AdapterEventStream>,
-    device_events: SelectAll<DeviceEventStream>,
-    watched: BTreeMap<Address, WatchedDevice>,
-    retained_watch_generations: BTreeSet<u64>,
-    next_watch_generation: u64,
-    initial_devices: VecDeque<Address>,
-    initial_capacity_exceeded: bool,
-    owner_loss: watch::Receiver<bool>,
-}
-
-impl BluezScanBackend<BluezDeviceWatchBackend> {
+impl BluezScanBackend {
     async fn start(
-        guard: BluezControllerGuard,
-        owner_loss: watch::Receiver<bool>,
+        client: BluezClient,
+        adapter: &str,
+        forced_loss: watch::Receiver<bool>,
     ) -> Result<Self, DriverError> {
-        final_discovery_io(
-            &guard.controller,
-            || guard.adapter(),
-            |adapter| async move {
-                adapter
-                    .set_discovery_filter(bluez_discovery_filter())
-                    .await
-                    .map_err(map_bluer_error)
-            },
-        )
-        .await?;
-        let raw_adapter_events = Box::pin(
-            final_discovery_io(
-                &guard.controller,
-                || guard.adapter(),
-                |adapter| async move { adapter.events().await.map_err(map_bluer_error) },
-            )
-            .await?,
-        );
-        let mut addresses = final_discovery_io(
-            &guard.controller,
-            || guard.adapter(),
-            |adapter| async move { adapter.device_addresses().await.map_err(map_bluer_error) },
-        )
-        .await?;
-        addresses.sort_unstable();
-        let initial_capacity_exceeded =
-            addresses.len() > DISCOVERY_INITIAL_DEVICE_INSPECTION_CAPACITY;
-        addresses.truncate(DISCOVERY_INITIAL_DEVICE_INSPECTION_CAPACITY);
-        let mut backend = Self {
-            devices: BluezDeviceWatchBackend {
-                guard: guard.clone(),
-            },
-            raw_adapter_events: Some(raw_adapter_events),
-            discovery_owner_events: None,
-            device_events: SelectAll::new(),
-            watched: BTreeMap::new(),
-            retained_watch_generations: BTreeSet::new(),
-            next_watch_generation: 1,
-            initial_devices: VecDeque::new(),
-            initial_capacity_exceeded,
-            owner_loss,
-        };
-        for address in addresses {
-            match backend.add_initial_device(address).await {
-                Ok(()) => {}
-                Err(AddDeviceError::Capacity) => {
-                    backend.initial_capacity_exceeded = true;
-                    break;
-                }
-                Err(AddDeviceError::Platform(error)) => return Err(error),
-            }
-        }
-        backend.discovery_owner_events = Some(Box::pin(
-            final_discovery_io(
-                &guard.controller,
-                || guard.adapter(),
-                |adapter| async move { adapter.discover_devices().await.map_err(map_bluer_error) },
-            )
-            .await?,
-        ));
-        Ok(backend)
-    }
-}
-
-impl<D> BluezScanBackend<D>
-where
-    D: DeviceWatchBackend,
-{
-    async fn add_initial_device(&mut self, address: Address) -> Result<(), AddDeviceError> {
-        if self.watch_device(address).await?.is_some() {
-            self.initial_devices.push_back(address);
-        }
-        Ok(())
-    }
-
-    async fn watch_device(
-        &mut self,
-        address: Address,
-    ) -> Result<Option<WatchedDevice>, AddDeviceError> {
-        if let Some(watched) = self.watched.get(&address).copied() {
-            return Ok(Some(watched));
-        }
-        let generation =
-            take_watch_generation(&mut self.next_watch_generation).ok_or_else(|| {
-                AddDeviceError::Platform(DriverError::new(
-                    DriverErrorKind::Transport,
-                    "BlueZ device watcher exhausted",
-                ))
-            })?;
-        let Some((locator, events)) = self
-            .devices
-            .subscribe(address, generation)
+        let discovery = BluezDiscovery::start(client, adapter, ASTER_ROSTER_SERVICE_UUID)
             .await
-            .map_err(AddDeviceError::Platform)?
-        else {
-            return Ok(None);
-        };
-        if self.retained_watch_generations.len() >= DISCOVERY_DEVICE_WATCHER_CAPACITY {
-            return Err(AddDeviceError::Capacity);
-        }
-        let watched = WatchedDevice {
-            generation,
-            locator,
-        };
-        self.watched.insert(address, watched);
-        self.retained_watch_generations.insert(generation);
-        self.device_events.push(events);
-        Ok(Some(watched))
+            .map_err(map_discovery_error)?;
+        Ok(Self {
+            discovery,
+            initial_devices: None,
+            forced_loss,
+        })
     }
 
-    async fn add_live_device(
-        &mut self,
-        address: Address,
-    ) -> Result<Option<DiscoveryObservation>, AddDeviceError> {
-        let Some(watched) = self.watch_device(address).await? else {
-            return Ok(None);
-        };
-
-        match self.devices.snapshot(watched.locator).await {
-            Ok(Some(observation)) if observation.locator() == watched.locator => {
-                Ok(Some(observation))
-            }
-            Ok(Some(_)) | Err(DeviceSnapshotError::Driver) => Err(AddDeviceError::Platform(
-                DriverError::new(DriverErrorKind::Transport, "BlueZ device snapshot failed"),
-            )),
-            Ok(None) | Err(DeviceSnapshotError::Disappeared) => Ok(None),
-        }
-    }
-
-    fn remove_live_device(&mut self, address: Address) {
-        self.watched.remove(&address);
-    }
-
-    fn watch_is_current(&self, generation: u64, locator: CanonicalLocator) -> bool {
-        self.watched
-            .get(&locator.address())
-            .is_some_and(|watched| watched.generation == generation && watched.locator == locator)
+    async fn snapshot(&self, address: Address) -> Result<Option<DiscoveryObservation>, BluezError> {
+        self.discovery
+            .snapshot(address)
+            .await
+            .map(|snapshot| observation_from_snapshot(address, snapshot))
     }
 
     async fn next_bluez_event(&mut self) -> ScanBackendEvent {
-        if std::mem::take(&mut self.initial_capacity_exceeded) {
-            return ScanBackendEvent::CapacityExceeded;
+        if self.initial_devices.is_none() {
+            return ScanBackendEvent::NeedsDrain;
         }
-        while let Some(address) = self.initial_devices.pop_front() {
-            match self.add_live_device(address).await {
+        while let Some(address) = self.initial_devices.as_mut().and_then(VecDeque::pop_front) {
+            match self.snapshot(address).await {
                 Ok(Some(observation)) => return ScanBackendEvent::Observation(observation),
-                Ok(None) => {}
-                Err(AddDeviceError::Capacity) => return ScanBackendEvent::CapacityExceeded,
-                Err(AddDeviceError::Platform(_)) => return ScanBackendEvent::NeedsDrain,
+                Ok(None) | Err(BluezError::Absent) => {}
+                Err(_) => return ScanBackendEvent::NeedsDrain,
             }
         }
         loop {
-            enum SourceEvent {
-                LiveAdapter(Option<bluer::AdapterEvent>),
-                DiscoveryOwner(Option<bluer::AdapterEvent>),
-                Device(Option<WatchedDeviceEvent>),
-            }
-            let Some(raw_adapter_events) = self.raw_adapter_events.as_mut() else {
-                return ScanBackendEvent::Terminated;
+            let Ok(signal) = self.discovery.next_signal().await else {
+                return ScanBackendEvent::NeedsDrain;
             };
-            let Some(discovery_owner_events) = self.discovery_owner_events.as_mut() else {
-                return ScanBackendEvent::Terminated;
-            };
-            let event = {
-                tokio::select! {
-                    event = raw_adapter_events.next() => SourceEvent::LiveAdapter(event),
-                    event = self.device_events.next(), if !self.device_events.is_empty() => {
-                        SourceEvent::Device(event)
-                    }
-                    event = discovery_owner_events.next() => SourceEvent::DiscoveryOwner(event),
+            match signal {
+                DiscoverySignal::Snapshot(address) => match self.snapshot(address).await {
+                    Ok(Some(observation)) => return ScanBackendEvent::Observation(observation),
+                    Ok(None) | Err(BluezError::Absent) => {}
+                    Err(_) => return ScanBackendEvent::NeedsDrain,
+                },
+                DiscoverySignal::Terminated(DiscoveryTermination::DaemonStopped) => {
+                    return ScanBackendEvent::DaemonStopped;
                 }
-            };
-            match event {
-                SourceEvent::LiveAdapter(None) | SourceEvent::DiscoveryOwner(None) => {
-                    return ScanBackendEvent::Terminated;
-                }
-                SourceEvent::LiveAdapter(Some(bluer::AdapterEvent::DeviceAdded(address))) => {
-                    match self.add_live_device(address).await {
-                        Ok(Some(observation)) => {
-                            return ScanBackendEvent::Observation(observation);
-                        }
-                        Ok(None) => {}
-                        Err(AddDeviceError::Capacity) => {
-                            return ScanBackendEvent::CapacityExceeded;
-                        }
-                        Err(AddDeviceError::Platform(_)) => return ScanBackendEvent::NeedsDrain,
-                    }
-                }
-                SourceEvent::LiveAdapter(Some(bluer::AdapterEvent::DeviceRemoved(address))) => {
-                    self.remove_live_device(address);
-                }
-                SourceEvent::LiveAdapter(Some(bluer::AdapterEvent::PropertyChanged(_))) => {}
-                SourceEvent::DiscoveryOwner(Some(_)) => {}
-                SourceEvent::Device(Some(WatchedDeviceEvent::Ended(generation, address))) => {
-                    self.retained_watch_generations.remove(&generation);
-                    if self
-                        .watched
-                        .get(&address)
-                        .is_some_and(|watched| watched.generation == generation)
-                    {
-                        self.watched.remove(&address);
-                    }
-                }
-                SourceEvent::Device(Some(WatchedDeviceEvent::Property(
-                    generation,
-                    locator,
-                    bluer::DeviceEvent::PropertyChanged(bluer::DeviceProperty::ServiceData(data)),
-                ))) => {
-                    if self.watch_is_current(generation, locator)
-                        && let Some(observation) = observation_from_service_data(locator, &data)
-                    {
-                        return ScanBackendEvent::Observation(observation);
-                    }
-                }
-                SourceEvent::Device(Some(WatchedDeviceEvent::Property(
-                    generation,
-                    locator,
-                    bluer::DeviceEvent::PropertyChanged(bluer::DeviceProperty::AddressType(kind)),
-                ))) if self.watch_is_current(generation, locator)
-                    && kind != locator.address_type() =>
-                {
+                DiscoverySignal::Terminated(DiscoveryTermination::IngressOverflow) => {
                     return ScanBackendEvent::NeedsDrain;
                 }
-                SourceEvent::Device(Some(WatchedDeviceEvent::Property(_, _, _))) => {}
-                SourceEvent::Device(None) => return ScanBackendEvent::NeedsDrain,
+                DiscoverySignal::Terminated(DiscoveryTermination::OwnerLost) => {
+                    return ScanBackendEvent::Terminated;
+                }
             }
         }
     }
 }
 
-impl<D> ScanBackend for BluezScanBackend<D>
-where
-    D: DeviceWatchBackend,
-{
+impl ScanBackend for BluezScanBackend {
+    fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+        Box::pin(async move {
+            self.initial_devices = Some(match self.discovery.initial_devices().await {
+                Ok(devices) => devices.into(),
+                Err(BluezError::CapacityExceeded) => {
+                    return Err(ScanInitializationError::CapacityExceeded);
+                }
+                Err(error) => {
+                    return Err(ScanInitializationError::Failed(map_discovery_error(error)));
+                }
+            });
+            Ok(())
+        })
+    }
+
     fn stop(&mut self) -> PlatformFuture<'_, ()> {
-        self.raw_adapter_events.take();
-        self.discovery_owner_events.take();
-        Box::pin(async { Ok(()) })
+        Box::pin(async { self.discovery.stop().await.map_err(map_discovery_error) })
     }
 
     fn terminated(&self) -> TerminationFuture<'static> {
-        wait_for_owner_loss(self.owner_loss.clone())
+        wait_for_owner_loss(self.forced_loss.clone())
     }
 
     fn next_event(&mut self) -> ScanEventFuture<'_> {
         Box::pin(self.next_bluez_event())
     }
-}
 
-async fn subscribe_device(
-    guard: &BluezControllerGuard,
-    address: Address,
-    generation: u64,
-) -> Result<Option<(CanonicalLocator, DeviceEventStream)>, DriverError> {
-    let events = final_discovery_io(
-        &guard.controller,
-        || guard.adapter(),
-        |adapter| async move {
-            adapter
-                .device(address)
-                .map_err(map_bluer_error)?
-                .events()
-                .await
-                .map_err(map_bluer_error)
-        },
-    )
-    .await?;
-    let address_type = final_discovery_io(
-        &guard.controller,
-        || guard.adapter(),
-        |adapter| async move {
-            adapter
-                .device(address)
-                .map_err(map_bluer_error)?
-                .address_type()
-                .await
-                .map_err(map_bluer_error)
-        },
-    )
-    .await?;
-    let Ok(locator) = CanonicalLocator::new(address, address_type) else {
-        return Ok(None);
-    };
-    let events = events
-        .map(move |event| WatchedDeviceEvent::Property(generation, locator, event))
-        .chain(stream::once(async move {
-            WatchedDeviceEvent::Ended(generation, address)
-        }));
-    Ok(Some((locator, Box::pin(events))))
-}
-
-async fn read_device_snapshot(
-    guard: &BluezControllerGuard,
-    expected: CanonicalLocator,
-) -> Result<Option<DiscoveryObservation>, DeviceSnapshotError> {
-    let adapter = guard
-        .adapter()
-        .await
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    guard
-        .controller
-        .ensure_current()
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    let Some(service_data) = adapter
-        .device(expected.address())
-        .map_err(map_device_snapshot_error)?
-        .service_data()
-        .await
-        .map_err(map_device_snapshot_error)?
-    else {
-        return Ok(None);
-    };
-    guard
-        .controller
-        .ensure_current()
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    let Some(record) = service_data.get(&Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID)) else {
-        return Ok(None);
-    };
-    let record = record
-        .as_slice()
-        .try_into()
-        .map(BoundedRecord::Exact)
-        .unwrap_or(BoundedRecord::WrongLength);
-    drop(service_data);
-    let adapter = guard
-        .adapter()
-        .await
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    guard
-        .controller
-        .ensure_current()
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    let address_type = adapter
-        .device(expected.address())
-        .map_err(map_device_snapshot_error)?
-        .address_type()
-        .await
-        .map_err(map_device_snapshot_error)?;
-    guard
-        .controller
-        .ensure_current()
-        .map_err(|_| DeviceSnapshotError::Driver)?;
-    let Ok(locator) = CanonicalLocator::new(expected.address(), address_type) else {
-        return Ok(None);
-    };
-    Ok(Some(DiscoveryObservation { locator, record }))
-}
-
-fn map_device_snapshot_error(error: bluer::Error) -> DeviceSnapshotError {
-    match error.kind {
-        bluer::ErrorKind::DoesNotExist | bluer::ErrorKind::NotFound => {
-            DeviceSnapshotError::Disappeared
-        }
-        _ => DeviceSnapshotError::Driver,
+    fn signal_overflowed(&self) -> bool {
+        self.discovery.signal_overflowed()
     }
+}
+
+fn observation_from_snapshot(
+    address: Address,
+    snapshot: DeviceSnapshot,
+) -> Option<DiscoveryObservation> {
+    let locator = CanonicalLocator::new(address, snapshot.address_type).ok()?;
+    let record = match snapshot.roster_data {
+        RosterData::Absent => return None,
+        RosterData::Exact(record) => BoundedRecord::Exact(record),
+        RosterData::WrongLength => BoundedRecord::WrongLength,
+    };
+    Some(DiscoveryObservation { locator, record })
+}
+
+fn map_discovery_error(error: BluezError) -> DriverError {
+    if error == BluezError::CleanupUnconfirmed {
+        return DriverError::platform_cleanup_unconfirmed(
+            "BlueZ discovery operation cleanup was not confirmed",
+        );
+    }
+    let kind = match error {
+        BluezError::Unavailable
+        | BluezError::Absent
+        | BluezError::Unauthorized
+        | BluezError::Rejected
+        | BluezError::Unsupported
+        | BluezError::CapacityExceeded => DriverErrorKind::Unavailable,
+        BluezError::InvalidData => DriverErrorKind::Transport,
+        BluezError::CleanupUnconfirmed => unreachable!("handled above"),
+    };
+    DriverError::new(kind, "BlueZ discovery operation failed")
 }
 
 pub(crate) struct BluezDiscoveryPlatform {
-    session: bluer::Session,
     owner_loss: BluezOwnerLoss,
-}
-
-#[derive(Clone)]
-struct BluezControllerGuard {
-    session: bluer::Session,
-    controller: ControllerOperationBinding,
-}
-
-impl BluezControllerGuard {
-    async fn adapter(&self) -> Result<bluer::Adapter, DriverError> {
-        self.controller.ensure_current()?;
-        let names = self
-            .session
-            .adapter_names()
-            .await
-            .map_err(map_bluer_error)?;
-        if !names
-            .iter()
-            .any(|name| name == self.controller.adapter_name())
-        {
-            return Err(controller_unavailable());
-        }
-        self.controller.ensure_current()?;
-        let adapter = self
-            .session
-            .adapter(self.controller.adapter_name())
-            .map_err(map_bluer_error)?;
-        self.controller.ensure_current()?;
-        let powered = adapter.is_powered().await.map_err(map_bluer_error)?;
-        self.controller.ensure_current()?;
-        let address = adapter.address().await.map_err(map_bluer_error)?;
-        self.controller.ensure_current()?;
-        let address_type = adapter.address_type().await.map_err(map_bluer_error)?;
-        self.controller.ensure_current()?;
-        if !powered
-            || address != self.controller.local_address()
-            || address_type != self.controller.local_address_type()
-        {
-            return Err(controller_unavailable());
-        }
-        Ok(adapter)
-    }
 }
 
 #[derive(Clone)]
@@ -1047,24 +836,13 @@ fn wait_for_owner_loss(mut owner_loss: watch::Receiver<bool>) -> TerminationFutu
 }
 
 impl BluezDiscoveryPlatform {
-    pub(crate) async fn open() -> Result<Self, DriverError> {
-        let session = bluer::Session::new().await.map_err(map_bluer_error)?;
+    pub(crate) fn new() -> Self {
         let (owner_loss, _) = BluezOwnerLoss::channel();
-        Ok(Self {
-            session,
-            owner_loss,
-        })
+        Self { owner_loss }
     }
 
     pub(crate) fn owner_loss(&self) -> BluezOwnerLoss {
         self.owner_loss.clone()
-    }
-
-    fn guard(&self, controller: &ValidatedControllerConfig) -> BluezControllerGuard {
-        BluezControllerGuard {
-            session: self.session.clone(),
-            controller: controller.operation_binding(),
-        }
     }
 }
 
@@ -1075,27 +853,40 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
         advertisement: RosterAdvertisement,
     ) -> PlatformFuture<'a, Box<dyn OwnedAdvertisement>> {
         Box::pin(async move {
-            let guard = self.guard(controller);
-            // Passive controller compatibility is established by controller_probe.
-            // Exact registration is the operational advertisement capability
-            // and permission check for this policy-authorized radio epoch.
-            let handle = final_discovery_io(
-                &guard.controller,
-                || guard.adapter(),
-                |adapter| async move {
-                    adapter
-                        .advertise(bluez_advertisement(advertisement))
-                        .await
-                        .map_err(map_advertisement_registration_error)
-                },
+            let binding = controller.operation_binding();
+            binding.ensure_current()?;
+            let client = BluezClient::open().await.map_err(map_advertisement_error)?;
+            let snapshot = client
+                .adapter_snapshot(binding.adapter_name())
+                .await
+                .map_err(map_advertisement_error)?;
+            binding.ensure_current()?;
+            if !snapshot.powered
+                || snapshot.address != binding.local_address()
+                || snapshot.address_type != binding.local_address_type()
+            {
+                return Err(controller_unavailable());
+            }
+            let handle = BluezAdvertisement::register(
+                client,
+                binding.adapter_name(),
+                AdvertisementSpec::Rostered(*advertisement.record()),
             )
-            .await?;
-            Ok(
-                Box::new(spawn_advertisement_owner(BluezAdvertisementBackend::new(
-                    handle,
-                    self.owner_loss.subscribe(),
-                ))) as Box<dyn OwnedAdvertisement>,
-            )
+            .await
+            .map_err(map_advertisement_error)?;
+            let mut owner = Box::new(spawn_advertisement_owner(BluezAdvertisementBackend::new(
+                handle,
+                Some(self.owner_loss.subscribe()),
+            ))) as Box<dyn OwnedAdvertisement>;
+            if let Err(error) = binding.ensure_current() {
+                if owner.release().await.is_err() {
+                    return Err(DriverError::platform_cleanup_unconfirmed(
+                        "stale BlueZ advertisement cleanup was not confirmed",
+                    ));
+                }
+                return Err(error);
+            }
+            Ok(owner)
         })
     }
 
@@ -1104,9 +895,40 @@ impl DiscoveryPlatform for BluezDiscoveryPlatform {
         controller: &'a ValidatedControllerConfig,
     ) -> PlatformFuture<'a, StartedScan> {
         Box::pin(async move {
-            BluezScanBackend::start(self.guard(controller), self.owner_loss.subscribe())
+            let binding = controller.operation_binding();
+            binding.ensure_current()?;
+            let client = BluezClient::open_observer()
                 .await
-                .map(spawn_scan_owner)
+                .map_err(map_discovery_error)?;
+            let snapshot = client
+                .adapter_snapshot(binding.adapter_name())
+                .await
+                .map_err(map_discovery_error)?;
+            binding.ensure_current()?;
+            if !snapshot.powered
+                || snapshot.address != binding.local_address()
+                || snapshot.address_type != binding.local_address_type()
+            {
+                return Err(controller_unavailable());
+            }
+            let backend = BluezScanBackend::start(
+                client,
+                binding.adapter_name(),
+                self.owner_loss.subscribe(),
+            )
+            .await?;
+            let mut started = spawn_scan_owner(backend);
+            started.wait_until_ready().await?;
+            if let Err(error) = binding.ensure_current() {
+                let (mut owner, _observations) = started.into_parts();
+                if owner.stop().await.is_err() {
+                    return Err(DriverError::platform_cleanup_unconfirmed(
+                        "stale BlueZ scan cleanup was not confirmed",
+                    ));
+                }
+                return Err(error);
+            }
+            Ok(started)
         })
     }
 
@@ -1125,9 +947,11 @@ fn controller_unavailable() -> DriverError {
 pub(crate) struct StartedScan {
     owner: Box<dyn OwnedScan>,
     observations: mpsc::Receiver<DiscoveryObservation>,
+    readiness: Option<oneshot::Receiver<Result<(), DriverError>>>,
 }
 
 impl StartedScan {
+    #[cfg(test)]
     pub(crate) const fn new(
         owner: Box<dyn OwnedScan>,
         observations: mpsc::Receiver<DiscoveryObservation>,
@@ -1135,6 +959,31 @@ impl StartedScan {
         Self {
             owner,
             observations,
+            readiness: None,
+        }
+    }
+
+    fn awaiting_readiness(
+        owner: Box<dyn OwnedScan>,
+        observations: mpsc::Receiver<DiscoveryObservation>,
+        readiness: oneshot::Receiver<Result<(), DriverError>>,
+    ) -> Self {
+        Self {
+            owner,
+            observations,
+            readiness: Some(readiness),
+        }
+    }
+
+    pub(crate) async fn wait_until_ready(&mut self) -> Result<(), DriverError> {
+        let Some(readiness) = self.readiness.take() else {
+            return Ok(());
+        };
+        match readiness.await {
+            Ok(result) => result,
+            Err(_) => Err(DriverError::platform_cleanup_unconfirmed(
+                "BlueZ scan owner ended before readiness",
+            )),
         }
     }
 
@@ -1208,19 +1057,6 @@ mod tests {
         }))
         .validate()
         .unwrap()
-        .unwrap()
-    }
-
-    fn automatic_controller(
-        cancellation: &crate::LifecycleCancellation,
-    ) -> ValidatedControllerConfig {
-        ValidatedControllerConfig::for_epoch(
-            "hci7".to_owned(),
-            Address::new([2, 0, 0, 0, 0, 1]),
-            AddressType::LeRandom,
-            1,
-            cancellation.observer(),
-        )
         .unwrap()
     }
 
@@ -1334,511 +1170,89 @@ mod tests {
         assert!(oversized.record().is_empty());
     }
 
-    #[tokio::test]
-    async fn cancellation_after_exact_verification_blocks_final_rf_call() {
-        let cancellation = crate::LifecycleCancellation::new();
-        let binding = automatic_controller(&cancellation).operation_binding();
-        let calls = AtomicUsize::new(0);
-
-        let result = final_discovery_io(
-            &binding,
-            || async {
-                cancellation.cancel();
-                Ok(())
-            },
-            |_| async {
-                calls.fetch_add(1, Ordering::AcqRel);
-                Ok(())
+    #[test]
+    fn discovery_snapshot_uses_current_le_identity_and_bounded_roster_data() {
+        let address = Address::new([2, 0, 0, 0, 0, 9]);
+        let exact = observation_from_snapshot(
+            address,
+            DeviceSnapshot {
+                address_type: AddressType::LeRandom,
+                roster_data: RosterData::Exact([0x55; ASTER_ROSTER_BEACON_V1_BYTES]),
             },
         )
-        .await;
+        .unwrap();
+        assert_eq!(exact.locator().address(), address);
+        assert_eq!(exact.locator().address_type(), AddressType::LeRandom);
+        assert_eq!(exact.record(), &[0x55; ASTER_ROSTER_BEACON_V1_BYTES]);
 
-        assert_eq!(result.unwrap_err().kind(), DriverErrorKind::Cancelled);
-        assert_eq!(calls.load(Ordering::Acquire), 0);
-    }
-
-    #[tokio::test]
-    async fn exact_identity_change_blocks_final_rf_call() {
-        let cancellation = crate::LifecycleCancellation::new();
-        let binding = automatic_controller(&cancellation).operation_binding();
-        let calls = AtomicUsize::new(0);
-
-        let result = final_discovery_io(
-            &binding,
-            || async {
-                Err::<(), _>(DriverError::new(
-                    DriverErrorKind::Unavailable,
-                    "test controller identity changed",
-                ))
-            },
-            |_| async {
-                calls.fetch_add(1, Ordering::AcqRel);
-                Ok(())
+        let wrong_length = observation_from_snapshot(
+            address,
+            DeviceSnapshot {
+                address_type: AddressType::LePublic,
+                roster_data: RosterData::WrongLength,
             },
         )
-        .await;
+        .unwrap();
+        assert!(wrong_length.record().is_empty());
 
-        assert_eq!(result.unwrap_err().kind(), DriverErrorKind::Unavailable);
-        assert_eq!(calls.load(Ordering::Acquire), 0);
+        assert!(
+            observation_from_snapshot(
+                address,
+                DeviceSnapshot {
+                    address_type: AddressType::LePublic,
+                    roster_data: RosterData::Absent,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            observation_from_snapshot(
+                address,
+                DeviceSnapshot {
+                    address_type: AddressType::BrEdr,
+                    roster_data: RosterData::Exact([0x55; ASTER_ROSTER_BEACON_V1_BYTES]),
+                },
+            )
+            .is_none()
+        );
     }
 
     #[test]
-    fn production_advertisement_uses_the_frozen_extended_tuple() {
-        let record = [0x55; ASTER_ROSTER_BEACON_V1_BYTES];
-        let advertisement = bluez_advertisement(RosterAdvertisement::new(record));
-        let service_uuid = bluer::Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID);
-
+    fn discovery_errors_preserve_operational_categories() {
         assert_eq!(
-            advertisement.advertisement_type,
-            bluer::adv::Type::Peripheral
+            map_discovery_error(BluezError::Rejected),
+            DriverError::new(
+                DriverErrorKind::Unavailable,
+                "BlueZ discovery operation failed"
+            )
         );
         assert_eq!(
-            advertisement.service_uuids.into_iter().collect::<Vec<_>>(),
-            [service_uuid]
+            map_discovery_error(BluezError::InvalidData),
+            DriverError::new(
+                DriverErrorKind::Transport,
+                "BlueZ discovery operation failed"
+            )
         );
-        assert_eq!(advertisement.service_data.len(), 1);
-        assert_eq!(
-            advertisement.service_data.get(&service_uuid),
-            Some(&record.to_vec())
-        );
-        assert_eq!(advertisement.discoverable, Some(false));
-        assert_eq!(
-            advertisement.secondary_channel,
-            Some(bluer::adv::SecondaryChannel::OneM)
-        );
-        assert_eq!(advertisement.min_interval, Some(Duration::from_millis(250)));
-        assert_eq!(advertisement.max_interval, Some(Duration::from_millis(250)));
-        assert_eq!(advertisement.timeout, Some(Duration::from_secs(30)));
-        assert!(advertisement.manufacturer_data.is_empty());
-        assert!(advertisement.solicit_uuids.is_empty());
-        assert!(advertisement.system_includes.is_empty());
-        assert!(advertisement.local_name.is_none());
-        assert!(advertisement.appearance.is_none());
-        assert!(advertisement.duration.is_none());
-        assert!(advertisement.tx_power.is_none());
+        assert!(map_discovery_error(BluezError::CleanupUnconfirmed).cleanup_unconfirmed());
     }
 
     #[test]
     fn advertisement_registration_errors_preserve_operational_categories() {
-        for kind in [
-            bluer::ErrorKind::InvalidArguments,
-            bluer::ErrorKind::InvalidLength,
-        ] {
-            let error = map_advertisement_registration_error(bluer::Error {
-                kind,
-                message: "sensitive BlueZ detail".to_owned(),
-            });
-
-            assert_eq!(
-                error,
-                DriverError::new(
-                    DriverErrorKind::Unavailable,
-                    "BlueZ advertisement registration rejected",
-                )
-            );
-        }
-
-        let timeout = map_advertisement_registration_error(bluer::Error {
-            kind: bluer::ErrorKind::AuthenticationTimeout,
-            message: "sensitive BlueZ detail".to_owned(),
-        });
         assert_eq!(
-            timeout,
-            DriverError::new(DriverErrorKind::Timeout, "BlueZ operation failed")
+            map_advertisement_error(BluezError::Rejected),
+            DriverError::new(
+                DriverErrorKind::Unavailable,
+                "BlueZ advertisement operation failed"
+            )
         );
-    }
-
-    #[test]
-    fn production_scan_filter_is_exact_le_uuid_with_duplicate_data() {
-        let filter = bluez_discovery_filter();
-        assert_eq!(filter.uuids.len(), 1);
-        assert!(
-            filter
-                .uuids
-                .contains(&bluer::Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID))
+        assert_eq!(
+            map_advertisement_error(BluezError::InvalidData),
+            DriverError::new(
+                DriverErrorKind::Transport,
+                "BlueZ advertisement operation failed"
+            )
         );
-        assert_eq!(filter.transport, bluer::DiscoveryTransport::Le);
-        assert!(filter.duplicate_data);
-        assert!(filter.rssi.is_none());
-        assert!(filter.pathloss.is_none());
-        assert!(!filter.discoverable);
-        assert!(filter.pattern.is_none());
-    }
-
-    #[test]
-    fn service_data_translation_accepts_only_the_aster_uuid() {
-        let locator =
-            CanonicalLocator::new(Address::new([2, 0, 0, 0, 0, 9]), AddressType::LeRandom).unwrap();
-        let mut service_data = std::collections::HashMap::new();
-        service_data.insert(bluer::Uuid::from_u128(1), vec![0x11; 40]);
-        assert!(observation_from_service_data(locator, &service_data).is_none());
-
-        service_data.insert(
-            bluer::Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID),
-            vec![0x55; 40],
-        );
-        let observation = observation_from_service_data(locator, &service_data).unwrap();
-        assert_eq!(observation.locator(), locator);
-        assert_eq!(observation.record(), &[0x55; 40]);
-    }
-
-    #[derive(Clone)]
-    struct ScriptedDeviceWatchBackend {
-        locator: CanonicalLocator,
-        snapshot_locator: CanonicalLocator,
-        record: [u8; ASTER_ROSTER_BEACON_V1_BYTES],
-        snapshot_disappeared: bool,
-    }
-
-    impl DeviceWatchBackend for ScriptedDeviceWatchBackend {
-        fn subscribe(
-            &self,
-            _address: Address,
-            _generation: u64,
-        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
-            let locator = self.locator;
-            Box::pin(async move {
-                Ok(Some((
-                    locator,
-                    Box::pin(stream::pending::<WatchedDeviceEvent>()) as DeviceEventStream,
-                )))
-            })
-        }
-
-        fn snapshot(&self, locator: CanonicalLocator) -> DeviceSnapshotFuture {
-            if self.snapshot_disappeared {
-                return Box::pin(async { Err(DeviceSnapshotError::Disappeared) });
-            }
-            let snapshot = (locator == self.locator)
-                .then(|| {
-                    DiscoveryObservation::new(
-                        self.snapshot_locator.address(),
-                        self.snapshot_locator.address_type(),
-                        &self.record,
-                    )
-                })
-                .transpose()
-                .expect("scripted locator is LE");
-            Box::pin(async move { Ok(snapshot) })
-        }
-    }
-
-    #[derive(Clone)]
-    struct FailingSubscribeDeviceWatchBackend;
-
-    impl DeviceWatchBackend for FailingSubscribeDeviceWatchBackend {
-        fn subscribe(
-            &self,
-            _address: Address,
-            _generation: u64,
-        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
-            Box::pin(async {
-                Err(DriverError::new(
-                    DriverErrorKind::Cancelled,
-                    "scripted subscription failure",
-                ))
-            })
-        }
-
-        fn snapshot(&self, _locator: CanonicalLocator) -> DeviceSnapshotFuture {
-            Box::pin(async { panic!("a failed subscription must not read a snapshot") })
-        }
-    }
-
-    #[derive(Clone)]
-    struct PendingSnapshotDeviceWatchBackend {
-        locator: CanonicalLocator,
-    }
-
-    impl DeviceWatchBackend for PendingSnapshotDeviceWatchBackend {
-        fn subscribe(
-            &self,
-            _address: Address,
-            _generation: u64,
-        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
-            let locator = self.locator;
-            Box::pin(async move {
-                Ok(Some((
-                    locator,
-                    Box::pin(stream::pending::<WatchedDeviceEvent>()) as DeviceEventStream,
-                )))
-            })
-        }
-
-        fn snapshot(&self, _locator: CanonicalLocator) -> DeviceSnapshotFuture {
-            Box::pin(std::future::pending())
-        }
-    }
-
-    fn test_scan<D>(devices: D, raw_adapter_events: AdapterEventStream) -> BluezScanBackend<D>
-    where
-        D: DeviceWatchBackend,
-    {
-        let (_owner_loss, owner_loss) = watch::channel(false);
-        BluezScanBackend {
-            devices,
-            raw_adapter_events: Some(raw_adapter_events),
-            discovery_owner_events: Some(Box::pin(stream::pending())),
-            device_events: SelectAll::new(),
-            watched: BTreeMap::new(),
-            retained_watch_generations: BTreeSet::new(),
-            next_watch_generation: 1,
-            initial_devices: std::collections::VecDeque::new(),
-            initial_capacity_exceeded: false,
-            owner_loss,
-        }
-    }
-
-    #[tokio::test]
-    async fn existing_device_snapshot_is_emitted_without_a_property_event() {
-        let address = Address::new([0, 0, 0, 0, 0, 1]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let record = [0_u8; ASTER_ROSTER_BEACON_V1_BYTES];
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record,
-                snapshot_disappeared: false,
-            },
-            Box::pin(stream::pending()),
-        );
-
-        assert!(backend.add_initial_device(address).await.is_ok());
-
-        let ScanBackendEvent::Observation(observation) = backend.next_bluez_event().await else {
-            panic!("an existing device snapshot must produce one observation");
-        };
-        assert_eq!(observation.locator(), locator);
-        assert_eq!(observation.record(), &record);
-    }
-
-    #[tokio::test]
-    async fn initial_device_preserves_subscription_error_kind() {
-        let address = Address::new([0, 0, 0, 0, 0, 1]);
-        let mut backend = test_scan(
-            FailingSubscribeDeviceWatchBackend,
-            Box::pin(stream::pending()),
-        );
-
-        let Err(AddDeviceError::Platform(error)) = backend.add_initial_device(address).await else {
-            panic!("the subscription error must be returned");
-        };
-        assert_eq!(error.kind(), DriverErrorKind::Cancelled);
-    }
-
-    #[tokio::test]
-    async fn initial_device_defers_snapshot_work() {
-        let address = Address::new([0, 0, 0, 0, 0, 1]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let mut backend = test_scan(
-            PendingSnapshotDeviceWatchBackend { locator },
-            Box::pin(stream::pending()),
-        );
-
-        let result = tokio::time::timeout(
-            Duration::from_millis(50),
-            backend.add_initial_device(address),
-        )
-        .await;
-        assert!(matches!(result, Ok(Ok(()))));
-    }
-
-    #[tokio::test]
-    async fn device_added_after_prearming_is_snapshot_admitted() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let record = [0x55; ASTER_ROSTER_BEACON_V1_BYTES];
-        let raw_adapter_events =
-            stream::once(async move { bluer::AdapterEvent::DeviceAdded(address) });
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record,
-                snapshot_disappeared: false,
-            },
-            Box::pin(raw_adapter_events),
-        );
-
-        let ScanBackendEvent::Observation(observation) = backend.next_bluez_event().await else {
-            panic!("live new-device snapshot must produce one observation");
-        };
-        assert_eq!(observation.locator(), locator);
-        assert_eq!(observation.record(), &record);
-    }
-
-    #[tokio::test]
-    async fn raw_add_snapshots_an_already_prearmed_device() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let record = [0x55; ASTER_ROSTER_BEACON_V1_BYTES];
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record,
-                snapshot_disappeared: false,
-            },
-            Box::pin(stream::pending()),
-        );
-        backend.watched.insert(
-            address,
-            WatchedDevice {
-                generation: 1,
-                locator,
-            },
-        );
-        backend.retained_watch_generations.insert(1);
-
-        let Ok(Some(observation)) = backend.add_live_device(address).await else {
-            panic!("a raw add must snapshot its prearmed watcher");
-        };
-        assert_eq!(observation.locator(), locator);
-        assert_eq!(observation.record(), &record);
-    }
-
-    #[tokio::test]
-    async fn address_type_change_during_snapshot_stops_the_scan() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let subscribed = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let changed = CanonicalLocator::new(address, AddressType::LePublic).unwrap();
-        let raw_adapter_events =
-            stream::once(async move { bluer::AdapterEvent::DeviceAdded(address) });
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator: subscribed,
-                snapshot_locator: changed,
-                record: [0x55; ASTER_ROSTER_BEACON_V1_BYTES],
-                snapshot_disappeared: false,
-            },
-            Box::pin(raw_adapter_events),
-        );
-
-        assert!(matches!(
-            backend.next_bluez_event().await,
-            ScanBackendEvent::NeedsDrain
-        ));
-    }
-
-    #[tokio::test]
-    async fn old_watcher_end_does_not_remove_replacement() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let record = [0x55; ASTER_ROSTER_BEACON_V1_BYTES];
-        let service_data: HashMap<_, _> =
-            [(Uuid::from_bytes(ASTER_ROSTER_SERVICE_UUID), record.to_vec())]
-                .into_iter()
-                .collect();
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record,
-                snapshot_disappeared: false,
-            },
-            Box::pin(stream::pending()),
-        );
-        backend.watched.insert(
-            address,
-            WatchedDevice {
-                generation: 2,
-                locator,
-            },
-        );
-        backend.retained_watch_generations.extend([1, 2]);
-        backend.device_events.push(Box::pin(stream::iter([
-            WatchedDeviceEvent::Ended(1, address),
-            WatchedDeviceEvent::Property(
-                2,
-                locator,
-                bluer::DeviceEvent::PropertyChanged(bluer::DeviceProperty::ServiceData(
-                    service_data,
-                )),
-            ),
-        ])));
-
-        let ScanBackendEvent::Observation(observation) = backend.next_bluez_event().await else {
-            panic!("replacement watcher must still emit observations");
-        };
-        assert_eq!(observation.locator(), locator);
-        assert_eq!(observation.record(), &record);
-        assert_eq!(backend.retained_watch_generations, BTreeSet::from([2]));
-    }
-
-    #[tokio::test]
-    async fn retired_device_streams_remain_charged_until_end() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record: [0x55; ASTER_ROSTER_BEACON_V1_BYTES],
-                snapshot_disappeared: false,
-            },
-            Box::pin(stream::pending()),
-        );
-
-        for _ in 0..DISCOVERY_DEVICE_WATCHER_CAPACITY {
-            assert!(backend.add_live_device(address).await.is_ok());
-            backend.remove_live_device(address);
-        }
-
-        assert!(matches!(
-            backend.add_live_device(address).await,
-            Err(AddDeviceError::Capacity)
-        ));
-    }
-
-    #[derive(Clone)]
-    struct IgnoredDeviceWatchBackend;
-
-    impl DeviceWatchBackend for IgnoredDeviceWatchBackend {
-        fn subscribe(
-            &self,
-            _address: Address,
-            _generation: u64,
-        ) -> PlatformFuture<'_, Option<(CanonicalLocator, DeviceEventStream)>> {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn snapshot(&self, _locator: CanonicalLocator) -> DeviceSnapshotFuture {
-            unreachable!("an ignored device has no snapshot")
-        }
-    }
-
-    #[tokio::test]
-    async fn non_le_device_does_not_exhaust_retained_watcher_capacity() {
-        let mut backend = test_scan(IgnoredDeviceWatchBackend, Box::pin(stream::pending()));
-        backend
-            .retained_watch_generations
-            .extend(1..=DISCOVERY_DEVICE_WATCHER_CAPACITY as u64);
-
-        assert!(matches!(
-            backend
-                .add_live_device(Address::new([2, 0, 0, 0, 0, 9]))
-                .await,
-            Ok(None)
-        ));
-    }
-
-    #[tokio::test]
-    async fn device_disappearance_during_snapshot_is_not_a_scan_failure() {
-        let address = Address::new([2, 0, 0, 0, 0, 9]);
-        let locator = CanonicalLocator::new(address, AddressType::LeRandom).unwrap();
-        let mut backend = test_scan(
-            ScriptedDeviceWatchBackend {
-                locator,
-                snapshot_locator: locator,
-                record: [0x55; ASTER_ROSTER_BEACON_V1_BYTES],
-                snapshot_disappeared: true,
-            },
-            Box::pin(stream::pending()),
-        );
-
-        assert!(matches!(backend.add_live_device(address).await, Ok(None)));
-        assert_eq!(backend.retained_watch_generations.len(), 1);
+        assert!(map_advertisement_error(BluezError::CleanupUnconfirmed).cleanup_unconfirmed());
     }
 
     struct BlockingAdvertisementBackend {
@@ -1846,23 +1260,11 @@ mod tests {
         release_completed: Arc<Notify>,
     }
 
-    struct TerminatingAdvertisementBackend {
+    struct RetainedAdvertisementBackend {
         release_started: Arc<Notify>,
-        terminated: Arc<Notify>,
-    }
-
-    impl AdvertisementBackend for TerminatingAdvertisementBackend {
-        fn release(&mut self) -> PlatformFuture<'_, ()> {
-            Box::pin(async {
-                self.release_started.notify_one();
-                pending().await
-            })
-        }
-
-        fn terminated(&self) -> TerminationFuture<'static> {
-            let terminated = self.terminated.clone();
-            Box::pin(async move { terminated.notified().await })
-        }
+        release_allowed: Arc<Notify>,
+        release_completed: Arc<Notify>,
+        removed: Option<Arc<Notify>>,
     }
 
     impl AdvertisementBackend for BlockingAdvertisementBackend {
@@ -1874,8 +1276,32 @@ mod tests {
             })
         }
 
-        fn terminated(&self) -> TerminationFuture<'static> {
+        fn terminated(&self) -> AdvertisementTerminationFuture {
             Box::pin(pending())
+        }
+    }
+
+    impl AdvertisementBackend for RetainedAdvertisementBackend {
+        fn release(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.release_started.notify_one();
+                self.release_allowed.notified().await;
+                self.release_completed.notify_one();
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> AdvertisementTerminationFuture {
+            let removed = self.removed.clone();
+            Box::pin(async move {
+                match removed {
+                    Some(removed) => {
+                        removed.notified().await;
+                        AdvertisementTermination::Released
+                    }
+                    None => pending().await,
+                }
+            })
         }
     }
 
@@ -1898,21 +1324,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn advertisement_owner_observes_termination_while_release_is_blocked() {
+    async fn advertisement_owner_retains_cleanup_after_handle_drop() {
         let release_started = Arc::new(Notify::new());
-        let terminated = Arc::new(Notify::new());
-        let mut owner = spawn_advertisement_owner(TerminatingAdvertisementBackend {
+        let release_allowed = Arc::new(Notify::new());
+        let release_completed = Arc::new(Notify::new());
+        let owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
             release_started: release_started.clone(),
-            terminated: terminated.clone(),
-        });
-        let release = tokio::spawn(async move {
-            release_started.notified().await;
-            terminated.notify_one();
+            release_allowed: release_allowed.clone(),
+            release_completed: release_completed.clone(),
+            removed: None,
         });
 
-        owner.release().await.unwrap();
-        release.await.unwrap();
-        owner.terminated().await;
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(1), release_started.notified())
+            .await
+            .unwrap();
+        release_allowed.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), release_completed.notified())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn release_callback_does_not_cancel_the_unregister_reply() {
+        let release_started = Arc::new(Notify::new());
+        let release_allowed = Arc::new(Notify::new());
+        let removed = Arc::new(Notify::new());
+        let mut owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
+            release_started: release_started.clone(),
+            release_allowed: release_allowed.clone(),
+            release_completed: Arc::new(Notify::new()),
+            removed: Some(removed.clone()),
+        });
+        let ceased = owner.terminated();
+        let release = tokio::spawn(async move { owner.release().await });
+        release_started.notified().await;
+        removed.notify_one();
+        assert!(timeout(Duration::from_millis(20), ceased).await.is_err());
+        release_allowed.notify_one();
+        assert_eq!(release.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn unsolicited_release_needs_no_unregister_request() {
+        let release_started = Arc::new(Notify::new());
+        let removed = Arc::new(Notify::new());
+        let mut owner = spawn_advertisement_owner(RetainedAdvertisementBackend {
+            release_started: release_started.clone(),
+            release_allowed: Arc::new(Notify::new()),
+            release_completed: Arc::new(Notify::new()),
+            removed: Some(removed.clone()),
+        });
+        removed.notify_one();
+        timeout(Duration::from_secs(1), owner.terminated())
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), owner.release())
+                .await
+                .unwrap(),
+            Ok(())
+        );
+        let started = release_started.notified();
+        tokio::pin!(started);
+        assert!(futures::poll!(&mut started).is_pending());
     }
 
     #[tokio::test]
@@ -1935,14 +1410,38 @@ mod tests {
         terminated: Arc<Notify>,
     }
 
-    struct BlockingDrainScanBackend {
-        event: Option<ScanBackendEvent>,
-        owner_loss_forced: Arc<AtomicBool>,
+    struct RetainedScanBackend {
+        stop_started: Arc<Notify>,
+        stop_allowed: Arc<Notify>,
+        stop_completed: Arc<Notify>,
+        overflowed: Arc<AtomicBool>,
     }
 
-    impl ScanBackend for BlockingDrainScanBackend {
+    struct BlockingDrainScanBackend {
+        stop_started: Arc<Notify>,
+        stop_allowed: Arc<Notify>,
+    }
+
+    struct InitialCapacityScanBackend {
+        stop_calls: Arc<AtomicUsize>,
+    }
+
+    struct GatedInitializationBackend {
+        initialization_started: Arc<Notify>,
+        initialization_allowed: Arc<Notify>,
+    }
+
+    impl ScanBackend for GatedInitializationBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async {
+                self.initialization_started.notify_one();
+                self.initialization_allowed.notified().await;
+                Ok(())
+            })
+        }
+
         fn stop(&mut self) -> PlatformFuture<'_, ()> {
-            Box::pin(pending())
+            Box::pin(async { Ok(()) })
         }
 
         fn terminated(&self) -> TerminationFuture<'static> {
@@ -1950,14 +1449,50 @@ mod tests {
         }
 
         fn next_event(&mut self) -> ScanEventFuture<'_> {
-            match self.event.take() {
-                Some(event) => Box::pin(async move { event }),
-                None => Box::pin(pending()),
-            }
+            Box::pin(pending())
+        }
+    }
+
+    impl ScanBackend for BlockingDrainScanBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async { Err(ScanInitializationError::CapacityExceeded) })
         }
 
-        fn force_owner_loss(&self) {
-            self.owner_loss_forced.store(true, Ordering::Release);
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.stop_started.notify_one();
+                self.stop_allowed.notified().await;
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
+        }
+
+        fn next_event(&mut self) -> ScanEventFuture<'_> {
+            Box::pin(pending())
+        }
+    }
+
+    impl ScanBackend for InitialCapacityScanBackend {
+        fn initialize(&mut self) -> ScanInitializationFuture<'_> {
+            Box::pin(async { Err(ScanInitializationError::CapacityExceeded) })
+        }
+
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.stop_calls.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
+        }
+
+        fn next_event(&mut self) -> ScanEventFuture<'_> {
+            Box::pin(pending())
         }
     }
 
@@ -1972,6 +1507,29 @@ mod tests {
         fn terminated(&self) -> TerminationFuture<'static> {
             let terminated = self.terminated.clone();
             Box::pin(async move { terminated.notified().await })
+        }
+
+        fn next_event(&mut self) -> ScanEventFuture<'_> {
+            Box::pin(pending())
+        }
+    }
+
+    impl ScanBackend for RetainedScanBackend {
+        fn signal_overflowed(&self) -> bool {
+            self.overflowed.load(Ordering::Acquire)
+        }
+
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(async {
+                self.stop_started.notify_one();
+                self.stop_allowed.notified().await;
+                self.stop_completed.notify_one();
+                Ok(())
+            })
+        }
+
+        fn terminated(&self) -> TerminationFuture<'static> {
+            Box::pin(pending())
         }
 
         fn next_event(&mut self) -> ScanEventFuture<'_> {
@@ -2030,10 +1588,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn device_watcher_capacity_stops_and_reports_bounded_idle_reason() {
+    async fn initial_device_capacity_stops_and_reports_bounded_idle_reason() {
         let stop_calls = Arc::new(AtomicUsize::new(0));
-        let started = spawn_scan_owner(QueuedScanBackend {
-            events: [ScanBackendEvent::CapacityExceeded].into_iter().collect(),
+        let started = spawn_scan_owner(InitialCapacityScanBackend {
             stop_calls: stop_calls.clone(),
         });
         let (owner, _observations) = started.into_parts();
@@ -2043,22 +1600,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn blocked_scan_drain_forces_owner_loss_at_the_platform_deadline() {
-        let owner_loss_forced = Arc::new(AtomicBool::new(false));
+    async fn blocked_scan_drain_reports_uncertainty_at_the_owner_deadline() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
         let started = spawn_scan_owner(BlockingDrainScanBackend {
-            event: Some(ScanBackendEvent::CapacityExceeded),
-            owner_loss_forced: owner_loss_forced.clone(),
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
         });
         let (owner, _observations) = started.into_parts();
         let termination = tokio::spawn(async move { owner.termination().await });
 
-        tokio::time::advance(BACKEND_DRAIN_DEADLINE).await;
+        stop_started.notified().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert!(termination.is_finished());
 
-        assert_eq!(
-            termination.await.unwrap(),
-            ScanTermination::CapacityExceeded
-        );
-        assert!(owner_loss_forced.load(Ordering::Acquire));
+        assert_eq!(termination.await.unwrap(), ScanTermination::Unexpected);
+        stop_allowed.notify_one();
+    }
+
+    #[tokio::test]
+    async fn scan_start_waits_for_initial_snapshot_readiness() {
+        let initialization_started = Arc::new(Notify::new());
+        let initialization_allowed = Arc::new(Notify::new());
+        let mut started = spawn_scan_owner(GatedInitializationBackend {
+            initialization_started: initialization_started.clone(),
+            initialization_allowed: initialization_allowed.clone(),
+        });
+        let task = tokio::spawn(async move { started.wait_until_ready().await });
+
+        initialization_started.notified().await;
+        assert!(!task.is_finished());
+        initialization_allowed.notify_one();
+
+        assert_eq!(task.await.unwrap(), Ok(()));
     }
 
     #[tokio::test]
@@ -2075,9 +1650,99 @@ mod tests {
             terminated.notify_one();
         });
 
-        owner.stop().await.unwrap();
+        let error = owner.stop().await.unwrap_err();
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
         release.await.unwrap();
+        assert_eq!(owner.termination().await, ScanTermination::Unexpected);
+    }
+
+    #[tokio::test]
+    async fn scan_owner_retains_stop_after_handle_drop() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
+        let stop_completed = Arc::new(Notify::new());
+        let started = spawn_scan_owner(RetainedScanBackend {
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
+            stop_completed: stop_completed.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
+        });
+        let (owner, _observations) = started.into_parts();
+
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(1), stop_started.notified())
+            .await
+            .unwrap();
+        stop_allowed.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), stop_completed.notified())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn scan_owner_retains_stop_after_waiter_cancellation() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
+        let stop_completed = Arc::new(Notify::new());
+        let started = spawn_scan_owner(RetainedScanBackend {
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
+            stop_completed: stop_completed.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
+        });
+        let (mut owner, _observations) = started.into_parts();
+
+        {
+            let stop = owner.stop();
+            tokio::pin!(stop);
+            tokio::time::timeout(Duration::from_secs(1), async {
+                tokio::select! {
+                    () = stop_started.notified() => {}
+                    result = stop.as_mut() => panic!("stop completed before acknowledgement: {result:?}"),
+                }
+            })
+            .await
+            .unwrap();
+        }
+        stop_allowed.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), stop_completed.notified())
+            .await
+            .unwrap();
         assert_eq!(owner.termination().await, ScanTermination::Requested);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_stop_acknowledgement_does_not_hide_an_ingress_gap() {
+        let stop_started = Arc::new(Notify::new());
+        let stop_allowed = Arc::new(Notify::new());
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let scan = spawn_scan_owner(RetainedScanBackend {
+            stop_started: stop_started.clone(),
+            stop_allowed: stop_allowed.clone(),
+            stop_completed: Arc::new(Notify::new()),
+            overflowed: overflowed.clone(),
+        });
+        let (mut owner, _observations) = scan.into_parts();
+        let end = owner.termination();
+        let stop = tokio::spawn(async move { owner.stop().await });
+        stop_started.notified().await;
+        overflowed.store(true, Ordering::Release);
+        stop_allowed.notify_one();
+        assert!(stop.await.unwrap().unwrap_err().signal_overflowed());
+        assert_eq!(end.await, ScanTermination::SignalOverflow);
+    }
+
+    #[tokio::test]
+    async fn daemon_stopped_scan_still_acknowledges_this_clients_stop_request() {
+        let stop_calls = Arc::new(AtomicUsize::new(0));
+        let scan = spawn_scan_owner(QueuedScanBackend {
+            events: VecDeque::from([ScanBackendEvent::DaemonStopped]),
+            stop_calls: stop_calls.clone(),
+        });
+        let (mut owner, _observations) = scan.into_parts();
+        assert_eq!(owner.termination().await, ScanTermination::DaemonStopped);
+        assert_eq!(owner.stop().await, Ok(()));
+        assert_eq!(stop_calls.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]

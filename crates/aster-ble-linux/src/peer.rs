@@ -1,5 +1,8 @@
-use crate::{ValidatedLinkConfig, policy::LifecycleCancellation};
-use bluer::ErrorKind;
+use crate::{
+    ValidatedLinkConfig,
+    bluez::{BluezClient, BluezError},
+    policy::LifecycleCancellation,
+};
 use std::{fmt, future::Future, pin::Pin, sync::Arc};
 use tokio::time::timeout;
 
@@ -42,7 +45,7 @@ pub(crate) trait PeerAclObserver: Send + Sync {
 }
 
 type PeerAclProbeFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Option<bool>, PeerAclProbeError>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<bool, PeerAclProbeError>> + Send + 'a>>;
 
 trait PeerAclProbe: Send + Sync {
     fn probe<'a>(&'a self, link: &'a ValidatedLinkConfig) -> PeerAclProbeFuture<'a>;
@@ -84,13 +87,13 @@ impl PeerAclObserver for BluezPeerAclObserver {
                 result = timeout(link.open_timeout(), self.probe.probe(link)) => match result {
                     Err(_) => PeerAclObservation::TimedOut,
                     Ok(Err(PeerAclProbeError::Unavailable)) => PeerAclObservation::Unavailable,
-                    Ok(Err(PeerAclProbeError::Absent)) | Ok(Ok(None)) => {
+                    Ok(Err(PeerAclProbeError::Absent)) => {
                         PeerAclObservation::State(PeerAclState::Absent)
                     }
-                    Ok(Ok(Some(false))) => {
+                    Ok(Ok(false)) => {
                         PeerAclObservation::State(PeerAclState::Disconnected)
                     }
-                    Ok(Ok(Some(true))) => PeerAclObservation::State(PeerAclState::Connected),
+                    Ok(Ok(true)) => PeerAclObservation::State(PeerAclState::Connected),
                 }
             }
         })
@@ -102,35 +105,27 @@ struct BluezPeerAclProbe;
 impl PeerAclProbe for BluezPeerAclProbe {
     fn probe<'a>(&'a self, link: &'a ValidatedLinkConfig) -> PeerAclProbeFuture<'a> {
         Box::pin(async move {
-            let session = bluer::Session::new()
+            let client = BluezClient::open()
                 .await
                 .map_err(|_| PeerAclProbeError::Unavailable)?;
-            let adapter = session
-                .adapter(link.adapter_name())
-                .map_err(|_| PeerAclProbeError::Unavailable)?;
-            let addresses = adapter
-                .device_addresses()
+            client
+                .device_connected(link.adapter_name(), link.peer_address())
                 .await
-                .map_err(|_| PeerAclProbeError::Unavailable)?;
-            if !addresses.contains(&link.peer_address()) {
-                return Ok(None);
-            }
-            let device = adapter
-                .device(link.peer_address())
-                .map_err(classify_bluer_error)?;
-            device
-                .is_connected()
-                .await
-                .map(Some)
-                .map_err(classify_bluer_error)
+                .map_err(classify_bluez_error)
         })
     }
 }
 
-fn classify_bluer_error(error: bluer::Error) -> PeerAclProbeError {
-    match error.kind {
-        ErrorKind::DoesNotExist | ErrorKind::NotFound => PeerAclProbeError::Absent,
-        _ => PeerAclProbeError::Unavailable,
+fn classify_bluez_error(error: BluezError) -> PeerAclProbeError {
+    match error {
+        BluezError::Absent => PeerAclProbeError::Absent,
+        BluezError::Unavailable
+        | BluezError::CleanupUnconfirmed
+        | BluezError::Unauthorized
+        | BluezError::Rejected
+        | BluezError::Unsupported
+        | BluezError::CapacityExceeded
+        | BluezError::InvalidData => PeerAclProbeError::Unavailable,
     }
 }
 
@@ -138,7 +133,7 @@ fn classify_bluer_error(error: bluer::Error) -> PeerAclProbeError {
 mod tests {
     use super::*;
     use crate::{LinkConfig, RING1_MAXIMUM_EXCHANGE_BYTES, RING1_MAXIMUM_FRAME_BYTES};
-    use bluer::{Address, AddressType, ErrorKind, InternalErrorKind};
+    use bluer::{Address, AddressType};
     use std::{
         future::pending,
         str::FromStr,
@@ -168,7 +163,7 @@ mod tests {
     }
 
     struct FakeProbe {
-        result: Mutex<Option<Result<Option<bool>, PeerAclProbeError>>>,
+        result: Mutex<Option<Result<bool, PeerAclProbeError>>>,
     }
 
     impl PeerAclProbe for FakeProbe {
@@ -178,7 +173,7 @@ mod tests {
         }
     }
 
-    async fn observe(result: Result<Option<bool>, PeerAclProbeError>) -> PeerAclObservation {
+    async fn observe(result: Result<bool, PeerAclProbeError>) -> PeerAclObservation {
         BluezPeerAclObserver::with_probe(Arc::new(FakeProbe {
             result: Mutex::new(Some(result)),
         }))
@@ -189,41 +184,31 @@ mod tests {
     #[tokio::test]
     async fn classifies_absent_disconnected_and_connected_peer_acl() {
         assert_eq!(
-            observe(Ok(None)).await,
+            observe(Err(PeerAclProbeError::Absent)).await,
             PeerAclObservation::State(PeerAclState::Absent)
         );
         assert_eq!(
-            observe(Ok(Some(false))).await,
+            observe(Ok(false)).await,
             PeerAclObservation::State(PeerAclState::Disconnected)
         );
         assert_eq!(
-            observe(Ok(Some(true))).await,
+            observe(Ok(true)).await,
             PeerAclObservation::State(PeerAclState::Connected)
         );
     }
 
     #[test]
     fn maps_missing_device_permission_and_dbus_errors_to_closed_categories() {
-        let missing = bluer::Error {
-            kind: ErrorKind::DoesNotExist,
-            message: "sensitive missing-device detail".to_owned(),
-        };
-        let unauthorized = bluer::Error {
-            kind: ErrorKind::NotAuthorized,
-            message: "sensitive permission detail".to_owned(),
-        };
-        let daemon_loss = bluer::Error {
-            kind: ErrorKind::Internal(InternalErrorKind::DBusConnectionLost),
-            message: "sensitive D-Bus detail".to_owned(),
-        };
-
-        assert_eq!(classify_bluer_error(missing), PeerAclProbeError::Absent);
         assert_eq!(
-            classify_bluer_error(unauthorized),
+            classify_bluez_error(crate::bluez::BluezError::Absent),
+            PeerAclProbeError::Absent
+        );
+        assert_eq!(
+            classify_bluez_error(crate::bluez::BluezError::Unauthorized),
             PeerAclProbeError::Unavailable
         );
         assert_eq!(
-            classify_bluer_error(daemon_loss),
+            classify_bluez_error(crate::bluez::BluezError::Unavailable),
             PeerAclProbeError::Unavailable
         );
     }

@@ -19,7 +19,7 @@ use crate::{
     platform::{
         discovery::{
             BluezDiscoveryPlatform, BluezOwnerLoss, DiscoveryObservation, DiscoveryPlatform,
-            PlatformFuture, RosterAdvertisement, ScanTermination, TerminationFuture,
+            RosterAdvertisement, ScanTermination,
         },
         socket::{
             AcceptedSocket, BluezRosteredSocketFactory, OpenedContact, RosteredSocketFactory,
@@ -379,10 +379,14 @@ impl AvailabilityPublication {
         {
             publish_carrier_readiness(readiness, availability)?;
         }
+        self.record_availability(availability);
+        Ok(())
+    }
+
+    fn record_availability(&self, availability: crate::BtleAvailability) {
         self.updates.send_replace(availability);
         self.output
             .emit(crate::controller::availability_event(availability));
-        Ok(())
     }
 
     fn publish_selector_available(&self) -> Result<(), AvailabilityPublishError> {
@@ -1194,22 +1198,7 @@ impl ControllerEpochActivator for RosteredEpochActivator {
         let task_updates = updates.clone();
         let task = tokio::spawn(async move {
             let epoch = async {
-                let discovery = match await_startup_platform(
-                    config.epoch_discovery_credentials().expires_at(),
-                    config.open_timeout(),
-                    &observer,
-                    BluezDiscoveryPlatform::open(),
-                )
-                .await
-                {
-                    Ok(discovery) => discovery,
-                    Err(error) => {
-                        return finish_operational_epoch_result(
-                            Err(error),
-                            platform_owner.as_ref(),
-                        );
-                    }
-                };
+                let discovery = BluezDiscoveryPlatform::new();
                 platform_owner.replace(discovery.owner_loss());
                 let sockets = Arc::new(BluezRosteredSocketFactory);
                 let nonces = Arc::new(production_nonce_source());
@@ -1285,6 +1274,7 @@ fn finish_operational_epoch_result(
             DriverErrorKind::Transport,
             "automatic rostered carrier cleanup was not confirmed",
         )),
+        Err(SupervisorError::SignalOverflow) => Some(DriverError::platform_signal_overflow()),
         Err(
             SupervisorError::Configuration
             | SupervisorError::ContactStopped
@@ -1308,16 +1298,22 @@ fn acknowledge_operational_quiesce(
     updates: &watch::Sender<OperationalEpochState>,
     acknowledged: oneshot::Sender<Result<(), DriverError>>,
 ) {
-    let unavailable = publisher
-        .publish(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ))
-        .map_err(|_| {
-            DriverError::new(
-                DriverErrorKind::Transport,
-                "automatic carrier readiness publication failed",
-            )
-        });
+    let availability =
+        crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
+    let unavailable = match publisher.publish(availability) {
+        Err(AvailabilityPublishError::PortClosed) => {
+            // A closed selector cannot admit work. Keep the operator status current.
+            publisher.publication.record_availability(availability);
+            Ok(())
+        }
+        result => result,
+    }
+    .map_err(|_| {
+        DriverError::new(
+            DriverErrorKind::Transport,
+            "automatic carrier readiness publication failed",
+        )
+    });
     updates.send_replace(OperationalEpochState::Unavailable);
     let _ = acknowledged.send(unavailable);
 }
@@ -1561,12 +1557,12 @@ where
     } else {
         None
     };
-    let shutdown_result = shutdown
-        .await
-        .map_err(|_| SupervisorError::PlatformCleanupUnconfirmed);
-    if let Err(error) = shutdown_result {
+    if let Err(error) = shutdown.await {
+        if error.signal_overflowed() {
+            return Err(SupervisorError::SignalOverflow);
+        }
         unavailable.publish_terminal(crate::controller::TerminalAvailability::CleanupUnconfirmed);
-        return Err(error);
+        return Err(SupervisorError::PlatformCleanupUnconfirmed);
     }
     if let Some(error) = publication_error {
         return Err(error);
@@ -1640,32 +1636,7 @@ async fn run_rostered_supervisor(
         if lifecycle_now() >= config.epoch_discovery_credentials().expires_at() {
             return park_expired_adapter(config, &publisher, &cancellation).await;
         }
-        let discovery = match await_startup_platform(
-            config.epoch_discovery_credentials().expires_at(),
-            config.open_timeout(),
-            &cancellation.observer(),
-            BluezDiscoveryPlatform::open(),
-        )
-        .await
-        {
-            Ok(discovery) => discovery,
-            Err(SupervisorError::Configuration) => return Err(SupervisorError::Configuration),
-            Err(SupervisorError::Controller(DriverErrorKind::Cancelled)) => return Ok(()),
-            Err(_) if lifecycle_now() >= config.epoch_discovery_credentials().expires_at() => {
-                return park_expired_adapter(config, &publisher, &cancellation).await;
-            }
-            Err(_) => {
-                publisher
-                    .publish(crate::BtleAvailability::Unavailable(
-                        crate::AvailabilityReason::BluezUnavailable,
-                    ))
-                    .map_err(|_| SupervisorError::TaskStopped)?;
-                if wait_epoch_retry(retry_jitter.apply(backoff.next_delay()), &cancellation).await {
-                    return Ok(());
-                }
-                continue;
-            }
-        };
+        let discovery = BluezDiscoveryPlatform::new();
         platform_owner.replace(discovery.owner_loss());
         let (available_started, available_started_at) = oneshot::channel();
         let result = run_available_epoch_with_mode(
@@ -1694,6 +1665,7 @@ async fn run_rostered_supervisor(
                 | SupervisorError::ContactStopped
                 | SupervisorError::CredentialExpired
                 | SupervisorError::TaskStopped
+                | SupervisorError::SignalOverflow
                 | SupervisorError::PlatformCleanupUnconfirmed),
             ) => return Err(error),
             Err(SupervisorError::Controller(_)) => {
@@ -1745,18 +1717,15 @@ fn stable_epoch_elapsed(started: Instant, ended: Instant) -> bool {
 }
 
 fn supervisor_error(error: DriverError) -> SupervisorError {
-    if error.kind() == DriverErrorKind::Configuration {
+    if error.cleanup_unconfirmed() {
+        SupervisorError::PlatformCleanupUnconfirmed
+    } else if error.signal_overflowed() {
+        SupervisorError::SignalOverflow
+    } else if error.kind() == DriverErrorKind::Configuration {
         SupervisorError::Configuration
     } else {
         SupervisorError::Controller(error.kind())
     }
-}
-
-fn operation_interrupted(error: SupervisorError) -> bool {
-    matches!(
-        error,
-        SupervisorError::Controller(DriverErrorKind::Cancelled | DriverErrorKind::Unavailable)
-    )
 }
 
 async fn wait_epoch_retry(delay: Duration, cancellation: &LifecycleCancellation) -> bool {
@@ -1792,8 +1761,7 @@ where
     }
 }
 
-async fn await_owned_discovery_start<D, T, F, Cleanup, CleanupFuture>(
-    discovery: &D,
+async fn await_owned_discovery_start<T, F, Cleanup, CleanupFuture>(
     expires_at: Instant,
     open_timeout: Duration,
     cancellation: &LifecycleCancellationObserver,
@@ -1801,7 +1769,6 @@ async fn await_owned_discovery_start<D, T, F, Cleanup, CleanupFuture>(
     cleanup: Cleanup,
 ) -> Result<T, SupervisorError>
 where
-    D: DiscoveryPlatform + ?Sized,
     F: Future<Output = Result<T, DriverError>>,
     Cleanup: FnOnce(T) -> CleanupFuture,
     CleanupFuture: Future<Output = Result<(), DriverError>>,
@@ -1831,9 +1798,11 @@ where
     if !operation_polled.load(AtomicOrdering::Relaxed) {
         return Err(interrupted);
     }
-    discovery.force_owner_loss();
     match timeout(OWNED_STOP_DEADLINE, &mut operation).await {
         Ok(Ok(owner)) => cleanup(owner).await.map_err(owned_cleanup_unconfirmed)?,
+        Ok(Err(error)) if error.cleanup_unconfirmed() || error.signal_overflowed() => {
+            return Err(supervisor_error(error));
+        }
         Ok(Err(_)) => {}
         Err(_) => return Err(SupervisorError::PlatformCleanupUnconfirmed),
     }
@@ -1940,7 +1909,6 @@ where
         encode_advertisement(&config, listener_psm, nonces.as_ref()).map_err(supervisor_error)?;
     let mut advertisement = Some(
         match await_owned_discovery_start(
-            discovery.as_ref(),
             expires_at,
             config.open_timeout(),
             &cancellation,
@@ -1951,7 +1919,7 @@ where
         {
             Ok(owner) => owner,
             Err(error) => {
-                if operation_interrupted(error) {
+                if matches!(error, SupervisorError::PlatformCleanupUnconfirmed) {
                     discovery.force_owner_loss();
                 }
                 return Err(error);
@@ -1959,7 +1927,6 @@ where
         },
     );
     if lifecycle_now() >= expires_at {
-        discovery.force_owner_loss();
         let cleanup = release_advertisement(
             advertisement
                 .as_mut()
@@ -1968,11 +1935,13 @@ where
         )
         .await;
         drop(listener);
-        cleanup.map_err(owned_cleanup_unconfirmed)?;
+        if cleanup.is_err() {
+            discovery.force_owner_loss();
+            return Err(SupervisorError::PlatformCleanupUnconfirmed);
+        }
         return Err(SupervisorError::Controller(DriverErrorKind::Unavailable));
     }
     let started_scan = match await_owned_discovery_start(
-        discovery.as_ref(),
         expires_at,
         config.open_timeout(),
         &cancellation,
@@ -1986,7 +1955,6 @@ where
     {
         Ok(started) => started,
         Err(error) => {
-            discovery.force_owner_loss();
             let cleanup = release_advertisement(
                 advertisement
                     .as_mut()
@@ -1995,12 +1963,14 @@ where
             )
             .await;
             drop(listener);
-            cleanup.map_err(owned_cleanup_unconfirmed)?;
+            if cleanup.is_err() || matches!(error, SupervisorError::PlatformCleanupUnconfirmed) {
+                discovery.force_owner_loss();
+                return Err(SupervisorError::PlatformCleanupUnconfirmed);
+            }
             return Err(error);
         }
     };
     if lifecycle_now() >= expires_at {
-        discovery.force_owner_loss();
         let (mut scan, _) = started_scan.into_parts();
         let scan_cleanup = stop_scan(scan.as_mut());
         let advertisement_cleanup = release_advertisement(
@@ -2011,8 +1981,15 @@ where
         );
         let (scan_result, advertisement_result) = tokio::join!(scan_cleanup, advertisement_cleanup);
         drop(listener);
+        if advertisement_result.is_err()
+            || scan_result
+                .as_ref()
+                .is_err_and(|error| !error.signal_overflowed())
+        {
+            discovery.force_owner_loss();
+            return Err(SupervisorError::PlatformCleanupUnconfirmed);
+        }
         scan_result.map_err(owned_cleanup_unconfirmed)?;
-        advertisement_result.map_err(owned_cleanup_unconfirmed)?;
         return Err(SupervisorError::Controller(DriverErrorKind::Unavailable));
     }
     let (scan, observations) = started_scan.into_parts();
@@ -2034,7 +2011,6 @@ where
     let mut outbound_delay = OutboundDelay::Ready;
     let mut outbound_candidate_pending = false;
     let mut contact_backoff = CappedBackoff::new(INITIAL_EPOCH_RETRY, MAXIMUM_EPOCH_RETRY);
-    let owner_loss_required = true;
     let mut selector_ready = !mode.is_automatic();
     let mut result = if cancellation.is_cancelled() {
         Err(SupervisorError::Controller(DriverErrorKind::Cancelled))
@@ -2123,8 +2099,13 @@ where
                 EpochEvent::ScanTerminated(ScanTermination::CapacityExceeded) => {
                     finish_ended_scan(&mut scan_phase, &mut admission);
                 }
+                EpochEvent::ScanTerminated(ScanTermination::SignalOverflow) => {
+                    break Err(SupervisorError::SignalOverflow);
+                }
                 EpochEvent::ScanTerminated(
-                    ScanTermination::Requested | ScanTermination::Unexpected,
+                    ScanTermination::Requested
+                    | ScanTermination::DaemonStopped
+                    | ScanTermination::Unexpected,
                 )
                 | EpochEvent::Observation(None) => {
                     break Err(SupervisorError::Controller(DriverErrorKind::Transport));
@@ -2140,7 +2121,6 @@ where
                         Err(error) => break Err(supervisor_error(error)),
                     };
                     let replacement = match await_owned_discovery_start(
-                        discovery.as_ref(),
                         expires_at,
                         config.open_timeout(),
                         &cancellation,
@@ -2417,7 +2397,6 @@ where
                 }
                 EpochEvent::ScanIdleDeadline => {
                     let started_scan = match await_owned_discovery_start(
-                        discovery.as_ref(),
                         expires_at,
                         config.open_timeout(),
                         &cancellation,
@@ -2468,9 +2447,6 @@ where
     {
         result = Err(error);
     }
-    if result.is_err() && owner_loss_required {
-        discovery.force_owner_loss();
-    }
     contact_phase.cancel();
     let contact_join = contact_phase.join();
     let scan_cleanup = async move {
@@ -2489,10 +2465,16 @@ where
         tokio::join!(contact_join, scan_cleanup, advertisement_cleanup);
     complete_interrupted_contact(contact_outcome, contact_termination);
     drop(listener);
-    if scan_stop.is_err() || advertisement_release.is_err() {
+    if scan_stop
+        .as_ref()
+        .is_err_and(|error| !error.signal_overflowed())
+        || advertisement_release.is_err()
+        || matches!(result, Err(SupervisorError::PlatformCleanupUnconfirmed))
+    {
         discovery.force_owner_loss();
         return Err(SupervisorError::PlatformCleanupUnconfirmed);
     }
+    scan_stop.map_err(owned_cleanup_unconfirmed)?;
     result?;
     Ok(())
 }
@@ -2670,8 +2652,12 @@ async fn stop_active_scan(
     result.map_err(owned_cleanup_unconfirmed)
 }
 
-fn owned_cleanup_unconfirmed(_: DriverError) -> SupervisorError {
-    SupervisorError::PlatformCleanupUnconfirmed
+fn owned_cleanup_unconfirmed(error: DriverError) -> SupervisorError {
+    if error.signal_overflowed() {
+        SupervisorError::SignalOverflow
+    } else {
+        SupervisorError::PlatformCleanupUnconfirmed
+    }
 }
 
 fn finish_ended_scan(phase: &mut ScanPhase, admission: &mut DiscoveryAdmission) {
@@ -2777,43 +2763,40 @@ async fn run_opened_contact(
 async fn release_advertisement(
     owner: &mut dyn crate::platform::discovery::OwnedAdvertisement,
 ) -> Result<(), DriverError> {
-    let terminated = owner.terminated();
-    let release = owner.release();
-    stop_with_barrier(
-        release,
-        terminated,
-        "owned roster advertisement release timed out",
-    )
-    .await
+    match timeout(OWNED_STOP_DEADLINE, owner.release()).await {
+        Ok(result) => result,
+        Err(_) => Err(DriverError::new(
+            DriverErrorKind::Transport,
+            "owned roster advertisement release timed out",
+        )),
+    }
 }
 
 async fn stop_scan(
     owner: &mut dyn crate::platform::discovery::OwnedScan,
 ) -> Result<(), DriverError> {
-    let termination = owner.termination();
-    let terminated: TerminationFuture<'static> = Box::pin(async move {
-        let _ = termination.await;
-    });
-    let stop = owner.stop();
-    stop_with_barrier(stop, terminated, "owned roster scan stop timed out").await
-}
-
-async fn stop_with_barrier(
-    mut stop: PlatformFuture<'_, ()>,
-    mut terminated: TerminationFuture<'static>,
-    timeout_message: &'static str,
-) -> Result<(), DriverError> {
+    let mut termination = owner.termination();
+    let mut stop = owner.stop();
     let stopped = async {
         tokio::select! {
             result = stop.as_mut() => result,
-            () = terminated.as_mut() => Ok(()),
+            reason = termination.as_mut() => match reason {
+                ScanTermination::Requested | ScanTermination::DaemonStopped => Ok(()),
+                ScanTermination::SignalOverflow => Err(DriverError::platform_signal_overflow()),
+                ScanTermination::CapacityExceeded | ScanTermination::Unexpected => {
+                    Err(DriverError::new(
+                        DriverErrorKind::Transport,
+                        "BlueZ scan ended before the cleanup reply",
+                    ))
+                }
+            },
         }
     };
     match timeout(OWNED_STOP_DEADLINE, stopped).await {
         Ok(result) => result,
         Err(_) => Err(DriverError::new(
             DriverErrorKind::Transport,
-            timeout_message,
+            "owned roster scan stop timed out",
         )),
     }
 }
@@ -2898,6 +2881,16 @@ mod tests {
         timeout(TEST_WAIT, future)
             .await
             .expect("rostered lifecycle test wait exceeded one second")
+    }
+
+    #[test]
+    fn supervisor_error_preserves_cleanup_uncertainty() {
+        assert_eq!(
+            supervisor_error(DriverError::platform_cleanup_unconfirmed(
+                "test cleanup was not confirmed",
+            )),
+            SupervisorError::PlatformCleanupUnconfirmed
+        );
     }
 
     fn config() -> ValidatedRosteredSupervisorConfig {
@@ -3074,6 +3067,27 @@ mod tests {
         fn termination(&self) -> ScanTerminationFuture<'static> {
             Box::pin(pending())
         }
+    }
+
+    struct UnexpectedlyTerminatedScan;
+
+    impl OwnedScan for UnexpectedlyTerminatedScan {
+        fn stop(&mut self) -> PlatformFuture<'_, ()> {
+            Box::pin(pending())
+        }
+
+        fn termination(&self) -> ScanTerminationFuture<'static> {
+            Box::pin(async { ScanTermination::Unexpected })
+        }
+    }
+
+    #[tokio::test]
+    async fn unexpected_scan_termination_is_not_a_confirmed_stop() {
+        let mut scan = UnexpectedlyTerminatedScan;
+
+        let error = stop_scan(&mut scan).await.unwrap_err();
+
+        assert_eq!(error.kind(), DriverErrorKind::Transport);
     }
 
     struct FakeDiscovery {
@@ -3417,6 +3431,7 @@ mod tests {
 
     struct FailingScanDiscovery {
         events: Arc<Mutex<Vec<&'static str>>>,
+        owner_loss_forced: Arc<AtomicU8>,
     }
 
     struct GatedScanDiscovery {
@@ -3553,6 +3568,10 @@ mod tests {
                     "test scan unavailable",
                 ))
             })
+        }
+
+        fn force_owner_loss(&self) {
+            self.owner_loss_forced.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -4388,6 +4407,31 @@ mod tests {
         assert_eq!(secret_drops.load(Ordering::Acquire), 1);
     }
 
+    #[tokio::test]
+    async fn quiesce_acknowledges_a_closed_readiness_port() {
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Available);
+        let (availability_updates, availability) =
+            watch::channel(crate::BtleAvailability::Available);
+        let publisher = AdapterAvailabilityPublisher::automatic(
+            backend.readiness_publisher(),
+            availability_updates,
+            crate::BtleOperatorOutput::discard(),
+            FixedRole::Initiator,
+        );
+        let (epoch_updates, epoch) = watch::channel(OperationalEpochState::Available);
+        drop(port);
+
+        let (acknowledged, acknowledgement) = oneshot::channel();
+        acknowledge_operational_quiesce(&publisher, &epoch_updates, acknowledged);
+
+        acknowledgement.await.unwrap().unwrap();
+        assert_eq!(*epoch.borrow(), OperationalEpochState::Unavailable);
+        assert_eq!(
+            *availability.borrow(),
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn operational_join_retains_task_until_completion() {
         let force_count = Arc::new(AtomicU8::new(0));
@@ -4762,6 +4806,7 @@ mod tests {
     #[tokio::test]
     async fn scan_start_failure_releases_the_local_advertisement_owner() {
         let events = Arc::new(Mutex::new(Vec::new()));
+        let owner_loss_forced = Arc::new(AtomicU8::new(0));
         let result = run_available_epoch(
             Arc::new(config()),
             Arc::new(FakeSockets {
@@ -4769,6 +4814,7 @@ mod tests {
             }),
             Arc::new(FailingScanDiscovery {
                 events: events.clone(),
+                owner_loss_forced: owner_loss_forced.clone(),
             }),
             Arc::new(FixedNonce([0x33; 16])),
             recording_admission(),
@@ -4785,6 +4831,7 @@ mod tests {
             *events.lock().unwrap(),
             ["bind", "advertise", "scan-failed", "advertisement-release"]
         );
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -4866,7 +4913,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         tokio::time::advance(OWNED_STOP_DEADLINE).await;
 
         assert_eq!(
@@ -4885,14 +4932,7 @@ mod tests {
         let cancellation = LifecycleCancellation::new();
         cancellation.cancel();
         let observer = cancellation.observer();
-        let owner_loss_forced = Arc::new(AtomicU8::new(0));
-        let discovery = PendingAdvertisementDiscovery {
-            started: Arc::new(Notify::new()),
-            owner_loss_forced: owner_loss_forced.clone(),
-        };
-
         let result = await_owned_discovery_start(
-            &discovery,
             Instant::now() + Duration::from_secs(60),
             Duration::from_secs(5),
             &observer,
@@ -4909,7 +4949,39 @@ mod tests {
             Err(SupervisorError::Controller(DriverErrorKind::Cancelled))
         );
         assert_eq!(polls.load(Ordering::Acquire), 0);
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn interrupted_owned_start_preserves_late_cleanup_uncertainty() {
+        let cancellation = LifecycleCancellation::new();
+        let observer = cancellation.observer();
+        let (operation_started, started) = oneshot::channel();
+        let (finish, operation_finish) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            await_owned_discovery_start(
+                Instant::now() + Duration::from_secs(60),
+                Duration::from_secs(30),
+                &observer,
+                async move {
+                    let _ = operation_started.send(());
+                    let _ = operation_finish.await;
+                    Err::<(), _>(DriverError::platform_cleanup_unconfirmed(
+                        "test startup cleanup was not confirmed",
+                    ))
+                },
+                |()| async { Ok(()) },
+            )
+            .await
+        });
+
+        started.await.expect("startup operation is polled");
+        cancellation.cancel();
+        finish.send(()).expect("finish startup operation");
+
+        assert_eq!(
+            task.await.expect("startup task joins"),
+            Err(SupervisorError::PlatformCleanupUnconfirmed)
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -4917,14 +4989,7 @@ mod tests {
         let polls = AtomicU8::new(0);
         let cancellation = LifecycleCancellation::new();
         let observer = cancellation.observer();
-        let owner_loss_forced = Arc::new(AtomicU8::new(0));
-        let discovery = PendingAdvertisementDiscovery {
-            started: Arc::new(Notify::new()),
-            owner_loss_forced: owner_loss_forced.clone(),
-        };
-
         let result = await_owned_discovery_start(
-            &discovery,
             Instant::now() - Duration::from_secs(1),
             Duration::from_secs(5),
             &observer,
@@ -4941,7 +5006,6 @@ mod tests {
             Err(SupervisorError::Controller(DriverErrorKind::Unavailable))
         );
         assert_eq!(polls.load(Ordering::Acquire), 0);
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -4968,7 +5032,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         tokio::time::advance(OWNED_STOP_DEADLINE).await;
 
         assert_eq!(
@@ -5027,7 +5091,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         tokio::time::advance(OWNED_STOP_DEADLINE).await;
 
         assert_eq!(
@@ -5071,7 +5135,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         tokio::time::advance(OWNED_STOP_DEADLINE).await;
 
         assert_eq!(
@@ -5740,7 +5804,7 @@ mod tests {
         assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
         assert_eq!(
             outcome,
-            SupervisorError::Controller(DriverErrorKind::Unavailable),
+            SupervisorError::PlatformCleanupUnconfirmed,
             "events: {:?}",
             *events.lock().unwrap()
         );
@@ -5878,7 +5942,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn rotation_nonce_failure_forces_owner_loss_without_replacement() {
+    async fn rotation_nonce_failure_uses_acknowledged_cleanup_without_forcing_owner_loss() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let release_completed = Arc::new(Notify::new());
         let scan_started = Arc::new(Notify::new());
@@ -5916,7 +5980,7 @@ mod tests {
             task.await.unwrap().unwrap_err(),
             SupervisorError::Controller(DriverErrorKind::Unavailable)
         );
-        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 1);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         assert_eq!(
             events
                 .lock()
@@ -5929,7 +5993,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn timed_out_rotation_replacement_registration_forces_owner_loss() {
+    async fn timed_out_rotation_replacement_registration_retains_startup_custody() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let release_completed = Arc::new(Notify::new());
         let replacement_started = Arc::new(Notify::new());
@@ -5975,7 +6039,7 @@ mod tests {
 
         tokio::time::advance(Duration::from_secs(5)).await;
         tokio::task::yield_now().await;
-        assert!(owner_loss_forced.load(Ordering::Acquire) > 0);
+        assert_eq!(owner_loss_forced.load(Ordering::Acquire), 0);
         assert!(!task.is_finished());
 
         tokio::time::advance(OWNED_STOP_DEADLINE).await;

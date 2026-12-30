@@ -4,7 +4,7 @@ use crate::{
     DriverError, DriverErrorKind, LifecycleCancellation, ProbeDisposition, ProbeReason, SupportTag,
     controller::{
         AdapterSignal, BluezBackend, BluezFailure, BluezSession, ProductionBluez, SessionSignal,
-        SessionStream,
+        SessionStream, signal_overflow_error,
     },
     controller_fingerprint::{
         ControllerFingerprintCollector, ProductionControllerFingerprintCollector,
@@ -330,6 +330,9 @@ trait ResolverSession: Send {
         selected: Option<&'a str>,
     ) -> ResolverFuture<'a, ObservedInventory>;
     fn next_event(&mut self) -> ResolverEventFuture<'_>;
+    fn signal_overflowed(&self) -> bool {
+        false
+    }
 }
 
 trait ResolverProbe: Send + Sync {
@@ -375,6 +378,7 @@ impl ObservedInventory {
 enum ResolverEvent {
     InventoryChanged { removed: Option<String> },
     ControllerChanged(String),
+    Overflow,
 }
 
 struct BluezResolverPlatform {
@@ -414,6 +418,10 @@ struct BluezResolverSession {
 }
 
 impl ResolverSession for BluezResolverSession {
+    fn signal_overflowed(&self) -> bool {
+        self.session.signal_overflowed()
+    }
+
     fn observe<'a>(
         &'a mut self,
         selected: Option<&'a str>,
@@ -481,30 +489,30 @@ impl ResolverSession for BluezResolverSession {
 
     fn next_event(&mut self) -> ResolverEventFuture<'_> {
         Box::pin(async move {
-            for _ in 0..MAX_EVENTS_PER_BATCH {
-                tokio::select! {
-                    event = self.session_events.next() => {
-                        return match event {
-                            Some(SessionSignal::AdapterAdded(_)) => {
-                                Some(ResolverEvent::InventoryChanged { removed: None })
-                            }
-                            Some(SessionSignal::AdapterRemoved(name)) => {
-                                Some(ResolverEvent::InventoryChanged { removed: Some(name) })
-                            }
-                            None => None,
-                        };
+            tokio::select! {
+                event = self.session_events.next() => {
+                    match event {
+                        Some(SessionSignal::AdapterAdded(_)) => {
+                            Some(ResolverEvent::InventoryChanged { removed: None })
+                        }
+                        Some(SessionSignal::AdapterRemoved(name)) => {
+                            Some(ResolverEvent::InventoryChanged { removed: Some(name) })
+                        }
+                        Some(SessionSignal::Overflow) => Some(ResolverEvent::Overflow),
+                        None => None,
                     }
-                    event = next_adapter_event(&mut self.adapter_events) => {
-                        match event {
-                            (name, Some(AdapterSignal::PropertiesChanged)) | (name, None) => {
-                                return Some(ResolverEvent::ControllerChanged(name));
-                            }
-                            (_, Some(AdapterSignal::Unrelated)) => {}
+                }
+                event = next_adapter_event(&mut self.adapter_events) => {
+                    match event {
+                        (name, Some(AdapterSignal::PropertiesChanged)) | (name, None) => {
+                            Some(ResolverEvent::ControllerChanged(name))
+                        }
+                        (_, Some(AdapterSignal::Overflow)) => {
+                            Some(ResolverEvent::Overflow)
                         }
                     }
                 }
             }
-            Some(ResolverEvent::InventoryChanged { removed: None })
         })
     }
 }
@@ -627,7 +635,13 @@ impl ResolverActor {
                 }
             };
 
-            match self.run_session(session.as_mut()).await {
+            let action = self.run_session(session.as_mut()).await;
+            let action = if matches!(action, SessionAction::Lost) && session.signal_overflowed() {
+                self.terminate_signal_overflow().await
+            } else {
+                action
+            };
+            match action {
                 SessionAction::Cancelled => break,
                 SessionAction::Terminal(error) => return Err(error),
                 SessionAction::Suppressed => {
@@ -682,6 +696,9 @@ impl ResolverActor {
                 session.observe(selected.as_deref()),
             )
             .await;
+            if !self.cancellation.is_cancelled() && session.signal_overflowed() {
+                return self.terminate_signal_overflow().await;
+            }
             let observed = match observed {
                 Ok(observed) => observed,
                 Err(ResolverFailure::Cancelled) => return SessionAction::Cancelled,
@@ -1094,6 +1111,9 @@ impl ResolverActor {
         if self.cancellation.is_cancelled() {
             return EventDrain::Action(SessionAction::Cancelled);
         }
+        if matches!(first, ResolverEvent::Overflow) {
+            return EventDrain::Action(self.terminate_signal_overflow().await);
+        }
         let now = Instant::now();
         if self
             .refresh_not_before
@@ -1112,6 +1132,9 @@ impl ResolverActor {
             }
             match session.next_event().now_or_never() {
                 Some(Some(event)) => {
+                    if matches!(event, ResolverEvent::Overflow) {
+                        return EventDrain::Action(self.terminate_signal_overflow().await);
+                    }
                     if self.apply_event(event) {
                         return self.invalidate_selected_event().await;
                     }
@@ -1132,6 +1155,9 @@ impl ResolverActor {
             // One fresh-budget probe distinguishes that from an actually idle ready queue.
             match session.next_event().now_or_never() {
                 Some(Some(event)) => {
+                    if matches!(event, ResolverEvent::Overflow) {
+                        return EventDrain::Action(self.terminate_signal_overflow().await);
+                    }
                     if self.apply_event(event) {
                         return self.invalidate_selected_event().await;
                     }
@@ -1145,6 +1171,18 @@ impl ResolverActor {
             return EventDrain::Action(SessionAction::Cancelled);
         }
         completed
+    }
+
+    async fn terminate_signal_overflow(&mut self) -> SessionAction {
+        let result = self
+            .invalidate_owner(ProbeDisposition::Indeterminate(
+                ProbeReason::ResourceExhausted,
+            ))
+            .await;
+        SessionAction::Terminal(match result {
+            Ok(_) => signal_overflow_error(),
+            Err(error) => error,
+        })
     }
 
     async fn invalidate_selected_event(&mut self) -> EventDrain {
@@ -1288,6 +1326,7 @@ impl ResolverActor {
             } => selected == Some(name.as_str()),
             ResolverEvent::ControllerChanged(name) => selected == Some(name.as_str()),
             ResolverEvent::InventoryChanged { removed: None } => false,
+            ResolverEvent::Overflow => false,
         }
     }
 
@@ -1793,6 +1832,66 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn production_resolver_preserves_session_overflow() {
+        let mut session = BluezResolverSession {
+            session: Box::new(PendingBluezSession),
+            session_events: Box::pin(futures::stream::once(async { SessionSignal::Overflow })),
+            adapter_events: SelectAll::new(),
+            fingerprints: Arc::new(FixedFingerprintCollector(fingerprint("a"))),
+        };
+
+        assert!(matches!(
+            session.next_event().await,
+            Some(ResolverEvent::Overflow)
+        ));
+    }
+
+    #[tokio::test]
+    async fn production_resolver_preserves_adapter_overflow() {
+        let mut adapter_events = SelectAll::new();
+        adapter_events.push(
+            futures::stream::once(async { ("hci0".to_owned(), Some(AdapterSignal::Overflow)) })
+                .boxed(),
+        );
+        let mut session = BluezResolverSession {
+            session: Box::new(PendingBluezSession),
+            session_events: Box::pin(futures::stream::pending()),
+            adapter_events,
+            fingerprints: Arc::new(FixedFingerprintCollector(fingerprint("a"))),
+        };
+
+        assert!(matches!(
+            session.next_event().await,
+            Some(ResolverEvent::Overflow)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolver_terminates_on_signal_overflow() {
+        let (harness, session) = Harness::session(Vec::new());
+        let (resolver, _epochs) = spawn(
+            ControllerAdmissionPolicy::default(),
+            limits(),
+            Arc::new(FakePlatform::new([Ok(session)])),
+            Arc::new(FakeProbe::compatible()),
+        );
+        let mut status = resolver.status();
+        harness.wait_for_observations(1).await;
+
+        harness.event(ResolverEvent::Overflow);
+
+        wait_for_disposition(
+            &mut status,
+            ProbeDisposition::Indeterminate(ProbeReason::ResourceExhausted),
+        )
+        .await;
+        assert_eq!(
+            resolver.shutdown().await.unwrap_err().kind(),
+            DriverErrorKind::Transport
+        );
+    }
+
     struct CancellationStormSession {
         cancellation: LifecycleCancellation,
         events: Arc<AtomicUsize>,
@@ -1849,6 +1948,7 @@ mod tests {
         observations: Arc<AtomicUsize>,
         saturated_sweep_started: Arc<Notify>,
         allow_saturated_sweep: Arc<Notify>,
+        overflowed: Arc<AtomicBool>,
     }
 
     impl ResolverSession for CancellationStormSession {
@@ -1925,6 +2025,10 @@ mod tests {
     }
 
     impl ResolverSession for SaturationGateSession {
+        fn signal_overflowed(&self) -> bool {
+            self.overflowed.load(Ordering::Acquire)
+        }
+
         fn observe<'a>(
             &'a mut self,
             _selected: Option<&'a str>,
@@ -2985,6 +3089,7 @@ mod tests {
             observations: observations.clone(),
             saturated_sweep_started: saturated_sweep_started.clone(),
             allow_saturated_sweep: allow_saturated_sweep.clone(),
+            overflowed: Arc::new(AtomicBool::new(false)),
         });
         let activator = Arc::new(RecordingActivator::default());
         let (resolver, mut operator_events, _epochs) =
@@ -3023,6 +3128,41 @@ mod tests {
             1,
             "the retained state must publish once after an idle queue is proven: {emitted:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolver_stops_when_refresh_discards_an_overflowed_stream() {
+        let refresh = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let (events, receiver) = mpsc::unbounded_channel();
+        let session = Box::new(SaturationGateSession {
+            controller: controller("hci0", 1, fingerprint("a")),
+            events: receiver,
+            observations: Arc::new(AtomicUsize::new(0)),
+            saturated_sweep_started: refresh.clone(),
+            allow_saturated_sweep: resume.clone(),
+            overflowed: overflowed.clone(),
+        });
+        let activator = Arc::new(RecordingActivator::default());
+        let (resolver, _operator_events, _epochs) = spawn_with_output(session, activator.clone());
+        let mut status = resolver.status();
+        wait_for_disposition(&mut status, ProbeDisposition::Compatible).await;
+        activator.latest_state(OperationalEpochState::Available);
+        events
+            .send(ResolverEvent::InventoryChanged { removed: None })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), refresh.notified())
+            .await
+            .unwrap();
+        overflowed.store(true, Ordering::Release);
+        resume.notify_one();
+        wait_for_disposition(
+            &mut status,
+            ProbeDisposition::Indeterminate(ProbeReason::ResourceExhausted),
+        )
+        .await;
+        assert!(resolver.shutdown().await.unwrap_err().signal_overflowed());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4106,33 +4246,6 @@ mod tests {
         let mut status = resolver.status();
         wait_for_status(&mut status, RuntimeAvailability::Available).await;
         stop(resolver).await;
-    }
-
-    #[tokio::test]
-    async fn production_unrelated_event_batch_is_bounded() {
-        let mut adapter_events = SelectAll::new();
-        adapter_events.push(
-            futures::stream::iter(
-                std::iter::repeat_n(AdapterSignal::Unrelated, 1_024)
-                    .map(|event| ("hci0".to_owned(), Some(event))),
-            )
-            .chain(futures::stream::pending())
-            .boxed(),
-        );
-        let mut session = BluezResolverSession {
-            session: Box::new(PendingBluezSession),
-            session_events: Box::pin(futures::stream::pending()),
-            adapter_events,
-            fingerprints: Arc::new(FixedFingerprintCollector(fingerprint("unused"))),
-        };
-
-        let event = session.next_event().now_or_never();
-
-        assert!(
-            event.is_some(),
-            "one call must yield after bounded ready work"
-        );
-        assert!(event.unwrap().is_some());
     }
 
     #[tokio::test]

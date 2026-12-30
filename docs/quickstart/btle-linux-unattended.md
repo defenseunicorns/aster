@@ -137,8 +137,8 @@ target/debug/asterctl --token-file /owner-only/receiver/client.token \
 Stop the agent cleanly before starting `aster-btle-event` against the same
 state. Prepare the publisher through its Event API or the
 [Android quickstart's peerless procedure](btle-android-ring1.md#publish-the-linux-event-before-contact).
-The loopback agent is a preparation/query tool, not a BTLE dependency or
-fallback.
+Publish each trial Event with `--logical-key TRIAL_KEY`. Keep the receiver
+subscription and journal for later trials.
 
 ## Run fixed mode
 
@@ -196,40 +196,39 @@ adapter; it does not trigger fallback or stop local durable operations.
 ## Attach controllers and verify Event delivery
 
 Attach or power each exact controller using the normal host procedure. The
-evaluator does not mutate controller state. Expected transitions include:
+evaluator does not mutate controller state. In fixed mode, the evaluator reports
+the opening or listening role. Require this contact result on both hosts:
 
 ```text
-BTLE_EVENT status=available
-BTLE_EVENT status=contact-complete offered=N fetched=N inserted=N
+BTLE_CARRIER status=contact-complete
 ```
 
-Fixed mode also reports the derived opening/listening role. Rostered mode does
-not print transient locators or PSMs. A matching address or discovery proof is
-only locator evidence; mission authentication remains mandatory.
+Verify delivery in both modes with the receiver's durable application query
+after shutdown.
 
-Require the source contact to offer the Event, the receiver contact to fetch
-and insert it, and a later contact to report zero offered/fetched/inserted work.
-Confirm the application receipt after shutdown; contact counters alone are not
-convergence evidence.
+### Check recovery
 
-To exercise controller recovery, remove or power off one controller during an
-open or active contact. The current attempt must drain with no overlap. Restore
-the same controller and require a fresh epoch, successful contact, and later
-zero-work contact without restarting the process.
+Keep the peer controller off until the recovery action is complete. Use a
+fresh Event for each trial. Before the action, check for the fixed-mode opening
+or listening record, or `Discovering: yes` in rostered mode with other scanners
+stopped.
+
+Power-cycle the selected controller or restart BlueZ. If the evaluator exits
+with a terminal error, record it and start that evaluator again after the radio
+and BlueZ return. Power on the peer controller and verify the fresh Event with
+the receiver query. In fixed mode, wait for `BTLE_CARRIER status=contact-complete`
+on both hosts. In rostered mode, allow three minutes at the 60-second cadence
+before you stop the evaluators and query the result.
 
 ## Clean shutdown and restart
 
-Send SIGINT or SIGTERM. Require `BTLE_EVENT status=stopped` and process exit.
-With stock BlueR, this proves only local RAII/handle release; it does not prove
-BlueZ unregistration, RF cessation, or a bounded upstream D-Bus ingress queue.
-`cleanup-unconfirmed` is failed evidence. When cleanup is under evaluation,
-inspect BlueZ and RF state separately before restarting and record that as an
-external observation, not an Aster-proven result.
+Send SIGINT or SIGTERM. Check `$?` when each evaluator returns and require
+exit status `0`. Record `Linux BTLE platform cleanup could not be confirmed`
+as a failed stop. Inspect RF state when the test requires it.
 
-For clean restart, leave controllers powered and make no peer, trust, pairing,
-advertisement, or controller change. Start fresh processes with the same mode
-and configuration and require `status=contact-complete` on both sides. A BlueZ
-ACL or listener advertisement alone is not success.
+For clean restart, leave the controllers powered. Prepare a fresh Event, stop
+the preparation agents, and restart the evaluators with the same configuration.
+Verify the fresh Event after shutdown.
 
 If the open times out with `Bluetooth: Unable to allocate ident: -28`, the
 kernel is affected by CVE-2026-72333. Do not add peer disconnect, controller
@@ -245,12 +244,12 @@ target/debug/asterctl --token-file /owner-only/receiver/client.token \
   --json query \
   --topic EVENT_TOPIC \
   --scope EVENT_SCOPE \
+  --logical-key TRIAL_KEY \
   --limit 2
 ```
 
-Require exactly one Event whose ID and payload bytes/digest match the source
-publication. A preceding zero-work contact plus this result is bounded durable
-deduplication evidence.
+Require exactly one Event whose ID and payload bytes or digest match the source
+publication for this trial.
 
 ## Evidence and claim boundary
 

@@ -13,6 +13,7 @@ Follow the product requirements in [DESIGN.md](DESIGN.md) and read the
 
 On Linux, install `pkg-config` and the D-Bus development headers used by the
 evaluation-only BlueZ adapter (`libdbus-1-dev` on Ubuntu/Debian).
+Linux BTLE tests use `dbus-daemon` to start a private test bus.
 
 Install the repository tools with mise. The stable Rust pin is in
 [`rust-toolchain.toml`](rust-toolchain.toml).

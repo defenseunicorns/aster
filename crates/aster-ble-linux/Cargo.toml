@@ -23,6 +23,9 @@ tokio = { workspace = true, features = ["macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bluer.workspace = true
+dbus.workspace = true
+dbus-crossroads.workspace = true
+dbus-tokio.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros"] }
