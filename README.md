@@ -257,10 +257,15 @@ conventional database or broker will usually be simpler.
 
 ## Build and verify
 
+With mise installed, run these commands from the repository root.
+
 ```sh
 mise install
 mise run check
 ```
+
+If you use Nix, run `devenv shell` from the repository root, then `mise run check`.
+The shell runs `mise install` and sets up [Git hooks](CONTRIBUTING.md#with-nix-and-devenv).
 
 ## License
 

@@ -14,12 +14,32 @@ Follow the product requirements in [DESIGN.md](DESIGN.md) and read the
 On Linux, install `pkg-config` and the D-Bus development headers used by the
 evaluation-only BlueZ adapter (`libdbus-1-dev` on Ubuntu/Debian).
 
-Install the repository tools with mise. The stable Rust pin is in
-[`rust-toolchain.toml`](rust-toolchain.toml).
+Choose either setup below from the repository root. Both use the stable Rust
+version pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+
+### With mise
 
 ```sh
 mise install
 ```
+
+### With Nix and devenv
+
+Install Nix and [devenv](https://devenv.sh/), then enter the development shell.
+
+```sh
+devenv shell
+```
+
+[`devenv.nix`](devenv.nix) supplies mise and the Rust toolchain, including
+`rust-analyzer` and `rust-src`. The shell runs `mise install` on entry. Run the
+same `mise run` commands below inside the shell.
+
+Entering the shell also installs Git pre-commit hooks. When a commit includes
+staged Rust files, the hooks use nightly Rust to run Clippy with all features
+and format the workspace with the import rules in [`rustfmt.toml`](rustfmt.toml). If
+rustfmt changes files, review and stage the intended edits before retrying
+the commit.
 
 ## Testing
 
@@ -28,6 +48,9 @@ After changing code, run:
 ```sh
 mise run check
 ```
+
+The full check treats Clippy warnings as errors even though the pre-commit
+hook allows warnings.
 
 For local Go binding tests on macOS, see the
 [Go binding test instructions](bindings/go/README.md#testing-on-macos).
