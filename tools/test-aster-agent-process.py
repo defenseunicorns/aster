@@ -168,7 +168,7 @@ class ProcessCheckerContractTests(unittest.TestCase):
                 state = Path(actual["state"]["directory"])
                 if state != original_state:
                     self.assertFalse(state.exists())
-                    self.assertEqual(argv[:2], ["env", f"XDG_CONFIG_HOME={Path(argv[-1]).parent / 'empty-config'}"])
+                    self.assertEqual(argv[:2], ["/usr/bin/env", f"XDG_CONFIG_HOME={Path(argv[-1]).parent / 'empty-config'}"])
                     self.assertEqual(actual, {"state": {"directory": str(state)}, "mesh": {}})
                     self.assertEqual(Path(argv[-1]).stat().st_mode & 0o777, 0o600)
                     self.assertEqual(Path(argv[-1]).parent.stat().st_mode & 0o777, 0o700)
