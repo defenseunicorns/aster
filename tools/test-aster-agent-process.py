@@ -150,7 +150,7 @@ class ProcessCheckerContractTests(unittest.TestCase):
             root = Path(root)
             config = root / "agent.json"
             original_state = root / "original-state"
-            document = {"state": {"directory": str(original_state)}, "mesh": {"peers": ["test-peer"]}}
+            document = {"state": {"directory": str(original_state)}, "mesh": {}}
             config.write_text(json.dumps(document))
             arguments = checker.Arguments(Path("agent"), config, Path("client"), 2)
             contract = checker.ConfigContract("127.0.0.1:1", "127.0.0.1:2", original_state,
@@ -168,7 +168,8 @@ class ProcessCheckerContractTests(unittest.TestCase):
                 state = Path(actual["state"]["directory"])
                 if state != original_state:
                     self.assertFalse(state.exists())
-                    self.assertEqual(actual, {"state": {"directory": str(state)}, "mesh": {"peers": []}})
+                    self.assertEqual(argv[:2], ["env", f"XDG_CONFIG_HOME={Path(argv[-1]).parent / 'empty-config'}"])
+                    self.assertEqual(actual, {"state": {"directory": str(state)}, "mesh": {}})
                     self.assertEqual(Path(argv[-1]).stat().st_mode & 0o777, 0o600)
                     self.assertEqual(Path(argv[-1]).parent.stat().st_mode & 0o777, 0o700)
                     state.mkdir()
@@ -379,9 +380,7 @@ class ProcessCheckerContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "config file is unavailable"):
                 checker.require_regular_file(root_path, "config")
 
-    def test_config_contract_requires_the_v1_string_peer_list(self) -> None:
-        # Break caught: tuple(string) silently treats an invalid scalar peer as
-        # a list of one-character peers, weakening the config/canary contract.
+    def test_config_contract_reads_peer_directory_for_canaries(self) -> None:
         checker = load_checker()
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
@@ -398,18 +397,21 @@ class ProcessCheckerContractTests(unittest.TestCase):
                     "client_token_file": str(token),
                     "mission_secret_ref_file": str(reference),
                 },
-                "mesh": {"peers": ["carrier@127.0.0.1:9=mission"]},
+                "mesh": {},
             }
             config.write_text(json.dumps(document), encoding="utf-8")
-            self.assertEqual(
-                checker.load_config_contract(config).peers,
-                ("carrier@127.0.0.1:9=mission",),
-            )
-
-            document["mesh"]["peers"] = "carrier@127.0.0.1:9=mission"
-            config.write_text(json.dumps(document), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "config file is invalid"):
-                checker.load_config_contract(config)
+            with mock.patch.dict(checker.os.environ, {"XDG_CONFIG_HOME": str(root_path)}):
+                self.assertEqual(checker.load_config_contract(config).peers, ())
+                peers = root_path / "aster" / "peers.d"
+                peers.mkdir(parents=True)
+                peer = {"name": "receiver", "public_key": "a" * 64,
+                        "endpoint": "127.0.0.1:9"}
+                (peers / "deployment.json").write_text(json.dumps(peer))
+                self.assertEqual(checker.load_config_contract(config).peers,
+                                 tuple(peer.values()))
+                (peers / "invalid.json").write_text("{")
+                with self.assertRaises(ValueError):
+                    checker.load_config_contract(config)
 
     def test_canary_scanner_rejects_each_combined_output_channel(self) -> None:
         # Break caught: scanning only the agent's standard output would miss a

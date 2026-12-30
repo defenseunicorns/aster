@@ -20,6 +20,7 @@ Introspect and control Aster nodes through a running Aster agent.
 COMMANDS:
   status            Display node status (default)
   mission           Manage missions
+  peer              Manage configured peers
   publish           Publish a journaled numbered Event
   client-status     Observe Event client ownership without takeover
   publication-reconstruct  Explicit partial recovery into a new journal after loss
@@ -97,6 +98,8 @@ pub enum Command {
     SubscriptionsHelp,
     UnsubscribeHelp,
     MissionHelp,
+    PeerHelp,
+    Peer(Options, crate::peer::Action),
     MissionList(Options),
     Status(Options),
     Subscriptions(Options),
@@ -126,6 +129,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut token = None;
     let mut status = false;
     let mut mission_list = false;
+    let mut peer_words: Option<Vec<String>> = None;
     let mut subscriptions = false;
     let mut unsubscribe = false;
     let mut subscription_id = None;
@@ -144,6 +148,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let arg = arg.to_str().ok_or("invalid argument; see --help")?;
+        if !arg.starts_with('-')
+            && let Some(words) = peer_words.as_mut()
+        {
+            words.push(arg.to_owned());
+            continue;
+        }
         if journal_action.is_some() && !arg.starts_with('-') {
             return Err("publication journal commands accept options only; see --help".into());
         }
@@ -179,12 +189,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             .split_once('=')
             .map_or((arg, None), |(name, value)| (name, Some(value)));
         match name {
+            "--name" | "--endpoint" | "--public-key" if peer_words.is_some() => {
+                let value = text_option_value(name, inline, &mut args)?;
+                peer_words
+                    .as_mut()
+                    .unwrap()
+                    .extend([name.to_owned(), value]);
+            }
             "--system" if inline.is_none() => system = true,
             "--help" => {
                 if inline.is_some() {
                     return Err("--help does not take a value".into());
                 }
-                return Ok(if mission_list {
+                return Ok(if peer_words.is_some() {
+                    Command::PeerHelp
+                } else if mission_list {
                     Command::MissionHelp
                 } else if blob_interests.is_some() {
                     Command::BlobInterestsHelp
@@ -294,6 +313,23 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     && !unsubscribe =>
             {
                 subscriptions = true;
+            }
+            "peer"
+                if inline.is_none()
+                    && !status
+                    && !subscriptions
+                    && !unsubscribe
+                    && publication.is_none()
+                    && blob_publication.is_none()
+                    && blob_read.is_none()
+                    && blob_status.is_none()
+                    && query.is_none()
+                    && subscription.is_none()
+                    && journal_action.is_none()
+                    && blob_interests.is_none() =>
+            {
+                status = true;
+                peer_words = Some(Vec::new());
             }
             "status" | "mission"
                 if inline.is_none()
@@ -658,7 +694,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         json,
         token: token.unwrap_or(TokenSource::Automatic { system }),
     };
-    Ok(if let Some(action) = blob_interests {
+    Ok(if let Some(words) = peer_words {
+        if words.is_empty() {
+            Command::PeerHelp
+        } else {
+            Command::Peer(options, crate::peer::parse(words)?)
+        }
+    } else if let Some(action) = blob_interests {
         Command::BlobInterests(options, action)
     } else if let Some(action) = journal_action {
         Command::PublicationAction(options, journal_identity, action, sequence)

@@ -368,7 +368,6 @@ async fn disabled_hangup_retains_the_current_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn iroh_only_generation_reaches_ready_and_stops_cleanly() {
     let fixture = CustomerFixture::new();
-    fixture.add_iroh_peer();
     let key = fixture.root.join("keys/identity.key");
     let identity = aster_node::NodeIdentity::load_existing_file(&key).unwrap();
     let expected = identity.id();
@@ -404,7 +403,6 @@ async fn btle_hardware_unavailable_is_still_a_ready_running_generation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn combined_iroh_and_btle_generation_reaches_ready() {
     let fixture = CustomerFixture::new();
-    fixture.add_iroh_peer();
     fixture.enable_btle_policy();
     let running = start_with_test_btle(&fixture).await;
 
@@ -582,7 +580,6 @@ async fn configured_operation_record_limit_rejects_the_next_publication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn application_bind_preflight_failure_leaves_all_listeners_available() {
     let fixture = CustomerFixture::new();
-    fixture.add_iroh_peer();
     let application_guard =
         std::net::TcpListener::bind(fixture.application()).expect("reserve application listener");
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
@@ -1080,8 +1077,7 @@ impl CustomerFixture {
                     "bind": "127.0.0.1:0",
                     "sync_interval_ms": 500,
                     "emission_policy": "normal",
-                    "peers": []
-                },
+                                },
                 "credentials": {
                     "client_token_file": fixture.token,
                     "mission_secret_ref_file": mission_reference,
@@ -1156,14 +1152,6 @@ impl CustomerFixture {
             serde_json::to_vec(&config).expect("encode config"),
         )
         .expect("write config");
-    }
-
-    fn add_iroh_peer(&self) {
-        let carrier = aster_iroh::SecretKey::generate().public();
-        self.update_config(|config| {
-            config["mesh"]["peers"] =
-                serde_json::json!([format!("{carrier}@127.0.0.1:9={}", "aa".repeat(32))]);
-        });
     }
 
     #[cfg(target_os = "linux")]

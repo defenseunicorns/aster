@@ -43,6 +43,8 @@ const (
 	PublicErrorReason_PUBLIC_ERROR_REASON_RECOVERY_REQUIRED                 PublicErrorReason = 16
 	PublicErrorReason_PUBLIC_ERROR_REASON_LEGACY_STATE_REQUIRES_FRESH_STORE PublicErrorReason = 17
 	PublicErrorReason_PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED                PublicErrorReason = 18
+	PublicErrorReason_PUBLIC_ERROR_REASON_PEER_PERSISTENCE_FAILED           PublicErrorReason = 19
+	PublicErrorReason_PUBLIC_ERROR_REASON_PEER_SAVED_NOT_APPLIED            PublicErrorReason = 20
 )
 
 // Enum value maps for PublicErrorReason.
@@ -67,6 +69,8 @@ var (
 		16: "PUBLIC_ERROR_REASON_RECOVERY_REQUIRED",
 		17: "PUBLIC_ERROR_REASON_LEGACY_STATE_REQUIRES_FRESH_STORE",
 		18: "PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED",
+		19: "PUBLIC_ERROR_REASON_PEER_PERSISTENCE_FAILED",
+		20: "PUBLIC_ERROR_REASON_PEER_SAVED_NOT_APPLIED",
 	}
 	PublicErrorReason_value = map[string]int32{
 		"PUBLIC_ERROR_REASON_UNSPECIFIED":                       0,
@@ -88,6 +92,8 @@ var (
 		"PUBLIC_ERROR_REASON_RECOVERY_REQUIRED":                 16,
 		"PUBLIC_ERROR_REASON_LEGACY_STATE_REQUIRES_FRESH_STORE": 17,
 		"PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED":                18,
+		"PUBLIC_ERROR_REASON_PEER_PERSISTENCE_FAILED":           19,
+		"PUBLIC_ERROR_REASON_PEER_SAVED_NOT_APPLIED":            20,
 	}
 )
 
@@ -5575,6 +5581,491 @@ func (x *BlobCapacityStatus) GetChunksExhausted() bool {
 	return false
 }
 
+// Configured transport pins. Mission membership is authenticated separately.
+type PeerConfiguration struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	Endpoint      string                 `protobuf:"bytes,3,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerConfiguration) Reset() {
+	*x = PeerConfiguration{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerConfiguration) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerConfiguration) ProtoMessage() {}
+
+func (x *PeerConfiguration) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerConfiguration.ProtoReflect.Descriptor instead.
+func (*PeerConfiguration) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *PeerConfiguration) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PeerConfiguration) GetPublicKey() string {
+	if x != nil {
+		return x.PublicKey
+	}
+	return ""
+}
+
+func (x *PeerConfiguration) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+type ListPeersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPeersRequest) Reset() {
+	*x = ListPeersRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPeersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPeersRequest) ProtoMessage() {}
+
+func (x *ListPeersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPeersRequest.ProtoReflect.Descriptor instead.
+func (*ListPeersRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{67}
+}
+
+type ListPeersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Peers         []*PeerConfiguration   `protobuf:"bytes,1,rep,name=peers,proto3" json:"peers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPeersResponse) Reset() {
+	*x = ListPeersResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPeersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPeersResponse) ProtoMessage() {}
+
+func (x *ListPeersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPeersResponse.ProtoReflect.Descriptor instead.
+func (*ListPeersResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *ListPeersResponse) GetPeers() []*PeerConfiguration {
+	if x != nil {
+		return x.Peers
+	}
+	return nil
+}
+
+type AddPeerRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	PublicKey     string                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	Endpoint      string                 `protobuf:"bytes,3,opt,name=endpoint,proto3" json:"endpoint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddPeerRequest) Reset() {
+	*x = AddPeerRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddPeerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddPeerRequest) ProtoMessage() {}
+
+func (x *AddPeerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddPeerRequest.ProtoReflect.Descriptor instead.
+func (*AddPeerRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *AddPeerRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AddPeerRequest) GetPublicKey() string {
+	if x != nil {
+		return x.PublicKey
+	}
+	return ""
+}
+
+func (x *AddPeerRequest) GetEndpoint() string {
+	if x != nil {
+		return x.Endpoint
+	}
+	return ""
+}
+
+type AddPeerResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddPeerResponse) Reset() {
+	*x = AddPeerResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddPeerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddPeerResponse) ProtoMessage() {}
+
+func (x *AddPeerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddPeerResponse.ProtoReflect.Descriptor instead.
+func (*AddPeerResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{70}
+}
+
+type UpdatePeerRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	NewName       *string                `protobuf:"bytes,2,opt,name=new_name,json=newName,proto3,oneof" json:"new_name,omitempty"`
+	Endpoint      *string                `protobuf:"bytes,3,opt,name=endpoint,proto3,oneof" json:"endpoint,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdatePeerRequest) Reset() {
+	*x = UpdatePeerRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[71]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdatePeerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdatePeerRequest) ProtoMessage() {}
+
+func (x *UpdatePeerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[71]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdatePeerRequest.ProtoReflect.Descriptor instead.
+func (*UpdatePeerRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{71}
+}
+
+func (x *UpdatePeerRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *UpdatePeerRequest) GetNewName() string {
+	if x != nil && x.NewName != nil {
+		return *x.NewName
+	}
+	return ""
+}
+
+func (x *UpdatePeerRequest) GetEndpoint() string {
+	if x != nil && x.Endpoint != nil {
+		return *x.Endpoint
+	}
+	return ""
+}
+
+type UpdatePeerResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdatePeerResponse) Reset() {
+	*x = UpdatePeerResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[72]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdatePeerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdatePeerResponse) ProtoMessage() {}
+
+func (x *UpdatePeerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[72]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdatePeerResponse.ProtoReflect.Descriptor instead.
+func (*UpdatePeerResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{72}
+}
+
+type RemovePeerRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemovePeerRequest) Reset() {
+	*x = RemovePeerRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[73]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemovePeerRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemovePeerRequest) ProtoMessage() {}
+
+func (x *RemovePeerRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[73]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemovePeerRequest.ProtoReflect.Descriptor instead.
+func (*RemovePeerRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{73}
+}
+
+func (x *RemovePeerRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type RemovePeerResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RemovePeerResponse) Reset() {
+	*x = RemovePeerResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[74]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RemovePeerResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RemovePeerResponse) ProtoMessage() {}
+
+func (x *RemovePeerResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[74]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RemovePeerResponse.ProtoReflect.Descriptor instead.
+func (*RemovePeerResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{74}
+}
+
+type ReloadPeersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadPeersRequest) Reset() {
+	*x = ReloadPeersRequest{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[75]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadPeersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadPeersRequest) ProtoMessage() {}
+
+func (x *ReloadPeersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[75]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadPeersRequest.ProtoReflect.Descriptor instead.
+func (*ReloadPeersRequest) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{75}
+}
+
+type ReloadPeersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReloadPeersResponse) Reset() {
+	*x = ReloadPeersResponse{}
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[76]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReloadPeersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReloadPeersResponse) ProtoMessage() {}
+
+func (x *ReloadPeersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_aster_application_v1alpha1_aster_proto_msgTypes[76]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReloadPeersResponse.ProtoReflect.Descriptor instead.
+func (*ReloadPeersResponse) Descriptor() ([]byte, []int) {
+	return file_aster_application_v1alpha1_aster_proto_rawDescGZIP(), []int{76}
+}
+
 var File_aster_application_v1alpha1_aster_proto protoreflect.FileDescriptor
 
 const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
@@ -5974,7 +6465,33 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"\x0fbytes_exhausted\x18\t \x01(\bR\x0ebytesExhausted\x12-\n" +
 	"\x12variants_exhausted\x18\n" +
 	" \x01(\bR\x11variantsExhausted\x12)\n" +
-	"\x10chunks_exhausted\x18\v \x01(\bR\x0fchunksExhausted*\xc6\x06\n" +
+	"\x10chunks_exhausted\x18\v \x01(\bR\x0fchunksExhausted\"b\n" +
+	"\x11PeerConfiguration\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x02 \x01(\tR\tpublicKey\x12\x1a\n" +
+	"\bendpoint\x18\x03 \x01(\tR\bendpoint\"\x12\n" +
+	"\x10ListPeersRequest\"X\n" +
+	"\x11ListPeersResponse\x12C\n" +
+	"\x05peers\x18\x01 \x03(\v2-.aster.application.v1alpha1.PeerConfigurationR\x05peers\"_\n" +
+	"\x0eAddPeerRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x02 \x01(\tR\tpublicKey\x12\x1a\n" +
+	"\bendpoint\x18\x03 \x01(\tR\bendpoint\"\x11\n" +
+	"\x0fAddPeerResponse\"\x82\x01\n" +
+	"\x11UpdatePeerRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
+	"\bnew_name\x18\x02 \x01(\tH\x00R\anewName\x88\x01\x01\x12\x1f\n" +
+	"\bendpoint\x18\x03 \x01(\tH\x01R\bendpoint\x88\x01\x01B\v\n" +
+	"\t_new_nameB\v\n" +
+	"\t_endpoint\"\x14\n" +
+	"\x12UpdatePeerResponse\"'\n" +
+	"\x11RemovePeerRequest\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\"\x14\n" +
+	"\x12RemovePeerResponse\"\x14\n" +
+	"\x12ReloadPeersRequest\"\x15\n" +
+	"\x13ReloadPeersResponse*\xa7\a\n" +
 	"\x11PublicErrorReason\x12#\n" +
 	"\x1fPUBLIC_ERROR_REASON_UNSPECIFIED\x10\x00\x12'\n" +
 	"#PUBLIC_ERROR_REASON_MALFORMED_INPUT\x10\x01\x12)\n" +
@@ -5995,7 +6512,9 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"$PUBLIC_ERROR_REASON_SEQUENCE_RETIRED\x10\x0f\x12)\n" +
 	"%PUBLIC_ERROR_REASON_RECOVERY_REQUIRED\x10\x10\x129\n" +
 	"5PUBLIC_ERROR_REASON_LEGACY_STATE_REQUIRES_FRESH_STORE\x10\x11\x12*\n" +
-	"&PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED\x10\x12*\x8e\x02\n" +
+	"&PUBLIC_ERROR_REASON_EXPIRED_OR_RETIRED\x10\x12\x12/\n" +
+	"+PUBLIC_ERROR_REASON_PEER_PERSISTENCE_FAILED\x10\x13\x12.\n" +
+	"*PUBLIC_ERROR_REASON_PEER_SAVED_NOT_APPLIED\x10\x14*\x8e\x02\n" +
 	"\x16EventClientDisposition\x12(\n" +
 	"$EVENT_CLIENT_DISPOSITION_UNSPECIFIED\x10\x00\x12$\n" +
 	" EVENT_CLIENT_DISPOSITION_CURRENT\x10\x01\x12#\n" +
@@ -6087,8 +6606,15 @@ const file_aster_application_v1alpha1_aster_proto_rawDesc = "" +
 	"&BLOB_REMOTE_PROGRESS_REASON_DURABILITY\x10\t\x12)\n" +
 	"%BLOB_REMOTE_PROGRESS_REASON_LIFECYCLE\x10\n" +
 	"\x12*\n" +
-	"&BLOB_REMOTE_PROGRESS_REASON_SETTLEMENT\x10\v2\xbd\x16\n" +
-	"\x17AsterApplicationService\x12}\n" +
+	"&BLOB_REMOTE_PROGRESS_REASON_SETTLEMENT\x10\v2\xd5\x1a\n" +
+	"\x17AsterApplicationService\x12h\n" +
+	"\tListPeers\x12,.aster.application.v1alpha1.ListPeersRequest\x1a-.aster.application.v1alpha1.ListPeersResponse\x12b\n" +
+	"\aAddPeer\x12*.aster.application.v1alpha1.AddPeerRequest\x1a+.aster.application.v1alpha1.AddPeerResponse\x12k\n" +
+	"\n" +
+	"UpdatePeer\x12-.aster.application.v1alpha1.UpdatePeerRequest\x1a..aster.application.v1alpha1.UpdatePeerResponse\x12k\n" +
+	"\n" +
+	"RemovePeer\x12-.aster.application.v1alpha1.RemovePeerRequest\x1a..aster.application.v1alpha1.RemovePeerResponse\x12n\n" +
+	"\vReloadPeers\x12..aster.application.v1alpha1.ReloadPeersRequest\x1a/.aster.application.v1alpha1.ReloadPeersResponse\x12}\n" +
 	"\x10GetBlobInterests\x123.aster.application.v1alpha1.GetBlobInterestsRequest\x1a4.aster.application.v1alpha1.GetBlobInterestsResponse\x12}\n" +
 	"\x10SetBlobInterests\x123.aster.application.v1alpha1.SetBlobInterestsRequest\x1a4.aster.application.v1alpha1.SetBlobInterestsResponse\x12h\n" +
 	"\tGetStatus\x12,.aster.application.v1alpha1.GetStatusRequest\x1a-.aster.application.v1alpha1.GetStatusResponse\x12\x8f\x01\n" +
@@ -6127,7 +6653,7 @@ func file_aster_application_v1alpha1_aster_proto_rawDescGZIP() []byte {
 }
 
 var file_aster_application_v1alpha1_aster_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
-var file_aster_application_v1alpha1_aster_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
+var file_aster_application_v1alpha1_aster_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
 var file_aster_application_v1alpha1_aster_proto_goTypes = []any{
 	(PublicErrorReason)(0),                            // 0: aster.application.v1alpha1.PublicErrorReason
 	(EventClientDisposition)(0),                       // 1: aster.application.v1alpha1.EventClientDisposition
@@ -6211,6 +6737,17 @@ var file_aster_application_v1alpha1_aster_proto_goTypes = []any{
 	(*BlobRemoteProgressView)(nil),                    // 79: aster.application.v1alpha1.BlobRemoteProgressView
 	(*InspectBlobPublicationResponse)(nil),            // 80: aster.application.v1alpha1.InspectBlobPublicationResponse
 	(*BlobCapacityStatus)(nil),                        // 81: aster.application.v1alpha1.BlobCapacityStatus
+	(*PeerConfiguration)(nil),                         // 82: aster.application.v1alpha1.PeerConfiguration
+	(*ListPeersRequest)(nil),                          // 83: aster.application.v1alpha1.ListPeersRequest
+	(*ListPeersResponse)(nil),                         // 84: aster.application.v1alpha1.ListPeersResponse
+	(*AddPeerRequest)(nil),                            // 85: aster.application.v1alpha1.AddPeerRequest
+	(*AddPeerResponse)(nil),                           // 86: aster.application.v1alpha1.AddPeerResponse
+	(*UpdatePeerRequest)(nil),                         // 87: aster.application.v1alpha1.UpdatePeerRequest
+	(*UpdatePeerResponse)(nil),                        // 88: aster.application.v1alpha1.UpdatePeerResponse
+	(*RemovePeerRequest)(nil),                         // 89: aster.application.v1alpha1.RemovePeerRequest
+	(*RemovePeerResponse)(nil),                        // 90: aster.application.v1alpha1.RemovePeerResponse
+	(*ReloadPeersRequest)(nil),                        // 91: aster.application.v1alpha1.ReloadPeersRequest
+	(*ReloadPeersResponse)(nil),                       // 92: aster.application.v1alpha1.ReloadPeersResponse
 }
 var file_aster_application_v1alpha1_aster_proto_depIdxs = []int32{
 	0,  // 0: aster.application.v1alpha1.PublicErrorDetail.reason:type_name -> aster.application.v1alpha1.PublicErrorReason
@@ -6269,53 +6806,64 @@ var file_aster_application_v1alpha1_aster_proto_depIdxs = []int32{
 	78, // 53: aster.application.v1alpha1.BlobRemoteProgressView.reporters:type_name -> aster.application.v1alpha1.BlobRemoteProgressReporter
 	12, // 54: aster.application.v1alpha1.InspectBlobPublicationResponse.phase:type_name -> aster.application.v1alpha1.BlobPublicationPhase
 	79, // 55: aster.application.v1alpha1.InspectBlobPublicationResponse.remote_progress:type_name -> aster.application.v1alpha1.BlobRemoteProgressView
-	18, // 56: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:input_type -> aster.application.v1alpha1.GetBlobInterestsRequest
-	20, // 57: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:input_type -> aster.application.v1alpha1.SetBlobInterestsRequest
-	38, // 58: aster.application.v1alpha1.AsterApplicationService.GetStatus:input_type -> aster.application.v1alpha1.GetStatusRequest
-	76, // 59: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:input_type -> aster.application.v1alpha1.InspectBlobPublicationRequest
-	47, // 60: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:input_type -> aster.application.v1alpha1.BeginEventPublicationSessionRequest
-	49, // 61: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:input_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
-	51, // 62: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:input_type -> aster.application.v1alpha1.PublishNumberedEventRequest
-	45, // 63: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:input_type -> aster.application.v1alpha1.PublishNumberedEventsRequest
-	53, // 64: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:input_type -> aster.application.v1alpha1.AbandonEventPublicationRequest
-	55, // 65: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:input_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
-	59, // 66: aster.application.v1alpha1.AsterApplicationService.QueryEvents:input_type -> aster.application.v1alpha1.QueryEventsRequest
-	62, // 67: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:input_type -> aster.application.v1alpha1.CreateEventSubscriptionRequest
-	33, // 68: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:input_type -> aster.application.v1alpha1.GetEventClientStatusRequest
-	35, // 69: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:input_type -> aster.application.v1alpha1.ListEventSubscriptionsRequest
-	64, // 70: aster.application.v1alpha1.AsterApplicationService.PollEvents:input_type -> aster.application.v1alpha1.PollEventsRequest
-	66, // 71: aster.application.v1alpha1.AsterApplicationService.StreamEvents:input_type -> aster.application.v1alpha1.StreamEventsRequest
-	69, // 72: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:input_type -> aster.application.v1alpha1.AcknowledgeEventRequest
-	71, // 73: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:input_type -> aster.application.v1alpha1.DeleteEventSubscriptionRequest
-	73, // 74: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:input_type -> aster.application.v1alpha1.QueryEventGapsRequest
-	23, // 75: aster.application.v1alpha1.AsterApplicationService.PublishBlob:input_type -> aster.application.v1alpha1.PublishBlobRequest
-	30, // 76: aster.application.v1alpha1.AsterApplicationService.ReadBlob:input_type -> aster.application.v1alpha1.ReadBlobRequest
-	19, // 77: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:output_type -> aster.application.v1alpha1.GetBlobInterestsResponse
-	21, // 78: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:output_type -> aster.application.v1alpha1.SetBlobInterestsResponse
-	39, // 79: aster.application.v1alpha1.AsterApplicationService.GetStatus:output_type -> aster.application.v1alpha1.GetStatusResponse
-	80, // 80: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:output_type -> aster.application.v1alpha1.InspectBlobPublicationResponse
-	48, // 81: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:output_type -> aster.application.v1alpha1.BeginEventPublicationSessionResponse
-	50, // 82: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:output_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
-	52, // 83: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:output_type -> aster.application.v1alpha1.PublishNumberedEventResponse
-	46, // 84: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:output_type -> aster.application.v1alpha1.PublishNumberedEventsResponse
-	54, // 85: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:output_type -> aster.application.v1alpha1.AbandonEventPublicationResponse
-	56, // 86: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:output_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
-	60, // 87: aster.application.v1alpha1.AsterApplicationService.QueryEvents:output_type -> aster.application.v1alpha1.QueryEventsResponse
-	63, // 88: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:output_type -> aster.application.v1alpha1.CreateEventSubscriptionResponse
-	34, // 89: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:output_type -> aster.application.v1alpha1.GetEventClientStatusResponse
-	36, // 90: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:output_type -> aster.application.v1alpha1.ListEventSubscriptionsResponse
-	65, // 91: aster.application.v1alpha1.AsterApplicationService.PollEvents:output_type -> aster.application.v1alpha1.PollEventsResponse
-	67, // 92: aster.application.v1alpha1.AsterApplicationService.StreamEvents:output_type -> aster.application.v1alpha1.StreamEventsResponse
-	70, // 93: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:output_type -> aster.application.v1alpha1.AcknowledgeEventResponse
-	72, // 94: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:output_type -> aster.application.v1alpha1.DeleteEventSubscriptionResponse
-	74, // 95: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:output_type -> aster.application.v1alpha1.QueryEventGapsResponse
-	29, // 96: aster.application.v1alpha1.AsterApplicationService.PublishBlob:output_type -> aster.application.v1alpha1.PublishBlobResponse
-	31, // 97: aster.application.v1alpha1.AsterApplicationService.ReadBlob:output_type -> aster.application.v1alpha1.ReadBlobResponse
-	77, // [77:98] is the sub-list for method output_type
-	56, // [56:77] is the sub-list for method input_type
-	56, // [56:56] is the sub-list for extension type_name
-	56, // [56:56] is the sub-list for extension extendee
-	0,  // [0:56] is the sub-list for field type_name
+	82, // 56: aster.application.v1alpha1.ListPeersResponse.peers:type_name -> aster.application.v1alpha1.PeerConfiguration
+	83, // 57: aster.application.v1alpha1.AsterApplicationService.ListPeers:input_type -> aster.application.v1alpha1.ListPeersRequest
+	85, // 58: aster.application.v1alpha1.AsterApplicationService.AddPeer:input_type -> aster.application.v1alpha1.AddPeerRequest
+	87, // 59: aster.application.v1alpha1.AsterApplicationService.UpdatePeer:input_type -> aster.application.v1alpha1.UpdatePeerRequest
+	89, // 60: aster.application.v1alpha1.AsterApplicationService.RemovePeer:input_type -> aster.application.v1alpha1.RemovePeerRequest
+	91, // 61: aster.application.v1alpha1.AsterApplicationService.ReloadPeers:input_type -> aster.application.v1alpha1.ReloadPeersRequest
+	18, // 62: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:input_type -> aster.application.v1alpha1.GetBlobInterestsRequest
+	20, // 63: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:input_type -> aster.application.v1alpha1.SetBlobInterestsRequest
+	38, // 64: aster.application.v1alpha1.AsterApplicationService.GetStatus:input_type -> aster.application.v1alpha1.GetStatusRequest
+	76, // 65: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:input_type -> aster.application.v1alpha1.InspectBlobPublicationRequest
+	47, // 66: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:input_type -> aster.application.v1alpha1.BeginEventPublicationSessionRequest
+	49, // 67: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:input_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryRequest
+	51, // 68: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:input_type -> aster.application.v1alpha1.PublishNumberedEventRequest
+	45, // 69: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:input_type -> aster.application.v1alpha1.PublishNumberedEventsRequest
+	53, // 70: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:input_type -> aster.application.v1alpha1.AbandonEventPublicationRequest
+	55, // 71: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:input_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultRequest
+	59, // 72: aster.application.v1alpha1.AsterApplicationService.QueryEvents:input_type -> aster.application.v1alpha1.QueryEventsRequest
+	62, // 73: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:input_type -> aster.application.v1alpha1.CreateEventSubscriptionRequest
+	33, // 74: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:input_type -> aster.application.v1alpha1.GetEventClientStatusRequest
+	35, // 75: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:input_type -> aster.application.v1alpha1.ListEventSubscriptionsRequest
+	64, // 76: aster.application.v1alpha1.AsterApplicationService.PollEvents:input_type -> aster.application.v1alpha1.PollEventsRequest
+	66, // 77: aster.application.v1alpha1.AsterApplicationService.StreamEvents:input_type -> aster.application.v1alpha1.StreamEventsRequest
+	69, // 78: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:input_type -> aster.application.v1alpha1.AcknowledgeEventRequest
+	71, // 79: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:input_type -> aster.application.v1alpha1.DeleteEventSubscriptionRequest
+	73, // 80: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:input_type -> aster.application.v1alpha1.QueryEventGapsRequest
+	23, // 81: aster.application.v1alpha1.AsterApplicationService.PublishBlob:input_type -> aster.application.v1alpha1.PublishBlobRequest
+	30, // 82: aster.application.v1alpha1.AsterApplicationService.ReadBlob:input_type -> aster.application.v1alpha1.ReadBlobRequest
+	84, // 83: aster.application.v1alpha1.AsterApplicationService.ListPeers:output_type -> aster.application.v1alpha1.ListPeersResponse
+	86, // 84: aster.application.v1alpha1.AsterApplicationService.AddPeer:output_type -> aster.application.v1alpha1.AddPeerResponse
+	88, // 85: aster.application.v1alpha1.AsterApplicationService.UpdatePeer:output_type -> aster.application.v1alpha1.UpdatePeerResponse
+	90, // 86: aster.application.v1alpha1.AsterApplicationService.RemovePeer:output_type -> aster.application.v1alpha1.RemovePeerResponse
+	92, // 87: aster.application.v1alpha1.AsterApplicationService.ReloadPeers:output_type -> aster.application.v1alpha1.ReloadPeersResponse
+	19, // 88: aster.application.v1alpha1.AsterApplicationService.GetBlobInterests:output_type -> aster.application.v1alpha1.GetBlobInterestsResponse
+	21, // 89: aster.application.v1alpha1.AsterApplicationService.SetBlobInterests:output_type -> aster.application.v1alpha1.SetBlobInterestsResponse
+	39, // 90: aster.application.v1alpha1.AsterApplicationService.GetStatus:output_type -> aster.application.v1alpha1.GetStatusResponse
+	80, // 91: aster.application.v1alpha1.AsterApplicationService.InspectBlobPublication:output_type -> aster.application.v1alpha1.InspectBlobPublicationResponse
+	48, // 92: aster.application.v1alpha1.AsterApplicationService.BeginEventPublicationSession:output_type -> aster.application.v1alpha1.BeginEventPublicationSessionResponse
+	50, // 93: aster.application.v1alpha1.AsterApplicationService.CompleteEventPublicationRecovery:output_type -> aster.application.v1alpha1.CompleteEventPublicationRecoveryResponse
+	52, // 94: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvent:output_type -> aster.application.v1alpha1.PublishNumberedEventResponse
+	46, // 95: aster.application.v1alpha1.AsterApplicationService.PublishNumberedEvents:output_type -> aster.application.v1alpha1.PublishNumberedEventsResponse
+	54, // 96: aster.application.v1alpha1.AsterApplicationService.AbandonEventPublication:output_type -> aster.application.v1alpha1.AbandonEventPublicationResponse
+	56, // 97: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEventPublicationResult:output_type -> aster.application.v1alpha1.AcknowledgeEventPublicationResultResponse
+	60, // 98: aster.application.v1alpha1.AsterApplicationService.QueryEvents:output_type -> aster.application.v1alpha1.QueryEventsResponse
+	63, // 99: aster.application.v1alpha1.AsterApplicationService.CreateEventSubscription:output_type -> aster.application.v1alpha1.CreateEventSubscriptionResponse
+	34, // 100: aster.application.v1alpha1.AsterApplicationService.GetEventClientStatus:output_type -> aster.application.v1alpha1.GetEventClientStatusResponse
+	36, // 101: aster.application.v1alpha1.AsterApplicationService.ListEventSubscriptions:output_type -> aster.application.v1alpha1.ListEventSubscriptionsResponse
+	65, // 102: aster.application.v1alpha1.AsterApplicationService.PollEvents:output_type -> aster.application.v1alpha1.PollEventsResponse
+	67, // 103: aster.application.v1alpha1.AsterApplicationService.StreamEvents:output_type -> aster.application.v1alpha1.StreamEventsResponse
+	70, // 104: aster.application.v1alpha1.AsterApplicationService.AcknowledgeEvent:output_type -> aster.application.v1alpha1.AcknowledgeEventResponse
+	72, // 105: aster.application.v1alpha1.AsterApplicationService.DeleteEventSubscription:output_type -> aster.application.v1alpha1.DeleteEventSubscriptionResponse
+	74, // 106: aster.application.v1alpha1.AsterApplicationService.QueryEventGaps:output_type -> aster.application.v1alpha1.QueryEventGapsResponse
+	29, // 107: aster.application.v1alpha1.AsterApplicationService.PublishBlob:output_type -> aster.application.v1alpha1.PublishBlobResponse
+	31, // 108: aster.application.v1alpha1.AsterApplicationService.ReadBlob:output_type -> aster.application.v1alpha1.ReadBlobResponse
+	83, // [83:109] is the sub-list for method output_type
+	57, // [57:83] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_aster_application_v1alpha1_aster_proto_init() }
@@ -6352,13 +6900,14 @@ func file_aster_application_v1alpha1_aster_proto_init() {
 	file_aster_application_v1alpha1_aster_proto_msgTypes[62].OneofWrappers = []any{}
 	file_aster_application_v1alpha1_aster_proto_msgTypes[63].OneofWrappers = []any{}
 	file_aster_application_v1alpha1_aster_proto_msgTypes[64].OneofWrappers = []any{}
+	file_aster_application_v1alpha1_aster_proto_msgTypes[71].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_aster_application_v1alpha1_aster_proto_rawDesc), len(file_aster_application_v1alpha1_aster_proto_rawDesc)),
 			NumEnums:      16,
-			NumMessages:   66,
+			NumMessages:   77,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

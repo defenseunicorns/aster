@@ -12,8 +12,7 @@
   "mesh": {
     "bind": "0.0.0.0:8183",
     "emission_policy": "normal",
-    "sync_interval_ms": 500,
-    "peers": []
+    "sync_interval_ms": 500
   },
   "credentials": {
     "client_token_file": "/etc/aster/agent-credentials/client-token",

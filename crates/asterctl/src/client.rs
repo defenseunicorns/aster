@@ -1138,6 +1138,89 @@ pub async fn subscribe(
     Ok(response)
 }
 
+pub async fn peers(
+    address: SocketAddr,
+    token: &Token,
+    timeout: Duration,
+    action: crate::peer::Action,
+) -> Result<Vec<api::PeerConfiguration>, String> {
+    let client = api::AsterApplicationServiceClient::new(
+        HttpClient::plaintext(),
+        config(address, token, timeout),
+    );
+    use crate::peer::Action;
+    let operation = match &action {
+        Action::List => "ListPeers",
+        Action::Add { .. } => "AddPeer",
+        Action::Update { .. } => "UpdatePeer",
+        Action::Remove(_) => "RemovePeer",
+        Action::Reload => "ReloadPeers",
+    };
+    let result = tokio::time::timeout(timeout, async {
+        match action {
+            Action::List => {
+                return client
+                    .list_peers(api::ListPeersRequest::default())
+                    .await
+                    .map(|r| r.into_owned().peers);
+            }
+            Action::Add {
+                name,
+                public_key,
+                endpoint,
+            } => {
+                client
+                    .add_peer(api::AddPeerRequest {
+                        name,
+                        public_key,
+                        endpoint,
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+            Action::Update {
+                name,
+                new_name,
+                endpoint,
+            } => {
+                client
+                    .update_peer(api::UpdatePeerRequest {
+                        name,
+                        new_name,
+                        endpoint,
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+            Action::Remove(name) => {
+                client
+                    .remove_peer(api::RemovePeerRequest {
+                        name,
+                        ..Default::default()
+                    })
+                    .await?;
+            }
+            Action::Reload => {
+                client
+                    .reload_peers(api::ReloadPeersRequest::default())
+                    .await?;
+            }
+        }
+        Ok(Vec::new())
+    })
+    .await;
+    match result {
+        Ok(Ok(peers)) => Ok(peers),
+        Ok(Err(error)) => {
+            // Never display caller-controlled server messages. Partial success has a dedicated code/detail.
+            let saved = error.details.iter().filter_map(|detail| detail.value.as_deref()).filter_map(decode_base64).filter_map(|bytes| api::PublicErrorDetail::decode_from_slice(&bytes).ok()).any(|detail| detail.reason.as_known() == Some(api::PublicErrorReason::PeerSavedNotApplied));
+            if saved { Err("peer configuration saved but not applied; use peer reload or restart the agent".into()) }
+            else { Err(format!("{}\nUse peer list to inspect configuration before retrying a change.", describe_rpc_error(operation, error.code))) }
+        }
+        Err(_) => Err("peer request timed out; the outcome may be unknown. Use peer list and peer reload to inspect and apply saved configuration".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

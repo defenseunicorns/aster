@@ -12,7 +12,7 @@ pub struct IrohStartup {
     pub endpoint: IrohEndpointStartupConfig,
     pub peers: Vec<MissionExpectedPeer>,
     pub forwarding: SelectedForwardingConfig,
-    pub event_peer: NodeId,
+    pub event_peer: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -42,6 +42,18 @@ impl Error for IrohStartupError {
 }
 
 impl IrohStartup {
+    /// Keeps the endpoint available for agent-managed transport pins, including an empty set.
+    pub fn managed(
+        endpoint: IrohEndpointStartupConfig,
+        forwarding: SelectedForwardingConfig,
+    ) -> Self {
+        Self {
+            endpoint,
+            peers: Vec::new(),
+            forwarding,
+            event_peer: None,
+        }
+    }
     pub fn new(
         endpoint: IrohEndpointStartupConfig,
         peers: Vec<MissionExpectedPeer>,
@@ -52,7 +64,7 @@ impl IrohStartup {
             endpoint,
             peers,
             forwarding,
-            event_peer,
+            event_peer: Some(event_peer),
         }
     }
 
@@ -67,10 +79,19 @@ impl IrohStartup {
                 "nearby discovery is not supported for coordinated Iroh Event startup",
             ));
         }
+        let Some(event_peer) = self.event_peer else {
+            return if self.forwarding.pinned_peers().is_some() {
+                Ok(())
+            } else {
+                Err(IrohStartupError::Configuration(
+                    "managed Iroh requires a pinned peer set",
+                ))
+            };
+        };
         let matching_event_peers = self
             .peers
             .iter()
-            .filter(|peer| peer.mission == self.event_peer)
+            .filter(|peer| peer.mission == event_peer)
             .count();
         if matching_event_peers != 1 {
             return Err(IrohStartupError::Configuration(
@@ -128,13 +149,26 @@ pub(crate) struct PreparedIrohStartup {
     pub(crate) endpoint: IrohEndpointStartupConfig,
     pub(crate) node: NodeConfig,
     pub(crate) forwarding: SelectedForwardingConfig,
-    pub(crate) event_peer: NodeId,
+    pub(crate) event_peer: Option<NodeId>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aster_iroh::{EndpointConfig, PinnedRelay};
+
+    #[test]
+    fn managed_endpoint_accepts_an_empty_peer_directory() {
+        let startup = IrohStartup::managed(
+            IrohEndpointStartupConfig {
+                endpoint: EndpointConfig::direct(([127, 0, 0, 1], 0).into()),
+                pinned_relay: None,
+                relay_only: false,
+            },
+            SelectedForwardingConfig::default().with_pinned_peers(Vec::new()),
+        );
+        assert!(startup.validate_configuration().is_ok());
+    }
 
     #[test]
     fn endpoint_and_forwarding_policy_must_match_before_bind() {

@@ -6,3 +6,4 @@ crates/asterctl/man/asterctl-query.1
 crates/asterctl/man/asterctl-subscribe.1
 crates/asterctl/man/asterctl-subscriptions.1
 crates/asterctl/man/asterctl-unsubscribe.1
+crates/asterctl/man/asterctl-peer.1

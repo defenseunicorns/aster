@@ -101,7 +101,7 @@ pub use runtime::{
     EventRouteCapability, MAX_CUSTODY_FINALIZATION_CHARGE_MS, MissionExpectedPeer,
     MutableSourceInterests, NodeApplication, NodeBootstrapError, NodeBootstrapErrorKind,
     NodeConfig, NodeConfigOptions, NodeError, NodeOperatorOutputPolicy, NodeReceipt,
-    OrderedEventContactHandle, OrderedEventContactRole, PeerReceipt,
+    OrderedEventContactHandle, OrderedEventContactRole, PeerConfigurationHandle, PeerReceipt,
     RunningAutomaticEventTransportHandle, RunningNode, SelectedForwardingConfig,
     SoftwareZeroizationPathState, SoftwareZeroizationReceipt, SoftwareZeroizationState,
     SourceInterestSelector, StoreReceipt, TransportNeutralNodeConfig, audit_store_event_operations,

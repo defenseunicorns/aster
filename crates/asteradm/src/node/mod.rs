@@ -9,6 +9,19 @@ pub(crate) fn run(
     paths: aster_mesh::paths::Paths,
 ) -> Result<String, Error> {
     match command {
+        NodeCommand::PublicKey { state } => {
+            let directory = state.map_or_else(|| paths.keys_directory(), Ok)?;
+            let text = std::fs::read_to_string(directory.join("identity.key.pub"))?;
+            let key = text.trim();
+            if key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("invalid public node key".into());
+            }
+            if json {
+                Ok(serde_json::to_string(&serde_json::json!({"public_key": key}))? + "\n")
+            } else {
+                Ok(format!("{key}\n"))
+            }
+        }
         NodeCommand::Inspect { state } => inspect::run(&state, json),
         NodeCommand::Init(args) => {
             let directory = match args.state {

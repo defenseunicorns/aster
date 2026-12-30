@@ -10,6 +10,27 @@ In schema 1, `state` and its path fields are optional, as is `credentials.client
 `--config FILE` selects the configuration.
 `--state DIR`, `--identity-key-file FILE`, and `--client-token-file FILE` override its paths.
 
+## Configured peers
+
+The agent reads one JSON object per `*.json` file from
+`$XDG_CONFIG_HOME/aster/peers.d`, falling back to `$HOME/.config/aster/peers.d`.
+`--system` selects `/etc/aster/peers.d`. Each object has only `name`,
+`public_key`, and `endpoint` (an IP address and port). Names and transport
+public keys must be unique. The alias is independent of the filename.
+
+Use `asterctl peer add`, `list`, `update`, `remove`, and `reload` to manage this
+configuration. The agent creates a missing directory on the first add and
+writes individual files atomically. Update and remove retain the loaded
+filename. Manual edits take effect on `peer reload`; an invalid directory
+leaves the previous active set intact. Read-only directories reject mutations.
+Inline `mesh.peers` is no longer accepted.
+
+The public key pins the transport identity. The existing mission handshake
+checks membership and authority on each contact. Peer commands do not install
+mission credentials, rotate keys, or revoke membership. Configured endpoints
+remain separate from learned network addresses. Removing a peer closes its
+sessions and stops configured retries. The agent does not use LAN discovery.
+
 ## Checked Rust API examples
 
 <!-- ASTER-BLOB-CAPABILITY:BEGIN -->

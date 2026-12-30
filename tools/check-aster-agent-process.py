@@ -352,7 +352,13 @@ def load_config_contract(path: Path) -> ConfigContract:
         mission_reference_file = Path(
             document["credentials"]["mission_secret_ref_file"]
         )
-        peer_values = document["mesh"]["peers"]
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+        if not config_home.is_absolute():
+            config_home = Path.home() / ".config"
+        peer_values = []
+        for peer_file in sorted((config_home / "aster" / "peers.d").glob("*.json")):
+            peer = json.loads(peer_file.read_bytes())
+            peer_values.extend(peer[field] for field in ("name", "public_key", "endpoint"))
     except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise ValueError("config file is invalid") from error
     if (
@@ -1541,9 +1547,11 @@ def run_acceptance_with_token(
     receipt_names: list[str] = []
 
     def start_agent(config: Path = arguments.config) -> ManagedProcess:
-        agent = registry.spawn(
-            [str(arguments.agent), "--config", str(config)]
-        )
+        command = [str(arguments.agent), "--config", str(config)]
+        if config != arguments.config:
+            # The client-recovery fixture must not inherit configured network peers.
+            command = ["env", f"XDG_CONFIG_HOME={config.parent / 'empty-config'}", *command]
+        agent = registry.spawn(command)
         try:
             wait_for_readiness(agent, contract.health, arguments.timeout_seconds)
         except BaseException as error:
@@ -1695,7 +1703,6 @@ def run_acceptance_with_token(
             recovery_state = temporary_path.resolve() / "client-recovery-state"
             recovery_document = _load_config_document(arguments.config)
             recovery_document["state"]["directory"] = str(recovery_state)
-            recovery_document["mesh"]["peers"] = []
             _write_private_json(recovery_config, recovery_document)
             captures.add_canaries((str(recovery_config), str(recovery_state)))
             agent = start_agent(recovery_config)

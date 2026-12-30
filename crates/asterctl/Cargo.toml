@@ -29,6 +29,10 @@ rustix.workspace = true
 connectrpc-build.workspace = true
 
 [dev-dependencies]
+aster-agent = { path = "../aster-agent", default-features = false, features = ["server", "client"] }
+aster-node = { path = "../aster-node" }
+aster-iroh = { path = "../aster-iroh" }
+aster-mesh = { package = "aster-core", path = "../aster-core", default-features = false, features = ["reference-session"] }
 connectrpc = { workspace = true, features = ["client", "json", "server"] }
 futures.workspace = true
 

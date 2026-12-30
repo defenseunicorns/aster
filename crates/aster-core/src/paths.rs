@@ -22,6 +22,10 @@ impl Paths {
         Ok(xdg_root("XDG_CONFIG_HOME", ".config")?.join("aster/agent.json"))
     }
 
+    pub fn peers_directory(self) -> Result<PathBuf, String> {
+        Ok(self.config_file()?.with_file_name("peers.d"))
+    }
+
     pub fn data_directory(self) -> Result<PathBuf, String> {
         if self.system {
             return Ok("/var/lib/aster".into());

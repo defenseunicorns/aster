@@ -563,3 +563,19 @@ Rejections and read failures may include local troubleshooting hints.
 Mutation timeouts still report an unknown outcome: the agent may have committed
 the request. Retry `publish` or `subscribe` only with the same operation key and
 identical parameters and payload; retry `unsubscribe` with the same subscription ID.
+
+## Configured peers
+
+`asterctl peer add NAME --public-key KEY --endpoint IP:PORT` adds a transport
+pin through the agent. Obtain a node's public key with `asteradm node public-key`.
+Use `peer list`, `peer update NAME --name NEW`, `peer update NAME --endpoint
+IP:PORT`, `peer remove NAME`, or `peer reload`. Update cannot change the public
+key; replace a key with remove and add. `--json peer list` returns the configured
+name, public key, and endpoint for each peer.
+
+The agent owns `peers.d`, persistence, validation, and runtime application.
+Manual file edits require reload. A failed reload preserves the active set.
+A saved-but-not-applied error requires reload or agent restart. If an RPC times
+out, inspect `peer list` before retrying. Peer configuration does not replace
+mission credentials or revoke membership. Removal closes sessions and stops configured retries.
+See [asterctl-peer(1)](man/asterctl-peer.1).

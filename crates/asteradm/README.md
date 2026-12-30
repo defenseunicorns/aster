@@ -6,6 +6,7 @@
 
 - `node` — manage local node state.
   - `init` — create node identity keys and an API token.
+  - `public-key` — show the public transport key for peer configuration.
   - `inspect` — show a stopped node's store summary.
 - `mission` — manage a mission authority.
   - `init` — generate and encrypt the mission root secret.

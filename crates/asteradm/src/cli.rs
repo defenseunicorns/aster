@@ -68,6 +68,12 @@ pub(crate) enum MissionCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum NodeCommand {
+    /// Show the node's public transport key.
+    PublicKey {
+        /// Keys directory. Defaults to $XDG_DATA_HOME/aster/keys.
+        #[arg(long, value_name = "PATH")]
+        state: Option<PathBuf>,
+    },
     /// Show the local store summary. Stop the node before inspection.
     Inspect {
         /// Node directory containing mesh.redb.
