@@ -269,24 +269,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aster-compose-credentials"
-version = "0.1.0-alpha.1"
-dependencies = [
- "aster-agent",
- "aster-core",
- "aster-host",
- "connectrpc",
- "getrandom 0.4.4",
- "libc",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "zeroize",
-]
-
-[[package]]
 name = "aster-contact"
 version = "0.1.0-alpha.1"
 

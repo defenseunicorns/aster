@@ -137,11 +137,6 @@ jobs:
         timeout-minutes: 5
         run: python3 tools/test-aster-agent-process.py
 
-      - name: Test Compose OCI archive inspection without Docker
-        timeout-minutes: 2
-        run: |
-          python3 tools/test_inspect_aster_compose_oci.py
-
       - name: Run formatting and policy checks
         env:
           CARGO_NET_OFFLINE: "true"
@@ -368,6 +363,12 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: error
           retention-days: 14
+
+      - name: Test file credentials without the systemd provider
+        env:
+          CARGO_NET_OFFLINE: "true"
+          ASTER_FILE_FEATURES: ${{ matrix.partition == 1 && 'server' || 'server,linux-btle,pod-secret-mounts' }}
+        run: sh tools/with-test-resources.sh cargo test --locked --offline -p aster-agent --no-default-features --features "$ASTER_FILE_FEATURES" --test file_credentials
 
       - name: Run complete workspace doctests offline
         if: matrix.partition == 1

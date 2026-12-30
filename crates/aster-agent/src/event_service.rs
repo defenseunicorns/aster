@@ -28,7 +28,6 @@ use crate::{
     MAX_AGENT_RESPONSE_PROTO_BYTES, MAX_STREAM_BACKOFF_MS, MIN_STREAM_BACKOFF_MS, api,
     blob_progress::BlobProgressHandle,
     blob_service::BlobConnectService,
-    credentials::CredentialGeneration,
     error::{
         PublicOperation, connect_application_error, public_application_error_detail, public_error,
         public_error_detail,
@@ -49,7 +48,6 @@ pub(crate) struct AsterConnectService {
     events: SelectedEventHandle,
     blobs: Option<BlobConnectService>,
     configured_emission_policy: EventEmissionPolicy,
-    credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -58,14 +56,12 @@ impl AsterConnectService {
     pub(crate) fn new(
         events: SelectedEventHandle,
         configured_emission_policy: EventEmissionPolicy,
-        credential_generation: Option<CredentialGeneration>,
         shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
         Self {
             events,
             blobs: None,
             configured_emission_policy,
-            credential_generation,
             shutdown,
         }
     }
@@ -92,36 +88,23 @@ pub(crate) fn application_service_with_blobs_and_progress(
     blobs: SelectedBlobHandle,
     state_root: PathBuf,
     configured_emission_policy: EventEmissionPolicy,
-    credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
     progress: Option<BlobProgressHandle>,
 ) -> std::io::Result<connectrpc::ConnectRpcService<connectrpc::Router>> {
     Ok(configured_service(
-        AsterConnectService::new(
-            events,
-            configured_emission_policy,
-            credential_generation,
-            shutdown,
-        )
-        .with_blobs(blobs, &state_root, progress)?
-        .router(),
+        AsterConnectService::new(events, configured_emission_policy, shutdown)
+            .with_blobs(blobs, &state_root, progress)?
+            .router(),
     ))
 }
 
 pub(crate) fn application_service(
     events: SelectedEventHandle,
     configured_emission_policy: EventEmissionPolicy,
-    credential_generation: Option<CredentialGeneration>,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> connectrpc::ConnectRpcService<connectrpc::Router> {
     configured_service(
-        AsterConnectService::new(
-            events,
-            configured_emission_policy,
-            credential_generation,
-            shutdown,
-        )
-        .router(),
+        AsterConnectService::new(events, configured_emission_policy, shutdown).router(),
     )
 }
 
@@ -304,7 +287,6 @@ impl api::AsterApplicationService for AsterConnectService {
                 self.events.identity(),
                 self.events.mission_authority(),
                 self.configured_emission_policy,
-                self.credential_generation,
                 status,
                 blob_capacity,
             ),
@@ -1181,7 +1163,6 @@ fn status_response(
     identity: [u8; 32],
     mission_authority: [u8; 32],
     configured_emission_policy: EventEmissionPolicy,
-    credential_generation: Option<CredentialGeneration>,
     status: SelectedEventStatus,
     blob_capacity: Option<BlobCapacityStatus>,
 ) -> api::GetStatusResponse {
@@ -1261,9 +1242,6 @@ fn status_response(
             ..Default::default()
         }
         .into(),
-        credential_generation: credential_generation
-            .map(|generation| generation.as_bytes().to_vec())
-            .unwrap_or_default(),
         blob_capacity: blob_capacity.map(blob_capacity_message).into(),
         ..Default::default()
     }
@@ -1560,7 +1538,6 @@ mod tests {
         let service = AsterConnectService::new(
             node.selected_events(),
             EventEmissionPolicy::Normal,
-            None,
             shutdown,
         )
         .with_blobs(node.selected_blobs(), node.state_root(), None)
@@ -2141,7 +2118,6 @@ mod tests {
             [0x11; 32],
             [0x22; 32],
             EventEmissionPolicy::Normal,
-            None,
             SelectedEventStatus {
                 event_operation_audit: Default::default(),
                 sync: NodeEventSyncStatus::Offline,
@@ -2287,7 +2263,6 @@ mod tests {
                 [0x11; 32],
                 [0x22; 32],
                 EventEmissionPolicy::Normal,
-                None,
                 SelectedEventStatus {
                     event_operation_audit: EventOperationAuditStatus {
                         state,

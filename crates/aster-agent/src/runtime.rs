@@ -17,23 +17,23 @@ use aster_transport_startup::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_ble_linux::{
     AutomaticRosteredSupervisorConfig, ContactLimits, ControllerAdmissionPolicy,
     ControllerProbeLimits, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
     LeasedDiscoveryCredentialSet, RING1_MAXIMUM_DEADLINE, RING1_MAXIMUM_EXCHANGE_BYTES,
     RING1_MAXIMUM_FRAME_BYTES, RosteredDiscoveryConfig,
 };
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_host::{
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
     DiscoveryCredentialError, TrustedClock, TrustedClockSample, prepare_discovery_credential,
 };
 #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
 use aster_systemd_credentials::SystemdBtleRosterCredentialLoader;
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_transport_startup::btle::BtleAttemptSchedule;
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
@@ -44,13 +44,13 @@ use crate::{
     },
     event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
-    lifecycle::{FailureReason, LifecycleState, ServiceStatus, credential_generation_hex},
+    lifecycle::{FailureReason, LifecycleState, ServiceStatus},
     server::{BoundAgent, ServerStop},
 };
 
 const RECONSTRUCTION_RETRY_INITIAL: Duration = Duration::from_millis(250);
 const RECONSTRUCTION_RETRY_MAXIMUM: Duration = Duration::from_secs(30);
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 const BTLE_EVENT_CONTACT_CADENCE: Duration = Duration::from_secs(60);
 
 /// Keeps this process runtime alive until retained cleanup no longer needs it.
@@ -103,11 +103,11 @@ struct GenerationObserver {
 
 #[derive(Default)]
 struct GenerationOptions {
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     btle_provider_factory: Option<Box<BtleArtifactProviderFactory>>,
     #[cfg(all(
         feature = "sdk-test-support",
-        feature = "systemd-provider",
+        feature = "linux-btle",
         target_os = "linux"
     ))]
     btle_factory: Option<Box<TestBtleFactory>>,
@@ -131,7 +131,7 @@ enum ReplacementBoundary {
 
 #[cfg(all(
     feature = "sdk-test-support",
-    feature = "systemd-provider",
+    feature = "linux-btle",
     target_os = "linux"
 ))]
 type TestBtleFactory = dyn FnMut(
@@ -140,7 +140,7 @@ type TestBtleFactory = dyn FnMut(
     ) -> Result<LinuxBtleStartup, AgentRuntimeError>
     + Send;
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 type BtleArtifactProviderFactory = dyn FnMut() -> Result<Box<dyn DiscoveryCredentialArtifactProvider + Send>, AgentRuntimeError>
     + Send;
 
@@ -364,9 +364,9 @@ where
                     entered: replacement_entered,
                     release: Some(replacement_release),
                 }),
-                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                #[cfg(all(feature = "linux-btle", target_os = "linux"))]
                 btle_factory: None,
-                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                #[cfg(all(feature = "linux-btle", target_os = "linux"))]
                 btle_provider_factory: None,
             },
             ..RuntimeControls::default()
@@ -395,7 +395,7 @@ where
     .await
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<L, S, P, F>(
     config: ValidatedRuntimeConfig,
     source: S,
@@ -490,7 +490,7 @@ where
 
 #[cfg(all(
     feature = "sdk-test-support",
-    feature = "systemd-provider",
+    feature = "linux-btle",
     target_os = "linux"
 ))]
 #[doc(hidden)]
@@ -601,7 +601,7 @@ where
     status
         .transition(LifecycleState::Ready)
         .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?;
-    emit_ready_lifecycle(credentials.generation());
+    emit_ready_lifecycle();
 
     loop {
         let transition = tokio::select! {
@@ -732,7 +732,6 @@ where
                                 &status,
                                 &controls.generation_observer,
                                 &replacement.runtime,
-                                &replacement_credentials,
                             ) != Some(true)
                             {
                                 let _ = cancel_generation(*replacement).await;
@@ -850,14 +849,13 @@ fn commit_ready_publication(
     status: &ServiceStatus,
     observer: &GenerationObserver,
     runtime: &RunningAsterRuntime,
-    credentials: &StartupCredentials,
 ) -> Option<bool> {
     cancellation.commit_ready_publication(Box::new(|| {
         if status.transition(LifecycleState::Ready).is_err() {
             false
         } else {
             observer.started(runtime);
-            emit_ready_lifecycle(credentials.generation());
+            emit_ready_lifecycle();
             true
         }
     }))
@@ -908,7 +906,6 @@ async fn start_prepared_generation(
         runtime.node().selected_blobs(),
         state_root,
         config.emission_policy(),
-        credentials.generation(),
         stream_stop_receive,
         progress_handle,
     ) {
@@ -1061,9 +1058,9 @@ where
         None
     };
 
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     let btle = compose_linux_btle(config, &node, &mut routes, _generation_options)?;
-    #[cfg(not(all(feature = "systemd-provider", target_os = "linux")))]
+    #[cfg(not(all(feature = "linux-btle", target_os = "linux")))]
     if config.btle_policy().is_some() {
         return Err(AgentRuntimeError::Configuration(
             ConfigReason::InvalidBtlePolicy,
@@ -1077,14 +1074,14 @@ where
             node,
             authorized_events,
             iroh,
-            #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle,
         },
         config.forwarding().clone(),
     ))
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn compose_linux_btle(
     config: &ValidatedRuntimeConfig,
     node: &TransportNeutralNodeConfig,
@@ -1107,10 +1104,15 @@ fn compose_linux_btle(
     let provider = if let Some(factory) = generation_options.btle_provider_factory.as_mut() {
         factory()?
     } else {
-        let provider = SystemdBtleRosterCredentialLoader::from_environment()
-            .map(SystemdBtleArtifactLoader)
-            .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
-        Box::new(provider)
+        #[cfg(feature = "systemd-provider")]
+        {
+            let provider = SystemdBtleRosterCredentialLoader::from_environment()
+                .map(SystemdBtleArtifactLoader)
+                .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+            Box::new(provider)
+        }
+        #[cfg(not(feature = "systemd-provider"))]
+        return Err(AgentRuntimeError::Credential(CredentialReason::FileAccess));
     };
     let prepared = prepare_discovery_credential(
         BtleArtifactLoader(provider),
@@ -1159,10 +1161,10 @@ fn compose_linux_btle(
     ))
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 struct BtleArtifactLoader(Box<dyn DiscoveryCredentialArtifactProvider + Send>);
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 impl DiscoveryCredentialArtifactProvider for BtleArtifactLoader {
     fn load_bounded_artifact(
         &mut self,
@@ -1188,10 +1190,10 @@ impl DiscoveryCredentialArtifactProvider for SystemdBtleArtifactLoader {
     }
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 struct SystemTrustedClock;
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 impl TrustedClock for SystemTrustedClock {
     fn sample(&mut self) -> Result<TrustedClockSample, DiscoveryCredentialError> {
         let wall_unix_seconds = std::time::SystemTime::now()
@@ -1205,7 +1207,7 @@ impl TrustedClock for SystemTrustedClock {
     }
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn adopt_discovery_credentials(
     material: aster_host::DiscoveryCredentialMaterialParts,
 ) -> Result<LeasedDiscoveryCredentialSet, AgentRuntimeError> {
@@ -1462,7 +1464,7 @@ fn classify_runtime_startup(error: AsterRuntimeStartupError) -> AgentRuntimeErro
         | AsterRuntimeStartupError::AdmissionCommit => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }
-        #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         AsterRuntimeStartupError::LinuxBtle(_) => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }
@@ -1523,18 +1525,8 @@ fn emit_lifecycle(
     );
 }
 
-fn emit_ready_lifecycle(generation: Option<crate::credentials::CredentialGeneration>) {
-    let mut record = lifecycle_record(LifecycleState::Ready, "readiness", "ready", false, 200);
-    if let Some(generation) = generation {
-        record
-            .as_object_mut()
-            .expect("lifecycle record is an object")
-            .insert(
-                "credential_generation".to_owned(),
-                credential_generation_hex(generation).into(),
-            );
-    }
-    println!("{record}");
+fn emit_ready_lifecycle() {
+    emit_lifecycle(LifecycleState::Ready, "readiness", "ready", false, 200);
 }
 
 fn lifecycle_record(

@@ -5,7 +5,6 @@ members = [
   "crates/aster-ble-l2cap",
   "crates/aster-ble-linux",
   "crates/aster-contact",
-  "crates/aster-compose-credentials",
   "crates/aster-profile",
   "crates/aster-redb-store",
   "crates/aster-negentropy",

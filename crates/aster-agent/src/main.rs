@@ -1,14 +1,12 @@
 use std::{env, net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
+#[cfg(feature = "systemd-provider")]
+use aster_agent::runtime::run_customer_agent;
 use aster_agent::{
     BoundAgent, ClientToken,
     config::{ConfigPathOverrides, load_and_validate_config_with_paths},
-    credentials::CredentialReason,
     paths::Paths,
-    runtime::{
-        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent,
-        wait_for_retained_runtime_cleanup,
-    },
+    runtime::{AgentExit, AgentRuntimeError, AgentSignal, wait_for_retained_runtime_cleanup},
 };
 #[cfg(feature = "nearby-discovery")]
 use aster_node::MissionNearbyPeer;
@@ -19,6 +17,7 @@ use aster_node::{
     SelectedForwardingConfig, SourceInterestSelector, ensure_state_accepts_normal_operation,
     format_path_field, start_node_with_forwarding,
 };
+#[cfg(feature = "systemd-provider")]
 use aster_systemd_credentials::SystemdCredentialLoader;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -26,6 +25,14 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 enum Invocation {
     CheckConfig(PathBuf, Paths, ConfigPathOverrides),
     CustomerConfig(PathBuf, Paths, ConfigPathOverrides),
+    FileConfig {
+        config: PathBuf,
+        paths: Paths,
+        overrides: ConfigPathOverrides,
+        bundle: PathBuf,
+        roster: Option<PathBuf>,
+        check: bool,
+    },
     LegacyDevelopment(Arguments, Paths),
 }
 
@@ -62,7 +69,27 @@ impl Invocation {
                 .optional("--client-token-file")?
                 .map(PathBuf::from),
         };
+        let bundle = arguments.optional("--mission-bundle")?.map(PathBuf::from);
+        let roster = arguments.optional("--btle-roster")?.map(PathBuf::from);
         arguments.finish()?;
+        if let Some(bundle) = bundle {
+            let check = check_config.is_some();
+            let config = check_config
+                .or(config)
+                .map(PathBuf::from)
+                .map_or_else(|| paths.config_file(), Ok)?;
+            return Ok(Self::FileConfig {
+                config,
+                paths,
+                overrides,
+                bundle,
+                roster,
+                check,
+            });
+        }
+        if roster.is_some() {
+            return Err("--btle-roster requires --mission-bundle".into());
+        }
         if let Some(path) = check_config {
             return Ok(Self::CheckConfig(path.into(), paths, overrides));
         }
@@ -102,6 +129,7 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
             load_and_validate_config_with_paths(&path, paths, overrides)?;
             Ok(None)
         }
+        #[cfg(feature = "systemd-provider")]
         Invocation::CustomerConfig(path, paths, overrides) => {
             let config = load_and_validate_config_with_paths(&path, paths, overrides)?;
             let signals = translated_signals()?;
@@ -110,10 +138,85 @@ async fn run() -> Result<Option<AgentExit>, BoxError> {
                     config,
                     || {
                         SystemdCredentialLoader::from_environment().map_err(|_| {
-                            AgentRuntimeError::Credential(CredentialReason::FileAccess)
+                            AgentRuntimeError::Credential(
+                                aster_agent::credentials::CredentialReason::FileAccess,
+                            )
                         })
                     },
                     signals,
+                )
+                .await?,
+            ))
+        }
+        #[cfg(not(feature = "systemd-provider"))]
+        Invocation::CustomerConfig(path, paths, overrides) => {
+            let _ = (path, paths, overrides);
+            Err("this build requires --mission-bundle FILE".into())
+        }
+        Invocation::FileConfig {
+            config,
+            paths,
+            overrides,
+            bundle,
+            roster,
+            check,
+        } => {
+            let (config, token) =
+                aster_agent::config::load_and_validate_file_config(&config, paths, overrides)?;
+            if config.btle_policy().is_some() != roster.is_some() {
+                return Err("an enabled BTLE policy requires --btle-roster FILE".into());
+            }
+            #[cfg(not(all(feature = "linux-btle", target_os = "linux")))]
+            if roster.is_some() {
+                return Err("this build does not support BTLE".into());
+            }
+            let source = move || -> Result<_, AgentRuntimeError> {
+                let loader = aster_agent::file_credentials::FileMissionLoader::new(bundle.clone());
+                let credentials = loader
+                    .credentials(&token)
+                    .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
+                Ok((credentials, loader))
+            };
+            if check {
+                use aster_mesh::ProvisioningSecretLoader as _;
+                let (credentials, mut loader) = source()?;
+                loader.load(credentials.mission_load(), credentials.mission_reference())?;
+                #[cfg(all(feature = "linux-btle", target_os = "linux"))]
+                if let Some(roster) = roster {
+                    use aster_host::DiscoveryCredentialArtifactProvider as _;
+                    aster_agent::file_credentials::FileBtleRosterLoader::new(roster)
+                        .load_bounded_artifact()
+                        .map_err(|_| {
+                            AgentRuntimeError::Credential(
+                                aster_agent::credentials::CredentialReason::FileAccess,
+                            )
+                        })?;
+                }
+                return Ok(None);
+            }
+            let signals = translated_signals()?;
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
+            if let Some(roster) = roster {
+                use aster_agent::{
+                    file_credentials::FileBtleRosterLoader,
+                    runtime::run_customer_agent_with_credentials_and_btle_provider_factory,
+                };
+                return Ok(Some(
+                    run_customer_agent_with_credentials_and_btle_provider_factory(
+                        config,
+                        source,
+                        signals,
+                        move || Ok(FileBtleRosterLoader::new(roster.clone())),
+                    )
+                    .await?,
+                ));
+            }
+            Ok(Some(
+                aster_agent::runtime::run_customer_agent_with_credentials(
+                    config,
+                    source,
+                    signals,
+                    aster_agent::runtime::TokenReloadPolicy::Disabled,
                 )
                 .await?,
             ))
@@ -351,7 +454,7 @@ fn apply_nearby_cli(
 const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
-  aster-agent [--system] [--config FILE]
+  aster-agent [--system] [--config FILE] [--mission-bundle FILE] [--btle-roster FILE]
   aster-agent [--system] --check-config FILE
   aster-agent [--system] --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
@@ -369,6 +472,10 @@ Default data: $XDG_DATA_HOME/aster ($HOME/.local/share fallback).
 Unset, empty, or relative XDG roots use the fallback.
 --system selects /etc/aster/agent.json and /var/lib/aster.
 --config FILE selects a configuration.
+--mission-bundle FILE loads a plain node bundle with that configuration.
+--btle-roster FILE loads the plain roster for an enabled BTLE policy.
+File-mode credentials reload when the runtime restarts. Protect files with mode 0600.
+Kubernetes images also accept root-owned mode 0440 files in the process group.
 --state DIR, --identity-key-file FILE, and --client-token-file FILE override its paths.
 Run asteradm node init to create keys/identity.key and keys/api-token.
 Node data defaults to the node directory below the data root.
