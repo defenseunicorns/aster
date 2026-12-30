@@ -379,10 +379,14 @@ impl AvailabilityPublication {
         {
             publish_carrier_readiness(readiness, availability)?;
         }
+        self.record_availability(availability);
+        Ok(())
+    }
+
+    fn record_availability(&self, availability: crate::BtleAvailability) {
         self.updates.send_replace(availability);
         self.output
             .emit(crate::controller::availability_event(availability));
-        Ok(())
     }
 
     fn publish_selector_available(&self) -> Result<(), AvailabilityPublishError> {
@@ -1294,16 +1298,22 @@ fn acknowledge_operational_quiesce(
     updates: &watch::Sender<OperationalEpochState>,
     acknowledged: oneshot::Sender<Result<(), DriverError>>,
 ) {
-    let unavailable = publisher
-        .publish(crate::BtleAvailability::Unavailable(
-            crate::AvailabilityReason::BluezUnavailable,
-        ))
-        .map_err(|_| {
-            DriverError::new(
-                DriverErrorKind::Transport,
-                "automatic carrier readiness publication failed",
-            )
-        });
+    let availability =
+        crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable);
+    let unavailable = match publisher.publish(availability) {
+        Err(AvailabilityPublishError::PortClosed) => {
+            // A closed selector cannot admit work. Keep the operator status current.
+            publisher.publication.record_availability(availability);
+            Ok(())
+        }
+        result => result,
+    }
+    .map_err(|_| {
+        DriverError::new(
+            DriverErrorKind::Transport,
+            "automatic carrier readiness publication failed",
+        )
+    });
     updates.send_replace(OperationalEpochState::Unavailable);
     let _ = acknowledged.send(unavailable);
 }
@@ -4395,6 +4405,31 @@ mod tests {
         );
         assert_eq!(shutdown_completed.load(Ordering::Acquire), 1);
         assert_eq!(secret_drops.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn quiesce_acknowledges_a_closed_readiness_port() {
+        let (backend, port) = automatic_btle_carrier_channel(crate::BtleAvailability::Available);
+        let (availability_updates, availability) =
+            watch::channel(crate::BtleAvailability::Available);
+        let publisher = AdapterAvailabilityPublisher::automatic(
+            backend.readiness_publisher(),
+            availability_updates,
+            crate::BtleOperatorOutput::discard(),
+            FixedRole::Initiator,
+        );
+        let (epoch_updates, epoch) = watch::channel(OperationalEpochState::Available);
+        drop(port);
+
+        let (acknowledged, acknowledgement) = oneshot::channel();
+        acknowledge_operational_quiesce(&publisher, &epoch_updates, acknowledged);
+
+        acknowledgement.await.unwrap().unwrap();
+        assert_eq!(*epoch.borrow(), OperationalEpochState::Unavailable);
+        assert_eq!(
+            *availability.borrow(),
+            crate::BtleAvailability::Unavailable(crate::AvailabilityReason::BluezUnavailable)
+        );
     }
 
     #[tokio::test(start_paused = true)]
