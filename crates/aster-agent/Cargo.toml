@@ -8,11 +8,11 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["server", "systemd-provider"]
+default = ["server", "linux-btle"]
 nearby-discovery = ["aster-node/nearby-discovery"]
 server = ["connectrpc/server"]
 client = ["connectrpc/client"]
-systemd-provider = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "dep:aster-systemd-credentials", "aster-transport-startup/linux-btle"]
+linux-btle = ["dep:aster-ble-linux", "dep:aster-contact", "dep:aster-host", "aster-transport-startup/linux-btle"]
 acceptance-test-provider = []
 # Internal integration-test controls; absent from default/customer builds.
 sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/test-support"]
@@ -20,7 +20,7 @@ sdk-test-support = ["aster-ble-linux?/test-support", "aster-transport-startup/te
 [[bin]]
 name = "aster-agent"
 path = "src/main.rs"
-required-features = ["server", "systemd-provider"]
+required-features = ["server"]
 
 [[bin]]
 name = "aster-agent-acceptance-fixture"
@@ -34,7 +34,6 @@ aster-host = { path = "../aster-host", optional = true }
 aster-node = { path = "../aster-node" }
 aster-redb-store = { path = "../aster-redb-store" }
 aster-transport-startup = { path = "../aster-transport-startup", default-features = false, features = ["agent-startup-internal"] }
-aster-systemd-credentials = { path = "../aster-systemd-credentials", optional = true }
 buffa.workspace = true
 bytes.workspace = true
 connectrpc = { workspace = true, features = ["json"] }

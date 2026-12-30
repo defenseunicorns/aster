@@ -386,17 +386,18 @@ class ProcessCheckerContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
             token = root_path / "token"
-            reference = root_path / "reference"
+            bundle = root_path / "SECRET_PATH_CANARY-mission-bundle"
             token.write_bytes(b"x")
-            reference.write_bytes(b"x")
-            config = root_path / "agent.json"
+            bundle.write_bytes(b"x")
+            config_directory = root_path / "config"
+            config_directory.mkdir()
+            config = config_directory / "agent.json"
             document = {
                 "application": {"listen": "127.0.0.1:20001"},
                 "health": {"listen": "127.0.0.1:20002"},
                 "state": {"directory": str(root_path / "state")},
                 "credentials": {
                     "client_token_file": str(token),
-                    "mission_secret_ref_file": str(reference),
                 },
                 "mesh": {"peers": ["carrier@127.0.0.1:9=mission"]},
             }
@@ -1059,88 +1060,6 @@ class ProcessCheckerContractTests(unittest.TestCase):
         registry.cleanup_all(1)
         self.assertEqual(registry._processes, [])
 
-    def test_client_token_is_restored_exactly_after_failure(self) -> None:
-        # Break caught: the reusable checker must not leave a caller-supplied
-        # credential rotated, including when acceptance exits through failure.
-        checker = load_checker()
-        with tempfile.TemporaryDirectory() as root:
-            token = Path(root) / "token"
-            original = b"original-token-with-exact-newline\r\n"
-            token.write_bytes(original)
-            token.chmod(0o600)
-            with self.assertRaisesRegex(RuntimeError, "simulated acceptance failure"):
-                with checker.preserve_client_token(token) as preserved:
-                    preserved.replace(checker.ROTATED_TOKEN + b"\n")
-                    self.assertEqual(token.read_bytes(), checker.ROTATED_TOKEN + b"\n")
-                    raise RuntimeError("simulated acceptance failure")
-            self.assertEqual(token.read_bytes(), original)
-            self.assertEqual(token.stat().st_mode & 0o777, 0o600)
-
-            with checker.preserve_client_token(token) as preserved:
-                preserved.replace(checker.ROTATED_TOKEN + b"\n")
-            self.assertEqual(token.read_bytes(), original)
-            self.assertEqual(token.stat().st_mode & 0o777, 0o600)
-
-    def test_success_receipts_emit_only_after_token_restoration(self) -> None:
-        # Break caught: emitting PASS inside the preservation context can claim
-        # success before a failing credential restoration changes the exit.
-        checker = load_checker()
-        arguments = checker.Arguments(Path("agent"), Path("config"), Path("client"), 1)
-        contract = checker.ConfigContract(
-            "127.0.0.1:1",
-            "127.0.0.1:2",
-            Path("state"),
-            Path("token"),
-            Path("reference"),
-            (),
-        )
-
-        @contextlib.contextmanager
-        def successful_preservation(_path):
-            yield object()
-
-        output = io.StringIO()
-        with (
-            mock.patch.object(checker, "require_executable"),
-            mock.patch.object(checker, "load_config_contract", return_value=contract),
-            mock.patch.object(
-                checker, "preserve_client_token", side_effect=successful_preservation
-            ),
-            mock.patch.object(
-                checker,
-                "run_acceptance_with_token",
-                return_value=["readiness"],
-            ),
-            contextlib.redirect_stdout(output),
-        ):
-            checker.run_acceptance(arguments)
-        self.assertIn("RECEIPT status=pass name=readiness", output.getvalue())
-
-        @contextlib.contextmanager
-        def failing_restoration(_path):
-            yield object()
-            raise checker.AcceptanceError("client token could not be replaced")
-
-        output = io.StringIO()
-        with (
-            mock.patch.object(checker, "require_executable"),
-            mock.patch.object(checker, "load_config_contract", return_value=contract),
-            mock.patch.object(
-                checker, "preserve_client_token", side_effect=failing_restoration
-            ),
-            mock.patch.object(
-                checker,
-                "run_acceptance_with_token",
-                return_value=["readiness"],
-            ),
-            contextlib.redirect_stdout(output),
-            self.assertRaisesRegex(
-                checker.AcceptanceError, "client token could not be replaced"
-            ),
-        ):
-            checker.run_acceptance(arguments)
-        self.assertEqual(output.getvalue(), "")
-
     def test_readiness_probe_obeys_an_absolute_deadline(self) -> None:
         # Break caught: a peer that continually dribbles bytes can reset socket
         # inactivity timeouts and exceed the caller's wall-clock bound.
@@ -1252,8 +1171,6 @@ class ProcessCheckerContractTests(unittest.TestCase):
                         "mesh": {"bind": "127.0.0.1:0", "peers": []},
                         "credentials": {
                             "client_token_file": str(root_path / "token"),
-                            "mission_secret_ref_file": str(root_path / "reference"),
-                            "mission_load_id": "11" * 32,
                         },
                         "storage": {
                             "max_items": 10_000,
@@ -1334,8 +1251,6 @@ class ProcessCheckerContractTests(unittest.TestCase):
                         "mesh": {"bind": "127.0.0.1:0", "peers": []},
                         "credentials": {
                             "client_token_file": str(root_path / "token"),
-                            "mission_secret_ref_file": str(root_path / "reference"),
-                            "mission_load_id": "11" * 32,
                         },
                         "storage": {
                             "max_items": 10_000,

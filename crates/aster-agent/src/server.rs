@@ -35,7 +35,7 @@ use tower_service::Service;
 use crate::{
     PublicOperation,
     config::AgentLimits,
-    credentials::ReloadableClientToken,
+    credentials::ClientToken,
     lifecycle::{LifecycleState, ServiceStatus},
     proto::aster::application::v1alpha1 as api,
     public_error,
@@ -255,7 +255,7 @@ impl connectrpc::Interceptor for RejectionInterceptor {
 pub struct PreBodyGate<S> {
     accepted: S,
     rejected: S,
-    token: ReloadableClientToken,
+    token: ClientToken,
     status: ServiceStatus,
     in_flight: Arc<Semaphore>,
     connection_auth: ConnectionAuthState,
@@ -265,7 +265,7 @@ pub struct PreBodyGate<S> {
 impl PreBodyGate<ConnectRpcService<Router>> {
     fn new(
         accepted: ConnectRpcService<Router>,
-        token: ReloadableClientToken,
+        token: ClientToken,
         status: ServiceStatus,
         in_flight: Arc<Semaphore>,
         connection_auth: ConnectionAuthState,
@@ -400,7 +400,7 @@ where
     }
 }
 
-fn authorizes<B>(token: &ReloadableClientToken, request: &Request<B>) -> bool {
+fn authorizes<B>(token: &ClientToken, request: &Request<B>) -> bool {
     let mut values = request
         .headers()
         .get_all(http::header::AUTHORIZATION)
@@ -556,7 +556,7 @@ impl BoundAgent {
     pub async fn serve(
         self,
         service: ConnectRpcService<Router>,
-        token: ReloadableClientToken,
+        token: ClientToken,
         status: ServiceStatus,
         limits: AgentLimits,
         mut stop: watch::Receiver<ServerStop>,
@@ -698,7 +698,6 @@ mod tests {
     use crate::{
         ClientToken,
         config::AgentLimits,
-        credentials::ReloadableClientToken,
         lifecycle::{LifecycleState, ServiceStatus},
         proto::aster::application::v1alpha1 as api,
     };
@@ -719,10 +718,8 @@ mod tests {
         }
     }
 
-    fn token() -> ReloadableClientToken {
-        ReloadableClientToken::new(
-            ClientToken::from_bytes(TEST_TOKEN.to_vec()).expect("valid test token"),
-        )
+    fn token() -> ClientToken {
+        ClientToken::from_bytes(TEST_TOKEN.to_vec()).expect("valid test token")
     }
 
     fn ready() -> ServiceStatus {

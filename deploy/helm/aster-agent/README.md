@@ -1,38 +1,40 @@
 # Aster agent Helm chart
 
-This chart runs one Aster agent from the published AMD64/ARM64 image. It
-does not create a Service or gateway. The application and health listeners
-stay on loopback.
+This chart runs one agent. The application and health listeners stay on
+loopback. It does not create a Service or gateway.
 
-Before installation, create these objects in the release namespace:
+Before installation, prepare these objects in the release namespace:
 
 | Object | Default name | Contents |
 | --- | --- | --- |
-| Immutable Secret | `aster-agent-credentials` | `aster-client-token`, `aster-mission-activation`, and `aster-provisioning-bundle` from one credential generation. |
-| Immutable ConfigMap | `aster-agent-policy` | `aster-credential-policy`, which authorizes the generation. |
-| PersistentVolumeClaim | `aster-agent-state` | A dedicated writable volume that supports pod group access. Use one writer per claim. |
+| Secret | `aster-agent-credentials` | A plain node bundle under the `mission.bundle` key. |
+| PersistentVolumeClaim | `aster-agent-state` | `keys/` for initialized keys and the API token, and `node/` for node data. |
 
-See the [image guide](../../../docs/release/kubernetes-image.md#pod-inputs)
-for the pod requirements and credential handling. The chart references these
-objects by name; it does not create or remove them. Do not put credential
-contents in a values file.
+Initialize the claim once with `asteradm node init --state /var/lib/aster/keys`,
+with the claim mounted at `/var/lib/aster`. Use UID/GID `10001:10001` and mode
+`0700` for the keys and node directories. The chart does not initialize keys.
+Use one writer per claim. The agent needs write access to its keys for Zeroize.
+Keep the issuer root secret outside the pod.
 
-From the repository root, render the chart for review:
+Set `image.reference` to a published image digest from the UDS image workflow.
+The Secret mount uses root ownership,
+mode `0440`, and group `10001`. Do not put credential contents in values files.
 
-```sh
-helm template aster-agent deploy/helm/aster-agent --namespace aster
-```
-
-Use a values file if you need different object names (`credentialsSecret`,
-`policyConfigMap`, and `stateClaim`). If the registry requires authentication,
-create a pull secret in the same namespace and set
-`imagePullSecrets: [{name: aster-registry-pull}]`. Install with:
+From the repository root:
 
 ```sh
-helm upgrade --install aster-agent deploy/helm/aster-agent --namespace aster
+helm template aster-agent deploy/helm/aster-agent --namespace aster -f node-values.yaml
+helm upgrade --install aster-agent deploy/helm/aster-agent --namespace aster -f node-values.yaml
 ```
 
-The chart renders `config` as JSON and sets its checksum on both the
-preflight and agent containers. To rotate credentials, change the Secret and
-policy ConfigMap names together in a Helm upgrade. The Deployment replaces
-the old pod before it starts the new one.
+Set `credentialsSecret`, `stateClaim`, and `config` in the values file. For a
+private registry, set `imagePullSecrets: [{name: aster-registry-pull}]`.
+
+The chart passes configuration, bundle, data, identity, and token paths through
+CLI arguments. To replace a bundle, use a new Secret name in a Helm upgrade.
+The Deployment stops the old pod before it starts the new one. Secret subPath
+mounts do not receive updates in a running pod. After configuration or token
+changes, restart the pod.
+
+Zeroize does not delete the Kubernetes Secret or external backups. Remove
+those copies separately when retiring the node.

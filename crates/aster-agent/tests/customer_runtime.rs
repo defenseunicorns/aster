@@ -12,31 +12,27 @@ use std::{
     time::Duration,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_agent::runtime::{
     run_customer_agent_with_credentials_and_btle_factory,
     run_customer_agent_with_credentials_and_btle_provider_factory,
 };
 use aster_agent::{
     config::load_and_validate_config,
-    credentials::{CredentialReason, load_startup_credentials},
+    credentials::{CredentialReason, StartupCredentials},
     lifecycle::FailureReason,
     runtime::{
-        AgentExit, AgentRuntimeError, AgentSignal, TokenReloadPolicy, run_customer_agent,
-        run_customer_agent_with_credentials_and_reload_observer,
-        run_customer_agent_with_runtime_observer,
+        AgentExit, AgentRuntimeError, AgentSignal, run_customer_agent_with_credentials,
+        run_customer_agent_with_credentials_and_hangup_observer,
+        run_customer_agent_with_credentials_and_runtime_observer,
         run_customer_agent_with_runtime_observer_and_replacement_gate,
         run_customer_agent_with_runtime_observer_and_replacement_server_gate,
     },
 };
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_host::{
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
     DiscoveryCredentialError,
-};
-use aster_mesh::{
-    ProvisioningLoadId, ProvisioningLoadReceipt, ProvisioningSecretLoader, ProvisioningSecretRef,
-    ProvisioningSecretStoreError, UnprotectedProvisioning,
 };
 use buffa::Message as _;
 
@@ -47,84 +43,40 @@ async fn startup_validates_credentials_before_binding_any_listener() {
     let fixture = CustomerFixture::new();
     fixture.write_token(b"invalid");
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
-    let loader = RecordingLoader::default();
-    let observed_loader = loader.clone();
 
     assert_eq!(
-        run_customer_agent(config, move || Ok(loader.clone()), receiver).await,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
+            move || test_credentials(&token_path),
+            receiver
+        )
+        .await,
         Err(AgentRuntimeError::Credential(
             CredentialReason::InvalidToken
         ))
     );
-    assert_eq!(observed_loader.calls(), 0);
     std::net::TcpListener::bind(fixture.application()).expect("application remains unbound");
     std::net::TcpListener::bind(fixture.health()).expect("health remains unbound");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enabled_btle_requires_the_systemd_roster_credential_before_startup() {
-    const CHILD_ENVIRONMENT: &str = "ASTER_TEST_MISSING_BTLE_ROSTER_SOURCE";
-    if std::env::var_os(CHILD_ENVIRONMENT).is_none() {
-        let mut child = std::process::Command::new(
-            std::env::current_exe().expect("current customer runtime test binary"),
-        )
-        .args([
-            "--exact",
-            "enabled_btle_requires_the_systemd_roster_credential_before_startup",
-            "--nocapture",
-        ])
-        .env(CHILD_ENVIRONMENT, "1")
-        .env_remove("CREDENTIALS_DIRECTORY")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run isolated BTLE roster source test");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while child
-            .try_wait()
-            .expect("poll isolated BTLE roster source test")
-            .is_none()
-        {
-            if std::time::Instant::now() >= deadline {
-                child
-                    .kill()
-                    .expect("stop timed-out BTLE roster source test");
-                let output = child
-                    .wait_with_output()
-                    .expect("collect timed-out BTLE roster source test");
-                panic!(
-                    "isolated BTLE roster source test timed out:\nstdout:\n{}\nstderr:\n{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let output = child
-            .wait_with_output()
-            .expect("collect isolated BTLE roster source test");
-        assert!(
-            output.status.success(),
-            "isolated BTLE roster source test failed:\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        return;
-    }
-
-    assert!(
-        std::env::var_os("CREDENTIALS_DIRECTORY").is_none(),
-        "child test must not inherit a systemd credential directory"
-    );
+async fn enabled_btle_requires_a_roster_provider_before_startup() {
     let fixture = CustomerFixture::new();
     fixture.enable_btle_policy();
     let config = load_and_validate_config(fixture.config_path()).expect("validated BTLE config");
+    let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
 
     assert_eq!(
-        run_customer_agent(config, || Ok(RecordingLoader::default()), receiver).await,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
+            move || test_credentials(&token_path),
+            receiver
+        )
+        .await,
         Err(AgentRuntimeError::Credential(CredentialReason::FileAccess))
     );
     std::net::TcpListener::bind(fixture.application()).expect("application remains unbound");
@@ -138,13 +90,13 @@ async fn enabled_btle_requires_the_systemd_roster_credential_before_startup() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn btle_runtime_uses_the_supplied_roster_provider() {
     let fixture = CustomerFixture::new();
     fixture.enable_btle_policy();
     let config = load_and_validate_config(fixture.config_path()).expect("validated BTLE config");
-    let credential_paths = config.credential_paths().clone();
+    let token_path = config.client_token_file().to_path_buf();
     let (runtime, _) = config.into_parts();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
     let calls = Arc::new(AtomicUsize::new(0));
@@ -154,9 +106,8 @@ async fn btle_runtime_uses_the_supplied_roster_provider() {
         run_customer_agent_with_credentials_and_btle_provider_factory(
             runtime,
             move || {
-                let credentials = load_startup_credentials(&credential_paths)
-                    .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-                Ok((credentials, RecordingLoader::default()))
+                let credentials = test_credentials(&token_path)?;
+                Ok(credentials)
             },
             receiver,
             move || {
@@ -170,10 +121,10 @@ async fn btle_runtime_uses_the_supplied_roster_provider() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 struct UnavailableBtleRoster;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 impl DiscoveryCredentialArtifactProvider for UnavailableBtleRoster {
     fn load_bounded_artifact(
         &mut self,
@@ -183,21 +134,25 @@ impl DiscoveryCredentialArtifactProvider for UnavailableBtleRoster {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn protected_bootstrap_finishes_before_binding_any_listener() {
+async fn credential_loading_finishes_before_binding_any_listener() {
     let fixture = CustomerFixture::new();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (entered, mut load_started) = tokio::sync::mpsc::unbounded_channel();
     let (release, released) = std::sync::mpsc::channel();
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let task = tokio::spawn(async move {
         let mut released = Some(released);
-        run_customer_agent(
-            config,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
             move || {
-                Ok(BlockingLoader {
-                    entered: entered.clone(),
-                    release: released.take().expect("one bootstrap generation"),
-                })
+                entered.send(()).expect("announce credential load");
+                released
+                    .take()
+                    .expect("one bootstrap generation")
+                    .recv()
+                    .expect("release credential load");
+                test_credentials(&token_path)
             },
             receiver,
         )
@@ -229,15 +184,26 @@ async fn protected_bootstrap_finishes_before_binding_any_listener() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rejected_protected_bootstrap_leaves_no_listener_or_state_side_effect() {
+async fn invalid_bundle_leaves_no_listener_or_state_side_effect() {
     let fixture = CustomerFixture::new();
+    fs::write(
+        fixture.token.with_file_name("mission.bundle"),
+        b"invalid-bundle",
+    )
+    .unwrap();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
 
     assert_eq!(
-        run_customer_agent(config, || Ok(RejectingLoader), receiver).await,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
+            move || test_credentials(&token_path),
+            receiver
+        )
+        .await,
         Err(AgentRuntimeError::Bootstrap(
-            aster_node::NodeBootstrapErrorKind::Rejected
+            aster_node::NodeBootstrapErrorKind::InvalidBundle
         ))
     );
     std::net::TcpListener::bind(fixture.application()).expect("application was never bound");
@@ -287,63 +253,10 @@ async fn no_transport_generation_reaches_ready_and_stops_cleanly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hangup_reloads_only_the_client_token() {
-    let fixture = CustomerFixture::new();
-    let old_token = fixture.token_bytes().to_vec();
-    let replacement = b"replacement-client-token-00000001";
-    let running = RunningFixture::start(&fixture).await;
-    fixture.write_token(replacement);
-    running
-        .signals
-        .send(AgentSignal::Hangup)
-        .await
-        .expect("request token reload");
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while application_status_with_token(&fixture, replacement).await != 200 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "token reload deadline"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        application_status_with_token(&fixture, &old_token).await,
-        401
-    );
-    assert_eq!(running.stop().await, AgentExit::Clean);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_hangup_keeps_the_old_token_and_readiness() {
-    let fixture = CustomerFixture::new();
-    let (running, mut reloads) = RunningFixture::start_with_reload_observer(
-        &fixture,
-        TokenReloadPolicy::ReloadFrom(fixture.token.clone()),
-    )
-    .await;
-    fixture.write_token(b"invalid");
-
-    running
-        .signals
-        .send(AgentSignal::Hangup)
-        .await
-        .expect("request failed reload");
-    reloads.recv().await.expect("failed reload handled");
-    assert_eq!(
-        application_status_with_token(&fixture, fixture.token_bytes()).await,
-        200
-    );
-    assert_eq!(health_status(fixture.health(), "/readyz").await, 200);
-    assert_eq!(running.stop().await, AgentExit::Clean);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disabled_hangup_retains_the_current_token() {
     let fixture = CustomerFixture::new();
     let old_token = fixture.token_bytes().to_vec();
-    let (running, mut reloads) =
-        RunningFixture::start_with_reload_observer(&fixture, TokenReloadPolicy::Disabled).await;
+    let (running, mut reloads) = RunningFixture::start_with_hangup_observer(&fixture).await;
     let replacement = b"replacement-client-token-00000002";
     fixture.write_token(replacement);
 
@@ -388,7 +301,7 @@ async fn iroh_only_generation_reaches_ready_and_stops_cleanly() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn btle_hardware_unavailable_is_still_a_ready_running_generation() {
     let fixture = CustomerFixture::new();
@@ -400,7 +313,7 @@ async fn btle_hardware_unavailable_is_still_a_ready_running_generation() {
     assert_eq!(running.stop().await, AgentExit::Clean);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn combined_iroh_and_btle_generation_reaches_ready() {
     let fixture = CustomerFixture::new();
@@ -586,9 +499,15 @@ async fn application_bind_preflight_failure_leaves_all_listeners_available() {
     let application_guard =
         std::net::TcpListener::bind(fixture.application()).expect("reserve application listener");
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (_signals, receiver) = tokio::sync::mpsc::channel(4);
     assert_eq!(
-        run_customer_agent(config, || Ok(RecordingLoader::default()), receiver).await,
+        run_customer_agent_with_credentials(
+            config.into_parts().0,
+            move || test_credentials(&token_path),
+            receiver
+        )
+        .await,
         Err(AgentRuntimeError::Listener(FailureReason::Startup))
     );
     drop(application_guard);
@@ -678,21 +597,22 @@ async fn unconfirmed_retirement_fails_closed_without_starting_a_replacement() {
 async fn termination_during_credential_construction_prevents_replacement_acquisition() {
     let fixture = CustomerFixture::new();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let (started, mut generations) = tokio::sync::mpsc::unbounded_channel();
     let (entered_send, mut entered_receive) = tokio::sync::mpsc::unbounded_channel();
     let (release_send, release_receive) = std::sync::mpsc::channel();
     let mut calls = 0_u8;
     let task = tokio::spawn(async move {
-        run_customer_agent_with_runtime_observer(
-            config,
+        run_customer_agent_with_credentials_and_runtime_observer(
+            config.into_parts().0,
             move || {
                 if calls > 0 {
                     entered_send.send(()).expect("announce credential read");
                     release_receive.recv().expect("release credential read");
                 }
                 calls = calls.saturating_add(1);
-                Ok(OneShotLoader::default())
+                test_credentials(&token_path)
             },
             receiver,
             started,
@@ -730,14 +650,15 @@ async fn termination_during_completed_replacement_startup_propagates_unconfirmed
     // unconfirmed replacement retirement and report a clean stop.
     let fixture = CustomerFixture::new();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let (started, mut generations) = tokio::sync::mpsc::unbounded_channel();
     let (at_commit, mut commit_boundary) = tokio::sync::mpsc::unbounded_channel();
     let (release_commit, commit_release) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_gate(
-            config,
-            || Ok(OneShotLoader::default()),
+            config.into_parts().0,
+            move || test_credentials(&token_path),
             receiver,
             started,
             at_commit,
@@ -778,14 +699,15 @@ async fn termination_during_completed_replacement_startup_propagates_unconfirmed
 async fn termination_at_replacement_server_boundary_prevents_server_spawn() {
     let fixture = CustomerFixture::new();
     let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+    let token_path = config.client_token_file().to_path_buf();
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let (started, mut generations) = tokio::sync::mpsc::unbounded_channel();
     let (at_server, mut server_boundary) = tokio::sync::mpsc::unbounded_channel();
     let (release_server, server_release) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         run_customer_agent_with_runtime_observer_and_replacement_server_gate(
-            config,
-            || Ok(OneShotLoader::default()),
+            config.into_parts().0,
+            move || test_credentials(&token_path),
             receiver,
             started,
             at_server,
@@ -827,33 +749,36 @@ struct RunningFixture {
 impl RunningFixture {
     async fn start(fixture: &CustomerFixture) -> Self {
         let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+        let token_path = config.client_token_file().to_path_buf();
         let (signals, receiver) = tokio::sync::mpsc::channel(4);
         let task = tokio::spawn(async move {
-            run_customer_agent(config, || Ok(RecordingLoader::default()), receiver).await
+            run_customer_agent_with_credentials(
+                config.into_parts().0,
+                move || test_credentials(&token_path),
+                receiver,
+            )
+            .await
         });
         wait_for_health_status(fixture.health(), "/readyz", 200).await;
         Self { signals, task }
     }
 
-    async fn start_with_reload_observer(
+    async fn start_with_hangup_observer(
         fixture: &CustomerFixture,
-        reload: TokenReloadPolicy,
     ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
         let config = load_and_validate_config(fixture.config_path()).expect("validated config");
-        let credential_paths = config.credential_paths().clone();
+        let token_path = config.client_token_file().to_path_buf();
         let (runtime, _) = config.into_parts();
         let (signals, receiver) = tokio::sync::mpsc::channel(4);
         let (handled, reloads) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
-            run_customer_agent_with_credentials_and_reload_observer(
+            run_customer_agent_with_credentials_and_hangup_observer(
                 runtime,
                 move || {
-                    let credentials = load_startup_credentials(&credential_paths)
-                        .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-                    Ok((credentials, RecordingLoader::default()))
+                    let credentials = test_credentials(&token_path)?;
+                    Ok(credentials)
                 },
                 receiver,
-                reload,
                 handled,
             )
             .await
@@ -883,19 +808,18 @@ impl RunningFixture {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 async fn start_with_test_btle(fixture: &CustomerFixture) -> RunningFixture {
     let config = load_and_validate_config(fixture.config_path()).expect("validated BTLE config");
-    let credential_paths = config.credential_paths().clone();
+    let token_path = config.client_token_file().to_path_buf();
     let (runtime, _) = config.into_parts();
     let (signals, receiver) = tokio::sync::mpsc::channel(4);
     let task = tokio::spawn(async move {
         run_customer_agent_with_credentials_and_btle_factory(
             runtime,
             move || {
-                let credentials = load_startup_credentials(&credential_paths)
-                    .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-                Ok((credentials, RecordingLoader::default()))
+                let credentials = test_credentials(&token_path)?;
+                Ok(credentials)
             },
             receiver,
             test_btle_startup,
@@ -906,7 +830,7 @@ async fn start_with_test_btle(fixture: &CustomerFixture) -> RunningFixture {
     RunningFixture { signals, task }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn test_btle_startup(
     node: &aster_node::TransportNeutralNodeConfig,
     policy: aster_agent::config::ValidatedBtlePolicy,
@@ -969,16 +893,17 @@ struct ObservedFixture {
 impl ObservedFixture {
     async fn start(fixture: &CustomerFixture) -> Self {
         let config = load_and_validate_config(fixture.config_path()).expect("validated config");
+        let token_path = config.client_token_file().to_path_buf();
         let (signals, receiver) = tokio::sync::mpsc::channel(4);
         let (started, generations) = tokio::sync::mpsc::unbounded_channel();
         let credential_reads = Arc::new(AtomicUsize::new(0));
         let observed_reads = credential_reads.clone();
         let task = tokio::spawn(async move {
-            run_customer_agent_with_runtime_observer(
-                config,
+            run_customer_agent_with_credentials_and_runtime_observer(
+                config.into_parts().0,
                 move || {
                     observed_reads.fetch_add(1, Ordering::Relaxed);
-                    Ok(OneShotLoader::default())
+                    test_credentials(&token_path)
                 },
                 receiver,
                 started,
@@ -1052,12 +977,6 @@ impl CustomerFixture {
                 .expect("fixture identity"),
         );
         let token = root.join("client-token");
-        let mission_reference = root.join("mission-reference");
-        let reference = ProvisioningSecretRef::from_opaque(b"customer-generation".to_vec())
-            .expect("valid reference");
-        fs::write(&mission_reference, reference.to_bytes()).expect("write mission reference");
-        fs::set_permissions(&mission_reference, fs::Permissions::from_mode(0o600))
-            .expect("protect mission reference");
         let application = unused_address();
         let health = unused_address();
         let config = root.join("agent.json");
@@ -1083,9 +1002,7 @@ impl CustomerFixture {
                     "peers": []
                 },
                 "credentials": {
-                    "client_token_file": fixture.token,
-                    "mission_secret_ref_file": mission_reference,
-                    "mission_load_id": "11".repeat(32)
+                    "client_token_file": fixture.token
                 },
                 "storage": {
                     "max_items": 10000,
@@ -1104,6 +1021,11 @@ impl CustomerFixture {
             .expect("encode config"),
         )
         .expect("write config");
+        fs::write(
+            fixture.token.with_file_name("mission.bundle"),
+            include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle"),
+        )
+        .unwrap();
         fixture
     }
 
@@ -1166,7 +1088,7 @@ impl CustomerFixture {
         });
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     fn enable_btle_policy(&self) {
         self.update_config(|config| {
             config["btle"] = serde_json::json!({
@@ -1174,8 +1096,7 @@ impl CustomerFixture {
                 "deployment_scope_id": "42".repeat(32),
                 "policy": "rostered",
                 "emission_policy": "normal",
-                "priority": 100,
-                "credential": "aster-btle-roster"
+                "priority": 100
             });
         });
     }
@@ -1191,85 +1112,11 @@ impl Drop for CustomerFixture {
     }
 }
 
-#[derive(Clone, Default)]
-struct RecordingLoader {
-    calls: Arc<AtomicUsize>,
-}
-
-impl RecordingLoader {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::Relaxed)
-    }
-}
-
-#[derive(Default)]
-struct OneShotLoader {
-    consumed: bool,
-}
-
-impl ProvisioningSecretLoader for OneShotLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        if std::mem::replace(&mut self.consumed, true) {
-            return Err(ProvisioningSecretStoreError::OperationConflict);
-        }
-        test_load_receipt(operation, reference)
-    }
-}
-
-impl ProvisioningSecretLoader for RecordingLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        test_load_receipt(operation, reference)
-    }
-}
-
-struct BlockingLoader {
-    entered: tokio::sync::mpsc::UnboundedSender<()>,
-    release: std::sync::mpsc::Receiver<()>,
-}
-
-impl ProvisioningSecretLoader for BlockingLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        self.entered.send(()).expect("announce credential load");
-        self.release.recv().expect("release credential load");
-        test_load_receipt(operation, reference)
-    }
-}
-
-struct RejectingLoader;
-
-impl ProvisioningSecretLoader for RejectingLoader {
-    fn load(
-        &mut self,
-        _operation: ProvisioningLoadId,
-        _reference: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        Err(ProvisioningSecretStoreError::Rejected)
-    }
-}
-
-fn test_load_receipt(
-    operation: ProvisioningLoadId,
-    reference: &ProvisioningSecretRef,
-) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-    let bundle = include_bytes!("../../../bindings/testdata/non-production-provisioning.bundle");
-    Ok(ProvisioningLoadReceipt::new(
-        operation,
-        reference.clone(),
-        UnprotectedProvisioning::new(bundle.to_vec()).expect("bounded public test provisioning"),
-    ))
+fn test_credentials(token_path: &Path) -> Result<StartupCredentials, AgentRuntimeError> {
+    aster_agent::file_credentials::load_credentials(
+        &token_path.with_file_name("mission.bundle"),
+        token_path,
+    )
 }
 
 fn unused_address() -> SocketAddr {

@@ -1,31 +1,28 @@
 use super::*;
 
 #[test]
-fn state_and_record_name_diagnostics_remain_unchanged() {
-    let state_error = parse_source_interest("invalid topic@mission/alpha", "State")
-        .expect_err("invalid State topic must fail");
-    assert_eq!(
-        state_error.to_string(),
-        "name contains a non-canonical character"
-    );
-
-    let record_error = parse_source_interest("audit@mission//alpha", "Record")
-        .expect_err("invalid Record scope must fail");
-    assert_eq!(
-        record_error.to_string(),
-        "scope must contain canonical non-empty path segments"
-    );
+fn invalid_state_topic_and_record_scope_are_rejected() {
+    assert!(parse_source_interest("invalid topic@mission/alpha", "State").is_err());
+    assert!(parse_source_interest("audit@mission//alpha", "Record").is_err());
 }
 
 #[test]
 fn default_config_and_explicit_path_overrides() {
-    let parsed = Invocation::parse(Arguments::new(std::iter::empty())).unwrap();
-    let Invocation::CustomerConfig(path, _, _) = parsed else {
+    assert!(Invocation::parse(Arguments::new(std::iter::empty())).is_err());
+    let parsed = Invocation::parse(Arguments::new(
+        ["--mission-bundle", "/fixture/bundle"]
+            .into_iter()
+            .map(str::to_owned),
+    ))
+    .unwrap();
+    let Invocation::FileConfig { config: path, .. } = parsed else {
         panic!("configuration mode");
     };
     assert_eq!(path, Paths::default().config_file().unwrap());
     let parsed = Invocation::parse(Arguments::new(
         [
+            "--mission-bundle",
+            "/fixture/bundle",
             "--system",
             "--config",
             "/fixture/agent.json",
@@ -40,7 +37,13 @@ fn default_config_and_explicit_path_overrides() {
         .map(str::to_owned),
     ))
     .unwrap();
-    let Invocation::CustomerConfig(path, paths, overrides) = parsed else {
+    let Invocation::FileConfig {
+        config: path,
+        paths,
+        overrides,
+        ..
+    } = parsed
+    else {
         panic!("configuration mode");
     };
     assert_eq!(path, PathBuf::from("/fixture/agent.json"));

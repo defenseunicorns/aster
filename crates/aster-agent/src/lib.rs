@@ -20,6 +20,7 @@ pub mod credentials;
 pub mod error;
 #[cfg(any(test, feature = "server"))]
 mod event_service;
+pub mod file_credentials;
 pub mod health;
 pub mod lifecycle;
 #[cfg(feature = "server")]
@@ -97,7 +98,6 @@ impl BoundAgent {
         let service = event_service::application_service(
             events,
             aster_node::EventEmissionPolicy::Normal,
-            None,
             shutdown.clone(),
         );
         self.serve_service(service, token, shutdown).await
@@ -126,7 +126,6 @@ impl BoundAgent {
                 blobs,
                 state_root,
                 aster_node::EventEmissionPolicy::Normal,
-                None,
                 shutdown.clone(),
                 Some(progress.handle()),
             )?;
@@ -144,7 +143,6 @@ impl BoundAgent {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let status = lifecycle::ServiceStatus::starting();
         status.transition(lifecycle::LifecycleState::Ready)?;
-        let reloadable = credentials::ReloadableClientToken::new(token);
         let (stop_send, stop_receive) = tokio::sync::watch::channel(server::ServerStop::Run);
         let stop_status = status.clone();
         let stop_task = tokio::spawn(async move {
@@ -160,7 +158,7 @@ impl BoundAgent {
             .server
             .serve(
                 service,
-                reloadable,
+                token,
                 status,
                 config::AgentLimits::default(),
                 stop_receive,
@@ -252,7 +250,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn client_token_file_must_be_owner_only_and_not_a_symlink() {
+    fn client_token_file_uses_os_access_and_rejects_symlinks() {
         use std::os::unix::{fs::PermissionsExt as _, fs::symlink};
 
         let root = std::env::temp_dir().join(format!(
@@ -265,7 +263,7 @@ mod tests {
         std::fs::write(&path, b"0123456789abcdef0123456789abcdef\n").expect("write token fixture");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))
             .expect("set broad fixture mode");
-        assert!(ClientToken::load(&path).is_err());
+        assert!(ClientToken::load(&path).is_ok());
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .expect("set owner-only fixture mode");

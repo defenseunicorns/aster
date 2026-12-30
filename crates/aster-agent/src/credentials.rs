@@ -1,19 +1,6 @@
-use std::{
-    error::Error,
-    fmt,
-    io::Read as _,
-    path::Path,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::{error::Error, fmt, io::Read as _, path::Path, sync::Arc};
 
-use aster_mesh::{
-    MAX_PROVISIONING_SECRET_REF_BYTES, ProvisioningLoadId, ProvisioningSecretLoader,
-    ProvisioningSecretRef,
-};
-use aster_node::{NodeBootstrapError, NodeConfig};
 use zeroize::Zeroizing;
-
-use crate::config::{CredentialPaths, ValidatedRuntimeConfig};
 
 const MIN_CLIENT_TOKEN_BYTES: usize = 32;
 const MAX_CLIENT_TOKEN_BYTES: usize = 256;
@@ -25,11 +12,8 @@ pub enum CredentialReason {
     Changed,
     FileAccess,
     FinalSymlink,
-    InvalidMissionReference,
     InvalidToken,
     NotRegular,
-    Ownership,
-    Permissions,
     TooLarge,
     UnsupportedPlatform,
 }
@@ -40,11 +24,8 @@ impl CredentialReason {
             Self::Changed => "credential file changed while it was read",
             Self::FileAccess => "credential file cannot be read",
             Self::FinalSymlink => "credential file must not be a final symlink",
-            Self::InvalidMissionReference => "mission reference is invalid",
             Self::InvalidToken => "client token is invalid",
             Self::NotRegular => "credential file must be regular",
-            Self::Ownership => "credential file ownership is invalid",
-            Self::Permissions => "credential file permissions are invalid",
             Self::TooLarge => "credential file exceeds its bound",
             Self::UnsupportedPlatform => {
                 "secure credential file loading is unsupported on this platform"
@@ -75,12 +56,6 @@ impl fmt::Display for CredentialError {
 }
 
 impl Error for CredentialError {}
-
-#[derive(Clone, Copy)]
-enum CredentialFileKind {
-    ClientToken,
-    MissionReference,
-}
 
 #[cfg(unix)]
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -148,11 +123,7 @@ impl ClientToken {
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, CredentialError> {
-        let mut bytes = read_owner_only_bounded(
-            path.as_ref(),
-            MAX_CLIENT_TOKEN_FILE_BYTES,
-            CredentialFileKind::ClientToken,
-        )?;
+        let mut bytes = read_file_credential(path.as_ref(), MAX_CLIENT_TOKEN_FILE_BYTES)?;
         while matches!(bytes.last(), Some(b'\n' | b'\r')) {
             bytes.pop();
         }
@@ -169,131 +140,35 @@ impl ClientToken {
     }
 }
 
-#[derive(Clone)]
-pub struct ReloadableClientToken(Arc<RwLock<ClientToken>>);
-
-impl ReloadableClientToken {
-    pub fn new(token: ClientToken) -> Self {
-        Self(Arc::new(RwLock::new(token)))
-    }
-
-    pub fn authorizes(&self, provided: Option<&[u8]>) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .authorizes(provided)
-    }
-
-    pub fn reload_from(&self, path: &Path) -> Result<(), CredentialError> {
-        let replacement = ClientToken::load(path)?;
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = replacement;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub struct CredentialGeneration([u8; 32]);
-
-impl CredentialGeneration {
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for CredentialGeneration {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CredentialGeneration([REDACTED])")
-    }
-}
-
 pub struct StartupCredentials {
-    token: ReloadableClientToken,
-    mission_ref: ProvisioningSecretRef,
-    mission_load: ProvisioningLoadId,
-    generation: Option<CredentialGeneration>,
+    token: ClientToken,
+    mission: aster_node::mission::UnprotectedReferenceMission,
 }
 
 impl StartupCredentials {
     pub fn new(
         token: ClientToken,
-        mission_ref: ProvisioningSecretRef,
-        mission_load: ProvisioningLoadId,
-        generation: Option<CredentialGeneration>,
+        mission: aster_node::mission::UnprotectedReferenceMission,
     ) -> Self {
-        Self {
-            token: ReloadableClientToken::new(token),
-            mission_ref,
-            mission_load,
-            generation,
-        }
+        Self { token, mission }
     }
 
-    pub(crate) fn token(&self) -> &ReloadableClientToken {
-        &self.token
-    }
-
-    pub const fn mission_reference(&self) -> &ProvisioningSecretRef {
-        &self.mission_ref
-    }
-
-    pub const fn mission_load(&self) -> ProvisioningLoadId {
-        self.mission_load
-    }
-
-    pub const fn generation(&self) -> Option<CredentialGeneration> {
-        self.generation
+    pub fn into_parts(
+        self,
+    ) -> (
+        ClientToken,
+        aster_node::mission::UnprotectedReferenceMission,
+    ) {
+        (self.token, self.mission)
     }
 }
 
-pub fn load_startup_credentials(
-    paths: &CredentialPaths,
-) -> Result<StartupCredentials, CredentialError> {
-    let token = ClientToken::load(paths.client_token_file())?;
-    let mission_ref = load_mission_reference(paths.mission_secret_ref_file())?;
-    Ok(StartupCredentials::new(
-        token,
-        mission_ref,
-        paths.mission_load_id(),
-        None,
-    ))
-}
-
-pub fn open_node_config<L>(
-    config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
-) -> Result<NodeConfig, NodeBootstrapError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
-    NodeConfig::open_secret_ref(
-        config.state(),
-        &credentials.mission_ref,
-        credentials.mission_load,
-        config.node_options(),
-        loader,
-    )
-}
-
-fn load_mission_reference(path: &Path) -> Result<ProvisioningSecretRef, CredentialError> {
-    let bytes = read_owner_only_bounded(
-        path,
-        MAX_PROVISIONING_SECRET_REF_BYTES,
-        CredentialFileKind::MissionReference,
-    )?;
-    ProvisioningSecretRef::from_bytes(&bytes)
-        .map_err(|_| CredentialError::new(CredentialReason::InvalidMissionReference))
-}
-
+/// Read a configured credential file. The deployment
+/// owns access control; the kernel decides whether this process may read it.
 #[cfg(unix)]
-fn read_owner_only_bounded(
+pub(crate) fn read_file_credential(
     path: &Path,
     maximum: usize,
-    _kind: CredentialFileKind,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -313,7 +188,9 @@ fn read_owner_only_bounded(
             .metadata()
             .map_err(|_| CredentialError::new(CredentialReason::FileAccess))?,
     );
-    validate_owner_only_metadata(&before)?;
+    if !before.regular {
+        return Err(CredentialError::new(CredentialReason::NotRegular));
+    }
     let declared = usize::try_from(before.size)
         .map_err(|_| CredentialError::new(CredentialReason::TooLarge))?;
     if declared > maximum {
@@ -333,25 +210,10 @@ fn read_owner_only_bounded(
             .metadata()
             .map_err(|_| CredentialError::new(CredentialReason::FileAccess))?,
     );
-    validate_owner_only_metadata(&after)?;
-    if !metadata_is_stable(&before, &after) {
+    if !metadata_is_stable(&before, &after) || bytes.len() != declared {
         return Err(CredentialError::new(CredentialReason::Changed));
     }
     Ok(bytes)
-}
-
-#[cfg(unix)]
-fn validate_owner_only_metadata(metadata: &CredentialFileMetadata) -> Result<(), CredentialError> {
-    if !metadata.regular {
-        return Err(CredentialError::new(CredentialReason::NotRegular));
-    }
-    if metadata.owner != rustix::process::geteuid().as_raw() {
-        return Err(CredentialError::new(CredentialReason::Ownership));
-    }
-    if metadata.mode & !0o600 != 0 {
-        return Err(CredentialError::new(CredentialReason::Permissions));
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -360,10 +222,9 @@ fn metadata_is_stable(before: &CredentialFileMetadata, after: &CredentialFileMet
 }
 
 #[cfg(not(unix))]
-fn read_owner_only_bounded(
+pub(crate) fn read_file_credential(
     _path: &Path,
     _maximum: usize,
-    _kind: CredentialFileKind,
 ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
     Err(CredentialError::new(CredentialReason::UnsupportedPlatform))
 }
@@ -376,149 +237,111 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use super::{ClientToken, CredentialReason, ReloadableClientToken, load_mission_reference};
+    use super::{ClientToken, CredentialReason, read_file_credential};
     #[cfg(unix)]
-    use super::{CredentialFileMetadata, metadata_is_stable, validate_owner_only_metadata};
-    use aster_mesh::{MAX_PROVISIONING_SECRET_REF_BYTES, ProvisioningSecretRef};
+    use super::{CredentialFileMetadata, metadata_is_stable};
+    const FILE_BOUND: usize = 1024;
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(unix)]
     #[test]
-    fn mission_reference_rejects_unsafe_noncanonical_and_oversized_files() {
-        // Break caught: accepting a group-readable file or final symlink would
-        // allow credential substitution or disclosure outside the owner.
-        let fixture = OwnerOnlyFixture::canonical_secret_ref();
-        assert!(load_mission_reference(fixture.path()).is_ok());
+    fn file_reader_rejects_symlinks_and_oversized_files() {
+        // Access control belongs to the deployment; the reader still enforces
+        // the byte bound and rejects final symlinks.
+        let fixture = OwnerOnlyFixture::plain_file();
+        assert!(read_file_credential(fixture.path(), FILE_BOUND).is_ok());
 
-        fs::write(
-            fixture.path(),
-            vec![0u8; MAX_PROVISIONING_SECRET_REF_BYTES + 1],
-        )
-        .expect("write oversized reference");
+        fs::write(fixture.path(), vec![0u8; FILE_BOUND + 1]).expect("write oversized file");
         assert_eq!(
-            load_mission_reference(fixture.path())
-                .expect_err("oversized reference must be rejected")
+            read_file_credential(fixture.path(), FILE_BOUND)
+                .expect_err("oversized file must be rejected")
                 .reason(),
             CredentialReason::TooLarge
         );
 
-        let reference = ProvisioningSecretRef::from_opaque(b"customer-reference".to_vec())
-            .expect("valid opaque reference")
-            .to_bytes();
-        let mut noncanonical = reference.clone();
-        noncanonical.push(0);
-        fs::write(fixture.path(), noncanonical).expect("write noncanonical reference");
-        assert_eq!(
-            load_mission_reference(fixture.path())
-                .expect_err("noncanonical reference must be rejected")
-                .reason(),
-            CredentialReason::InvalidMissionReference
-        );
-        fs::write(fixture.path(), reference).expect("restore canonical reference");
+        fs::write(fixture.path(), b"candidate-bundle").expect("restore file fixture");
 
         fixture.chmod(0o640);
-        assert_eq!(
-            load_mission_reference(fixture.path())
-                .expect_err("group-readable reference must be rejected")
-                .reason(),
-            CredentialReason::Permissions
-        );
+        assert!(read_file_credential(fixture.path(), FILE_BOUND).is_ok());
 
         fixture.replace_with_symlink();
         assert_eq!(
-            load_mission_reference(fixture.path())
+            read_file_credential(fixture.path(), FILE_BOUND)
                 .expect_err("final symlink must be rejected")
                 .reason(),
             CredentialReason::FinalSymlink
         );
     }
 
-    #[test]
-    fn failed_reload_keeps_the_old_token() {
-        // Break caught: assigning an unvalidated replacement before loading
-        // completes would deauthenticate all requests after a bad reload.
-        let active = ReloadableClientToken::new(token(b'a'));
-        let invalid = invalid_token_file();
-
-        assert!(active.reload_from(invalid.path()).is_err());
-        assert!(active.authorizes(Some(b"Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")));
-    }
-
     #[cfg(unix)]
     #[test]
-    fn credential_files_allow_only_owner_read_write_mode_and_regular_files() {
+    fn file_credentials_and_tokens_use_os_access() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        // Break caught: accepting owner-executable files violates the exact
-        // 0600-or-stricter policy for either credential type.
-        let reference = OwnerOnlyFixture::canonical_secret_ref();
+        // The kernel controls file access for all delivered credentials.
+        let file = OwnerOnlyFixture::plain_file();
         let token = OwnerOnlyFixture::valid_token();
 
-        for mode in [0o700, 0o500] {
-            reference.chmod(mode);
-            assert_eq!(
-                load_mission_reference(reference.path())
-                    .expect_err("owner-executable reference must be rejected")
-                    .reason(),
-                CredentialReason::Permissions,
-                "reference mode {mode:o}"
-            );
+        for mode in [0o700, 0o500, 0o640, 0o644] {
+            file.chmod(mode);
+            assert!(read_file_credential(file.path(), FILE_BOUND).is_ok());
             token.chmod(mode);
-            let Err(error) = ClientToken::load(token.path()) else {
-                panic!("owner-executable token must be rejected");
-            };
-            assert_eq!(
-                error.reason(),
-                CredentialReason::Permissions,
+            assert!(
+                ClientToken::load(token.path()).is_ok(),
                 "token mode {mode:o}"
             );
         }
 
-        reference.chmod(0o100);
+        file.chmod(0o100);
         token.chmod(0o100);
-        assert!(load_mission_reference(reference.path()).is_err());
-        assert!(ClientToken::load(token.path()).is_err());
+        assert_eq!(
+            read_file_credential(file.path(), FILE_BOUND).is_ok(),
+            fs::File::open(file.path()).is_ok()
+        );
+        assert_eq!(
+            ClientToken::load(token.path()).is_ok(),
+            fs::File::open(token.path()).is_ok()
+        );
 
-        reference.chmod(0o400);
+        file.chmod(0o400);
         token.chmod(0o400);
-        assert!(load_mission_reference(reference.path()).is_ok());
+        assert!(read_file_credential(file.path(), FILE_BOUND).is_ok());
         assert!(ClientToken::load(token.path()).is_ok());
 
-        let directory = reference.root.join("not-a-credential-file");
+        let directory = file.root.join("not-a-credential-file");
         fs::create_dir(&directory).expect("create non-regular fixture");
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
             .expect("protect non-regular fixture");
         assert_eq!(
-            load_mission_reference(&directory)
-                .expect_err("directory must not be accepted as a reference")
+            read_file_credential(&directory, FILE_BOUND)
+                .expect_err("directory must not be accepted as a file")
                 .reason(),
             CredentialReason::NotRegular
         );
     }
 
     #[test]
-    fn credential_errors_redact_the_path_and_reference_bytes() {
-        // Break caught: returning raw filesystem or reference-parser errors
-        // would disclose a provider capability through an operator-facing log.
+    fn credential_errors_redact_the_path_and_file_bytes() {
+        // Break caught: returning raw filesystem errors
+        // would disclose credential content through an operator-facing log.
         let fixture = OwnerOnlyFixture::new("redaction-canary");
-        let canary = b"reference-canary-must-not-escape";
-        fs::write(fixture.path(), canary).expect("write malformed reference");
+        let canary = b"file-canary-must-not-escape";
+        fs::write(fixture.path(), canary).expect("write oversized file");
         #[cfg(unix)]
         fixture.chmod(0o600);
 
-        let error = load_mission_reference(fixture.path()).expect_err("malformed reference");
+        let error = read_file_credential(fixture.path(), 1).expect_err("oversized file");
         let rendered = format!("{error:?} {error}");
-        assert_eq!(error.reason(), CredentialReason::InvalidMissionReference);
-        assert!(!rendered.contains("reference-canary-must-not-escape"));
+        assert_eq!(error.reason(), CredentialReason::TooLarge);
+        assert!(!rendered.contains("file-canary-must-not-escape"));
         assert!(!rendered.contains(&fixture.path().display().to_string()));
     }
 
     #[cfg(unix)]
     #[test]
-    fn metadata_policy_rejects_wrong_owner_and_detects_each_stable_field_change() {
-        // Break caught: omitting an ownership or before/after metadata field
-        // permits a credential to be swapped or altered during secure loading.
+    fn metadata_detects_each_stable_field_change() {
+        // Detect changes to the opened file during the bounded read.
         let before = CredentialFileMetadata {
             regular: true,
             owner: rustix::process::geteuid().as_raw(),
@@ -533,35 +356,6 @@ mod tests {
             changed_seconds: 5,
             changed_nanoseconds: 6,
         };
-        assert!(validate_owner_only_metadata(&before).is_ok());
-        assert_eq!(
-            validate_owner_only_metadata(&CredentialFileMetadata {
-                owner: before.owner.wrapping_add(1),
-                ..before
-            })
-            .expect_err("different effective owner must be rejected")
-            .reason(),
-            CredentialReason::Ownership
-        );
-        assert_eq!(
-            validate_owner_only_metadata(&CredentialFileMetadata {
-                regular: false,
-                ..before
-            })
-            .expect_err("non-regular metadata must be rejected")
-            .reason(),
-            CredentialReason::NotRegular
-        );
-        for mode in [0o700, 0o500, 0o100, 0o640] {
-            assert_eq!(
-                validate_owner_only_metadata(&CredentialFileMetadata { mode, ..before })
-                    .expect_err("mode outside the 0600 subset must be rejected")
-                    .reason(),
-                CredentialReason::Permissions,
-                "mode {mode:o}"
-            );
-        }
-
         let changes = [
             CredentialFileMetadata {
                 regular: false,
@@ -618,10 +412,6 @@ mod tests {
         }
     }
 
-    fn token(byte: u8) -> ClientToken {
-        ClientToken::from_bytes(vec![byte; 32]).expect("valid token")
-    }
-
     struct OwnerOnlyFixture {
         root: PathBuf,
         path: PathBuf,
@@ -629,15 +419,13 @@ mod tests {
 
     impl OwnerOnlyFixture {
         #[cfg(unix)]
-        fn canonical_secret_ref() -> Self {
+        fn plain_file() -> Self {
             use std::os::unix::fs::PermissionsExt as _;
 
-            let fixture = Self::new("mission-reference");
-            let reference = ProvisioningSecretRef::from_opaque(b"customer-reference".to_vec())
-                .expect("valid opaque reference");
-            fs::write(&fixture.path, reference.to_bytes()).expect("write reference fixture");
+            let fixture = Self::new("bundle");
+            fs::write(&fixture.path, b"candidate-bundle").expect("write file fixture");
             fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
-                .expect("protect reference fixture");
+                .expect("protect file fixture");
             fixture
         }
 
@@ -665,9 +453,9 @@ mod tests {
         fn replace_with_symlink(&self) {
             use std::os::unix::fs::symlink;
 
-            let target = self.root.join("reference-target");
-            fs::rename(&self.path, &target).expect("move reference target");
-            symlink(&target, &self.path).expect("replace reference with final symlink");
+            let target = self.root.join("file-target");
+            fs::rename(&self.path, &target).expect("move file target");
+            symlink(&target, &self.path).expect("replace file with final symlink");
         }
     }
 
@@ -694,17 +482,5 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
-    }
-
-    fn invalid_token_file() -> OwnerOnlyFixture {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let fixture = OwnerOnlyFixture::new("invalid-token");
-        fs::write(&fixture.path, b"not a valid local token").expect("write invalid token fixture");
-        #[cfg(unix)]
-        fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
-            .expect("protect invalid token fixture");
-        fixture
     }
 }

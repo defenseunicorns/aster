@@ -86,28 +86,31 @@ class ProcessBoundaries(unittest.TestCase):
 
     def test_fifo_credentials_never_block_startup_or_check(self):
         # Break caught: open(O_RDONLY) hangs on a FIFO before regular-file checks.
-        for kind in ("client_token_file", "mission_secret_ref_file"):
-            path = Path(self.config["credentials"][kind])
+        for path in (self.token_path, self.config_path.with_name("SECRET_PATH_CANARY-mission-bundle")):
             original = path.read_bytes()
             path.unlink()
             os.mkfifo(path, 0o600)
             try:
                 for mode in ("--check-config", "--config"):
-                    with self.subTest(kind=kind, mode=mode):
+                    with self.subTest(path=path.name, mode=mode):
                         try:
                             result = subprocess.run([self.binary, mode, str(self.config_path)],
                                                     capture_output=True, timeout=2)
                         except subprocess.TimeoutExpired:
                             self.fail("FIFO credential blocked validation beyond two seconds")
-                        self.assertNotEqual(result.returncode, 0)
+                        # Structural config validation must not open credentials.
+                        if mode == "--check-config":
+                            self.assertEqual(result.returncode, 0)
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
                         self.assertNotIn(b"SECRET_", result.stdout + result.stderr)
             finally:
                 path.unlink()
                 path.write_bytes(original)
                 path.chmod(0o600)
 
-    def test_fifo_reload_keeps_authentication_and_handles_termination(self):
-        # Break caught: synchronous SIGHUP FIFO open blocks supervisor signals.
+    def test_disabled_hangup_keeps_authentication_and_handles_termination(self):
+        # SIGHUP must not open the token path or block shutdown.
         process = self.start()
         self.token_path.unlink()
         os.mkfifo(self.token_path, 0o600)
@@ -119,7 +122,7 @@ class ProcessBoundaries(unittest.TestCase):
         try:
             stdout, stderr = process.communicate(timeout=4)
         except subprocess.TimeoutExpired:
-            self.fail("FIFO reload prevented bounded termination")
+            self.fail("Hangup prevented bounded termination")
         self.assertEqual(process.returncode, 0)
         self.assertIn(b'"operation":"token_reload"', stdout + stderr)
         self.assertNotIn(b"SECRET_", stdout + stderr)

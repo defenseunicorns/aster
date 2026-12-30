@@ -12,5 +12,5 @@ Architecture: amd64 arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, systemd (>= 255.4), acl, adduser
 Suggests: bluez
 Description: Aster Event agent and node
- Offline-first Event node, local ConnectRPC agent, asterctl RPC client, and stopped-service
- provisioning administration. Requires operator provisioning before startup.
+ Offline-first Event node, local ConnectRPC agent, asterctl RPC client, and
+ asteradm administration. Requires operator provisioning before startup.

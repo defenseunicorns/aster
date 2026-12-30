@@ -1,125 +1,122 @@
-# Aster ordinary Docker Compose profile
+# Aster containers
 
-This directory defines the first bounded Linux Docker Engine profile for the
-Compose credential provider. It uses ordinary file-backed Compose secrets, not
-Docker Swarm. The runtime image is `scratch`, runs as numeric UID/GID 10001 by
-default, has no shell or administration command, and receives exactly four
-fixed policy and credential mounts. Application and health listeners stay on
-container loopback. Only the mesh listener is exposed to the Compose network.
+The images run the shared `aster-agent` with plain credential files. The base
+image has no systemd provider. The admin image contains `asteradm` and `asterctl`.
+The agent and BTLE images use Debian Bookworm slim with curl. The BTLE image
+also installs the D-Bus runtime libraries. The admin image uses scratch.
 
-`compose.yaml` is intentionally canonical JSON-form YAML: JSON is a YAML subset
-accepted by Docker Compose.
-
-The host generation files must already be owned by the invoking user's nonzero
-runtime UID/GID and mode `0400` or `0600`. Compose does not enforce `uid`, `gid`,
-or `mode` for file-backed secrets. The generation directory and exact
-user-owned `ASTER_STATE_DIR` remain in the site's custody boundary. A separate
-user-owned `ASTER_TRANSFER_DIR` is mounted at `/transfer` only in the one-shot
-CLI service for Blob input and output. Use a unique
-Compose project name for each isolated deployment and create its persistent
-host paths before activation.
-One project deploys exactly one agent; it is not valid to scale the service or
-share its credential generation and state directory with another agent. Multiple
-agents require separate deployment projects and separately designed site
-networking, which this profile does not qualify.
-
-No Docker host profile is qualified. Rootless Docker, Docker Desktop, remote
-contexts, user namespace remapping, and other host variants are unqualified.
-Docker Swarm is excluded. See the complete
-[manual operator procedure](../../docs/release/docker-compose.md).
-The CI artifact includes this Compose model, its remote-mesh override, and
-configuration template; operator use requires no
-source checkout or local image build.
-
-## Example image build commands
-
-Run these commands from the repository root. Dependency download by the pinned
-Rust builder requires build-network access and the host's managed CA bundle.
-BuildKit presents that bundle as a build secret only for the Cargo step; it is
-not retained in a layer, and no network tooling enters either final image.
+The agent command is:
 
 ```sh
-docker build --pull=false --network=default --progress=plain --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt --file docker/compose-agent/Dockerfile.agent --tag aster-compose-agent:local .
-docker build --pull=false --network=default --progress=plain --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt --file docker/compose-agent/Dockerfile.admin --tag aster-compose-admin:local .
+aster-agent --config /config/agent.json --mission-bundle /keys/mission.bundle \
+  --state /data --identity-key-file /keys/identity.key --client-token-file /keys/api-token
 ```
 
-## Example static image inspection commands
+## Prepare a node
+
+Run these commands from the repository root. Use the same UID and GID for
+initialization and runtime. The following commands assume published image
+references in `ASTER_AGENT_IMAGE_DIGEST` and `ASTER_ADMIN_IMAGE_DIGEST`.
+
+Pull both images before initialization and startup. Compose uses `pull_policy: never`.
 
 ```sh
-docker image inspect aster-compose-agent:local --format '{{json .Config}}'
-docker image inspect aster-compose-admin:local --format '{{json .Config}}'
-docker history --no-trunc aster-compose-agent:local
-docker history --no-trunc aster-compose-admin:local
-
-agent_container=$(docker create aster-compose-agent:local)
-docker export "$agent_container" --output /tmp/aster-compose-agent-local.tar
-docker rm "$agent_container"
-tar -tf /tmp/aster-compose-agent-local.tar
-
-admin_container=$(docker create aster-compose-admin:local /usr/local/bin/aster-compose-verify)
-docker export "$admin_container" --output /tmp/aster-compose-admin-local.tar
-docker rm "$admin_container"
-tar -tf /tmp/aster-compose-admin-local.tar
+docker pull "$ASTER_AGENT_IMAGE_DIGEST"
+docker pull "$ASTER_ADMIN_IMAGE_DIGEST"
 ```
 
-The agent configuration must report user `10001:10001`. The exported runtime
-filesystem must contain only `aster-agent`, `aster-compose-healthcheck`, the
-license, and notices. It must not contain `/bin/sh`, a package database,
-systemd units or libraries, `aster-compose-credential-admin`, a compiler, a
-Cargo cache, or credential fixtures. The admin image contains only its two
-administration helpers, `asterctl`, and the same notices; neither image may
-contain generation files or secret fixtures.
-
-## Render and operate
-
-Copy `agent.example.json` to a deployment-owned absolute path and set
-`ASTER_AGENT_CONFIG_FILE` to it. Record its SHA-256 and set the exact reviewed
-value as `ASTER_AGENT_CONFIG_SHA256`; preflight and the agent both fail closed
-if the mounted bytes differ. Also set `ASTER_UID`, `ASTER_GID`, `ASTER_STATE_DIR`,
-`ASTER_TRANSFER_DIR`, `ASTER_AGENT_IMAGE_DIGEST`, `ASTER_ADMIN_IMAGE_DIGEST`,
-`ASTER_CREDENTIAL_GENERATION_DIR`, `ASTER_CREDENTIAL_GENERATION`,
-`ASTER_CONTROL_DIR`, `ASTER_CREDENTIAL_POLICY_FILE`, `ASTER_TOKEN_INPUT`, and a
-unique `COMPOSE_PROJECT_NAME`. The image
-variables must contain immutable digest references such as
-`registry.example/aster-agent@sha256:<64-hex>`. Do not use mutable tags.
-Create the current policy and activate the generation with the
-[Compose procedure](../../docs/release/docker-compose.md). Start at **Custody
-boundary** and keep one Bash session. The short command below only renders the
-model:
+For offline use, load the matching architecture's Docker archives instead:
 
 ```sh
-docker compose -f docker/compose-agent/compose.yaml config --format json
+docker load --input 'aster-compose-agent-<arch>.docker.tar'
+docker load --input 'aster-compose-admin-<arch>.docker.tar'
+export ASTER_AGENT_IMAGE_DIGEST='aster-compose-agent:<revision>-<arch>'
+export ASTER_ADMIN_IMAGE_DIGEST='aster-compose-admin:<revision>-<arch>'
 ```
 
-The default file publishes no host port. To accept mesh traffic from another
-device, set `ASTER_MESH_BIND_ADDRESS` to an explicit host IPv4 address and
-optionally set `ASTER_MESH_PUBLISHED_PORT` (default `8183`), then add the
-shipped override to every Compose command:
+Replace `<arch>` and `<revision>` with the artifact's architecture and source revision.
+
+```sh
+export ASTER_UID=$(id -u) ASTER_GID=$(id -g)
+export ASTER_CONFIG_DIR="$PWD/local-node/config"
+export ASTER_KEYS_DIR="$PWD/local-node/keys"
+export ASTER_STATE_DIR="$PWD/local-node/data"
+install -d -m 0700 "$ASTER_CONFIG_DIR" "$ASTER_KEYS_DIR" "$ASTER_STATE_DIR"
+cp docker/compose-agent/agent.example.json "$ASTER_CONFIG_DIR/agent.json"
+docker run --rm --user "$ASTER_UID:$ASTER_GID" \
+  --mount "type=bind,src=$ASTER_KEYS_DIR,dst=/keys" \
+  "$ASTER_ADMIN_IMAGE_DIGEST" /usr/local/bin/asteradm node init --state /keys
+```
+
+Run `node init` once. It creates `identity.key`, `identity.key.pub`, and
+`api-token`. Startup does not run this command.
+
+Supply a node bundle issued for this mission as `$ASTER_KEYS_DIR/mission.bundle`.
+Use mode `0600` and the agent's UID for the bundle and token. Configure peers and
+storage limits in `agent.json`. Keep the issuer root secret outside the agent.
+
+## Start and restart
+
+```sh
+docker compose -f docker/compose-agent/compose.yaml up -d
+docker compose -f docker/compose-agent/compose.yaml restart aster-agent
+```
+
+The service mounts configuration read-only, keys writable, and node data on a
+separate persistent mount. Writable keys let Zeroize remove the selected
+identity key. Zeroize retains its existing stopped-node recovery and terminal
+state checks. It does not erase supplied bundles or backups. Remove those
+copies separately when retiring a node.
+
+The API and health listeners use loopback inside the container. An application
+can share its network namespace. For mesh access from other hosts, add
+`compose.remote-mesh.yaml` and set `ASTER_MESH_BIND_ADDRESS`.
+Compose inherits the image's readiness check:
+
+```sh
+curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8182/readyz
+```
+
+The Helm readiness probe runs curl inside the container against the configured
+health address. The health listener rejects non-loopback addresses.
+
+Replace credential files while the agent is stopped, then start it again.
+File mode does not reload the API token on SIGHUP.
+
+## BTLE
+
+Use the image built from `Dockerfile.agent-btle`. Set `ASTER_BTLE_ROSTER_FILE`
+to a plain roster file owned by the runtime UID with mode `0600`. Pull or load
+the BTLE image and set `ASTER_AGENT_IMAGE_DIGEST` to its reference. Add the
+rostered `btle` policy to the configuration and use:
 
 ```sh
 docker compose -f docker/compose-agent/compose.yaml \
-  -f docker/compose-agent/compose.remote-mesh.yaml config --format json
+  -f docker/compose-agent/compose.btle.yaml up -d
 ```
 
-Configure the remote peer with that host address and published UDP port, and
-permit the port in applicable host firewall policy. Omitting the override
-keeps the default deployment closed to inbound host traffic.
+The override keeps host networking, the host D-Bus socket, and the BTLE authority
+lock mount. Install the host BlueZ policy from `debian/aster-bluez.conf`, prepare
+the lock with `debian/aster.tmpfiles`, and load `aster-compose-btle.apparmor`.
+The runtime UID must have access under the host D-Bus policy. Do not combine
+this override with published mesh ports.
 
-For copyable status, Event, durable Blob, agent-replacement, and physical-peer
-commands, use the [operator runbook](../../docs/operator-guide.md#3-docker-compose-runbook).
+## Build images
 
-Credential rotation always uses `up -d --force-recreate`. `docker compose
-restart` is not a supported rotation operation because it does not apply a new
-Compose configuration. Preflight has no network and no state mount. Verification
-shares only the agent network namespace, receives the generation-bound client
-token and selected non-secret manifest, and has no state-directory access.
+```sh
+docker build --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+  -f docker/compose-agent/Dockerfile.agent -t aster-agent:local .
+docker build --secret id=aster_build_ca,src=/etc/ssl/certs/ca-certificates.crt \
+  -f docker/compose-agent/Dockerfile.admin -t aster-admin:local .
+```
 
-All services run as the invoking user's numeric UID/GID with every capability
-dropped. The operator creates `ASTER_STATE_DIR` and `ASTER_TRANSFER_DIR` with
-mode `0700`; use absolute, non-symlinked paths owned by that user. Supply the
-owner-only plaintext `ASTER_TOKEN_INPUT`; the CLI service mounts that input through the distinct
-`aster-operator-client-token` secret because the generation-bound token is a
-provider envelope. The CLI otherwise receives only the transfer bind, shares
-the agent network namespace, and prefixes each command with
-`asterctl --token-file /run/secrets/aster-client-token`. No host root or
-`sudo` access is part of this profile.
+The agent Dockerfiles pin the public `debian:bookworm-slim` image by digest and
+use the package snapshot in `docker/debian.sources`. Both support amd64 and arm64.
+The build workflow exports OCI and Docker archives for each image and architecture.
+It includes Rust binary SBOMs, deployment files, and licenses. The SBOMs do not
+list Debian packages. The archives do not include build attestations.
+Debian package license files remain under `/usr/share/doc` in the images.
+
+Use `Dockerfile.agent-btle` for Linux BTLE. The operating system controls access
+to credential files. Mount Kubernetes Secret entries with `subPath` so the final
+path is a regular file.

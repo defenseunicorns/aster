@@ -12,10 +12,7 @@ mise run fuzz-smoke
 ```
 
 The task selects `nightly-2026-08-18` explicitly and runs targets from the
-isolated `fuzz/` workspace. Linux runs all targets. macOS runs the
-portable targets and prints explicit skips for `systemd_admin_record_decode`
-and `systemd_backup_decode`, whose production module is Linux-only. A macOS
-pass does not establish coverage of those two targets; Linux CI runs them.
+isolated `fuzz/` workspace. Linux and macOS run the same targets.
 `fragment_decode` and `selected_frame_decode` require accepted input bytes to
 equal their deterministic canonical encoding. The selected-frame target reaches the exact production
 decoder through an opt-in, doc-hidden fuzz seam that is absent from normal
@@ -35,22 +32,6 @@ reference-envelope APIs. It tests arbitrary hostile bytes and structured
 mutations of a freshly sealed valid envelope carrying exactly 4,096 causal
 predecessors. Its retained `M` seed is a nonsecret mutation recipe; credentials
 and generated envelope bytes are never written to the retained corpus.
-
-`systemd_credential_decode` reaches the exact D06 provider-envelope decoder
-through a doc-hidden fuzz seam that is absent from normal provider builds. It
-tests arbitrary hostile bytes and structured mutations of a valid envelope;
-the retained `M` file is only a nonsecret mutation recipe, while the reference,
-operation identity, and non-production provisioning bytes are created in
-memory.
-
-`systemd_admin_record_decode` reaches both D06 durable-state decoders through a
-doc-hidden fuzz seam that is absent from normal provider builds. Every case
-tests arbitrary hostile bytes plus structured mutations of valid ledger and
-generation-manifest records assembled in memory from nonsecret fixed values.
-
-`systemd_backup_decode` tests the production protected-backup decoder with
-arbitrary bytes and structured mutations of a valid in-memory backup artifact.
-Like the admin-record target, it requires Linux.
 
 Each smoke campaign runs 10,000 cases with a fixed seed and a 262,144-byte
 maximum input. Retained corpora are copied to a temporary directory before each

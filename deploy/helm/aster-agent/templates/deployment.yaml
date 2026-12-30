@@ -32,23 +32,28 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      initContainers:
-        - name: preflight
-          {{- include "aster-agent.container" . | nindent 10 }}
-          args: ["--check-config", "/etc/aster/agent.json"]
-          volumeMounts:
-            {{- include "aster-agent.inputMounts" . | nindent 12 }}
       containers:
         - name: agent
           {{- include "aster-agent.container" . | nindent 10 }}
-          args: ["--config", "/etc/aster/agent.json"]
+          args:
+            - --config
+            - /etc/aster/agent.json
+            - --mission-bundle
+            - /run/secrets/mission.bundle
+            - --state
+            - /var/lib/aster/node
+            - --identity-key-file
+            - /var/lib/aster/keys/identity.key
+            - --client-token-file
+            - /var/lib/aster/keys/api-token
           readinessProbe:
             exec:
-              command: ["/usr/local/bin/aster-compose-healthcheck"]
+              command: ["/usr/bin/curl", "--fail", "--silent", "--show-error", "--max-time", "2", {{ printf "http://%s/readyz" .Values.config.health.listen | quote }}]
+            timeoutSeconds: 3
           volumeMounts:
             {{- include "aster-agent.inputMounts" . | nindent 12 }}
             - name: state
-              mountPath: /var/lib
+              mountPath: /var/lib/aster
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -58,10 +63,6 @@ spec:
         - name: credentials
           secret:
             secretName: {{ required "credentialsSecret is required" .Values.credentialsSecret | quote }}
-            defaultMode: 288
-        - name: policy
-          configMap:
-            name: {{ required "policyConfigMap is required" .Values.policyConfigMap | quote }}
             defaultMode: 288
         - name: state
           persistentVolumeClaim:

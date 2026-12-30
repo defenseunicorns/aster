@@ -1,8 +1,7 @@
 //! Customer runtime supervision for the protected selected Event and Blob service.
 
-use std::{error::Error, fmt, path::PathBuf, time::Duration};
+use std::{error::Error, fmt, time::Duration};
 
-use aster_mesh::ProvisioningSecretLoader;
 use aster_node::{
     AuthorizedEventRoster, AuthorizedEventRoute, EventCarrierConstraint, EventTransportKind,
     NodeBootstrapErrorKind, NodeConfig, StableCarrierId, TransportNeutralNodeConfig,
@@ -17,40 +16,36 @@ use aster_transport_startup::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_ble_linux::{
     AutomaticRosteredSupervisorConfig, ContactLimits, ControllerAdmissionPolicy,
     ControllerProbeLimits, DiscoveryCredential, DiscoveryGeneration, DiscoverySecret,
     LeasedDiscoveryCredentialSet, RING1_MAXIMUM_DEADLINE, RING1_MAXIMUM_EXCHANGE_BYTES,
     RING1_MAXIMUM_FRAME_BYTES, RosteredDiscoveryConfig,
 };
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_host::{
     BoundedDiscoveryCredentialArtifact, DiscoveryCredentialArtifactProvider,
     DiscoveryCredentialError, TrustedClock, TrustedClockSample, prepare_discovery_credential,
 };
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-use aster_systemd_credentials::SystemdBtleRosterCredentialLoader;
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_transport_startup::btle::BtleAttemptSchedule;
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 use aster_transport_startup::btle::LinuxBtleStartup;
 
 use crate::{
     blob_progress::{RunningBlobProgress, spawn_progress},
-    config::{ConfigReason, ValidatedRuntimeConfig, ValidatedSystemdAgentConfig},
-    credentials::{
-        CredentialReason, StartupCredentials, load_startup_credentials, open_node_config,
-    },
+    config::{ConfigReason, ValidatedRuntimeConfig},
+    credentials::{ClientToken, CredentialReason, StartupCredentials},
     event_service::application_service_with_blobs_and_progress,
     health::BoundHealth,
-    lifecycle::{FailureReason, LifecycleState, ServiceStatus, credential_generation_hex},
+    lifecycle::{FailureReason, LifecycleState, ServiceStatus},
     server::{BoundAgent, ServerStop},
 };
 
 const RECONSTRUCTION_RETRY_INITIAL: Duration = Duration::from_millis(250);
 const RECONSTRUCTION_RETRY_MAXIMUM: Duration = Duration::from_secs(30);
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 const BTLE_EVENT_CONTACT_CADENCE: Duration = Duration::from_secs(60);
 
 /// Keeps this process runtime alive until retained cleanup no longer needs it.
@@ -62,24 +57,19 @@ pub fn wait_for_retained_runtime_cleanup() {
 /// One process-control signal after platform-specific translation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentSignal {
-    /// Reload the configured client bearer-token file.
+    /// Report unsupported token reload without changing the active credentials.
     Hangup,
     /// Begin or force process shutdown.
     Terminate,
 }
 
-pub enum TokenReloadPolicy {
-    Disabled,
-    ReloadFrom(PathBuf),
-}
-
 #[derive(Default)]
-struct TokenReloadObserver {
+struct HangupObserver {
     #[cfg(feature = "sdk-test-support")]
     handled: Option<mpsc::UnboundedSender<()>>,
 }
 
-impl TokenReloadObserver {
+impl HangupObserver {
     #[cfg(feature = "sdk-test-support")]
     fn for_test(handled: mpsc::UnboundedSender<()>) -> Self {
         Self {
@@ -103,11 +93,11 @@ struct GenerationObserver {
 
 #[derive(Default)]
 struct GenerationOptions {
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     btle_provider_factory: Option<Box<BtleArtifactProviderFactory>>,
     #[cfg(all(
         feature = "sdk-test-support",
-        feature = "systemd-provider",
+        feature = "linux-btle",
         target_os = "linux"
     ))]
     btle_factory: Option<Box<TestBtleFactory>>,
@@ -131,7 +121,7 @@ enum ReplacementBoundary {
 
 #[cfg(all(
     feature = "sdk-test-support",
-    feature = "systemd-provider",
+    feature = "linux-btle",
     target_os = "linux"
 ))]
 type TestBtleFactory = dyn FnMut(
@@ -140,13 +130,13 @@ type TestBtleFactory = dyn FnMut(
     ) -> Result<LinuxBtleStartup, AgentRuntimeError>
     + Send;
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 type BtleArtifactProviderFactory = dyn FnMut() -> Result<Box<dyn DiscoveryCredentialArtifactProvider + Send>, AgentRuntimeError>
     + Send;
 
 #[derive(Default)]
 struct RuntimeControls {
-    reload_observer: TokenReloadObserver,
+    hangup_observer: HangupObserver,
     generation_observer: GenerationObserver,
     generation_options: GenerationOptions,
 }
@@ -168,15 +158,6 @@ impl GenerationObserver {
         }
         #[cfg(not(feature = "sdk-test-support"))]
         let _ = runtime;
-    }
-}
-
-impl fmt::Debug for TokenReloadPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Disabled => formatter.write_str("Disabled"),
-            Self::ReloadFrom(_) => formatter.write_str("ReloadFrom([REDACTED])"),
-        }
     }
 }
 
@@ -215,85 +196,23 @@ impl fmt::Display for AgentRuntimeError {
 
 impl Error for AgentRuntimeError {}
 
-/// Runs one protected customer agent until a translated terminal signal or a
-/// bounded fatal task transition.
-pub async fn run_customer_agent<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut new_loader: F,
-    signals: mpsc::Receiver<AgentSignal>,
-) -> Result<AgentExit, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
-{
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, new_loader()?))
-    };
-    Box::pin(run_customer_agent_inner(
-        runtime,
-        source,
-        signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
-        RuntimeControls::default(),
-    ))
-    .await
-}
-
-/// Runs the configured customer agent and exposes feature-gated generation fault controls.
-#[cfg(feature = "sdk-test-support")]
-#[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut new_loader: F,
-    signals: mpsc::Receiver<AgentSignal>,
-    started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
-) -> Result<AgentExit, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
-{
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, new_loader()?))
-    };
-    Box::pin(run_customer_agent_inner(
-        runtime,
-        source,
-        signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
-        RuntimeControls {
-            generation_observer: GenerationObserver::for_test(started),
-            ..RuntimeControls::default()
-        },
-    ))
-    .await
-}
-
 /// Runs the agent with a feature-gated replacement pre-Ready boundary.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    loader_factory: F,
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_gate<F>(
+    config: ValidatedRuntimeConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_release: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
-        loader_factory,
+        source,
         signals,
         started,
         replacement_entered,
@@ -306,21 +225,20 @@ where
 /// Runs the agent with a feature-gated replacement pre-server boundary.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    loader_factory: F,
+pub async fn run_customer_agent_with_runtime_observer_and_replacement_server_gate<F>(
+    config: ValidatedRuntimeConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_release: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     run_customer_agent_with_replacement_gate(
         config,
-        loader_factory,
+        source,
         signals,
         started,
         replacement_entered,
@@ -331,9 +249,9 @@ where
 }
 
 #[cfg(feature = "sdk-test-support")]
-async fn run_customer_agent_with_replacement_gate<L, F>(
-    config: ValidatedSystemdAgentConfig,
-    mut loader_factory: F,
+async fn run_customer_agent_with_replacement_gate<F>(
+    config: ValidatedRuntimeConfig,
+    source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
     replacement_entered: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
@@ -341,21 +259,12 @@ async fn run_customer_agent_with_replacement_gate<L, F>(
     boundary: ReplacementBoundary,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<L, AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
-    let token_path = PathBuf::from(config.credential_paths().client_token_file());
-    let (runtime, credential_paths) = config.into_parts();
-    let source = move || {
-        let credentials = load_startup_credentials(&credential_paths)
-            .map_err(|error| AgentRuntimeError::Credential(error.reason()))?;
-        Ok((credentials, loader_factory()?))
-    };
     Box::pin(run_customer_agent_inner(
-        runtime,
+        config,
         source,
         signals,
-        TokenReloadPolicy::ReloadFrom(token_path),
         RuntimeControls {
             generation_observer: GenerationObserver::for_test(started),
             generation_options: GenerationOptions {
@@ -364,9 +273,9 @@ where
                     entered: replacement_entered,
                     release: Some(replacement_release),
                 }),
-                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                #[cfg(all(feature = "linux-btle", target_os = "linux"))]
                 btle_factory: None,
-                #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+                #[cfg(all(feature = "linux-btle", target_os = "linux"))]
                 btle_provider_factory: None,
             },
             ..RuntimeControls::default()
@@ -375,36 +284,32 @@ where
     .await
 }
 
-pub async fn run_customer_agent_with_credentials<L, F>(
+pub async fn run_customer_agent_with_credentials<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
         source,
         signals,
-        reload,
         RuntimeControls::default(),
     ))
     .await
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<L, S, P, F>(
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
+pub async fn run_customer_agent_with_credentials_and_btle_provider_factory<S, P, F>(
     config: ValidatedRuntimeConfig,
     source: S,
     signals: mpsc::Receiver<AgentSignal>,
     mut provider_factory: F,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    S: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
     P: DiscoveryCredentialArtifactProvider + Send + 'static,
     F: FnMut() -> Result<P, AgentRuntimeError> + Send + 'static,
 {
@@ -426,7 +331,6 @@ where
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_options,
             ..RuntimeControls::default()
@@ -435,27 +339,24 @@ where
     .await
 }
 
-/// Runs the credential-ready customer agent and acknowledges handled reloads.
+/// Runs the credential-ready customer agent and acknowledges handled hangups.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_reload_observer<L, F>(
+pub async fn run_customer_agent_with_credentials_and_hangup_observer<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
-    reload_handled: mpsc::UnboundedSender<()>,
+    hangup_handled: mpsc::UnboundedSender<()>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
         source,
         signals,
-        reload,
         RuntimeControls {
-            reload_observer: TokenReloadObserver::for_test(reload_handled),
+            hangup_observer: HangupObserver::for_test(hangup_handled),
             ..RuntimeControls::default()
         },
     ))
@@ -465,21 +366,19 @@ where
 /// Runs the credential-ready agent and exposes feature-gated generation fault controls.
 #[cfg(feature = "sdk-test-support")]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_runtime_observer<L, F>(
+pub async fn run_customer_agent_with_credentials_and_runtime_observer<F>(
     config: ValidatedRuntimeConfig,
     source: F,
     signals: mpsc::Receiver<AgentSignal>,
     started: mpsc::UnboundedSender<aster_transport_startup::RuntimeTestControl>,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
     Box::pin(run_customer_agent_inner(
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_observer: GenerationObserver::for_test(started),
             ..RuntimeControls::default()
@@ -490,19 +389,18 @@ where
 
 #[cfg(all(
     feature = "sdk-test-support",
-    feature = "systemd-provider",
+    feature = "linux-btle",
     target_os = "linux"
 ))]
 #[doc(hidden)]
-pub async fn run_customer_agent_with_credentials_and_btle_factory<L, S, F>(
+pub async fn run_customer_agent_with_credentials_and_btle_factory<S, F>(
     config: ValidatedRuntimeConfig,
     source: S,
     signals: mpsc::Receiver<AgentSignal>,
     factory: F,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    S: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    S: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
     F: FnMut(
             &TransportNeutralNodeConfig,
             crate::config::ValidatedBtlePolicy,
@@ -514,7 +412,6 @@ where
         config,
         source,
         signals,
-        TokenReloadPolicy::Disabled,
         RuntimeControls {
             generation_options: GenerationOptions {
                 btle_factory: Some(Box::new(factory)),
@@ -547,26 +444,18 @@ enum RunningTransition {
     Fatal { health_completed: bool },
 }
 
-async fn run_customer_agent_inner<L, F>(
+async fn run_customer_agent_inner<F>(
     config: ValidatedRuntimeConfig,
     mut credential_source: F,
     mut signals: mpsc::Receiver<AgentSignal>,
-    reload: TokenReloadPolicy,
     mut controls: RuntimeControls,
 ) -> Result<AgentExit, AgentRuntimeError>
 where
-    L: ProvisioningSecretLoader,
-    F: FnMut() -> Result<(StartupCredentials, L), AgentRuntimeError>,
+    F: FnMut() -> Result<StartupCredentials, AgentRuntimeError>,
 {
-    let (mut credentials, mut loader) = credential_source()?;
-    let (initial_runtime_config, initial_forwarding) = {
-        compose_runtime_config(
-            &config,
-            &credentials,
-            &mut loader,
-            &mut controls.generation_options,
-        )?
-    };
+    let (token, mission) = credential_source()?.into_parts();
+    let (initial_runtime_config, initial_forwarding) =
+        compose_runtime_config(&config, mission, &mut controls.generation_options)?;
     let health = BoundHealth::bind(config.health())
         .await
         .map_err(|_| AgentRuntimeError::Listener(FailureReason::Startup))?;
@@ -577,7 +466,7 @@ where
 
     let mut generation = match Box::pin(start_prepared_generation(
         &config,
-        &credentials,
+        &token,
         status.clone(),
         initial_runtime_config,
         initial_forwarding,
@@ -597,27 +486,26 @@ where
             return Err(error);
         }
     };
+    drop(token);
     controls.generation_observer.started(&generation.runtime);
     status
         .transition(LifecycleState::Ready)
         .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Startup))?;
-    emit_ready_lifecycle(credentials.generation());
+    emit_ready_lifecycle();
 
     loop {
         let transition = tokio::select! {
             biased;
             signal = signals.recv() => match signal {
                 Some(AgentSignal::Hangup) => {
-                    let (reason, retryable, response_code) =
-                        apply_token_reload(&reload, &credentials);
                     emit_lifecycle(
                         LifecycleState::Ready,
                         "token_reload",
-                        reason,
-                        retryable,
-                        response_code,
+                        "unsupported",
+                        false,
+                        501,
                     );
-                    controls.reload_observer.handled();
+                    controls.hangup_observer.handled();
                     continue;
                 }
                 Some(AgentSignal::Terminate) => RunningTransition::Drain,
@@ -656,36 +544,30 @@ where
                     if termination_is_pending(&mut signals) {
                         return stop_without_generation(status, health_stop, health_task).await;
                     }
-                    let (replacement_credentials, mut replacement_loader) =
-                        match credential_source() {
-                            Ok(generation_credentials) => generation_credentials,
-                            Err(_) => {
-                                if wait_for_reconstruction_retry(
-                                    &mut signals,
-                                    attempt,
-                                    reconstruction_jitter_seed(),
-                                )
-                                .await
-                                {
-                                    return stop_without_generation(
-                                        status,
-                                        health_stop,
-                                        health_task,
-                                    )
+                    let replacement_credentials = match credential_source() {
+                        Ok(generation_credentials) => generation_credentials,
+                        Err(_) => {
+                            if wait_for_reconstruction_retry(
+                                &mut signals,
+                                attempt,
+                                reconstruction_jitter_seed(),
+                            )
+                            .await
+                            {
+                                return stop_without_generation(status, health_stop, health_task)
                                     .await;
-                                }
-                                attempt = attempt.saturating_add(1);
-                                continue;
                             }
-                        };
+                            attempt = attempt.saturating_add(1);
+                            continue;
+                        }
+                    };
                     if termination_is_pending(&mut signals) {
                         return stop_without_generation(status, health_stop, health_task).await;
                     }
                     let cancellation = StartupCancellation::new();
                     let mut startup = Box::pin(start_generation(
                         &config,
-                        &replacement_credentials,
-                        &mut replacement_loader,
+                        replacement_credentials,
                         status.clone(),
                         &mut controls.generation_options,
                         Some(cancellation.clone()),
@@ -732,13 +614,11 @@ where
                                 &status,
                                 &controls.generation_observer,
                                 &replacement.runtime,
-                                &replacement_credentials,
                             ) != Some(true)
                             {
                                 let _ = cancel_generation(*replacement).await;
                                 return fail_runtime(status, health_stop, health_task).await;
                             }
-                            credentials = replacement_credentials;
                             generation = *replacement;
                             break;
                         }
@@ -806,24 +686,20 @@ fn termination_is_pending(signals: &mut mpsc::Receiver<AgentSignal>) -> bool {
     }
 }
 
-async fn start_generation<L>(
+async fn start_generation(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
+    credentials: StartupCredentials,
     status: ServiceStatus,
     generation_options: &mut GenerationOptions,
     cancellation: Option<StartupCancellation>,
-) -> Result<GenerationStartup, AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
-    let (runtime_config, forwarding) =
-        compose_runtime_config(config, credentials, loader, generation_options)?;
+) -> Result<GenerationStartup, AgentRuntimeError> {
+    let (token, mission) = credentials.into_parts();
+    let (runtime_config, forwarding) = compose_runtime_config(config, mission, generation_options)?;
     #[cfg(feature = "sdk-test-support")]
     let replacement_gate = generation_options.replacement_gate.as_mut();
     let outcome = Box::pin(start_prepared_generation(
         config,
-        credentials,
+        &token,
         status.clone(),
         runtime_config,
         forwarding,
@@ -850,14 +726,13 @@ fn commit_ready_publication(
     status: &ServiceStatus,
     observer: &GenerationObserver,
     runtime: &RunningAsterRuntime,
-    credentials: &StartupCredentials,
 ) -> Option<bool> {
     cancellation.commit_ready_publication(Box::new(|| {
         if status.transition(LifecycleState::Ready).is_err() {
             false
         } else {
             observer.started(runtime);
-            emit_ready_lifecycle(credentials.generation());
+            emit_ready_lifecycle();
             true
         }
     }))
@@ -865,7 +740,7 @@ fn commit_ready_publication(
 
 async fn start_prepared_generation(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
+    token: &ClientToken,
     status: ServiceStatus,
     runtime_config: AsterRuntimeConfig,
     forwarding: aster_node::SelectedForwardingConfig,
@@ -908,7 +783,6 @@ async fn start_prepared_generation(
         runtime.node().selected_blobs(),
         state_root,
         config.emission_policy(),
-        credentials.generation(),
         stream_stop_receive,
         progress_handle,
     ) {
@@ -932,7 +806,7 @@ async fn start_prepared_generation(
     let server_task = commit_server_spawn(cancellation.as_ref(), move || {
         tokio::spawn(application.serve(
             service,
-            credentials.token().clone(),
+            token.clone(),
             status,
             *config.limits(),
             server_stop_receive,
@@ -1000,15 +874,11 @@ async fn rollback_runtime(runtime: RunningAsterRuntime) -> Result<(), AgentRunti
         .map_err(|_| AgentRuntimeError::Lifecycle(FailureReason::Runtime))
 }
 
-fn compose_runtime_config<L>(
+fn compose_runtime_config(
     config: &ValidatedRuntimeConfig,
-    credentials: &StartupCredentials,
-    loader: &mut L,
+    mission: aster_node::mission::UnprotectedReferenceMission,
     _generation_options: &mut GenerationOptions,
-) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError>
-where
-    L: ProvisioningSecretLoader + ?Sized,
-{
+) -> Result<(AsterRuntimeConfig, aster_node::SelectedForwardingConfig), AgentRuntimeError> {
     let NodeConfig {
         state,
         bind,
@@ -1018,7 +888,7 @@ where
         sync_interval,
         run_for,
         application,
-    } = open_node_config(config, credentials, loader)
+    } = NodeConfig::from_mission(config.state(), mission, config.node_options())
         .map_err(|error| AgentRuntimeError::Bootstrap(error.kind()))?;
     let node = TransportNeutralNodeConfig {
         state: state.clone(),
@@ -1061,9 +931,9 @@ where
         None
     };
 
-    #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+    #[cfg(all(feature = "linux-btle", target_os = "linux"))]
     let btle = compose_linux_btle(config, &node, &mut routes, _generation_options)?;
-    #[cfg(not(all(feature = "systemd-provider", target_os = "linux")))]
+    #[cfg(not(all(feature = "linux-btle", target_os = "linux")))]
     if config.btle_policy().is_some() {
         return Err(AgentRuntimeError::Configuration(
             ConfigReason::InvalidBtlePolicy,
@@ -1077,14 +947,14 @@ where
             node,
             authorized_events,
             iroh,
-            #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+            #[cfg(all(feature = "linux-btle", target_os = "linux"))]
             btle,
         },
         config.forwarding().clone(),
     ))
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn compose_linux_btle(
     config: &ValidatedRuntimeConfig,
     node: &TransportNeutralNodeConfig,
@@ -1104,14 +974,11 @@ fn compose_linux_btle(
     if let Some(factory) = generation_options.btle_factory.as_mut() {
         return factory(node, policy).map(Some);
     }
-    let provider = if let Some(factory) = generation_options.btle_provider_factory.as_mut() {
-        factory()?
-    } else {
-        let provider = SystemdBtleRosterCredentialLoader::from_environment()
-            .map(SystemdBtleArtifactLoader)
-            .map_err(|_| AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
-        Box::new(provider)
-    };
+    let factory = generation_options
+        .btle_provider_factory
+        .as_mut()
+        .ok_or(AgentRuntimeError::Credential(CredentialReason::FileAccess))?;
+    let provider = factory()?;
     let prepared = prepare_discovery_credential(
         BtleArtifactLoader(provider),
         SystemTrustedClock,
@@ -1159,10 +1026,10 @@ fn compose_linux_btle(
     ))
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 struct BtleArtifactLoader(Box<dyn DiscoveryCredentialArtifactProvider + Send>);
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 impl DiscoveryCredentialArtifactProvider for BtleArtifactLoader {
     fn load_bounded_artifact(
         &mut self,
@@ -1171,27 +1038,10 @@ impl DiscoveryCredentialArtifactProvider for BtleArtifactLoader {
     }
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-struct SystemdBtleArtifactLoader(SystemdBtleRosterCredentialLoader);
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
-impl DiscoveryCredentialArtifactProvider for SystemdBtleArtifactLoader {
-    fn load_bounded_artifact(
-        &mut self,
-    ) -> Result<BoundedDiscoveryCredentialArtifact, DiscoveryCredentialError> {
-        let bytes = self
-            .0
-            .load_artifact()
-            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)?;
-        BoundedDiscoveryCredentialArtifact::from_zeroizing(bytes)
-            .map_err(|_| DiscoveryCredentialError::ArtifactUnavailable)
-    }
-}
-
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 struct SystemTrustedClock;
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 impl TrustedClock for SystemTrustedClock {
     fn sample(&mut self) -> Result<TrustedClockSample, DiscoveryCredentialError> {
         let wall_unix_seconds = std::time::SystemTime::now()
@@ -1205,7 +1055,7 @@ impl TrustedClock for SystemTrustedClock {
     }
 }
 
-#[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+#[cfg(all(feature = "linux-btle", target_os = "linux"))]
 fn adopt_discovery_credentials(
     material: aster_host::DiscoveryCredentialMaterialParts,
 ) -> Result<LeasedDiscoveryCredentialSet, AgentRuntimeError> {
@@ -1462,25 +1312,9 @@ fn classify_runtime_startup(error: AsterRuntimeStartupError) -> AgentRuntimeErro
         | AsterRuntimeStartupError::AdmissionCommit => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
         }
-        #[cfg(all(feature = "systemd-provider", target_os = "linux"))]
+        #[cfg(all(feature = "linux-btle", target_os = "linux"))]
         AsterRuntimeStartupError::LinuxBtle(_) => {
             AgentRuntimeError::Lifecycle(FailureReason::Startup)
-        }
-    }
-}
-
-fn apply_token_reload(
-    policy: &TokenReloadPolicy,
-    credentials: &StartupCredentials,
-) -> (&'static str, bool, u16) {
-    match policy {
-        TokenReloadPolicy::Disabled => ("unsupported", false, 501),
-        TokenReloadPolicy::ReloadFrom(token_path) => {
-            if credentials.token().reload_from(token_path).is_ok() {
-                ("reloaded", false, 200)
-            } else {
-                ("rejected", true, 503)
-            }
         }
     }
 }
@@ -1523,18 +1357,8 @@ fn emit_lifecycle(
     );
 }
 
-fn emit_ready_lifecycle(generation: Option<crate::credentials::CredentialGeneration>) {
-    let mut record = lifecycle_record(LifecycleState::Ready, "readiness", "ready", false, 200);
-    if let Some(generation) = generation {
-        record
-            .as_object_mut()
-            .expect("lifecycle record is an object")
-            .insert(
-                "credential_generation".to_owned(),
-                credential_generation_hex(generation).into(),
-            );
-    }
-    println!("{record}");
+fn emit_ready_lifecycle() {
+    emit_lifecycle(LifecycleState::Ready, "readiness", "ready", false, 200);
 }
 
 fn lifecycle_record(

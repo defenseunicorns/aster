@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn absent_paths_use_one_layout_and_explicit_paths_win() {
-    let raw = r#"{"schema_version":1,"application":{"listen":"127.0.0.1:8181"},"health":{"listen":"127.0.0.1:8182"},"mesh":{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]},"credentials":{"mission_secret_ref_file":"/fixture/mission-ref","mission_load_id":"1111111111111111111111111111111111111111111111111111111111111111"},"storage":{"max_items":10000,"max_payload_bytes":67108864,"operations":{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}"#;
+    let raw = r#"{"schema_version":1,"application":{"listen":"127.0.0.1:8181"},"health":{"listen":"127.0.0.1:8182"},"mesh":{"bind":"127.0.0.1:0","sync_interval_ms":500,"emission_policy":"normal","peers":[]},"storage":{"max_items":10000,"max_payload_bytes":67108864,"operations":{"max_records":1000000,"max_logical_bytes":201326592,"emergency_reserve":10000}}}"#;
     let path = std::env::temp_dir().join(format!("aster-mr1-config-{}.json", std::process::id()));
     std::fs::write(&path, raw).unwrap();
     let result = load_and_validate_config(&path);
@@ -13,7 +13,7 @@ fn absent_paths_use_one_layout_and_explicit_paths_win() {
         crate::paths::Paths::new(false).node_directory().unwrap()
     );
     assert_eq!(
-        config.credential_paths().client_token_file(),
+        config.client_token_file(),
         crate::paths::Paths::new(false).token_file().unwrap()
     );
 
@@ -48,10 +48,7 @@ fn absent_paths_use_one_layout_and_explicit_paths_win() {
         configured.forwarding().identity_file().unwrap(),
         Path::new("/chosen/identity")
     );
-    assert_eq!(
-        configured.credential_paths().client_token_file(),
-        Path::new("/chosen/token")
-    );
+    assert_eq!(configured.client_token_file(), Path::new("/chosen/token"));
     let overrides = ConfigPathOverrides {
         state: Some("/flags/data".into()),
         identity_key_file: Some("/flags/key".into()),
@@ -65,9 +62,6 @@ fn absent_paths_use_one_layout_and_explicit_paths_win() {
         configured.forwarding().identity_file().unwrap(),
         Path::new("/flags/key")
     );
-    assert_eq!(
-        configured.credential_paths().client_token_file(),
-        Path::new("/flags/token")
-    );
+    assert_eq!(configured.client_token_file(), Path::new("/flags/token"));
     std::fs::remove_file(path).unwrap();
 }

@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "state": {
-    "directory": "/var/lib/aster-agent"
+    "directory": "/var/lib/aster-agent",
+    "identity_key_file": "/var/lib/aster-agent/identity.key"
   },
   "application": {
     "listen": "127.0.0.1:8181"
@@ -16,9 +17,7 @@
     "peers": []
   },
   "credentials": {
-    "client_token_file": "/etc/aster/agent-credentials/client-token",
-    "mission_secret_ref_file": "/etc/aster/agent-credentials/mission-reference",
-    "mission_load_id": "0000000000000000000000000000000000000000000000000000000000000000"
+    "client_token_file": "/etc/aster/agent-credentials/api-token"
   },
   "storage": {
     "max_items": 10000,

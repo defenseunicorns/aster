@@ -23,8 +23,7 @@ compatibility matrix format.
 - Add `asterctl mission list` to show the loaded mission.
 - Add `asteradm node inspect` to show existing node database statistics
 - Add `asteradm mission issue` to create fresh node bundles with explicit grants and UUID serials, saved to `./<LABEL>.bundle` by default.
-- Add an opt-in Kubernetes build of the agent image that accepts read-only
-  Secret mounts and uses the existing credential generation checks.
+- Add an opt-in Kubernetes build of the agent image that accepts root-owned, group-readable Secret files.
 - Publish versioned AMD64 and ARM64 UDS agent images from GitHub Actions and
   retain the published image digest for packaging.
 - Add a Helm chart that runs one Aster agent with persistent state and
@@ -75,6 +74,7 @@ compatibility matrix format.
 
 ### Changed
 
+- Replaced the separate Compose agent and credential-generation pipeline with shared-agent file mission bundles and BTLE rosters.
 - `asterctl` saves a client ID and selects a journal path by default. Use `--client-id` and `--journal` to override them.
 - Moved `asterctl blob-publish`, `blob-read`, and `blob-status` to `blob publish`, `blob read`, and `blob status`.
 

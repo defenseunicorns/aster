@@ -1,8 +1,7 @@
 //! Unprotected, test-only process fixture for Aster agent acceptance.
 //!
-//! This binary is feature-gated out of normal builds. Its file-backed loader
-//! is deliberately not a production provider and makes no custody, recovery,
-//! deployment-isolation, or physical-erasure claim.
+//! This binary is feature-gated out of normal builds. It loads a non-production
+//! bundle through the shared file loader for runtime supervision tests.
 
 use std::{
     env,
@@ -16,13 +15,12 @@ use std::{
 
 use aster_agent::{
     config::{check_config, load_and_validate_config},
+    file_credentials::load_credentials,
     proto::aster::application::v1alpha1 as api,
-    runtime::{AgentExit, AgentSignal, run_customer_agent, wait_for_retained_runtime_cleanup},
-};
-use aster_mesh::{
-    MAX_UNPROTECTED_PROVISIONING_BYTES, ProvisioningLoadId, ProvisioningLoadReceipt,
-    ProvisioningSecretLoader, ProvisioningSecretRef, ProvisioningSecretStoreError,
-    UnprotectedProvisioning,
+    runtime::{
+        AgentExit, AgentSignal, run_customer_agent_with_credentials,
+        wait_for_retained_runtime_cleanup,
+    },
 };
 use connectrpc::{
     ConnectError,
@@ -115,9 +113,12 @@ fn run_agent_process(arguments: &[String]) -> ExitCode {
         }
     };
     eprintln!("TEST_PROVIDER kind=unprotected-test-only customer-provider=false");
-    let result = runtime.block_on(run_customer_agent(
-        config,
-        || Ok(UnprotectedTestFileLoader),
+    let token_path = config.client_token_file().to_path_buf();
+    // Recovery checks copy the config but keep the prepared credentials together.
+    let bundle = token_path.with_file_name("SECRET_PATH_CANARY-mission-bundle");
+    let result = runtime.block_on(run_customer_agent_with_credentials(
+        config.into_parts().0,
+        move || load_credentials(&bundle, &token_path),
         signals,
     ));
     wait_for_retained_runtime_cleanup();
@@ -146,74 +147,6 @@ fn build_runtime_and_signals() -> Result<
     let signals = translated_signals()?;
     drop(guard);
     Ok((runtime, signals))
-}
-
-struct UnprotectedTestFileLoader;
-
-impl ProvisioningSecretLoader for UnprotectedTestFileLoader {
-    fn load(
-        &mut self,
-        operation: ProvisioningLoadId,
-        secret_ref: &ProvisioningSecretRef,
-    ) -> Result<ProvisioningLoadReceipt, ProvisioningSecretStoreError> {
-        let plaintext = load_unprotected_test_bundle(secret_ref)
-            .map_err(|()| ProvisioningSecretStoreError::Rejected)?;
-        Ok(ProvisioningLoadReceipt::new(
-            operation,
-            secret_ref.clone(),
-            plaintext,
-        ))
-    }
-}
-
-#[cfg(unix)]
-fn load_unprotected_test_bundle(
-    secret_ref: &ProvisioningSecretRef,
-) -> Result<UnprotectedProvisioning, ()> {
-    use std::os::unix::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
-    };
-
-    let path = PathBuf::from(std::ffi::OsStr::from_bytes(secret_ref.expose_opaque()));
-    if !path.is_absolute() || fs::canonicalize(&path).map_err(|_| ())? != path {
-        return Err(());
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| ())?;
-    let before = file.metadata().map_err(|_| ())?;
-    if !before.is_file()
-        || before.uid() != rustix::process::geteuid().as_raw()
-        || before.permissions().mode() & 0o077 != 0
-        || before.len() > MAX_UNPROTECTED_PROVISIONING_BYTES as u64
-    {
-        return Err(());
-    }
-    let mut bytes = Vec::with_capacity(usize::try_from(before.len()).map_err(|_| ())?);
-    std::io::Read::take(&mut file, MAX_UNPROTECTED_PROVISIONING_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    let after = file.metadata().map_err(|_| ())?;
-    if bytes.len() > MAX_UNPROTECTED_PROVISIONING_BYTES
-        || before.dev() != after.dev()
-        || before.ino() != after.ino()
-        || before.len() != after.len()
-        || before.mtime() != after.mtime()
-        || before.mtime_nsec() != after.mtime_nsec()
-    {
-        return Err(());
-    }
-    UnprotectedProvisioning::new(bytes).map_err(|_| ())
-}
-
-#[cfg(not(unix))]
-fn load_unprotected_test_bundle(
-    _secret_ref: &ProvisioningSecretRef,
-) -> Result<UnprotectedProvisioning, ()> {
-    Err(())
 }
 
 #[cfg(unix)]
@@ -269,11 +202,6 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
         &bundle,
         include_bytes!("../../../../bindings/testdata/non-production-provisioning.bundle"),
     )?;
-    let bundle = fs::canonicalize(bundle).map_err(|_| ())?;
-    let reference = reference_for_path(&bundle)?;
-    let reference_file = root.join("SECRET_PATH_CANARY-mission-reference");
-    write_owner_only(&reference_file, &reference.to_bytes())?;
-
     let application = unused_address()?;
     let health = unused_address()?;
     if application == health {
@@ -296,9 +224,7 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
             "peers": [peer]
         },
         "credentials": {
-            "client_token_file": path_text(&token)?,
-            "mission_secret_ref_file": path_text(&reference_file)?,
-            "mission_load_id": "11".repeat(32)
+            "client_token_file": path_text(&token)?
         },
         "storage": {
             "max_items": TEST_STORAGE_MAX_ITEMS,
@@ -316,17 +242,6 @@ fn prepare_fixture(arguments: &[String]) -> Result<(), ()> {
         &serde_json::to_vec(&config).map_err(|_| ())?,
     )?;
     Ok(())
-}
-
-#[cfg(unix)]
-fn reference_for_path(path: &Path) -> Result<ProvisioningSecretRef, ()> {
-    use std::os::unix::ffi::OsStrExt as _;
-    ProvisioningSecretRef::from_opaque(path.as_os_str().as_bytes().to_vec()).map_err(|_| ())
-}
-
-#[cfg(not(unix))]
-fn reference_for_path(_path: &Path) -> Result<ProvisioningSecretRef, ()> {
-    Err(())
 }
 
 fn path_text(path: &Path) -> Result<&str, ()> {
@@ -553,9 +468,6 @@ fn emission_mode_name(
 }
 
 fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Value, FixtureError> {
-    if !matches!(response.credential_generation.len(), 0 | 32) {
-        return Err(FixtureError::Local);
-    }
     let configured = emission_mode_name(response.configured_emission_mode)?;
     let effective = emission_mode_name(response.effective_emission_mode)?;
     let store = response
@@ -616,7 +528,7 @@ fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Valu
     {
         return Err(FixtureError::Local);
     }
-    let mut evidence = json!({
+    let evidence = json!({
         "status": "ok",
         "configured_emission_mode": configured,
         "effective_emission_mode": effective,
@@ -658,23 +570,7 @@ fn status_evidence(response: &api::GetStatusResponse) -> Result<serde_json::Valu
         "blob_variants_exhausted": blobs.variants_exhausted,
         "blob_chunks_exhausted": blobs.chunks_exhausted,
     });
-    if !response.credential_generation.is_empty() {
-        evidence.as_object_mut().ok_or(FixtureError::Local)?.insert(
-            "credential_generation".to_owned(),
-            lower_hex(&response.credential_generation).into(),
-        );
-    }
     Ok(evidence)
-}
-
-fn lower_hex(bytes: &[u8]) -> String {
-    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(char::from(LOWER_HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(LOWER_HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
 }
 
 fn operation_health(
@@ -1391,29 +1287,6 @@ mod tests {
             .get_or_insert_default()
             .profile_boundary = 2_048;
         assert!(status_evidence(&invalid).is_err());
-    }
-
-    #[test]
-    fn status_evidence_accepts_only_absent_or_exact_generation_bytes() {
-        // Break caught: verifier evidence accepts a malformed generation or
-        // emits a noncanonical representation that cannot match a manifest.
-        let empty = valid_status_response();
-        let empty_evidence = status_evidence(&empty).expect("empty generation is valid");
-        assert!(empty_evidence.get("credential_generation").is_none());
-
-        let mut exact = valid_status_response();
-        exact.credential_generation = (0_u8..32).collect();
-        let exact_evidence = status_evidence(&exact).expect("32-byte generation is valid");
-        assert_eq!(
-            exact_evidence["credential_generation"],
-            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-        );
-
-        for length in [31, 33] {
-            let mut malformed = valid_status_response();
-            malformed.credential_generation = vec![0xab; length];
-            assert!(status_evidence(&malformed).is_err(), "length {length}");
-        }
     }
 
     fn valid_status_response() -> api::GetStatusResponse {
