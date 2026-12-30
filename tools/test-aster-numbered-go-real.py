@@ -107,10 +107,12 @@ def run(fixture: Path, client: Path, load: Path) -> None:
             journals = root / "load-journals"
             for index, initialize in enumerate((True, False)):
                 receipt_path = root / ("load-%d.json" % index)
+                # Each worker also runs retry probes. Reserve one per slot so
+                # this interoperability smoke does not require probe throughput.
                 arguments = [str(load), "--url", application, "--token-file", token,
                     "--count", "8", "--rate", "1", "--payload-bytes", "256",
                     "--topic", "chat.events", "--scope", "mission/team/alpha",
-                    "--operation-prefix", "go-real-fixed-workers", "--concurrency", "2",
+                    "--operation-prefix", "go-real-fixed-workers", "--concurrency", "8",
                     "--timeout-seconds", "15", "--output", str(receipt_path),
                     "--source-commit", commit, "--binary-sha256", hashlib.sha256(load.read_bytes()).hexdigest(),
                     "--config-sha256", hashlib.sha256(config_path.read_bytes()).hexdigest(),

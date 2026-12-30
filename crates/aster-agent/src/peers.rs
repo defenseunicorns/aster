@@ -380,14 +380,13 @@ mod tests {
         let peer = peer("retained");
         directory.add(peer.clone()).unwrap();
         let fifo = root.0.join("blocked.json");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )
-        .unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         assert!(super::PeerDirectory::load(root.0.clone()).is_err());
     }
 
