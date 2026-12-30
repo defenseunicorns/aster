@@ -649,10 +649,6 @@ pub fn validate_compose_btle_config_bytes(
     validate_compose(raw, true)
 }
 
-pub fn check_config(path: &Path) -> Result<(), ConfigError> {
-    load_and_validate_config(path).map(|_| ())
-}
-
 fn classify_json_error(error: serde_json::Error) -> ConfigError {
     let message = error.to_string();
     let reason = if message.starts_with("invalid emission policy") {
@@ -1500,20 +1496,6 @@ mod tests {
             policy[field] = value;
             assert_reason(config_with_btle(policy), ConfigReason::InvalidBtlePolicy);
         }
-    }
-
-    #[test]
-    fn check_config_is_pure_and_does_not_open_credentials_or_platform_services() {
-        // Break caught: --check-config must remain usable in packaging and CI
-        // without a systemd credential mount, BlueZ, D-Bus, or a controller.
-        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "aster-agent-pure-check-config-{}-{sequence}.json",
-            std::process::id()
-        ));
-        fs::write(&path, config_with_btle(valid_btle_policy())).expect("write config fixture");
-        super::check_config(&path).expect("pure structural validation");
-        fs::remove_file(path).expect("remove config fixture");
     }
 
     #[test]

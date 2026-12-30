@@ -15,7 +15,7 @@ use std::{
 };
 
 use aster_agent::{
-    config::{check_config, load_and_validate_config},
+    config::load_and_validate_config,
     proto::aster::application::v1alpha1 as api,
     runtime::{AgentExit, AgentSignal, run_customer_agent, wait_for_retained_runtime_cleanup},
 };
@@ -48,12 +48,6 @@ fn main() -> ExitCode {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
     if arguments
         .first()
-        .is_some_and(|argument| argument == "--check-config")
-    {
-        return run_config_check_process(&arguments);
-    }
-    if arguments
-        .first()
         .is_some_and(|argument| argument == "--config")
     {
         return run_agent_process(&arguments);
@@ -76,23 +70,6 @@ fn main() -> ExitCode {
         };
     }
     run_client_process(&arguments)
-}
-
-fn run_config_check_process(arguments: &[String]) -> ExitCode {
-    match check_config_arguments(arguments) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(()) => {
-            eprintln!("ERROR configuration check failed");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn check_config_arguments(arguments: &[String]) -> Result<(), ()> {
-    if arguments.len() != 2 || arguments[0] != "--check-config" {
-        return Err(());
-    }
-    check_config(Path::new(&arguments[1])).map_err(|_| ())
 }
 
 fn run_agent_process(arguments: &[String]) -> ExitCode {
@@ -1566,29 +1543,6 @@ mod tests {
         };
 
         assert!(operation_health(&operations).is_ok());
-    }
-
-    #[test]
-    fn config_check_mode_uses_validation_without_creating_state() {
-        let root = env::temp_dir().join(format!(
-            "aster-agent-acceptance-config-check-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir(&root).expect("test root");
-        let config = root.join("invalid.json");
-        let state = root.join("state");
-        fs::write(&config, b"{}").expect("invalid config");
-
-        assert!(
-            check_config_arguments(&[
-                "--check-config".to_owned(),
-                config.to_string_lossy().into_owned(),
-            ])
-            .is_err()
-        );
-        assert!(!state.exists());
-        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]

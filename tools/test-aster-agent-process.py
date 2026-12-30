@@ -1235,7 +1235,7 @@ class ProcessCheckerContractTests(unittest.TestCase):
             agent = root_path / "agent"
             agent.write_text(
                 "#!/bin/sh\n"
-                "test \"$1\" = '--check-config' || exit 99\n"
+                "test \"$1\" = '--config' || exit 99\n"
                 "echo 'PACKAGED_AGENT status=config-rejected' >&2\n"
                 "exit 7\n",
                 encoding="utf-8",

@@ -39,7 +39,7 @@ fn customer_binary_fails_closed_without_systemd_credentials_directory() {
 }
 
 #[test]
-fn customer_binary_accepts_shared_iroh_btle_peer_configuration() {
+fn config_accepts_shared_iroh_btle_peer_configuration() {
     // Break caught: treating one mission peer on two transports as two peers
     // would reject an otherwise valid packaged configuration.
     let fixture = BinaryFixture::new();
@@ -60,22 +60,7 @@ fn customer_binary_accepts_shared_iroh_btle_peer_configuration() {
     });
     fs::write(&fixture.config, config.to_string()).expect("write overlapping roster");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-        .arg("--check-config")
-        .arg(&fixture.config)
-        .output()
-        .expect("check packaged customer configuration");
-
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
-    assert!(
-        fs::read_dir(&fixture.state)
-            .expect("inspect state directory")
-            .next()
-            .is_none(),
-        "configuration validation must not create durable state"
-    );
+    load_and_validate_config(&fixture.config).expect("shared transport peer configuration");
 }
 
 #[test]
@@ -86,7 +71,7 @@ fn systemd_binary_accepts_only_schema_v1_and_has_no_compose_contract() {
     let v2 = fixture.root.join("agent-v2.json");
     fs::write(&v2, fixture.compose_config()).expect("write schema-v2 config");
     let output = Command::new(env!("CARGO_BIN_EXE_aster-agent"))
-        .arg("--check-config")
+        .arg("--config")
         .arg(&v2)
         .output()
         .expect("run systemd binary with schema v2");

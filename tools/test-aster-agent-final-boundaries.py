@@ -84,7 +84,7 @@ class ProcessBoundaries(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"{listener} did not reach status {expected}")
 
-    def test_fifo_credentials_never_block_startup_or_check(self):
+    def test_fifo_credentials_never_block_startup(self):
         # Break caught: open(O_RDONLY) hangs on a FIFO before regular-file checks.
         for kind in ("client_token_file", "mission_secret_ref_file"):
             path = Path(self.config["credentials"][kind])
@@ -92,15 +92,14 @@ class ProcessBoundaries(unittest.TestCase):
             path.unlink()
             os.mkfifo(path, 0o600)
             try:
-                for mode in ("--check-config", "--config"):
-                    with self.subTest(kind=kind, mode=mode):
-                        try:
-                            result = subprocess.run([self.binary, mode, str(self.config_path)],
-                                                    capture_output=True, timeout=2)
-                        except subprocess.TimeoutExpired:
-                            self.fail("FIFO credential blocked validation beyond two seconds")
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertNotIn(b"SECRET_", result.stdout + result.stderr)
+                with self.subTest(kind=kind):
+                    try:
+                        result = subprocess.run([self.binary, "--config", str(self.config_path)],
+                                                capture_output=True, timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self.fail("FIFO credential blocked validation beyond two seconds")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn(b"SECRET_", result.stdout + result.stderr)
             finally:
                 path.unlink()
                 path.write_bytes(original)

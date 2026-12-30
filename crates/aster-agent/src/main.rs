@@ -24,7 +24,6 @@ use aster_systemd_credentials::SystemdCredentialLoader;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 enum Invocation {
-    CheckConfig(PathBuf, Paths, ConfigPathOverrides),
     CustomerConfig(PathBuf, Paths, ConfigPathOverrides),
     LegacyDevelopment(Arguments, Paths),
 }
@@ -40,12 +39,7 @@ impl Invocation {
             return Ok(Self::LegacyDevelopment(arguments, paths));
         }
         let config = arguments.optional("--config")?;
-        let check_config = arguments.optional("--check-config")?;
-        if config.is_some() && check_config.is_some() {
-            return Err("--config cannot be combined with --check-config".into());
-        }
         if config.is_none()
-            && check_config.is_none()
             && arguments
                 .values
                 .iter()
@@ -63,9 +57,6 @@ impl Invocation {
                 .map(PathBuf::from),
         };
         arguments.finish()?;
-        if let Some(path) = check_config {
-            return Ok(Self::CheckConfig(path.into(), paths, overrides));
-        }
         let path = config
             .map(PathBuf::from)
             .map_or_else(|| paths.config_file(), Ok)?;
@@ -98,10 +89,6 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<Option<AgentExit>, BoxError> {
     match Invocation::parse(Arguments::new(env::args().skip(1)))? {
-        Invocation::CheckConfig(path, paths, overrides) => {
-            load_and_validate_config_with_paths(&path, paths, overrides)?;
-            Ok(None)
-        }
         Invocation::CustomerConfig(path, paths, overrides) => {
             let config = load_and_validate_config_with_paths(&path, paths, overrides)?;
             let signals = translated_signals()?;
@@ -352,7 +339,6 @@ const HELP: &str = r#"Aster process-local ConnectRPC agent
 
 Usage:
   aster-agent [--system] [--config FILE]
-  aster-agent [--system] --check-config FILE
   aster-agent [--system] --mesh-bind IP:PORT \
     --mission-bundle-unprotected-reference FILE \
     [--state DIR] [--identity-key-file FILE] [--client-token-file FILE] \

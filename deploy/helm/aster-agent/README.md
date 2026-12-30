@@ -32,7 +32,7 @@ create a pull secret in the same namespace and set
 helm upgrade --install aster-agent deploy/helm/aster-agent --namespace aster
 ```
 
-The chart renders `config` as JSON and sets its checksum on both the
-preflight and agent containers. To rotate credentials, change the Secret and
+The chart renders `config` as JSON and sets its checksum on the
+agent container. To rotate credentials, change the Secret and
 policy ConfigMap names together in a Helm upgrade. The Deployment replaces
 the old pod before it starts the new one.

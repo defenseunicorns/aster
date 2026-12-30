@@ -11,7 +11,6 @@ User=aster
 Group=aster
 UMask=0077
 WorkingDirectory=/var/lib/aster-agent
-ExecStartPre=/usr/bin/aster-agent --check-config /etc/aster/agent.json
 ExecStart=/usr/bin/aster-agent --config /etc/aster/agent.json
 ExecReload=/bin/kill -HUP $MAINPID
 StandardOutput=journal

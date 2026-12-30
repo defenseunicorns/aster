@@ -92,7 +92,7 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
     let services = model["services"].as_object().expect("services object");
     assert_eq!(
         services.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["aster-agent", "asterctl", "preflight", "verify"]
+        ["aster-agent", "asterctl", "verify"]
     );
 
     let runtime = &services["aster-agent"];
@@ -138,23 +138,6 @@ fn rendered_compose_model_enforces_the_hardened_service_boundaries() {
         assert_ne!(service["user"], "0:0");
         assert!(service.get("cap_add").is_none());
     }
-
-    let preflight = &services["preflight"];
-    assert_eq!(preflight["network_mode"], "none");
-    assert_eq!(
-        preflight["environment"]["ASTER_AGENT_CONFIG_SHA256"],
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    );
-    assert!(preflight.get("volumes").is_none());
-    assert_eq!(
-        secret_targets(preflight),
-        [
-            "/run/secrets/aster-client-token",
-            "/run/secrets/aster-mission-activation",
-            "/run/secrets/aster-provisioning-bundle",
-            "/run/secrets/aster-credential-policy",
-        ]
-    );
 
     let verify = &services["verify"];
     assert_eq!(
@@ -280,19 +263,6 @@ fn rendered_btle_compose_model_adds_only_the_approved_host_access() {
         ])
     );
 
-    let preflight = &services["preflight"];
-    assert_eq!(preflight["network_mode"], "none");
-    assert!(preflight.get("volumes").is_none());
-    assert_eq!(
-        secret_targets(preflight),
-        [
-            "/run/secrets/aster-client-token",
-            "/run/secrets/aster-mission-activation",
-            "/run/secrets/aster-provisioning-bundle",
-            "/run/secrets/aster-credential-policy",
-            "/run/secrets/aster-btle-roster",
-        ]
-    );
     assert_eq!(services["verify"]["network_mode"], "service:aster-agent");
     assert_eq!(
         services["verify"]["command"],

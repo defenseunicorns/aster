@@ -5,63 +5,6 @@
     "qualified_source": "canonical-json-form-yaml/v1"
   },
   "services": {
-    "preflight": {
-      "user": "${ASTER_UID:?required}:${ASTER_GID:?required}",
-      "read_only": true,
-      "cap_drop": [
-        "ALL"
-      ],
-      "security_opt": [
-        "no-new-privileges:true"
-      ],
-      "pids_limit": 256,
-      "tmpfs": [
-        "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=${ASTER_UID:?required},gid=${ASTER_GID:?required}"
-      ],
-      "restart": "no",
-      "logging": {
-        "driver": "json-file",
-        "options": {
-          "max-size": "5m",
-          "max-file": "3"
-        }
-      },
-      "image": "${ASTER_AGENT_IMAGE_DIGEST:?required}",
-      "pull_policy": "never",
-      "environment": {
-        "ASTER_AGENT_CONFIG_SHA256": "${ASTER_AGENT_CONFIG_SHA256:?required}"
-      },
-      "network_mode": "none",
-      "command": [
-        "--check-config",
-        "/etc/aster/agent.json"
-      ],
-      "configs": [
-        {
-          "source": "aster-agent-config",
-          "target": "/etc/aster/agent.json",
-          "mode": 292
-        }
-      ],
-      "secrets": [
-        {
-          "source": "aster-client-token",
-          "target": "/run/secrets/aster-client-token"
-        },
-        {
-          "source": "aster-mission-activation",
-          "target": "/run/secrets/aster-mission-activation"
-        },
-        {
-          "source": "aster-provisioning-bundle",
-          "target": "/run/secrets/aster-provisioning-bundle"
-        },
-        {
-          "source": "aster-credential-policy",
-          "target": "/run/secrets/aster-credential-policy"
-        }
-      ]
-    },
     "aster-agent": {
       "user": "${ASTER_UID:?required}:${ASTER_GID:?required}",
       "read_only": true,
@@ -138,11 +81,6 @@
         "timeout": "3s",
         "retries": 12,
         "start_period": "5s"
-      },
-      "depends_on": {
-        "preflight": {
-          "condition": "service_completed_successfully"
-        }
       }
     },
     "verify": {

@@ -3,7 +3,6 @@
 use sha2::{Digest as _, Sha256};
 use std::{
     fs,
-    net::TcpListener,
     os::unix::fs::PermissionsExt as _,
     path::PathBuf,
     process::Command,
@@ -18,7 +17,7 @@ fn compose_binary_accepts_only_exact_schema_v2() {
     // duplicate fields, alternate mounts, or provider selection in config.
     let binary_path = compose_binary_path();
     let fixture = BinaryFixture::new(binary_path);
-    let accepted = fixture.run_check(&fixture.v2_config());
+    let accepted = fixture.run_startup(&fixture.v2_config());
     assert!(!accepted.status.success());
     assert_eq!(utf8(accepted.stderr), expected_credential_failure());
 
@@ -66,42 +65,10 @@ fn compose_binary_accepts_only_exact_schema_v2() {
         ),
     ];
     for (config, expected) in cases {
-        let output = fixture.run_check(&config);
+        let output = fixture.run_startup(&config);
         assert!(!output.status.success(), "configuration was admitted");
         assert_eq!(utf8(output.stderr), expected);
     }
-}
-
-#[test]
-fn compose_check_config_preflights_credentials_without_state_or_listeners() {
-    // Break caught: preflight opening state or listeners before all fixed
-    // credentials validate would mutate or expose the service on failure.
-    let binary_path = compose_binary_path();
-    let fixture = BinaryFixture::new(binary_path);
-    let initial = fixture.run_check(&fixture.v2_config());
-    assert!(!initial.status.success());
-    assert!(!fixture.state.exists(), "preflight created durable state");
-    let Ok(application) = TcpListener::bind("127.0.0.1:0") else {
-        eprintln!("SKIP Compose listener preflight: loopback sockets denied by sandbox");
-        return;
-    };
-    let health = TcpListener::bind("127.0.0.1:0").expect("reserve health listener");
-    let config = fixture
-        .v2_config()
-        .replace(
-            "127.0.0.1:41831",
-            &application.local_addr().unwrap().to_string(),
-        )
-        .replace("127.0.0.1:41832", &health.local_addr().unwrap().to_string());
-    let output = fixture.run_check(&config);
-    assert!(!output.status.success());
-    assert_eq!(utf8(output.stderr), expected_credential_failure());
-    assert!(!fixture.state.exists(), "preflight created durable state");
-    assert_eq!(
-        application.local_addr().unwrap().ip().to_string(),
-        "127.0.0.1"
-    );
-    assert_eq!(health.local_addr().unwrap().ip().to_string(), "127.0.0.1");
 }
 
 #[test]
@@ -111,7 +78,7 @@ fn compose_binary_rejects_alternate_provider_and_legacy_mode() {
     let binary_path = compose_binary_path();
     let fixture = BinaryFixture::new(binary_path);
     let output = Command::new(binary_path)
-        .args(["--provider", "systemd", "--check-config"])
+        .args(["--provider", "systemd", "--config"])
         .arg(fixture.write_config(&fixture.v2_config()))
         .env("ASTER_CREDENTIAL_PROVIDER", "systemd")
         .output()
@@ -121,10 +88,10 @@ fn compose_binary_rejects_alternate_provider_and_legacy_mode() {
     assert_eq!(utf8(output.stderr), expected_invocation_failure());
 
     let output = fixture
-        .check_command(&fixture.v2_config())
+        .startup_command(&fixture.v2_config())
         .env("ASTER_CREDENTIAL_PROVIDER", "systemd")
         .output()
-        .expect("run Compose preflight with forbidden provider environment");
+        .expect("run Compose startup with forbidden provider environment");
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert_eq!(utf8(output.stderr), expected_credential_failure());
@@ -163,12 +130,12 @@ fn compose_binary_rejects_config_changed_after_delivery_validation() {
     ] {
         let mut command = Command::new(binary_path);
         command
-            .args(["--check-config", config_path.to_str().expect("UTF-8 path")])
+            .args(["--config", config_path.to_str().expect("UTF-8 path")])
             .env_remove("ASTER_AGENT_CONFIG_SHA256");
         if let Some(digest) = digest {
             command.env("ASTER_AGENT_CONFIG_SHA256", digest);
         }
-        let output = command.output().expect("run digest-bound preflight");
+        let output = command.output().expect("run digest-bound startup");
         assert!(!output.status.success());
         assert_eq!(utf8(output.stderr), expected);
     }
@@ -188,10 +155,10 @@ fn compose_binary_rejects_oversized_config_before_hash_or_parse() {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let output = Command::new(binary_path)
-        .args(["--check-config", config_path.to_str().expect("UTF-8 path")])
+        .args(["--config", config_path.to_str().expect("UTF-8 path")])
         .env("ASTER_AGENT_CONFIG_SHA256", digest)
         .output()
-        .expect("run bounded preflight");
+        .expect("run bounded startup");
     assert!(!output.status.success());
     assert_eq!(utf8(output.stderr), "ERROR configuration file is invalid\n");
 }
@@ -205,21 +172,16 @@ fn utf8(bytes: Vec<u8>) -> String {
 }
 
 const fn expected_credential_failure() -> &'static str {
-    if cfg!(target_os = "linux") {
-        "ERROR credential mount boundary is invalid\n"
-    } else {
-        "ERROR unsupported credential platform\n"
-    }
+    "ERROR agent credential validation failed\n"
 }
 
 const fn expected_invocation_failure() -> &'static str {
-    "ERROR expected exactly --config PATH or --check-config PATH\n"
+    "ERROR expected exactly --config PATH\n"
 }
 
 struct BinaryFixture {
     binary: &'static str,
     root: PathBuf,
-    state: PathBuf,
 }
 
 impl BinaryFixture {
@@ -231,28 +193,23 @@ impl BinaryFixture {
         ));
         fs::create_dir(&root).expect("create fixture root");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("protect fixture");
-        let state = root.join("state");
-        Self {
-            binary,
-            root,
-            state,
-        }
+        Self { binary, root }
     }
 
-    fn run_check(&self, config: &str) -> std::process::Output {
-        self.check_command(config)
+    fn run_startup(&self, config: &str) -> std::process::Output {
+        self.startup_command(config)
             .output()
-            .expect("run Compose preflight")
+            .expect("run Compose startup")
     }
 
-    fn check_command(&self, config: &str) -> Command {
+    fn startup_command(&self, config: &str) -> Command {
         let digest = Sha256::digest(config.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         let mut command = Command::new(self.binary);
         command
-            .arg("--check-config")
+            .arg("--config")
             .arg(self.write_config(config))
             .env("ASTER_AGENT_CONFIG_SHA256", digest);
         command

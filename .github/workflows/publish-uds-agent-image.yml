@@ -75,13 +75,11 @@ jobs:
           docker pull --platform "linux/$ARCH" "$ref"
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$ref")" = "linux/$ARCH 10001:10001"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")" = "$GITHUB_SHA"
-          if output=$(docker run --rm --network none --read-only --cap-drop ALL \
-            --security-opt no-new-privileges "$ref" --check-config /etc/aster/agent.json 2>&1); then
-            echo 'Preflight unexpectedly accepted missing configuration' >&2
-            exit 1
-          fi
-          if [[ "$output" != 'ERROR configuration digest is required' ]]; then
-            printf 'Unexpected preflight result: %s\n' "$output" >&2
+          status=0
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges "$ref" --config /etc/aster/agent.json || status=$?
+          if [ "$status" -ne 1 ]; then
+            printf 'Expected startup failure (exit 1), got exit %s\n' "$status" >&2
             exit 1
           fi
           printf '%s\n' "$digest" > "$ARCH.digest"

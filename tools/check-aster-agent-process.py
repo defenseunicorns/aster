@@ -1305,7 +1305,7 @@ def run_negative_startup_checks(
 
                 before = _directory_snapshot(state_parent)
                 process = registry.spawn(
-                    [str(agent), "--check-config", str(negative_config)]
+                    [str(agent), "--config", str(negative_config)]
                 )
                 try:
                     code = process.wait(timeout_seconds)
